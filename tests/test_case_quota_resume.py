@@ -24,6 +24,7 @@ duck-typed ``self`` — no paid CLI, no live backend, no network.
 """
 
 import asyncio
+import json
 import socket
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -527,6 +528,9 @@ def test_restore_proposes_a_resume_with_an_estimate(tmp_path, monkeypatch):
     pending = [a for a in orch.approval_service.list(status="pending", limit=50)
                if a["action"] == CASE_RESUME_APPROVAL_ACTION]
     assert len(pending) == 1
+    payload = json.loads(pending[0]["payload"])
+    assert payload["recommended_mode"] in ("in_place", "fresh_manager")
+    assert payload["modes"] == ["in_place", "fresh_manager"]
     assert any(name == "case_resume_proposed" for name, _ in orch.emitted)
     # Proposing must not spend: no turn delivered, no session spawned.
     assert orch.deliveries == []
@@ -583,6 +587,24 @@ def test_approving_the_proposal_runs_the_resume(tmp_path, monkeypatch):
     assert orch.deliveries[0]["session_id"] == "mgr-1"
     assert orch.deliveries[0]["source"] == "manager_quota_resume"
     assert db.case_quota_pause(case_id) is None
+
+
+def test_manual_resume_of_a_pending_proposal_expires_the_stale_approval(
+    tmp_path, monkeypatch,
+):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    case_id = _case(db, "mgr-1")
+    _pause(orch, db, case_id, "mgr-1")
+    asyncio.run(orch._handle_quota_paused_case(db, case_id))
+    pending = [a for a in orch.approval_service.list(status="pending", limit=50)
+               if a["action"] == CASE_RESUME_APPROVAL_ACTION]
+
+    out = asyncio.run(orch.resume_case(case_id, mode="fresh_manager", actor="operator"))
+
+    assert out["ok"] is True
+    assert db.get_approval(pending[0]["id"])["status"] == "expired"
 
 
 def test_auto_resume_fires_without_asking_when_enabled(tmp_path, monkeypatch):
@@ -817,20 +839,27 @@ def test_unpaused_case_still_wakes_normally(tmp_path, monkeypatch):
 
 def _record_cache_write(db: MeshDB, session_id: str, cache_creation: int) -> None:
     """Insert the minimal turn + request telemetry the estimate reads."""
+    turn_no = len([
+        r for r in db._conn().execute(
+            "SELECT turn_id FROM llm_turns WHERE session_id = ?", (session_id,)
+        ).fetchall()
+    ]) + 1
     stamp = _iso(_now())
+    turn_id = f"turn-{session_id}-{turn_no}"
+    invocation_id = f"inv-{session_id}-{turn_no}"
     with db._write() as conn:
         conn.execute(
             "INSERT INTO llm_turns (turn_id, session_id, task_id, observed_models, "
             "final_status, timeout_status, metrics_json, coverage_json, data_quality_json, "
             "projection_version, created_at, updated_at, ended_at) "
             "VALUES (?, ?, ?, '[\"opus\"]', 'completed', 'none', '{}', '{}', '[]', 1, ?, ?, ?)",
-            (f"turn-{session_id}", session_id, f"task-{session_id}", stamp, stamp, stamp),
+            (turn_id, session_id, f"task-{session_id}-{turn_no}", stamp, stamp, stamp),
         )
         conn.execute(
             "INSERT INTO llm_invocations (invocation_id, turn_id, attempt, spawn_reason, "
             "action, node_id, backend, status, started_at, ended_at) "
             "VALUES (?, ?, 1, 'initial', 'session_turn', '__local__', 'claude', 'completed', ?, ?)",
-            (f"inv-{session_id}", f"turn-{session_id}", stamp, stamp),
+            (invocation_id, turn_id, stamp, stamp),
         )
         conn.execute(
             "INSERT INTO llm_model_requests (model_request_id, invocation_id, turn_id, sequence, "
@@ -839,7 +868,7 @@ def _record_cache_write(db: MeshDB, session_id: str, cache_creation: int) -> Non
             "cache_creation_tokens, is_duplicate) "
             "VALUES (?, ?, ?, 0, 'opus', 'primary', 'excludes_cache', 'invocation_total', "
             "'aggregate_only', '[]', 10, 10, 100, ?, 0)",
-            (f"req-{session_id}", f"inv-{session_id}", f"turn-{session_id}", cache_creation),
+            (f"req-{session_id}-{turn_no}", invocation_id, turn_id, cache_creation),
         )
 
 
@@ -855,6 +884,22 @@ def test_estimate_uses_the_observed_cache_write(tmp_path, monkeypatch):
     assert est["cache_creation_tokens"] == 250_000
     assert est["usd"] > 0
     assert est["basis"] == "max_recent_turn_cache_creation"
+
+
+def test_estimate_uses_older_observed_cache_write_not_only_recent_small_turns(
+    tmp_path, monkeypatch,
+):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    _record_cache_write(db, "mgr-1", 250_000)
+    for _ in range(6):
+        _record_cache_write(db, "mgr-1", 20_000)
+
+    est = orch.estimate_case_resume_cost("mgr-1")
+
+    assert est["known"] is True
+    assert est["cache_creation_tokens"] == 250_000
 
 
 def test_estimate_is_honest_when_unmeasurable(tmp_path, monkeypatch):

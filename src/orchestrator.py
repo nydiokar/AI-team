@@ -2110,11 +2110,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "paused_task_id": paused_task_id,
                     "session_id": pause.get("session_id"),
                     "mode": mode,
+                    "recommended_mode": mode,
+                    "modes": list(CASE_RESUME_MODES),
                     "cause": "quota_restored",
                     "paused_at": pause.get("paused_at"),
                     "reset_at": pause.get("reset_at"),
                     "quota_evidence": quota.get("evidence"),
                     "estimate_usd": usd,
+                    "estimate_cache_creation_tokens": estimate.get("cache_creation_tokens"),
                     "estimate_known": bool(estimate.get("known")),
                     "objective_excerpt": str(brief.get("objective") or "")[:400],
                 },
@@ -2457,6 +2460,21 @@ class TaskOrchestrator(ITaskOrchestrator):
                 payload={"mode": chosen, "paused_task_id": paused_task_id,
                          "actor": actor, "resumed_session_id": out["session_id"]},
             )
+            if actor == "operator" and pause is not None:
+                try:
+                    self._ensure_approval_service(db)
+                    existing = self._find_case_pause_approval(case_id, paused_task_id)
+                    if existing is not None and existing.get("status") == "pending":
+                        db.resolve_approval(
+                            str(existing.get("id") or ""),
+                            "expired",
+                            "operator_manual_resume",
+                        )
+                except Exception as e:
+                    logger.debug(
+                        "event=case_resume_approval_cleanup_failed case=%s err=%s",
+                        case_id, e,
+                    )
             db.complete_task(resume_id, result={"mode": chosen, "session_id": out["session_id"]})
             self._emit_event(
                 "case_resumed", None,

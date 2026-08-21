@@ -197,7 +197,7 @@ export function CaseResumePanel({ caseId }: { caseId: string }) {
             {pendingId ? (
               <div className="flex items-center justify-between gap-3">
                 <p className="min-w-0 text-[12px] text-ink-muted">
-                  Quota is back. Resume this Case?
+                  Quota is back. Choose how to resume this Case.
                 </p>
                 <div className="flex shrink-0 items-center gap-2">
                   <Button
@@ -209,12 +209,29 @@ export function CaseResumePanel({ caseId }: { caseId: string }) {
                     Decline
                   </Button>
                   <Button
-                    variant="primary"
+                    variant={data.recommended_mode === "in_place" ? "primary" : "outline"}
                     size="sm"
-                    disabled={resolveApproval.isPending}
-                    onClick={() => void decide("approved")}
+                    disabled={resume.isPending || managerGone}
+                    title={
+                      managerGone
+                        ? "The existing session is gone — use Fresh Manager"
+                        : "One turn into the existing Manager session"
+                    }
+                    onClick={() => void run("in_place")}
                   >
-                    Resume
+                    <PlayCircle className="size-4" />
+                    In place
+                  </Button>
+                  <Button
+                    variant={
+                      data.recommended_mode === "fresh_manager" ? "primary" : "outline"
+                    }
+                    size="sm"
+                    disabled={resume.isPending}
+                    title="New Manager on the SAME Case, rebuilt from the ledger"
+                    onClick={() => void run("fresh_manager")}
+                  >
+                    Fresh Manager
                   </Button>
                 </div>
               </div>

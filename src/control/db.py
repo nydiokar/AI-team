@@ -1163,6 +1163,8 @@ CREATE INDEX IF NOT EXISTS idx_llm_events_session
     ON llm_events(session_id, event_time);
 CREATE INDEX IF NOT EXISTS idx_llm_events_name
     ON llm_events(event_name, event_time);
+CREATE INDEX IF NOT EXISTS idx_llm_turns_session_time
+    ON llm_turns(session_id, ended_at, created_at);
 CREATE INDEX IF NOT EXISTS idx_llm_invocations_turn
     ON llm_invocations(turn_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_llm_model_requests_turn
@@ -4414,9 +4416,9 @@ class MeshDB:
             out[d["session_id"]] = d
         return out
 
-    def recent_cache_write(self, session_id: str, turns: int = 5) -> Optional[Dict[str, Any]]:
+    def recent_cache_write(self, session_id: str) -> Optional[Dict[str, Any]]:
         """[quota-resume] The LARGEST prompt-cache write observed in this
-        session's last ``turns`` turns — the only observed quantity that answers
+        session — the only observed quantity that answers
         "what does resuming this conversation cost?".
 
         Resuming hours later re-writes the whole prompt cache (the provider's TTL
@@ -4424,29 +4426,27 @@ class MeshDB:
         prompt. Context size itself is NOT recorded (rows carry
         ``usage_granularity='invocation_total'`` /
         ``usage_coverage='aggregate_only'``), so the estimate uses the biggest
-        cache write the session actually performed recently. The MAXIMUM, not the
+        cache write the session actually performed. The MAXIMUM, not the
         last one: the turn that died on quota often wrote almost nothing (the
         provider refused it), and quoting that would tell the operator a 250k
         resume costs a cent.
 
-        ONE bounded read over the newest ``turns`` turns; ``is_duplicate=0`` so a
-        retried invocation cannot double-count. Returns
+        ONE indexed read scoped to this session; ``is_duplicate=0`` so a retried
+        invocation cannot double-count. Returns
         ``{cache_creation, model, observed_at}`` or None."""
         rows = self._conn().execute(
             """
             SELECT r.cache_creation_tokens AS cache_creation,
                    r.model                 AS model,
                    COALESCE(t.ended_at, t.created_at) AS observed_at
-            FROM (
-                SELECT turn_id, ended_at, created_at FROM llm_turns
-                WHERE session_id = ?
-                ORDER BY COALESCE(ended_at, created_at) DESC
-                LIMIT ?
-            ) t
+            FROM llm_turns t
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
-            WHERE r.is_duplicate = 0
+            WHERE t.session_id = ? AND r.is_duplicate = 0
+            ORDER BY COALESCE(r.cache_creation_tokens, 0) DESC,
+                     COALESCE(t.ended_at, t.created_at) DESC
+            LIMIT 1
             """,
-            (session_id, max(1, int(turns))),
+            (session_id,),
         ).fetchall()
         if not rows:
             return None

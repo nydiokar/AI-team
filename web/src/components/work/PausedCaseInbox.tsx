@@ -15,16 +15,19 @@
 import { Link } from "react-router-dom";
 import { PlayCircle } from "lucide-react";
 import { Button } from "../ui/Button";
-import { useCaseResumeApprovals } from "../../hooks/useWork";
+import { useCaseResumeApprovals, useResumeCase } from "../../hooks/useWork";
 import { useResolveApproval } from "../../hooks/useSessionActions";
 
 interface ResumePayload {
   case_id?: string;
   objective_excerpt?: string;
   estimate_usd?: number | null;
+  estimate_cache_creation_tokens?: number | null;
   estimate_known?: boolean;
   reset_at?: string | null;
   mode?: string;
+  recommended_mode?: string;
+  modes?: string[];
 }
 
 function parsePayload(raw: string | null | undefined): ResumePayload {
@@ -37,15 +40,64 @@ function parsePayload(raw: string | null | undefined): ResumePayload {
 }
 
 function costLabel(p: ResumePayload): string {
+  const tokens =
+    typeof p.estimate_cache_creation_tokens === "number"
+      ? ` · ~${p.estimate_cache_creation_tokens.toLocaleString()} cache-write tokens`
+      : "";
   if (p.estimate_known && typeof p.estimate_usd === "number") {
-    return `≈ $${p.estimate_usd.toFixed(2)} to resume`;
+    return `≈ $${p.estimate_usd.toFixed(2)} to resume${tokens}`;
   }
-  return "resume cost not measurable";
+  return `resume cost not measurable${tokens}`;
+}
+
+function ResumeProposalRow({ id, payload }: { id: string; payload: ResumePayload }) {
+  const resolve = useResolveApproval();
+  const resume = useResumeCase(payload.case_id);
+  const recommended = payload.recommended_mode || payload.mode || "fresh_manager";
+
+  return (
+    <div className="rounded-lg bg-surface-0/60 p-2">
+      <Link
+        to={`/work/${payload.case_id}`}
+        className="block truncate text-[12px] text-ink-soft hover:text-ink"
+      >
+        {payload.objective_excerpt || payload.case_id}
+      </Link>
+      <div className="mt-1.5 flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[11px] text-ink-muted">
+          {costLabel(payload)}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={resolve.isPending || resume.isPending}
+          onClick={() => resolve.mutate({ approvalId: id, decision: "rejected" })}
+        >
+          Later
+        </Button>
+        <Button
+          variant={recommended === "in_place" ? "primary" : "outline"}
+          size="sm"
+          disabled={resume.isPending}
+          onClick={() => resume.mutate({ mode: "in_place" })}
+        >
+          In place
+        </Button>
+        <Button
+          variant={recommended === "fresh_manager" ? "primary" : "outline"}
+          size="sm"
+          disabled={resume.isPending}
+          onClick={() => resume.mutate({ mode: "fresh_manager" })}
+        >
+          Fresh Manager
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export function PausedCaseInbox() {
   const { data: approvals } = useCaseResumeApprovals();
-  const resolve = useResolveApproval();
 
   const items = (approvals ?? [])
     .map((a) => ({ id: a.id, payload: parsePayload(a.payload) }))
@@ -64,39 +116,7 @@ export function PausedCaseInbox() {
         </div>
         <div className="mt-2 space-y-2">
           {items.map((item) => (
-            <div key={item.id} className="rounded-lg bg-surface-0/60 p-2">
-              <Link
-                to={`/work/${item.payload.case_id}`}
-                className="block truncate text-[12px] text-ink-soft hover:text-ink"
-              >
-                {item.payload.objective_excerpt || item.payload.case_id}
-              </Link>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-[11px] text-ink-muted">
-                  {costLabel(item.payload)}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={resolve.isPending}
-                  onClick={() =>
-                    resolve.mutate({ approvalId: item.id, decision: "rejected" })
-                  }
-                >
-                  Later
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={resolve.isPending}
-                  onClick={() =>
-                    resolve.mutate({ approvalId: item.id, decision: "approved" })
-                  }
-                >
-                  Resume
-                </Button>
-              </div>
-            </div>
+            <ResumeProposalRow key={item.id} id={item.id} payload={item.payload} />
           ))}
         </div>
       </div>
