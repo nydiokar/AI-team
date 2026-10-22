@@ -344,6 +344,7 @@ class InstructionBody(BaseModel):
     cwd: Optional[str] = None
     target_files: Optional[List[str]] = None
     upload_attachment: Optional[UploadedFileAttachment] = None
+    upload_attachments: List[UploadedFileAttachment] = Field(default_factory=list, max_length=20)
     # [A32] Optional Manager→worker lineage. When a Manager session dispatches a
     # worker via mcp_manager, it passes its own flow_run id (the case). Stamped
     # onto the child's flow_runs row ONLY when HARNESS_FLOW_DRIVE is ON (else a
@@ -1093,8 +1094,12 @@ def _upload_staging_root() -> "Path":
 
 def _instruction_extra_metadata(body: InstructionBody) -> Optional[Dict[str, Any]]:
     metadata: Dict[str, Any] = dict(_fork_carry_meta(body.continue_inline) or {})
-    if body.upload_attachment and body.upload_attachment.staged_file:
-        metadata["staged_file"] = dict(body.upload_attachment.staged_file)
+    attachments = body.upload_attachments or ([body.upload_attachment] if body.upload_attachment else [])
+    staged_files = [dict(item.staged_file) for item in attachments if item.staged_file]
+    if len(staged_files) == 1:
+        metadata["staged_file"] = staged_files[0]
+    elif staged_files:
+        metadata["staged_files"] = staged_files
     # None (not {}) for an empty carry-over: submit_instruction treats
     # extra_metadata=None as a byte-identical legacy boot turn, and callers
     # (e.g. tests / fork-continuity) rely on that exact distinction.

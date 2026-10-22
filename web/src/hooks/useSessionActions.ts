@@ -33,13 +33,13 @@ export function useSubmitInstruction() {
       description: string;
       sessionId?: string;
       idempotencyKey?: string;
-      uploadAttachment?: {
+      uploadAttachments?: Array<{
         path: string;
         stagedFile?: {
           file_id: string;
           filename: string;
         };
-      };
+      }>;
       /** [Session-fork] Carry-over attached on the forked session's FIRST turn. */
       continueInline?: string;
       caseId?: string;
@@ -49,7 +49,7 @@ export function useSubmitInstruction() {
         {
           description: vars.description,
           sessionId: vars.sessionId,
-          uploadAttachment: vars.uploadAttachment,
+          uploadAttachments: vars.uploadAttachments,
           continueInline: vars.continueInline,
           caseId: vars.caseId,
         },

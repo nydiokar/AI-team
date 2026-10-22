@@ -685,11 +685,14 @@ async def _execute_task(
         }
 
     # Fetch any file staged on the controller before backend execution
-    staged = (payload.get("metadata") or {}).get("staged_file")
+    metadata = payload.get("metadata") or {}
+    staged_files = metadata.get("staged_files") or ([metadata["staged_file"]] if metadata.get("staged_file") else [])
     fetched: Optional[str] = None
-    if staged and http is not None:
+    if staged_files and http is not None:
         try:
-            fetched = await _fetch_staged_file(staged, payload, http, delete=not managed, strict=managed)
+            for staged in staged_files:
+                current_fetched = await _fetch_staged_file(staged, payload, http, delete=not managed, strict=managed)
+                fetched = current_fetched or fetched
         except StagedFileMissing:
             # [A82 pre-cutover rework, F4] Definitively gone (404): a terminal,
             # visible failure — a requeue could never fetch it (it would block
@@ -705,7 +708,7 @@ async def _execute_task(
                 "return_code": 1,
                 "error_class": "staged_file_missing",
             }
-    if managed and staged and fetched is None:
+    if managed and staged_files and fetched is None:
         # [A82 pre-cutover P2] Never run a managed turn without its file: a
         # pre-submit refusal ⇒ the carrier releases the attempt NOT invoked
         # with this visible reason (prompt kept; repeated refusals back off).

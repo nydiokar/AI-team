@@ -458,13 +458,13 @@ export const api = {
       sessionId?: string;
       cwd?: string;
       targetFiles?: string[];
-      uploadAttachment?: {
+      uploadAttachments?: Array<{
         path: string;
         stagedFile?: {
           file_id: string;
           filename: string;
         };
-      };
+      }>;
       /** [Session-fork] Verbatim digest of the marked messages carried over from a
        *  forked source session — injected once as reference-only prior context on
        *  this (the new session's first) turn. Omit on every normal turn. */
@@ -482,12 +482,10 @@ export const api = {
         session_id: args.sessionId ?? null,
         cwd: args.cwd ?? null,
         target_files: args.targetFiles ?? null,
-        upload_attachment: args.uploadAttachment
-          ? {
-              path: args.uploadAttachment.path,
-              staged_file: args.uploadAttachment.stagedFile ?? null,
-            }
-          : null,
+        upload_attachments: args.uploadAttachments?.map((item) => ({
+          path: item.path,
+          staged_file: item.stagedFile ?? null,
+        })) ?? [],
         continue_inline: args.continueInline ?? null,
         case_id: args.caseId ?? null,
       },

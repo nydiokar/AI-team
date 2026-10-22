@@ -10925,6 +10925,8 @@ Generated from user description: {description}
                 "refusing unmanaged execution into an enrolled session",
                 session_id=sid, source=source,
             )
+        if meta.get("staged_files") is not None:
+            meta["staged_files"] = [self._staged_file_ref(item, sid).model_dump() for item in meta["staged_files"]]
         if meta.get("staged_file") is not None or meta.get("task_type") == "fetch_staged_file":
             # [A82 pre-cutover P2] Producer 8: a staged-file ref rides the turn's
             # intent; the carrier fetches it BEFORE invoking (a fetch failure is

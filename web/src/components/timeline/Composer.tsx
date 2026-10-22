@@ -35,7 +35,7 @@ export function Composer({
     () => useDraftStore.getState().bySession[sessionId] ?? "",
   );
   const [uploadBanner, setUploadBanner] = useState<string | null>(null);
-  const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -47,7 +47,7 @@ export function Composer({
     if (lastSessionRef.current !== sessionId) {
       lastSessionRef.current = sessionId;
       setText(useDraftStore.getState().bySession[sessionId] ?? "");
-      setPendingUpload(null);
+      setPendingUploads([]);
     }
   }, [sessionId]);
 
@@ -78,10 +78,7 @@ export function Composer({
 
   const send = (overrideText?: string) => {
     const baseBody = (overrideText ?? text).trim();
-    const body =
-      pendingUpload && !baseBody.includes(pendingUpload.fileRef)
-        ? `${baseBody}\n\n${pendingUpload.fileRef}`.trim()
-        : baseBody;
+    const body = [...pendingUploads.map((file) => file.fileRef), baseBody].filter(Boolean).join("\n\n").trim();
     if (!body || submit.isPending) return;
     const id = newIdempotencyKey();
     const carry = useForkStore.getState().bySession[sessionId];
@@ -102,12 +99,7 @@ export function Composer({
         description: body,
         sessionId,
         idempotencyKey: id,
-        uploadAttachment: pendingUpload
-          ? {
-              path: pendingUpload.path,
-              stagedFile: pendingUpload.stagedFile,
-            }
-          : undefined,
+        uploadAttachments: pendingUploads.map((file) => ({ path: file.path, stagedFile: file.stagedFile })),
         // A fork carries ONLY the marked-message digest onto its first turn. Fork is
         // a pure session action (session→session lineage via `continued_from`), so it
         // never joins a Case here — Case membership is the Manager/Worker axis, kept
@@ -117,8 +109,8 @@ export function Composer({
       {
         onSuccess: (res) => {
           updateSent(id, { delivery: "acknowledged", taskId: res.task_id });
-          if (pendingUpload && body.includes(pendingUpload.fileRef)) {
-            setPendingUpload(null);
+          if (pendingUploads.length) {
+            setPendingUploads([]);
             setUploadBanner(null);
           }
           // The fork context has been delivered — never attach it again.
@@ -126,62 +118,25 @@ export function Composer({
         },
         onError: () => {
           updateSent(id, { delivery: "rejected" });
-          updateText(body);
+          updateText(baseBody);
         },
       },
     );
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (!files.length) return;
     e.target.value = "";
-    const instructionText = text.trim();
-    setUploadBanner(`Uploading ${file.name}…`);
-    upload.mutate(
-      { sessionId, file, instruction: instructionText || undefined },
-      {
-        onSuccess: (res) => {
-          setUploadBanner(null);
-          const fileRef = `📎 File: \`${res.path}\``;
-          const uploadId = newIdempotencyKey();
-          addSent({
-            id: uploadId,
-            sessionId,
-            text: `File \`${res.path}\` uploaded.`,
-            createdAt: new Date().toISOString(),
-            delivery: "acknowledged",
-            taskId: res.task_id ?? null,
-          });
-          const instruction = res.instruction ?? (
-            instructionText ? `${instructionText}\n\n${fileRef}` : null
-          );
-          if (instruction) {
-            const id = newIdempotencyKey();
-            addSent({
-              id,
-              sessionId,
-              text: instruction,
-              createdAt: new Date().toISOString(),
-              delivery: "acknowledged",
-              taskId: res.task_id ?? null,
-            });
-            setPendingUpload(null);
-            updateText("");
-          } else {
-            // No instruction yet — keep a visible chat trace and attach the file
-            // reference to the next typed message, matching the file+caption UX.
-            setPendingUpload({
-              fileRef,
-              path: res.path,
-              stagedFile: res.staged_file,
-            });
-            setUploadBanner(
-              `Saved ${res.filename} (${Math.round(res.size / 1024)} KB) → ${res.path}. Type an instruction to use it.`,
-            );
-          }
-        },
-        onError: (err) => {
+    setUploadBanner(`Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`);
+    void Promise.all(files.map((file) => upload.mutateAsync({ sessionId, file })))
+      .then((results) => {
+        setPendingUploads((current) => [...current, ...results.map((res) => ({
+          fileRef: `📎 File: \`${res.path}\``, path: res.path, stagedFile: res.staged_file,
+        }))]);
+        setUploadBanner(`${results.length} file${results.length === 1 ? "" : "s"} ready to send.`);
+      })
+      .catch((err: Error) => {
           const uploadId = newIdempotencyKey();
           addSent({
             id: uploadId,
@@ -192,9 +147,7 @@ export function Composer({
             taskId: null,
           });
           setUploadBanner("Upload failed.");
-        },
-      },
-    );
+      });
   };
 
   const rejected = submit.isError;
@@ -241,6 +194,7 @@ export function Composer({
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               className="hidden"
               onChange={handleFile}
               aria-hidden
@@ -268,7 +222,7 @@ export function Composer({
         <Button
           size="icon"
           aria-label="Send"
-          disabled={!text.trim() || submit.isPending}
+          disabled={(!text.trim() && pendingUploads.length === 0) || submit.isPending}
           onClick={() => send()}
         >
           <ArrowUp className="size-5" />
