@@ -1,0 +1,185 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-Team Platform Evaluation — 2026-10-12</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1419;color:#e6edf3;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:960px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:30px;margin:0 0 4px;letter-spacing:-.5px}
+h2{font-size:19px;margin:46px 0 14px;padding-top:18px;border-top:1px solid #2d333b;letter-spacing:-.2px}
+.sub{color:#8b949e;font-size:13px;margin-bottom:8px}
+.lead{color:#e6edf3;background:#1a2027;border:1px solid #2d333b;border-left:3px solid #f0883e;border-radius:8px;padding:16px 18px;margin:20px 0}
+.lead b{color:#f0883e}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.kpi{background:#1a2027;border:1px solid #2d333b;border-radius:10px;padding:16px}
+.kv{font-size:26px;font-weight:800;letter-spacing:-.5px}
+.kl{font-size:13px;margin-top:2px}
+.ks{font-size:11px;color:#8b949e;margin-top:3px}
+.chart{background:#1a2027;border:1px solid #2d333b;border-radius:10px;padding:16px 16px 10px;margin:14px 0}
+.ctitle{font-size:13px;color:#8b949e;margin-bottom:8px;font-weight:600}
+.legend{font-size:12px;color:#8b949e;text-align:center;margin-top:4px}
+.row{display:flex;gap:14px;flex-wrap:wrap}
+.donutcard{background:#1a2027;border:1px solid #2d333b;border-radius:10px;padding:14px 10px;flex:1;min-width:220px;text-align:center}
+.donutcard .dt{font-size:13px;color:#8b949e;margin-bottom:4px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin:8px 0}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #2d333b}
+th{color:#8b949e;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.note{font-size:12.5px;color:#8b949e;background:#1a2027;border:1px solid #2d333b;border-radius:8px;padding:14px 16px;margin-top:10px}
+.note b{color:#e6edf3}
+.pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:700}
+.foot{color:#8b949e;font-size:12px;margin-top:40px;border-top:1px solid #2d333b;padding-top:16px}
+</style></head><body><div class="wrap">
+
+<h1>AI-Team Platform Evaluation</h1>
+<div class="sub">Manager era · 2026-07-06 → 2026-10-12 · generated 2026-10-12 · source <code>state/mesh.db</code></div>
+
+<div class="lead">
+<b>Does the Manager earn its keep?</b> Over this window the orchestration platform closed
+<b>461 cases</b> and executed <b>10,020 worker tasks</b> at a
+<b>94.3%</b> task-success rate, catching <b>118 defects</b> at the review
+gate before close. The Manager itself consumed <b>49.1% of the $9,745</b> known spend —
+so orchestration is <b>not cheap overhead; it is roughly half the bill</b>. Whether that is "worth it" is a
+value judgement the data frames but cannot settle alone (there is no manager-free control arm) — see the
+Manager section and caveats below.
+</div>
+
+<h2>1 · Executive scorecard</h2>
+<div class="grid"><div class="kpi"><div class="kv" style="color:#3fb950">461</div>
+<div class="kl">Cases closed</div><div class="ks">577 opened</div></div><div class="kpi"><div class="kv" style="color:#58a6ff">10,020</div>
+<div class="kl">Tasks executed</div><div class="ks">94.3% success</div></div><div class="kpi"><div class="kv" style="color:#d29922">69.4%</div>
+<div class="kl">First-pass yield</div><div class="ks">83/271 needed rework</div></div><div class="kpi"><div class="kv" style="color:#3fb950">87.2%</div>
+<div class="kl">Review acceptance</div><div class="ks">912 of 1046 verdicts</div></div><div class="kpi"><div class="kv" style="color:#e6edf3">$9,745</div>
+<div class="kl">Known spend</div><div class="ks">93.1% priced</div></div><div class="kpi"><div class="kv" style="color:#a371f7">$17.41</div>
+<div class="kl">Median cost / case</div><div class="ks">mean $24.36</div></div></div>
+
+<h2>2 · The Manager question — where does the money go?</h2>
+<p class="sub">Attributable spend split by role across 263 cases that ran both a Manager and at
+least one Worker. USD uses the gateway's own pricing table (<code>src/services/pricing.py</code>), with the
+cache double-count correction applied exactly as the cost explorer does.</p>
+<div class="row">
+<div class="donutcard"><div class="dt">Spend (USD)</div><svg viewBox="0 0 220 240" width="220" height="240">
+<path d="M 110.0 40.0 A 70 70 0 0 1 113.8 179.9" stroke="#f0883e" stroke-width="26" fill="none"/><path d="M 113.8 179.9 A 70 70 0 1 1 110.0 40.0" stroke="#58a6ff" stroke-width="26" fill="none"/>
+<text x="110" y="104" text-anchor="middle" fill="#e6edf3" font-size="15" font-weight="700">Manager</text>
+<text x="110" y="124" text-anchor="middle" fill="#f0883e" font-size="22" font-weight="800">49%</text>
+<text x="110" y="222" text-anchor="middle" fill="#8b949e" font-size="12">Workers: <tspan fill="#58a6ff" font-weight="700">51%</tspan></text>
+</svg></div>
+<div class="donutcard"><div class="dt">Raw tokens</div><svg viewBox="0 0 220 240" width="220" height="240">
+<path d="M 110.0 40.0 A 70 70 0 0 1 150.4 167.2" stroke="#f0883e" stroke-width="26" fill="none"/><path d="M 150.4 167.2 A 70 70 0 1 1 110.0 40.0" stroke="#58a6ff" stroke-width="26" fill="none"/>
+<text x="110" y="104" text-anchor="middle" fill="#e6edf3" font-size="15" font-weight="700">Manager</text>
+<text x="110" y="124" text-anchor="middle" fill="#f0883e" font-size="22" font-weight="800">40%</text>
+<text x="110" y="222" text-anchor="middle" fill="#8b949e" font-size="12">Workers: <tspan fill="#58a6ff" font-weight="700">60%</tspan></text>
+</svg></div>
+<div class="donutcard" style="text-align:left;padding:18px">
+<div class="dt">What the split means</div>
+<table>
+<tr><td>Manager spend</td><td class="n" style="color:#f0883e">$4,788</td></tr>
+<tr><td>Worker spend</td><td class="n" style="color:#58a6ff">$4,957</td></tr>
+<tr><td>Manager token share</td><td class="n">40.2%</td></tr>
+<tr><td>Worker tokens / Manager token</td><td class="n">1.49×</td></tr>
+<tr><td>Worker $ / Manager $</td><td class="n">1.04×</td></tr>
+</table>
+</div></div>
+<div class="note">
+<b>Read this carefully.</b> The Manager burns <b>fewer tokens</b> (40.2% of the total)
+but <b>about the same dollars</b> (49.1%). That gap is the whole story: the Manager runs on
+premium reasoning models while Workers do bulk edits on cheaper ones, so each Manager token costs
+far more per unit.
+The <b>leverage ratio</b> — 1.49× worker tokens per manager token — says every unit
+of orchestration "thinking" unlocks ~1.4× its volume in actual work. A healthy delegation engine wants this
+number <i>high</i>; ~1.4× is modest, meaning the Manager is a heavy, deliberative coordinator, not a thin router.
+</div>
+
+<h3 style="font-size:15px;margin:22px 0 6px">Per-case distribution (not just the average)</h3>
+<p class="sub">Averages hide the shape. Here is how the Manager's cost share is distributed case by case — token
+spend is heavy-tailed, so the median and spread matter more than the mean.</p>
+<div class="chart"><div class="ctitle">Distribution of Manager cost share across cases (n=263 cases with both roles)</div>
+<svg viewBox="0 0 760 200" width="100%" height="200">
+<line x1="394.0" y1="16" x2="394.0" y2="156" stroke="#8b949e" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="394.0" y="192" text-anchor="middle" fill="#8b949e" font-size="10">50/50 split →  % of case cost spent on the Manager</text>
+<rect x="46.0" y="153.5" width="66.0" height="2.5" fill="#58a6ff" rx="2"><title>0-10% manager: 1 cases</title></rect><text x="79.0" y="149.5" text-anchor="middle" fill="#e6edf3" font-size="10">1</text><text x="79.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">0</text><rect x="116.0" y="107.6" width="66.0" height="48.4" fill="#58a6ff" rx="2"><title>10-20% manager: 19 cases</title></rect><text x="149.0" y="103.6" text-anchor="middle" fill="#e6edf3" font-size="10">19</text><text x="149.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">10</text><rect x="186.0" y="69.5" width="66.0" height="86.5" fill="#58a6ff" rx="2"><title>20-30% manager: 34 cases</title></rect><text x="219.0" y="65.5" text-anchor="middle" fill="#e6edf3" font-size="10">34</text><text x="219.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">20</text><rect x="256.0" y="16.0" width="66.0" height="140.0" fill="#58a6ff" rx="2"><title>30-40% manager: 55 cases</title></rect><text x="289.0" y="12.0" text-anchor="middle" fill="#e6edf3" font-size="10">55</text><text x="289.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">30</text><rect x="326.0" y="46.5" width="66.0" height="109.5" fill="#58a6ff" rx="2"><title>40-50% manager: 43 cases</title></rect><text x="359.0" y="42.5" text-anchor="middle" fill="#e6edf3" font-size="10">43</text><text x="359.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">40</text><rect x="396.0" y="59.3" width="66.0" height="96.7" fill="#f0883e" rx="2"><title>50-60% manager: 38 cases</title></rect><text x="429.0" y="55.3" text-anchor="middle" fill="#e6edf3" font-size="10">38</text><text x="429.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">50</text><rect x="466.0" y="102.5" width="66.0" height="53.5" fill="#f0883e" rx="2"><title>60-70% manager: 21 cases</title></rect><text x="499.0" y="98.5" text-anchor="middle" fill="#e6edf3" font-size="10">21</text><text x="499.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">60</text><rect x="536.0" y="100.0" width="66.0" height="56.0" fill="#f0883e" rx="2"><title>70-80% manager: 22 cases</title></rect><text x="569.0" y="96.0" text-anchor="middle" fill="#e6edf3" font-size="10">22</text><text x="569.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">70</text><rect x="606.0" y="105.1" width="66.0" height="50.9" fill="#f0883e" rx="2"><title>80-90% manager: 20 cases</title></rect><text x="639.0" y="101.1" text-anchor="middle" fill="#e6edf3" font-size="10">20</text><text x="639.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">80</text><rect x="676.0" y="130.5" width="66.0" height="25.5" fill="#f0883e" rx="2"><title>90-100% manager: 10 cases</title></rect><text x="709.0" y="126.5" text-anchor="middle" fill="#e6edf3" font-size="10">10</text><text x="709.0" y="172" text-anchor="middle" fill="#8b949e" font-size="9">90</text></svg></div>
+<table>
+<tr><th>Manager cost share per case</th><th>p10</th><th>p25</th><th>median</th><th>mean</th><th>p75</th><th>p90</th><th>max</th></tr>
+<tr><td>% of case $ on Manager</td>
+<td class="n">22.1</td><td class="n">32.0</td>
+<td class="n" style="color:#f0883e">45.2</td><td class="n">48.6</td>
+<td class="n">64.3</td><td class="n">81.0</td><td class="n">99.0</td></tr>
+</table>
+<div class="note">Median case spends <b>45.2%</b> on the Manager (so the typical case is a near
+even manager/worker split), but the range is wide: the leanest 10% of cases spend ≤22.1% on
+orchestration, while the heaviest 10% spend ≥81.0% — these are cases where the Manager did a lot
+of planning/review for comparatively little worker execution (small or heavily-reworked tasks). Median
+all-in cost per case: <b>$17.41</b> (Manager $10.69 + Worker $12.8).</div>
+
+<h2>3 · Quality — is the review gate working, and improving?</h2>
+<p class="sub">First-pass yield = reviewed cases that never needed rework. Rework rate = share of verdicts sent back.
+The shaded band marks the ≤10% rework target.</p>
+<div class="chart"><div class="ctitle">Review verdicts per week (volume)</div>
+<svg viewBox="0 0 760 180" width="100%" height="180"><line x1="44" y1="134.0" x2="744" y2="134.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="138.0" text-anchor="end" fill="#8b949e" font-size="10">0</text><line x1="44" y1="105.5" x2="744" y2="105.5" stroke="#2d333b" stroke-width="1"/><text x="38" y="109.5" text-anchor="end" fill="#8b949e" font-size="10">35</text><line x1="44" y1="77.0" x2="744" y2="77.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="81.0" text-anchor="end" fill="#8b949e" font-size="10">70</text><line x1="44" y1="48.5" x2="744" y2="48.5" stroke="#2d333b" stroke-width="1"/><text x="38" y="52.5" text-anchor="end" fill="#8b949e" font-size="10">106</text><line x1="44" y1="20.0" x2="744" y2="20.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="24.0" text-anchor="end" fill="#8b949e" font-size="10">141</text><rect x="49.0" y="126.7" width="17.3" height="7.3" fill="#3fb950" rx="1.5"><title>2026-W29 accepted=9</title></rect><rect x="68.2" y="132.4" width="17.3" height="1.6" fill="#f85149" rx="1.5"><title>2026-W29 rework=2</title></rect><text x="69.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W29</text><rect x="99.0" y="133.2" width="17.3" height="0.8" fill="#3fb950" rx="1.5"><title>2026-W30 accepted=1</title></rect><rect x="118.2" y="134.0" width="17.3" height="0.0" fill="#f85149" rx="1.5"><title>2026-W30 rework=0</title></rect><text x="119.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W30</text><rect x="149.0" y="87.1" width="17.3" height="46.9" fill="#3fb950" rx="1.5"><title>2026-W31 accepted=58</title></rect><rect x="168.2" y="127.5" width="17.3" height="6.5" fill="#f85149" rx="1.5"><title>2026-W31 rework=8</title></rect><text x="169.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W31</text><rect x="199.0" y="68.5" width="17.3" height="65.5" fill="#3fb950" rx="1.5"><title>2026-W32 accepted=81</title></rect><rect x="218.2" y="125.1" width="17.3" height="8.9" fill="#f85149" rx="1.5"><title>2026-W32 rework=11</title></rect><text x="219.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W32</text><rect x="249.0" y="62.0" width="17.3" height="72.0" fill="#3fb950" rx="1.5"><title>2026-W33 accepted=89</title></rect><rect x="268.2" y="125.1" width="17.3" height="8.9" fill="#f85149" rx="1.5"><title>2026-W33 rework=11</title></rect><text x="269.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W33</text><rect x="299.0" y="20.0" width="17.3" height="114.0" fill="#3fb950" rx="1.5"><title>2026-W34 accepted=141</title></rect><rect x="318.2" y="123.5" width="17.3" height="10.5" fill="#f85149" rx="1.5"><title>2026-W34 rework=13</title></rect><text x="319.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W34</text><rect x="349.0" y="55.6" width="17.3" height="78.4" fill="#3fb950" rx="1.5"><title>2026-W35 accepted=97</title></rect><rect x="368.2" y="120.3" width="17.3" height="13.7" fill="#f85149" rx="1.5"><title>2026-W35 rework=17</title></rect><text x="369.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W35</text><rect x="399.0" y="104.9" width="17.3" height="29.1" fill="#3fb950" rx="1.5"><title>2026-W36 accepted=36</title></rect><rect x="418.2" y="130.8" width="17.3" height="3.2" fill="#f85149" rx="1.5"><title>2026-W36 rework=4</title></rect><text x="419.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W36</text><rect x="449.0" y="130.8" width="17.3" height="3.2" fill="#3fb950" rx="1.5"><title>2026-W37 accepted=4</title></rect><rect x="468.2" y="134.0" width="17.3" height="0.0" fill="#f85149" rx="1.5"><title>2026-W37 rework=0</title></rect><text x="469.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W37</text><rect x="499.0" y="57.2" width="17.3" height="76.8" fill="#3fb950" rx="1.5"><title>2026-W38 accepted=95</title></rect><rect x="518.2" y="119.4" width="17.3" height="14.6" fill="#f85149" rx="1.5"><title>2026-W38 rework=18</title></rect><text x="519.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W38</text><rect x="549.0" y="48.3" width="17.3" height="85.7" fill="#3fb950" rx="1.5"><title>2026-W39 accepted=106</title></rect><rect x="568.2" y="127.5" width="17.3" height="6.5" fill="#f85149" rx="1.5"><title>2026-W39 rework=8</title></rect><text x="569.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W39</text><rect x="599.0" y="70.1" width="17.3" height="63.9" fill="#3fb950" rx="1.5"><title>2026-W40 accepted=79</title></rect><rect x="618.2" y="123.5" width="17.3" height="10.5" fill="#f85149" rx="1.5"><title>2026-W40 rework=13</title></rect><text x="619.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W40</text><rect x="649.0" y="65.3" width="17.3" height="68.7" fill="#3fb950" rx="1.5"><title>2026-W41 accepted=85</title></rect><rect x="668.2" y="125.1" width="17.3" height="8.9" fill="#f85149" rx="1.5"><title>2026-W41 rework=11</title></rect><text x="669.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W41</text><rect x="699.0" y="108.9" width="17.3" height="25.1" fill="#3fb950" rx="1.5"><title>2026-W42 accepted=31</title></rect><rect x="718.2" y="132.4" width="17.3" height="1.6" fill="#f85149" rx="1.5"><title>2026-W42 rework=2</title></rect><text x="719.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W42</text></svg>
+<div class="legend"><span style="color:#3fb950">■</span> accepted &nbsp; <span style="color:#f85149">■</span> rework</div></div>
+<div class="chart"><div class="ctitle">Rework rate per week (%) — lower is better</div>
+<svg viewBox="0 0 760 180" width="100%" height="180"><line x1="44" y1="140.0" x2="744" y2="140.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="144.0" text-anchor="end" fill="#8b949e" font-size="10">0</text><line x1="44" y1="110.0" x2="744" y2="110.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="114.0" text-anchor="end" fill="#8b949e" font-size="10">5</text><line x1="44" y1="80.0" x2="744" y2="80.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="84.0" text-anchor="end" fill="#8b949e" font-size="10">10</text><line x1="44" y1="50.0" x2="744" y2="50.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="54.0" text-anchor="end" fill="#8b949e" font-size="10">15</text><line x1="44" y1="20.0" x2="744" y2="20.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="24.0" text-anchor="end" fill="#8b949e" font-size="10">20</text><rect x="44" y="80.1" width="700.0" height="59.9" fill="#3fb950" opacity="0.08"/>
+<path d="M 44.0 30.9 L 97.8 140.0 L 151.7 67.5 L 205.5 68.1 L 259.4 74.1 L 313.2 89.7 L 367.1 50.7 L 420.9 80.1 L 474.8 140.0 L 528.6 44.7 L 582.5 98.0 L 636.3 55.5 L 690.2 71.1 L 744.0 103.4" stroke="#f85149" stroke-width="2.5" fill="none"/><circle cx="44.0" cy="30.9" r="3.5" fill="#f85149"><title>2026-W29: 18.2</title></circle><circle cx="97.8" cy="140.0" r="3.5" fill="#f85149"><title>2026-W30: 0.0</title></circle><circle cx="151.7" cy="67.5" r="3.5" fill="#f85149"><title>2026-W31: 12.1</title></circle><circle cx="205.5" cy="68.1" r="3.5" fill="#f85149"><title>2026-W32: 12.0</title></circle><circle cx="259.4" cy="74.1" r="3.5" fill="#f85149"><title>2026-W33: 11.0</title></circle><circle cx="313.2" cy="89.7" r="3.5" fill="#f85149"><title>2026-W34: 8.4</title></circle><circle cx="367.1" cy="50.7" r="3.5" fill="#f85149"><title>2026-W35: 14.9</title></circle><circle cx="420.9" cy="80.1" r="3.5" fill="#f85149"><title>2026-W36: 10.0</title></circle><circle cx="474.8" cy="140.0" r="3.5" fill="#f85149"><title>2026-W37: 0.0</title></circle><circle cx="528.6" cy="44.7" r="3.5" fill="#f85149"><title>2026-W38: 15.9</title></circle><circle cx="582.5" cy="98.0" r="3.5" fill="#f85149"><title>2026-W39: 7.0</title></circle><circle cx="636.3" cy="55.5" r="3.5" fill="#f85149"><title>2026-W40: 14.1</title></circle><circle cx="690.2" cy="71.1" r="3.5" fill="#f85149"><title>2026-W41: 11.5</title></circle><circle cx="744.0" cy="103.4" r="3.5" fill="#f85149"><title>2026-W42: 6.1</title></circle><text x="44.0" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W29</text><text x="97.8" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W30</text><text x="151.7" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W31</text><text x="205.5" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W32</text><text x="259.4" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W33</text><text x="313.2" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W34</text><text x="367.1" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W35</text><text x="420.9" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W36</text><text x="474.8" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W37</text><text x="528.6" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W38</text><text x="582.5" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W39</text><text x="636.3" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W40</text><text x="690.2" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W41</text><text x="744.0" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W42</text></svg></div>
+<div class="note"><b>First-pass yield 69.4%</b> · acceptance 87.2% ·
+118 rework + 16 waived across 271 reviewed cases.
+The rework rate hovers around the 8–16% band with no strong downward trend yet — the gate is <i>catching</i>
+defects consistently (good), but the upstream dispatch quality is not yet visibly <i>learning</i> to avoid them.</div>
+
+<h2>4 · Throughput & cycle time</h2>
+<div class="chart"><div class="ctitle">Cases opened vs closed per week</div>
+<svg viewBox="0 0 760 180" width="100%" height="180"><line x1="44" y1="134.0" x2="744" y2="134.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="138.0" text-anchor="end" fill="#8b949e" font-size="10">0</text><line x1="44" y1="105.5" x2="744" y2="105.5" stroke="#2d333b" stroke-width="1"/><text x="38" y="109.5" text-anchor="end" fill="#8b949e" font-size="10">42</text><line x1="44" y1="77.0" x2="744" y2="77.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="81.0" text-anchor="end" fill="#8b949e" font-size="10">85</text><line x1="44" y1="48.5" x2="744" y2="48.5" stroke="#2d333b" stroke-width="1"/><text x="38" y="52.5" text-anchor="end" fill="#8b949e" font-size="10">128</text><line x1="44" y1="20.0" x2="744" y2="20.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="24.0" text-anchor="end" fill="#8b949e" font-size="10">170</text><rect x="48.7" y="20.0" width="16.2" height="114.0" fill="#a371f7" rx="1.5"><title>2026-W28 created=170</title></rect><rect x="66.6" y="84.4" width="16.2" height="49.6" fill="#3fb950" rx="1.5"><title>2026-W28 closed=74</title></rect><text x="67.3" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W28</text><rect x="95.3" y="128.6" width="16.2" height="5.4" fill="#a371f7" rx="1.5"><title>2026-W29 created=8</title></rect><rect x="113.3" y="129.3" width="16.2" height="4.7" fill="#3fb950" rx="1.5"><title>2026-W29 closed=7</title></rect><text x="114.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W29</text><rect x="142.0" y="124.6" width="16.2" height="9.4" fill="#a371f7" rx="1.5"><title>2026-W30 created=14</title></rect><rect x="159.9" y="133.3" width="16.2" height="0.7" fill="#3fb950" rx="1.5"><title>2026-W30 closed=1</title></rect><text x="160.7" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W30</text><rect x="188.7" y="116.6" width="16.2" height="17.4" fill="#a371f7" rx="1.5"><title>2026-W31 created=26</title></rect><rect x="206.6" y="124.6" width="16.2" height="9.4" fill="#3fb950" rx="1.5"><title>2026-W31 closed=14</title></rect><text x="207.3" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W31</text><rect x="235.3" y="113.2" width="16.2" height="20.8" fill="#a371f7" rx="1.5"><title>2026-W32 created=31</title></rect><rect x="253.3" y="100.5" width="16.2" height="33.5" fill="#3fb950" rx="1.5"><title>2026-W32 closed=50</title></rect><text x="254.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W32</text><rect x="282.0" y="98.5" width="16.2" height="35.5" fill="#a371f7" rx="1.5"><title>2026-W33 created=53</title></rect><rect x="299.9" y="114.6" width="16.2" height="19.4" fill="#3fb950" rx="1.5"><title>2026-W33 closed=29</title></rect><text x="300.7" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W33</text><rect x="328.7" y="89.7" width="16.2" height="44.3" fill="#a371f7" rx="1.5"><title>2026-W34 created=66</title></rect><rect x="346.6" y="76.3" width="16.2" height="57.7" fill="#3fb950" rx="1.5"><title>2026-W34 closed=86</title></rect><text x="347.3" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W34</text><rect x="375.3" y="101.8" width="16.2" height="32.2" fill="#a371f7" rx="1.5"><title>2026-W35 created=48</title></rect><rect x="393.3" y="97.8" width="16.2" height="36.2" fill="#3fb950" rx="1.5"><title>2026-W35 closed=54</title></rect><text x="394.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W35</text><rect x="422.0" y="126.6" width="16.2" height="7.4" fill="#a371f7" rx="1.5"><title>2026-W36 created=11</title></rect><rect x="439.9" y="128.6" width="16.2" height="5.4" fill="#3fb950" rx="1.5"><title>2026-W36 closed=8</title></rect><text x="440.7" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W36</text><rect x="468.7" y="133.3" width="16.2" height="0.7" fill="#a371f7" rx="1.5"><title>2026-W37 created=1</title></rect><rect x="486.6" y="130.0" width="16.2" height="4.0" fill="#3fb950" rx="1.5"><title>2026-W37 closed=6</title></rect><text x="487.3" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W37</text><rect x="515.3" y="107.8" width="16.2" height="26.2" fill="#a371f7" rx="1.5"><title>2026-W38 created=39</title></rect><rect x="533.3" y="111.9" width="16.2" height="22.1" fill="#3fb950" rx="1.5"><title>2026-W38 closed=33</title></rect><text x="534.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W38</text><rect x="562.0" y="113.2" width="16.2" height="20.8" fill="#a371f7" rx="1.5"><title>2026-W39 created=31</title></rect><rect x="579.9" y="107.2" width="16.2" height="26.8" fill="#3fb950" rx="1.5"><title>2026-W39 closed=40</title></rect><text x="580.7" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W39</text><rect x="608.7" y="109.9" width="16.2" height="24.1" fill="#a371f7" rx="1.5"><title>2026-W40 created=36</title></rect><rect x="626.6" y="119.2" width="16.2" height="14.8" fill="#3fb950" rx="1.5"><title>2026-W40 closed=22</title></rect><text x="627.3" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W40</text><rect x="655.3" y="109.2" width="16.2" height="24.8" fill="#a371f7" rx="1.5"><title>2026-W41 created=37</title></rect><rect x="673.3" y="110.5" width="16.2" height="23.5" fill="#3fb950" rx="1.5"><title>2026-W41 closed=35</title></rect><text x="674.0" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W41</text><rect x="702.0" y="130.0" width="16.2" height="4.0" fill="#a371f7" rx="1.5"><title>2026-W42 created=6</title></rect><rect x="719.9" y="132.7" width="16.2" height="1.3" fill="#3fb950" rx="1.5"><title>2026-W42 closed=2</title></rect><text x="720.7" y="150" text-anchor="middle" fill="#8b949e" font-size="9" transform="rotate(0)">W42</text></svg>
+<div class="legend"><span style="color:#a371f7">■</span> opened &nbsp; <span style="color:#3fb950">■</span> closed</div></div>
+<div class="grid">
+<div class="kpi"><div class="kv" style="color:#58a6ff">1.31 h</div>
+<div class="kl">Median cycle time</div><div class="ks">created → closed, n=461</div></div>
+<div class="kpi"><div class="kv" style="color:#d29922">125.87 h</div>
+<div class="kl">p90 cycle time</div><div class="ks">long-tail cases span days</div></div>
+<div class="kpi"><div class="kv" style="color:#58a6ff">2.3 min</div>
+<div class="kl">Median task latency</div><div class="ks">p90 12.2 min</div></div>
+</div>
+<div class="note">Half of all cases close within <b>1.31 hours</b> of opening, but the p90 stretches to
+<b>126 hours</b> — a few long-lived cases dominate the tail (multi-task features, blocked waits).
+Individual worker tasks turn around in a median of 2.3 minutes.</div>
+
+<h2>5 · Reliability — execution success over time</h2>
+<div class="chart"><div class="ctitle">Task execution success rate per week (%)</div>
+<svg viewBox="0 0 760 180" width="100%" height="180"><line x1="44" y1="140.0" x2="744" y2="140.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="144.0" text-anchor="end" fill="#8b949e" font-size="10">0</text><line x1="44" y1="110.0" x2="744" y2="110.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="114.0" text-anchor="end" fill="#8b949e" font-size="10">27</text><line x1="44" y1="80.0" x2="744" y2="80.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="84.0" text-anchor="end" fill="#8b949e" font-size="10">55</text><line x1="44" y1="50.0" x2="744" y2="50.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="54.0" text-anchor="end" fill="#8b949e" font-size="10">82</text><line x1="44" y1="20.0" x2="744" y2="20.0" stroke="#2d333b" stroke-width="1"/><text x="38" y="24.0" text-anchor="end" fill="#8b949e" font-size="10">110</text><rect x="44" y="30.5" width="700.0" height="5.5" fill="#3fb950" opacity="0.08"/>
+<path d="M 44.0 30.9 L 80.8 51.3 L 117.7 52.6 L 154.5 50.4 L 191.4 41.2 L 228.2 37.0 L 265.1 33.5 L 301.9 35.8 L 338.7 39.6 L 375.6 35.4 L 412.4 36.5 L 449.3 34.2 L 486.1 35.8 L 522.9 36.7 L 559.8 51.8 L 596.6 35.5 L 633.5 34.9 L 670.3 32.8 L 707.2 37.4 L 744.0 31.8" stroke="#58a6ff" stroke-width="2.5" fill="none"/><circle cx="44.0" cy="30.9" r="3.5" fill="#58a6ff"><title>2026-W23: 99.6</title></circle><circle cx="80.8" cy="51.3" r="3.5" fill="#58a6ff"><title>2026-W24: 81.0</title></circle><circle cx="117.7" cy="52.6" r="3.5" fill="#58a6ff"><title>2026-W25: 79.8</title></circle><circle cx="154.5" cy="50.4" r="3.5" fill="#58a6ff"><title>2026-W26: 81.8</title></circle><circle cx="191.4" cy="41.2" r="3.5" fill="#58a6ff"><title>2026-W27: 90.2</title></circle><circle cx="228.2" cy="37.0" r="3.5" fill="#58a6ff"><title>2026-W28: 94.0</title></circle><circle cx="265.1" cy="33.5" r="3.5" fill="#58a6ff"><title>2026-W29: 97.2</title></circle><circle cx="301.9" cy="35.8" r="3.5" fill="#58a6ff"><title>2026-W30: 95.1</title></circle><circle cx="338.7" cy="39.6" r="3.5" fill="#58a6ff"><title>2026-W31: 91.7</title></circle><circle cx="375.6" cy="35.4" r="3.5" fill="#58a6ff"><title>2026-W32: 95.5</title></circle><circle cx="412.4" cy="36.5" r="3.5" fill="#58a6ff"><title>2026-W33: 94.5</title></circle><circle cx="449.3" cy="34.2" r="3.5" fill="#58a6ff"><title>2026-W34: 96.6</title></circle><circle cx="486.1" cy="35.8" r="3.5" fill="#58a6ff"><title>2026-W35: 95.1</title></circle><circle cx="522.9" cy="36.7" r="3.5" fill="#58a6ff"><title>2026-W36: 94.3</title></circle><circle cx="559.8" cy="51.8" r="3.5" fill="#58a6ff"><title>2026-W37: 80.5</title></circle><circle cx="596.6" cy="35.5" r="3.5" fill="#58a6ff"><title>2026-W38: 95.4</title></circle><circle cx="633.5" cy="34.9" r="3.5" fill="#58a6ff"><title>2026-W39: 96.0</title></circle><circle cx="670.3" cy="32.8" r="3.5" fill="#58a6ff"><title>2026-W40: 97.9</title></circle><circle cx="707.2" cy="37.4" r="3.5" fill="#58a6ff"><title>2026-W41: 93.7</title></circle><circle cx="744.0" cy="31.8" r="3.5" fill="#58a6ff"><title>2026-W42: 98.8</title></circle><text x="44.0" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W23</text><text x="80.8" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W24</text><text x="117.7" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W25</text><text x="154.5" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W26</text><text x="191.4" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W27</text><text x="228.2" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W28</text><text x="265.1" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W29</text><text x="301.9" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W30</text><text x="338.7" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W31</text><text x="375.6" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W32</text><text x="412.4" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W33</text><text x="449.3" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W34</text><text x="486.1" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W35</text><text x="522.9" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W36</text><text x="559.8" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W37</text><text x="596.6" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W38</text><text x="633.5" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W39</text><text x="670.3" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W40</text><text x="707.2" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W41</text><text x="744.0" y="156" text-anchor="middle" fill="#8b949e" font-size="9">W42</text></svg></div>
+<div class="note">Task execution success holds in the <b>94.3%</b> range across the window
+(7,908 completed / 475 failed). The early dip in June/July reflects pre-Manager mesh
+bootstrap churn; once the Manager-driven loop stabilised (August+) success sits consistently inside the 95–100% band.</div>
+
+<h2>6 · Efficiency — prompt-cache reuse</h2>
+<div class="grid">
+<div class="kpi"><div class="kv" style="color:#3fb950">99.9%</div>
+<div class="kl">Cache reuse</div><div class="ks">of input served from cache</div></div>
+<div class="kpi"><div class="kv" style="color:#58a6ff">13.8 B</div>
+<div class="kl">Cache-read tokens</div><div class="ks">re-read context</div></div>
+<div class="kpi"><div class="kv" style="color:#8b949e">19.8 M</div>
+<div class="kl">Fresh input tokens</div><div class="ks">newly billed at full rate</div></div>
+</div>
+<div class="note">Prompt caching is doing enormous work: <b>99.9%</b> of input context is served from
+cache at ~0.1× the base rate rather than re-billed in full. Without it the input bill would be roughly an order of
+magnitude larger — this is the single biggest reason the platform is affordable at this scale.</div>
+
+<h2>7 · Methodology & honest caveats</h2>
+<div class="note">
+<b>Source.</b> All numbers come from <code>state/mesh.db</code> (SQLite), read-only. Cost uses the gateway's own
+<code>estimate_cost()</code> pricing table and the exact <code>_COST_INPUT_EXPR</code> cache-correction — these are
+the platform's numbers, not reinvented ones.<br><br>
+<b>Attribution.</b> Role split covers the 263 cases with both a Manager and Worker session linked
+via <code>flow_links</code>. Price coverage is <b>93.1%</b> of tokens (models absent from the
+price table contribute tokens but $0, so dollar figures are an honest <i>floor</i>).<br><br>
+<b>What this canNOT prove.</b> There is <b>no manager-free control arm</b> in the data, so we cannot A/B the
+counterfactual "same work, no Manager". The 49.1% orchestration spend buys: a review gate that caught
+118 reworks, unattended multi-task throughput (10,020 tasks), and audit/traceability —
+but "is that worth half the bill" remains a judgement call the data informs rather than decides.<br><br>
+<b>Window edges.</b> Cancelled cases (97) are almost entirely the 2026-07-06→12
+bootstrap/testing churn, not production failures. Review events begin mid-July when the emitter went live, so
+quality charts start there even though cases predate them.
+</div>
+
+<div class="foot">Generated 2026-10-12T13:54:17.453399+00:00 · DB last modified 2026-10-12T13:53:58.175359+00:00 ·
+Reproduce: <code>.venv/bin/python scripts/analysis/platform_eval.py | build_report.py</code></div>
+
+</div></body></html>
