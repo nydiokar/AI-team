@@ -1114,6 +1114,12 @@ export interface BackendUsageRow {
   configured_model: string | null;
   observed_models: string[];
   recent_usage: Record<string, number> | null;
+  model_usage: {
+    model: string | null;
+    recent_usage: Record<string, number> | null;
+    recent_turn_count: number;
+    usage_aggregation: string;
+  }[];
   recent_turn_count: number;
   /** How recent_usage was aggregated: "sum" (additive) or "peak" (cumulative
    *  counters, e.g. Codex context size — max observed, not a running total). */

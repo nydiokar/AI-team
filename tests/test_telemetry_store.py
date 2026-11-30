@@ -77,6 +77,56 @@ def test_schema_migration_creates_telemetry_tables(tmp_path):
     assert "clock_quality" in event_columns
 
 
+def test_list_model_usage_groups_all_models_and_keeps_per_model_peak(tmp_path):
+    db = MeshDB(str(tmp_path / "model_usage.db"))
+    store = TelemetryStore(db)
+    start = utc_now()
+
+    def turn_events(turn_id, invocation_id, model, at, input_tokens):
+        common = {
+            "turn_id": turn_id,
+            "session_id": "session_model_usage",
+            "node_id": "worker-a",
+            "emitter_process_instance_id": "worker_proc",
+            "source": "worker",
+            "backend": "codex",
+            "model": model,
+        }
+        return [
+            build_event("turn.started", event_time=at, observed_time=at, attributes={}, **common),
+            build_event("invocation.created", event_time=at, observed_time=at,
+                        invocation_id=invocation_id,
+                        attributes={"attempt": 1, "spawn_reason": "initial", "action": "run_oneoff"},
+                        **common),
+            build_event("model.request.usage", event_time=at + timedelta(seconds=1),
+                        observed_time=at + timedelta(seconds=1), invocation_id=invocation_id,
+                        model_request_id=f"{invocation_id}:mr:1",
+                        attributes={"sequence": 1, "input_tokens": input_tokens,
+                                    "output_tokens": 2, "usage_granularity": "request",
+                                    "usage_source": "fixture", "usage_coverage": "complete",
+                                    "work_category": "primary"}, **common),
+            build_event("turn.completed", event_time=at + timedelta(seconds=2),
+                        observed_time=at + timedelta(seconds=2), invocation_id=invocation_id,
+                        attributes={"status": "success", "timeout_status": "none", "exit_code": 0},
+                        **common),
+        ]
+
+    store.insert_events(turn_events("model_turn_1", "model_inv_1", "gpt-6.2-sol", start, 80))
+    store.insert_events(turn_events(
+        "model_turn_2", "model_inv_2", "gpt-6.2-sol", start + timedelta(seconds=10), 120,
+    ))
+    store.insert_events(turn_events(
+        "model_turn_3", "model_inv_3", "future-codex-model", start + timedelta(seconds=20), 25,
+    ))
+
+    usage = store.list_model_usage(backend="codex", aggregation="peak")
+
+    assert {row["model"] for row in usage} == {"gpt-6.2-sol", "future-codex-model"}
+    sol = next(row for row in usage if row["model"] == "gpt-6.2-sol")
+    assert sol["recent_turn_count"] == 2
+    assert sol["input_tokens"] == 120
+
+
 def test_incremental_lifecycle_repair_corrects_persisted_false_running(tmp_path):
     db = MeshDB(str(tmp_path / "repair.db"))
     store = TelemetryStore(db)

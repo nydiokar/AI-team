@@ -49,32 +49,45 @@ function coverageLabel(row: BackendUsageRow): string {
 }
 
 function Row({ row }: { row: BackendUsageRow }) {
-  const tokens = totalTokens(row.recent_usage);
-  const parts = usageParts(row.recent_usage);
-  const model = row.observed_models[0] || row.configured_model || "default";
+  const modelRows = row.model_usage ?? [];
   return (
     <div className="card-elev rounded-xl px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <span className="text-[13px] font-medium text-ink">{row.backend}</span>
         <span className="text-[11px] text-ink-muted">{coverageLabel(row)}</span>
       </div>
-      <div className="mt-1 flex items-center justify-between gap-3 text-[12px] text-ink-soft">
-        <span className="truncate">{model}</span>
+      <div className="mt-1 flex justify-between gap-3 text-[11px] text-ink-muted">
+        <span>Backend aggregate; not split by model</span>
         <span className="shrink-0 tabular-nums">
-          {tokens !== null
-            ? `${tokens.toLocaleString()} tok${row.usage_aggregation === "peak" ? " peak" : ""}`
-            : "—"}
+          {totalTokens(row.recent_usage)?.toLocaleString() ?? "—"} tok
         </span>
       </div>
-      {/* Cache read/write is captured by telemetry — surface it instead of
-          folding it into one opaque total. */}
-      {parts.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-ink-muted">
-          {parts.map((p) => (
-            <span key={p.label}>
-              {p.label} {p.value.toLocaleString()}
-            </span>
-          ))}
+      {modelRows.length > 0 ? modelRows.map((item) => {
+        const tokens = totalTokens(item.recent_usage);
+        const parts = usageParts(item.recent_usage);
+        return (
+          <div key={item.model ?? "unknown-model"} className="mt-2 border-t border-edge/50 pt-2">
+            <div className="flex items-center justify-between gap-3 text-[12px] text-ink-soft">
+              <span className="truncate">{item.model ?? "model not reported"}</span>
+              <span className="shrink-0 tabular-nums">
+                {tokens !== null
+                  ? `${tokens.toLocaleString()} tok${item.usage_aggregation === "peak" ? " peak" : ""}`
+                  : "usage unavailable"}
+              </span>
+            </div>
+            {parts.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-ink-muted">
+                {parts.map((p) => <span key={p.label}>{p.label} {p.value.toLocaleString()}</span>)}
+              </div>
+            )}
+          </div>
+        );
+      }) : (
+        <div className="mt-1 text-[12px] text-ink-soft">
+          <span className="truncate">{row.observed_models.join(", ") || row.configured_model || "model not observed"}</span>
+          <span className="float-right tabular-nums">
+            {totalTokens(row.recent_usage)?.toLocaleString() ?? "—"} backend tokens
+          </span>
         </div>
       )}
     </div>
