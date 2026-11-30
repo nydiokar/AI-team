@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_119_OPENCODE_V2_FOUNDATION
 created_at: "2026-11-26T10:21:20.724107+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: ready              # ready | active | blocked | done | dead
+status: done              # ready | active | blocked | done | dead
 owner: ""
 depends_on: []
 results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
-evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-11-26T10:21:20.724123+00:00"
+evidence: [scripts/opencode_v2_probe.py, tests/test_opencode_v2_contract.py, docs/OPENCODE_V2_MIGRATION_AUDIT.md]                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-11-30T11:06:49.747079+00:00"
 ```
 
 ---
@@ -169,29 +169,46 @@ config flag flip, no gateway redeploy, no worker restart.
 - No rewriting of host `~/.config/opencode/` files or plugin porting.
 - No new top-level Markdown support files; durable output is the existing `docs/` audit.
 
-## TRAIL / EVIDENCE (fill at close)
+## Trail / evidence
 
-- Planned proof paths: `scripts/opencode_v2_probe.py`, `tests/test_opencode_v2_contract.py`,
-  `docs/OPENCODE_V2_MIGRATION_AUDIT.md`.
-- Record here: probe output summary (redacted), exact targeted pytest command + counts,
-  doc decision checklist (R1–R5 → evidence), `git diff --stat`, PR number and merge SHA.
-- Any supporting artifact must live in `.ai/dispatch/evidence/A119_*` with bidirectional
-  links; never as a top-level dispatch sibling.
+- 2026-11-30. Compared the official V2 OpenAPI with the V1.18.32 SDK schema
+  and verified the adapter against `60c6fff`. The audit now distinguishes
+  the public event feed, durable log and separate inbox, step and execution
+  identity fields. The working checkout contained only prior status edits.
+  Work was isolated on a branch from `origin/main`.
+- The shell's PATH resolved V1.18.32. The explicit V2.4.2 binary and both the
+  managed and disposable services passed the redacted probe. Unauthenticated
+  info returned 401. Authenticated info, config and provider requests returned
+  200. The managed config exposed normalized `mcp.servers`. The legacy health
+  URL returned an HTML shell on the managed service.
+- A disposable V2.4.2 instance verified session ID/parent, paused prompt
+  idempotency, metadata retention, 409 across sessions, and the pending
+  inbox/history split. A separate disposable V1.18.32 empty session remained
+  readable by its original ID after starting V2.4.2 against that data. The V2
+  migration endpoint returned 200. Neither probe ran a model. Production
+  history continuity was outside those rehearsals.
+- `.venv/bin/python -m pytest tests/test_opencode_v2_contract.py tests/test_opencode_managed_turns.py tests/test_opencode_backend.py tests/test_opencode_server_integration.py --tb=short -o cache_dir=/tmp/ai-team-310-pytest-cache`
+  passed **66**, skipped **12** e2e cases. Ruff, probe `--help`, byte compilation
+  and `git diff --check` passed. The fake serves requests in-process without
+  listening on a socket. The test suite covers auth, idempotency, shape,
+  public versus durable SSE, request/response and frame caps, malformed input,
+  deadlines and redaction.
+- R1–R5 are recorded in the [audit](../../docs/OPENCODE_V2_MIGRATION_AUDIT.md).
+  Delivery identifies the inbox item, assistant events identify assistant
+  messages, and completion identifies the session. The durable log preserves
+  order and supports replay, but its schema still exposes no input-to-reply
+  relation for competing writers. The fixture exercises that ambiguity.
 
----
+## Milestone
 
-## Milestone (burndown)
+- V1 and V2 contracts reconciled against their published schemas.
+- Read-only probe and in-process contract fixtures verified.
+- R1–R5 and the existing carrier seams documented with live-runtime gates.
+- Targeted tests passed and dispatch evidence registered.
 
-- [ ] Re-derived §2/§3/§4 against v2 OpenAPI and v1.18.32 spec; corrected any wrong claim.
-- [ ] `scripts/opencode_v2_probe.py` compiles, `--help` works, redacted read-only run recorded.
-- [ ] `tests/test_opencode_v2_contract.py` passes offline with auth/idempotency/shape/event/bounds assertions.
-- [ ] Audit §4 decision record completed for R1–R5 with evidence and unresolved gates.
-- [ ] Audit §5 seam map completed; verified vs live-unverified seams stated.
-- [ ] Targeted tests run with exact counts; no full suite/e2e/paid call.
-- [ ] Scoped PR opened, CI green, self-merged; `evidence:` set; audit clean.
+## Closure
 
-## Closure (fill on completion)
-
-Honest summary at close per `docs/harness/generators/closure_summary.md`: what changed per
-file, exact verification commands and results, R1–R5 outcomes, what remains gated, and the
-handoff to the later OpenCode V2 cutover job and A118.
+Foundation verified. The release gate remains open for native
+causal provenance or an enforceable exclusive-writer design, populated-store
+migration and carrier-to-transcript acceptance. A118 still owns the incident.
+No production worker, gateway, config or runtime code was changed.

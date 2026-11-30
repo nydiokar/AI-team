@@ -1,6 +1,6 @@
 # OpenCode v2 migration audit — gateway/task-server integration
 
-**Date:** 2026-11-26 · **Repo state:** `3553f9f` · **Installed CLI:** `opencode v2.4.2`
+**Initial audit:** 2026-11-26 · **Rechecked:** 2026-11-30 against `60c6fff`
 **Role:** durable reference doctrine for the OpenCode refactor. It is not a live status
 surface; current work lives in `.ai/CONTEXT.md` and `.ai/dispatch/`.
 
@@ -11,13 +11,13 @@ rename: it removes the unprefixed routes the adapter uses, changes authenticatio
 replaces the prompt/ack contract, removes the assistant `parentID` that the gateway's
 managed-turn attribution depends on, and renames almost every SSE event the activity
 and telemetry reader recognizes. A V2 `serve` started the way the adapter starts it
-answers `401` to the adapter's unauthenticated readiness probe (observed locally).
+answers `401` on unauthenticated `/api/info`. The legacy health path is absent from
+the V2 API. The managed service returned an HTML UI shell with status 200 for that
+path, so an HTTP 200 alone is insufficient.
 
-**Principal-engineer verdict:** the refactor must be treated as a protocol-boundary
-rewrite with an explicit ownership contract, not a compatibility patch. Do it behind a
-contract-test harness and a feature gate, in coordination with A118 (reply-recovery
-incident #298). Do not claim the incident is fixed by this migration: A118's evidence
-and ownership ruling remain open.
+V2 prompt admission has native identity. V2 reply ownership still requires proof,
+including across foreign writers, stream loss and compaction. The migration cannot
+be enabled until the existing carrier can enforce that proof. A118 owns incident #298.
 
 ---
 
@@ -29,8 +29,11 @@ Verified here:
 - Official V2 API/OpenAPI: <https://opencode.ai/docs/api>, <https://opencode.ai/docs/openapi.json>.
 - V1 contract: `anomalyco/opencode` tag `v1.18.32`, `packages/sdk/openapi.json`
   (the version the current adapter code says it mirrored).
-- Local CLI: `opencode --version` → `v2.4.2`; `opencode serve --help` still exposes
-  `--hostname`, `--port`, `--service`, `--stdio`.
+- Local CLI: PATH resolves `/usr/local/bin/opencode` (1.18.32) in the audit shell.
+  `~/.opencode/bin/opencode` and the managed service both report 2.4.2.
+  V2 `serve --help` exposes `--hostname`, `--port`, `--service`, `--stdio`.
+  The worker resolves its own PATH via `shutil.which`; the shell result does not
+  establish the worker's runtime version.
 - Local V2 probes (read-only, no model calls):
   - managed background service `/api/info`: `401` without Basic auth, `200` with
     username `opencode` and the configured password.
@@ -49,7 +52,8 @@ Not verified, and not claimed:
   OpenCode version on the worker that produced it. A118 owns that evidence gap.
 - Any paid model turn, real completion, or live e2e. Real e2e is opt-in only
   (`AI_TEAM_ALLOW_OPENCODE_E2E=1 pytest --run-e2e`) and is out of scope here.
-- Production behavior of the V2 managed service under gateway launch conditions.
+- Production worker binary selection, V2 data/store continuity, and managed
+  service behavior under worker launch conditions.
 - End-to-end persisted-result → UI projection for V2 message shapes.
 
 ---
@@ -58,20 +62,22 @@ Not verified, and not claimed:
 
 ### 2.1 Routes: unprefixed V1 routes are gone
 
-`v1.18.32` exposes both unprefixed and `/api/`-prefixed routes. V2 exposes only the
-`/api/` family. The adapter currently calls the unprefixed family exclusively.
+`v1.18.32` exposes both unprefixed and `/api/`-prefixed routes. V2 serves the relevant
+public operations under `/api/`. The adapter currently calls
+the unprefixed family exclusively. V2 still exposes other non-API paths, including
+browser authentication and the web UI.
 
 | Adapter call (`src/backends/opencode.py`) | V2 route | Notes |
 |---|---|---|
-| `GET /global/health` (`:1469`) | `GET /api/info` | V2 has no `/global/health`. `/api/info` still requires Basic auth. |
-| `POST /session` (`:620`) | `POST /api/session` | V2 adds `id`, `parentID`, `location`, `metadata`, `permissions`; V1 `model.id` becomes V2 `modelID`. |
+| `GET /global/health` (`:1469`) | `GET /api/info` | V2 has no JSON health operation at `/global/health`. `/api/info` still requires Basic auth. |
+| `POST /session` (`:620`) | `POST /api/session` | V2 accepts `id`, `parentID`, `location`, `metadata`, `permissions` and `Model.Ref` (`id`, `providerID`, optional `variant`). Returns `{data: Session.Info}`. Location defaults to the server cwd and is ignored for a child. |
 | `POST /session/{id}/prompt_async` (`:805`) | `POST /api/session/{id}/prompt` | Contract changed, see §2.3. |
 | `GET /session/{id}/message?limit=N` (`:854`, `:890`, `:957`) | `GET /api/session/{id}/message` | Response is `{data, cursor}`; each item is a `Session.Message.Info`, not `{info, parts}`. |
-| `GET /session/{id}/message/{id}` (`:937`) | same under `/api/` | Useful for ack reconciliation, but the correlated message is now an inbox item id. |
-| `POST /session/{id}/abort` (`:974`, `:1551`) | `POST /api/session/{id}/interrupt` | `resume` moved to a query flag (`true`/`false`). |
-| `GET /session/status` (`:927`) | no direct route | Use `GET /api/session/{id}` (`time.busy`/`time.idle`, `outcome`) and `session.status` events; `POST /api/experimental/session/{id}/wait` is available but experimental. |
+| `GET /session/{id}/message/{id}` (`:937`) | same under `/api/` | Returns `{data: Session.Message.Info}`. Pending items are visible via `GET /api/session/{sessionID}/inbox`; history alone cannot prove absence. |
+| `POST /session/{id}/abort` (`:974`, `:1551`) | `POST /api/session/{id}/interrupt` | Optional `resume=true\|false` controls subsequent pending work. Returns `SessionInterruptResponse` with `interrupted`. |
+| `GET /session/status` (`:927`) | no direct route | Inspect `GET /api/session/{id}` (`time.busy`/`time.idle`, `outcome`) and `SessionStatusUpdated` events; `POST /api/experimental/session/{id}/wait` is available but experimental. |
 | `GET /config/providers` (`:879`) | `GET /api/provider` | V2 response is `{location, data}`. |
-| `POST /session/{id}/summarize` (`:905`) | `POST /api/session/{id}/compact` | Body is `{id?, delivery?}`, not `{providerID, modelID}`. |
+| `POST /session/{id}/summarize` (`:905`) | `POST /api/session/{id}/compact` | Body is `{id?, delivery?}`, response is `{data: Session.Inbox.Compaction}`. The operation queues work; the ack is not a summary. |
 | `DELETE /session/{id}` (`:412`) | same under `/api/` | — |
 | `GET /event` SSE (`:1127`) | `GET /api/event` | Event names changed, see §2.5. |
 
@@ -98,13 +104,14 @@ SSE requests.
 |---|---|
 | `parts: [{type:"text", text}]`, required | `text: string`, required |
 | `messageID` (client-chosen id) | `id` (native idempotency key) |
-| `model`, `agent`, `system`, `tools`, `variant`, `noReply` | `files`, `agents`, `skills`, `metadata`, `delivery: steer|queue`, `resume: false` |
+| `model`, `agent`, `system`, `tools`, `variant`, `noReply` | `files`, `agents`, `skills`, `metadata`, `delivery: steer\|queue`, `resume: false` |
 | `204 No Content` | `200 {data: Session.Inbox.User}` |
 
 V2 semantics matter for the gateway's retry/fencing logic:
 
 - Re-sending the same `id` in the same session returns the original item; reusing it in
-  another session or for another item returns `409`.
+  another session or for a different item **kind** returns `409`. The original
+  item is returned even if the retry body differs. Verify its identity and lineage.
 - `metadata` is stored on the message and is opaque to the model — a native home for
   gateway `turn_uuid`, session/task identity, and ownership version.
 - `resume:false` admits the item to the inbox without starting the agent.
@@ -129,16 +136,23 @@ separate, stronger break than A118's known compaction-continuation defect: the f
 the current code reads does not exist in V2 at all. The replacement must be designed
 and reviewed, not inferred:
 
-- carry gateway ownership in prompt `id` + opaque `metadata`;
-- correlate completion through `session.inbox.delivered`, `session.execution.*`,
-  `session.step.*` / `session.message.content.updated`, and message history;
-- never fall back to "latest reply by time" or a synthetic marker — A118's review gate
-  explicitly forbids proximity-only attribution.
+- `session.inbox.delivered.data` has `sessionID` and `inboxID`.
+- `session.execution.succeeded.data` has only `sessionID`. `session.step.ended.data`
+  has `assistantMessageID`; `session.message.content.updated.data` has `messageID`.
+  Neither contains the input ID. User-written metadata is not documented as
+  propagating to assistant output. A shared session can deliver steering input mid-run.
+- `/api/event` is volatile. The experimental per-session log can replay durable
+  aggregate sequence numbers and signal a `log.synced` watermark. That helps
+  detect missing events but does not add the missing join key. Carrying an inbox ID
+  forward to the next assistant step would still be proximity attribution.
 
 ### 2.5 Events: the current SSE reader will see almost nothing
 
-The adapter recognizes `session.status`, `message.part.updated`, `session.idle`,
-`permission.asked`, and `session.error` (`:1173-1208`). In V2:
+The adapter uses V1 `properties` payloads for `session.status`,
+`message.part.updated`, `session.idle`, `permission.asked`, and `session.error`
+(`:1173-1208`). V2 `V2EventEncoded` uses a `data` envelope and typed SSE records.
+`permission.asked`, `session.status`, and `session.idle` still exist in the schema.
+The unchanged names do not make the V1 parser compatible.
 
 - `message.part.updated`, `session.error`, `message.updated`, `message.part.delta`,
   `file.edited`, and `command.executed` are absent from the OpenAPI event types.
@@ -146,13 +160,15 @@ The adapter recognizes `session.status`, `message.part.updated`, `session.idle`,
   `session.step.started|first-token|streamed|ended|failed`, `session.text.*`,
   `session.reasoning.*`, `session.execution.started|succeeded|failed|interrupted`,
   `session.inbox.enqueued|delivered|cancelled|delivery.changed`,
-  `session.message.content.updated`, `session.usage.recorded|updated`, and
+  `session.message.content.updated`, `session.usage.recorded\|updated`, and
   `session.compaction.started|ended|failed`.
 
-**Impact:** every native progress event stops calling `turn.touch()`, so a long working
-turn can hit stall limits; activity labels disappear; tool and usage telemetry emit
-nothing. This is a silent correctness/observability regression, not just missing UI
-decoration.
+**Impact:** the V1 parser misses V2 activity and telemetry, so a working turn can
+hit the carrier's stall limit. The V2 `types` selector and `V2Event` union differ.
+`session.message.content.updated` and `session.usage.recorded` are in
+`Session.Event.Durable`, outside the public `V2Event` union. The managed 2.4.2
+service emitted data-only SSE frames for both `server.connected` and the
+per-session `log.synced` watermark.
 
 ### 2.6 Configuration and default behavior
 
@@ -205,52 +221,72 @@ the Python adapter's contract tests prove drift is a recurring cost.
 
 | Capability | Evidence | Why it matters here | Recommendation |
 |---|---|---|---|
-| Prompt `id` idempotency + `409` on reuse | V2 prompt schema | Replaces hand-rolled deterministic-id reconciliation; native duplicate safety after carrier crash | **Adopt** as the primary submission identity, with gateway `turn_uuid` also in `metadata`. |
+| Prompt `id` idempotency + `409` on reuse | V2 prompt schema | Replaces hand-rolled deterministic-id reconciliation; duplicate admission is prevented while the native store retains the item | **Adopt** as the primary submission identity, with gateway `turn_uuid` also in `metadata`. |
 | Opaque `metadata` on prompt/user message/session | V2 prompt + `Session.Message.User` | Carries ownership/task lineage without relying on message genealogy | **Adopt**; define a versioned key namespace and never expose secrets there. |
-| `delivery: steer|queue`, `resume:false` | V2 prompt schema | Native backpressure and deferred admission | **Defer** until the ownership contract is settled; enabling queue silently changes turn ordering. |
+| `delivery: steer\|queue`, `resume:false` | V2 prompt schema | Native backpressure and deferred admission | **Defer** until the ownership contract is settled; enabling queue silently changes turn ordering. |
 | `session.inbox.*` events | V2 OpenAPI | Gives enqueue/deliver/cancel provenance for the id we submitted | **Adopt** in the SSE parser; correlate by `inboxID`, never by proximity. |
 | `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*` | V2 OpenAPI | Replaces vanished `message.part.updated`/`session.error`; restores `turn.touch()`, activity, tool telemetry | **Adopt** with a bounded allow-list; keep unknown events ignored, never trusted as success. |
-| `session.usage.recorded|updated`, assistant `tokens`/`cost` | V2 OpenAPI | Current usage reader only understands `message.info.tokens` | **Adopt**; keep `telemetry.coverage/unavailable` when fields are missing. |
+| `session.usage.recorded\|updated`, assistant `tokens`/`cost` | V2 OpenAPI | Current usage reader only understands `message.info.tokens` | **Adopt**; keep `telemetry.coverage/unavailable` when fields are missing. |
 | `/api/experimental/session/{id}/wait` (204) | V2 OpenAPI | Could replace 1s poll + idle grace loops | **Defer**: experimental, 204 has no payload, must be proven against retry/compaction. |
-| `/api/session/{id}/interrupt?resume=true|false` | V2 OpenAPI | More controlled cancellation than old abort | **Defer** until A118's cancel ownership is resolved; session-wide interruption can still hit another owner's work. |
+| `/api/session/{id}/interrupt?resume=true\|false` | V2 OpenAPI | More controlled cancellation than old abort | **Defer** until A118's cancel ownership is resolved; session-wide interruption can still hit another owner's work. |
 | Session `parentID` + automatic `<background-result kind="subagent">` to parent | V2 session create schema | Native child-session result delivery | **Do not adopt for gateway mesh delegation** in this refactor; gateway workers/tasks remain the ownership layer. Evaluate separately. |
-| `fork`, `revert`, `diff`, `synthetic`, `inbox` routes | V2 OpenAPI | Native checkpoints/recovery/visibility | **Defer**; useful for A118 recovery design, not required for a protocol cutover. |
+| `fork`, `revert`, `diff`, `synthetic`, `inbox` routes | V2 OpenAPI | Native checkpoints/recovery/visibility | **Evaluate** the read-only inbox for ack reconciliation. **Defer** mutations and other recovery APIs. |
 | `@opencode/client` / `@opencode/sdk` | V2 docs | Generated contract, fewer parser bugs | **Defer** a Node sidecar; revisit only if contract drift is proven recurring. |
 | Native V2 compaction `keep.tokens`/`buffer`, `snapshots` | Migration doc | Config-level retention control | **Evaluate** with A118, not as a workaround for correlation. |
 | V2 plugin API (`id` + `setup(ctx)`) | Plugin migration guide | Only relevant if custom hooks/tools are added | **Not needed** today; MCP is unchanged and V1 plugin code must not be assumed portable. |
 
 ---
 
+### Decision ownership
+
+| Decision | Owner | Disposition and evidence |
+|---|---|---|
+| R1 submission and result identity | OpenCode adapter and A118 | Adopt `Session.Message.ID` and versioned, non-secret inbox metadata for admission. Reject proximity, synthetic markers and session-level success as proof of reply ownership. The delivered, step and execution schemas expose distinct keys. Activation requires durable causal provenance or an enforceable, independently reviewed exclusive-writer contract. |
+| R2 inbox policy | Carrier | Preserve one admitted gateway turn per session. Defer explicit delivery overrides and paused admission. Omitting delivery still selects V2's default steering, so a pre-submit idle read does not provide an atomic fence. |
+| R3 auth and process | OpenCode adapter / worker operations | Prefer private per-worker servers with generated credentials in memory and loopback-only listeners. Use authenticated JSON readiness and HTTP/SSE requests. A managed-service cutover requires a separate decision on store migration, writer isolation and process/FD bounds. |
+| R4 optional APIs | Adapter and carrier | Defer wait, session-wide interruption, fork/revert, native child-session delegation and a Node sidecar. Read-only inbox/log APIs deserve evaluation for reconciliation. Keep cancellation fail-closed when ownership is unknown; session-wide `resume` control is not fencing. |
+| R5 incident and release | A118 / worker operations | V1 structural findings and V2 schema analysis do not identify the reported incident's runtime. V2 promotion requires independent ownership review, a version- and store-specific migration rehearsal, and observed carrier-to-transcript results. |
+
+---
+
 ## 5. Migration sequencing and gates
 
-1. **A119 foundation (this audit + contract harness).** Produce a V2 probe/fake-server
-   contract, a decision record for the table in §4, and a test matrix. No production
-   flag, no code path changes, no paid turns.
-2. **Protocol shim.** Add a single V2 transport/auth/message/event adapter behind a
-   flag; translate to the carrier's existing `ExecutionResult`/`TurnControl` contract.
-   Keep V1 adapter intact until the shim is green offline; do not run both against a
-   live paid session.
-3. **Correlation rewrite.** Replace `parentID` acceptance with prompt `id` + `metadata`
-   + inbox/execution provenance. This is a Level 3 ownership change and needs A118's
-   ruling before any live activation.
-4. **Compaction / cancel / recovery.** Map `summarize → compact`, `abort → interrupt`,
-   and decide whether `wait` is trustworthy. Re-certify late-capture, fencing, and the
-   8-slot server bound with authenticated V2 servers.
-5. **Cutover and retirement.** Operator-approved flag flip, read-only live checks, then
-   natural turns. Only then delete V1 names (routes, event names, `parentID` lookup,
-   dead env flags) under an `arch-contract` in the cutover job.
+| V2 seam | Current adapter boundary | Existing carrier or result boundary | Evidence |
+|---|---|---|---|
+| Basic auth, typed `ServerInfo`, per-location config | `_ensure_server`, `_http`, `_read_activity_events` | Keep worker-owned process identity and bounded server slots | V2.4.2 GETs verified. Runtime process and secret wiring unmodified. |
+| `Session.Info`, native ID, model/agent selectors | `_managed_create_native`, `_managed_native_session`, `_session_model` | Session affinity and write-ahead native ID | Shapes reviewed. V2 resume and V1 native-store migration unverified. |
+| Prompt admission `Session.Inbox.User`; pending inbox and history | `_submit`, `_message_exists`, `_managed_presubmit` | Existing non-blocking admission, `OwnershipConflictError` and `RecoveryRequiredError` | Wire fixtures cover duplicate IDs and 409. Ack loss against the native service unverified. |
+| Session events, work progress and permission state | `_read_activity_events`, `_native_status` | `TurnControl.touch()`, carrier stall/hard cap, activity labels | Wire shapes validated offline. Stream loss, layout, filtering and permission latency during a native turn need proof. |
+| Assistant reply, errors and usage | `_await_reply`, `_find_correlated_response`, `_managed_outcome`, `_emit_usage` | `ExecutionResult`, persisted transcript and quota/usage events | Reply provenance gate remains. Usage-delta semantics and persistence need end-to-end proof; cumulative session usage must not be counted as per-turn costs. |
+| Compact, interrupt, hold and late capture | `_managed_compaction_body`, `_abort_if_ours`, `_entry_in_flight`, `_capture_late` | Fenced turn queue and worker `_capture_late_managed_result` | Wire shapes validated offline. Recovery under compaction, timeout, reconnect, and restart still needs native and persisted-result proof. |
 
-**Do not** combine steps 2-5 in one worker delivery. Cross-layer "green" on the adapter
-does not prove end-to-end reply ownership.
+Sequence the runtime migration after the ownership gate. Establish native ID and
+version/store continuity first, then implement a single protocol boundary under
+the existing backend operations. Validate the carrier through persisted results
+and adversarial late-capture/cancellation tests before worker activation. Retire
+V1 only after a drained rollout and natural acceptance. Inspect the native
+`GET /api/experimental/migration/v1` progress and verify old native IDs on a
+copy before changing worker binaries or their OpenCode data directory. A substitute worker on a
+different node cannot automatically take pinned sessions with machine-local IDs.
 
 ---
 
 ## 6. Service-boundary checklist for the V2 adapter
 
-Carry these forward; each must be re-checked against V2, not assumed:
+The probe admits one synchronous GET at a time per invocation. It caps successful
+bodies at 8 MiB, the service descriptor at 16 KiB and each external HTTP request
+with a five-second Linux alarm and socket timeout, including HTTP headers. Native code that delays signal delivery can extend the wall time. Non-200 bodies are closed unread. Invalid
+origins, malformed JSON and unavailable dependencies fail with fixed diagnostic
+codes. The probe runs no receiver and has no cross-process limiter. One hundred
+independent invocations can retain up to 800 MiB of raw response bytes plus parsed
+JSON and interpreter overhead, so this is a single-invocation operator tool. The
+offline fake runs inside the test process, caps request bodies at 8 MiB and checks
+256 KiB fixtures, and uses no native model or listening socket.
+
+Runtime checks remain required for a later V2 adapter:
 
 - **Concurrency:** 8 resident servers/slots today. If switching to one managed service,
-  bound concurrent prompt/inbox calls and re-measure memory/FDs; never restart a worker.
+  bound concurrent prompt/inbox calls and re-measure memory/FDs. Drain any worker before promotion.
 - **Memory at scale:** keep 8 MiB request/response caps and 256 KiB SSE frame/payload
   caps; V2 event volume is higher, so confirm no unbounded per-session buffers.
 - **Request size:** cap prompt `text`, `files`, and `metadata` explicitly; opaque metadata
@@ -259,7 +295,7 @@ Carry these forward; each must be re-checked against V2, not assumed:
   fixed short deadline. A V2 `409` is not a timeout and must not trigger resubmission.
 - **Malformed input:** reject unknown event shapes early; never treat a synthetic
   marker, latest-by-time reply, or unauthenticated 200 as success.
-- **Backing failure:** a 401 means misconfigured credentials (fail per request, do not
+- **Backing failure:** a 401 on authenticated readiness means credentials were rejected (fail per request, do not
   spawn loops); a dead process or continuous refusal streak keeps the current
   restart/fencing policy but must be re-certified with Basic auth on the health probe.
 
@@ -267,20 +303,22 @@ Carry these forward; each must be re-checked against V2, not assumed:
 
 ## 7. Verification plan for the foundational job
 
-Offline only; no paid CLI:
+Read-only discovery and offline tests. The separate disposable paused-inbox
+check used a fresh data directory and did not start a model:
 
 ```bash
 # Environment facts
 opencode --version
-opencode serve --help | head -20
-opencode api get /api/info
+~/.opencode/bin/opencode --version
+~/.opencode/bin/opencode serve --help | head -20
 
-# Contract probe (to be authored by A119): version, auth mode, route presence,
-# event type inventory, config normalization. No model call.
+# Redacted version, authentication, route, and config summary. No model call.
+.venv/bin/python scripts/opencode_v2_probe.py --binary ~/.opencode/bin/opencode
+.venv/bin/python scripts/opencode_v2_probe.py --binary ~/.opencode/bin/opencode --spawn
 
 # Targeted tests only — use the running-targeted-tests skill before choosing targets
 .venv/bin/python -m pytest tests/test_opencode_managed_turns.py \
-  tests/test_opencode_backend.py tests/test_opencode_server_integration.py -q
+  tests/test_opencode_backend.py tests/test_opencode_v2_contract.py --tb=short
 ```
 
 Never run the full suite or `pytest --run-e2e` to "verify" this work. The paid CLI cost
@@ -293,8 +331,10 @@ guard and the A102/A118 ownership contracts remain authoritative.
 | Verified in this checkout / locally | Not verified |
 |---|---|
 | V1 (v1.18.32) vs V2 (2.4.2 docs/OpenAPI) route and schema differences | Incident runtime, incident OpenCode version, A118 root cause |
-| V2 auth behavior for managed service and freshly spawned `serve` | Gateway-managed V2 server behavior under production load |
-| V2 event type inventory and vanished event names | Real V2 SSE stream during a long turn |
+| V2 auth, config and provider reads on managed service and disposable `serve` | Worker-managed V2 server behavior under production load |
+| Disposable V2.4.2 creation, paused prompt idempotency, cross-session 409 and inbox/history split | Real execution, model selection, compaction and cancellation |
+| A V1.18.32 empty session remained readable by the same ID after starting V2.4.2 against disposable XDG data; migration status returned 200 | Populated history migration, worker-specific storage and safe rollback |
+| Public vs durable event inventory and observed data-only connection/watermark frames | Real V2 SSE stream during a long turn |
 | V2 message/assistant schema and absence of `parentID` | End-to-end reply attribution with V2 |
 | Current adapter code map, config/env wiring, retirement registry | Natural live turns, worker promotion, any paid e2e |
 
