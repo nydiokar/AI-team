@@ -4,6 +4,7 @@ import { CompactTopBar } from "../components/shell/CompactTopBar";
 import { SectionHeader } from "../components/ui/SectionHeader";
 import { Button } from "../components/ui/Button";
 import { PushSetting } from "../components/system/PushSetting";
+import { BackendUsagePanel } from "../components/system/BackendUsagePanel";
 import { useMeshHealth } from "../hooks/useLiveData";
 import type { RawMeshHealthResponse } from "../transport/rawApi";
 import { relAge } from "../lib/time";
@@ -192,6 +193,8 @@ export function SystemScreen() {
 
       <SectionHeader label="Mesh" />
       <MeshHealthPanel data={meshHealth} isLoading={meshHealthLoading} error={meshHealthError} />
+
+      <BackendUsagePanel />
 
       {/* ── Settings — quiet footnote, not a faux feature card ── */}
       <SectionHeader label="Settings" />
