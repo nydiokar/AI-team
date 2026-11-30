@@ -666,6 +666,16 @@ class TelemetryStore:
                 FROM recent_turns t
                 JOIN llm_model_requests r ON r.turn_id = t.turn_id
                 WHERE r.is_duplicate = 0
+                  AND (
+                    r.usage_granularity = 'request'
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM llm_model_requests request_row
+                        WHERE request_row.turn_id = r.turn_id
+                          AND request_row.is_duplicate = 0
+                          AND request_row.usage_granularity = 'request'
+                    )
+                  )
                 GROUP BY r.turn_id, r.model
             )
             SELECT model, COUNT(*) AS recent_turn_count,
