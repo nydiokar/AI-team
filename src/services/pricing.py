@@ -59,13 +59,18 @@ _PRICE_TABLE: Dict[str, PriceRates] = {
     "haiku": _family(1.0, 5.0),
     # Claude Fable 5 (Mythos class) — platform.claude.com pricing, 2026-08-03.
     "fable": _family(10.0, 50.0),
-    # OpenAI GPT-5.x via the Codex CLI — OpenAI API pricing page, 2026-08-03.
-    # Standard API equivalents, verified 2026-10-28:
+    # OpenAI GPT standard rates via Codex/API; model-specific rates are sourced
+    # at the corresponding entries below:
     # https://developers.openai.com/api/docs/pricing
     # Sol/Terra cached input is 5% of base, not the older 10% default.
     "gpt-6-astra": _family(10.0, 50.0),
     "gpt-6-sol": _family(2.0, 10.0),
     "gpt-6.1-sol": PriceRates(input=2.0, output=10.0, cache_write=2.5, cache_read=0.1),
+    # GPT-6.2 Sol standard token pricing for Codex, verified 2026-11-30:
+    # https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+    # API pricing confirms the 30-minute cache-write rate:
+    # https://developers.openai.com/api/docs/pricing
+    "gpt-6.2-sol": PriceRates(input=2.0, output=10.0, cache_write=2.5, cache_read=0.1),
     "gpt-6.1-terra": PriceRates(input=1.0, output=5.0, cache_write=1.25, cache_read=0.05),
     "gpt-6-luna": _family(0.1, 0.5),
     "gpt-5.6-sol": _family(5.0, 30.0),

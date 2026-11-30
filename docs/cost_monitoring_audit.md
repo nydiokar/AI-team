@@ -108,8 +108,14 @@ alone.
 3. An explicit `unpriced`/`unattributed` handling + a **coverage %** field on every cost payload (§4, §5).
 4. `project (repo_path)`, `backend`, `model`, `role/case`, `session` as first-class dimensions —
    standalone sessions included (§2).
-5. **R1 open:** whether to add real, sourced gpt price entries (raises coverage) vs stay honest
-   unpriced. Default: stay honest; table extension is a separate evidence-backed decision.
+5. **R1 — add only sourced model prices.** GPT-6.2 Sol was added on 2026-11-30 at the
+   published Codex standard rates ($2 input, $0.10 cached input, $10 output per MTok; $2.50
+   cache-write per MTok for the API's 30-minute cache). Sources:
+   [OpenAI Codex rate card](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing)
+   and [OpenAI API pricing](https://developers.openai.com/api/docs/pricing). The Cost read-model
+   already includes every observed model; a future model without a verified rate stays visible
+   in token totals and coverage as unpriced until its provider rate is sourced. Do not inherit
+   a neighboring model's rate.
 
 ## 9. Issue #144 — context and recovery economics (2026-11-16)
 

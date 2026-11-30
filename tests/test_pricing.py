@@ -78,6 +78,16 @@ def test_current_sol_cached_input_uses_published_five_percent_rate():
     assert est.usd_total == 14.6
 
 
+def test_gpt62_sol_uses_published_standard_rates():
+    est = estimate_cost("gpt-6.2-sol", _one_million_each())
+    assert est.known
+    assert est.usd_input == 2.0
+    assert est.usd_output == 10.0
+    assert est.usd_cache_read == 0.1
+    assert est.usd_cache_write == 2.5
+    assert est.usd_total == 14.6
+
+
 def test_current_terra_astra_luna_and_previous_sol_have_standard_rates():
     for model, expected in [('gpt-6.1-terra', 7.3), ('gpt-6-astra', 73.5),
                             ('gpt-6-luna', 0.735), ('gpt-6-sol', 14.7)]:

@@ -130,6 +130,24 @@ def test_gpt55_and_codex_rates():
     assert est_codex.usd_total == round(1.75 + 14.0, 6)
 
 
+def test_gpt62_sol_cost_model_row_is_priced_and_covered():
+    from src.control.cost_read_model import _price, _rollup
+
+    row = _price({
+        "input": 1_000_000,
+        "output": 1_000_000,
+        "cache_read": 1_000_000,
+        "cache_creation": 1_000_000,
+        "total": 4_000_000,
+    }, "gpt-6.2-sol")
+    totals = _rollup([row])
+
+    assert row["usd"]["known"] is True
+    assert row["usd"]["usd_total"] == pytest.approx(14.6)
+    assert totals["usd"]["coverage_pct"] == 100.0
+    assert totals["usd"]["unpriced_tokens"] == 0
+
+
 def test_fable_rates():
     t = TokenTotals(input=1_000_000, output=1_000_000, cache_read=0,
                     cache_creation=0, total=2_000_000)
