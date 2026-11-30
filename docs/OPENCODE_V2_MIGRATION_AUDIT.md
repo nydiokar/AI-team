@@ -351,3 +351,99 @@ guard and the A102/A118 ownership contracts remain authoritative.
 - Repo: `src/backends/opencode.py`, `config/settings.py`, `src/worker/agent.py`,
   `src/core/turn_liveness.py`, `src/control/turn_queue.py`, `src/backends/registry.py`
 - Jobs: A102 (backend unification), A118 (reply recovery, issue #298), A119 (foundation, issue #310)
+
+## 10. Worker cutover and rollback
+
+The existing `opencode-server` backend selects V2 when its worker env file
+sets `OPENCODE_V2_DATA_HOME`. An unset value selects V1. The V2 profile
+requires OpenCode **2.4.2** first on that worker's actual PATH. The existing
+native worker deploy preflight and the adapter's authenticated readiness check
+both enforce the pin. The controller still owns the same backend name, turn
+claims, results, and session affinity in SQLite.
+
+### Ownership and recovery
+
+A V2 worker runs one authenticated loopback server against a dedicated,
+worker-owned 0700 XDG data directory. A Linux file lock is inherited by the
+native process, and remains held after a carrier exit as long as the native
+server can write. A successor cannot attach to a still-owned store. Use a
+distinct store per canary or worker. Keep terminal clients, the background
+service, and other writers off that store. Processes under the worker's
+trusted host UID can access its local files by design.
+
+The worker records the server identity, store scope, workspace and native
+session ID on the existing claim before sending input. The deterministic
+message ID and private native admission bind one claim to one input.
+Canonical completion additionally requires the documented input-to-idle
+interval, the exact input kind and owner metadata, and an interval free of
+foreign user or synthetic messages. Assistant content and tool results remain
+in the native store. The canonical reply and available usage go through the
+ordinary result spool and receipt exchange. SSE supplies activity and
+telemetry. The installed V2.4.2 log returned a watermark without the durable
+event rows, so it supplies no correctness evidence for this path.
+
+A lost acknowledgement is reconciled by the admitted ID. The successor
+reads the same native history and can submit a recovered result through the
+original claim. It wakes an exact, sole pending item by changing its native
+delivery mode. A delivered item with no committed outcome after process loss
+fails visibly without replaying tools. Ambiguous, foreign, or incomplete
+history leaves the claim held for recovery.
+
+### Acceptance and rollback
+
+1. Run the focused unit suite and the opt-in
+   `tests/test_opencode_v2_live.py` rehearsal. The deterministic scenarios
+   require V2.4.2 and, for the populated snapshot, V1.18.32. Set
+   `AI_TEAM_ALLOW_OPENCODE_E2E=1` and use `--run-e2e` only for that test file.
+   Run the explicit real-provider test with an authorized model and store
+   or a loopback model, then use the intended live provider for the canary.
+2. Use a distinct canary identity, disposable workspace and private XDG data
+   directory. Confirm the actual worker's resolved binary is V2.4.2. Enqueue
+   a gateway turn, verify its canonical result and native session ID, then
+   drain and restart the canary. Verify that a follow-up is claimed and uses
+   the same native ID after the restart. Inspect one native tool result,
+   activity, usage, and a compact/cancel on representative provider settings.
+   Require committed receipts and writable carrier state through rollover.
+3. Before promoting a production node, stop new admissions to it and drain
+   active turns and held claims. Preserve its worker checkout, environment,
+   V1 binary, original OpenCode XDG data and carrier state. Run
+   `scripts/prepare_opencode_v2_store.py SOURCE_XDG_DATA_HOME NEW_PRIVATE_XDG_DATA_HOME`
+   against the drained V1 store. The script makes a consistent SQLite
+   copy, including committed WAL records. For the candidate, wait for native
+   V1 migration to settle. Verify representative pinned IDs through both
+   the session and history APIs, including assistant and tool content.
+4. Publish the V2 worker profile with that private store and the tested
+   PATH. Use the [native worker procedure](RUNBOOKS/OPERATIONS_PM2.md) for
+   the drained restart. Keep the same node, workspace path, and carrier
+   state. Recheck the gateway result, active-claim release, and transcript
+   against an approved turn. Fail the gate on an unresolved claim, native
+   ID change, auth error, quota failure or unexplained result.
+5. Before the first V2 write to a production session, rollback can restore
+   the saved V1 binary, worker checkout and env, with the original native
+   store. Retain the V2 directory and result spool. After V2 writes, keep
+   V2-touched sessions pinned to a V2-capable worker and drain or hold them
+   during rollback. The V1 snapshot cannot carry those writes. Never point
+   canonical V2-advanced sessions back at the pre-promotion V1 snapshot.
+
+### Runtime bounds
+
+The existing eight-call admission semaphore and per-workspace lock gate
+normal turns. V2 uses one native server and a bounded carrier recovery batch.
+Each ordinary HTTP response/request is limited to 8 MiB, with one 200-message
+history window and 256 KiB SSE lines. Eight concurrent history reads can
+hold up to 64 MiB of raw bodies plus Python decoding overhead. A turn outside
+the verified history window stays held. HTTP sockets have operation timeouts.
+`TurnControl` owns the in-flight stall and hard-cap policy, while SQLite and
+the native binary can still delay an individual operation. Auth failures,
+invalid envelopes, a busy or nonempty inbox and loss of the native process
+fail closed. The controller's HTTP and database boundaries are unchanged.
+
+The disposable acceptance run exercised real V2.4.2 against the real carrier
+and SQLite, including a native read tool, result loss before spooling, worker
+rollover, acknowledgement loss, overlapping writes, pending recovery and
+cancellation. Importing a populated V1.18.32 transcript preserved its native
+IDs, assistant text and tool result in V2. The original V1 store stayed
+readable. A separate real inference run with a loopback Qwen 2.5 model
+recalled the first turn after a native server restart. The hosted trials on
+this host returned quota or model-availability errors. A successful run on
+the production provider remains a canary gate.

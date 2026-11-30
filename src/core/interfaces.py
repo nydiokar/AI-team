@@ -332,6 +332,13 @@ class CodingBackend(ABC):
             "backend has no compaction operation", backend=type(self).__name__,
         )
 
+    def recover_turn(self, session: "Session", *, turn_uuid: str, action: str, scope: str,
+                     cancel_requested: bool = False) -> ExecutionResult | None:
+        """Recover a durably identified attempt without submitting a new prompt."""
+        from src.control.turn_queue import RecoveryRequiredError
+
+        raise RecoveryRequiredError("backend does not support durable result recovery")
+
     def forget_turn(self, session: "Session", turn_uuid: str) -> bool:
         """Drop a server-terminal turn's pending wait, never native work."""
         return False
