@@ -333,7 +333,7 @@ guard and the A102/A118 ownership contracts remain authoritative.
 | V1 (v1.18.32) vs V2 (2.4.2 docs/OpenAPI) route and schema differences | Incident runtime, incident OpenCode version, A118 root cause |
 | V2 auth, config and provider reads on managed service and disposable `serve` | Worker-managed V2 server behavior under production load |
 | Disposable V2.4.2 creation, paused prompt idempotency, cross-session 409 and inbox/history split | Real execution, model selection, compaction and cancellation |
-| A V1.18.32 empty session remained readable by the same ID after starting V2.4.2 against disposable XDG data; migration status returned 200 | Populated history migration, worker-specific storage and safe rollback |
+| Disposable V1.18.32 sessions and a user message kept their IDs and text in V2.4.2. The V1 store remained readable after import. | Assistant/tool history migration, worker-specific storage and rollback after accepting new V2 writes |
 | Public vs durable event inventory and observed data-only connection/watermark frames | Real V2 SSE stream during a long turn |
 | V2 message/assistant schema and absence of `parentID` | End-to-end reply attribution with V2 |
 | Current adapter code map, config/env wiring, retirement registry | Natural live turns, worker promotion, any paid e2e |

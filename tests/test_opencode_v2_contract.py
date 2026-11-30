@@ -96,7 +96,8 @@ class ContractServer:
                         location = parent["location"]
                     sid = body.id or f"ses_generated_{len(self.sessions)}"
                     session = self.sessions.setdefault(sid, {
-                        "id": sid, "parentID": body.parentID, "location": location,
+                        "id": sid, "location": location,
+                        **({"parentID": body.parentID} if body.parentID else {}),
                         "projectID": "fixture", "time": {"created": 1, "updated": 1},
                         "cost": 0, "tokens": TOKENS,
                     })
@@ -214,6 +215,7 @@ def test_create_returns_stable_id_and_child_inherits_location(client: httpx.Clie
     child = client.post("/api/session", json={"id": "ses_two", "parentID": "ses_one"})
     assert first.status_code == duplicate.status_code == child.status_code == 200
     assert first.json() == duplicate.json()
+    assert "parentID" not in first.json()["data"]
     assert child.json()["data"]["parentID"] == "ses_one"
     assert child.json()["data"]["location"] == location
 

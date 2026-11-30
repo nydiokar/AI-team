@@ -185,14 +185,17 @@ config flag flip, no gateway redeploy, no worker restart.
   idempotency, metadata retention, 409 across sessions, and the pending
   inbox/history split. A separate disposable V1.18.32 empty session remained
   readable by its original ID after starting V2.4.2 against that data. The V2
-  migration endpoint returned 200. Neither probe ran a model. Production
-  history continuity was outside those rehearsals.
+  migration endpoint returned 200. A second rehearsal preserved a V1 user
+  message's ID and text and confirmed the V1 store remained readable. No model
+  ran. Full assistant/tool history and rollback after V2 writes remain unverified.
 - `.venv/bin/python -m pytest tests/test_opencode_v2_contract.py tests/test_opencode_managed_turns.py tests/test_opencode_backend.py tests/test_opencode_server_integration.py --tb=short -o cache_dir=/tmp/ai-team-310-pytest-cache`
   passed **66**, skipped **12** e2e cases. Ruff, probe `--help`, byte compilation
   and `git diff --check` passed. The fake serves requests in-process without
   listening on a socket. The test suite covers auth, idempotency, shape,
   public versus durable SSE, request/response and frame caps, malformed input,
   deadlines and redaction.
+- `.venv/bin/python -m pytest tests/test_turn_queue_4b_carrier.py tests/test_turn_queue_carrier_integration.py --tb=short -o cache_dir=/tmp/ai-team-310-pytest-cache`
+  passed **30** carrier tests. Review and CI are tracked in [PR #323](https://github.com/nydiokar/AI-team/pull/323).
 - R1–R5 are recorded in the [audit](../../docs/OPENCODE_V2_MIGRATION_AUDIT.md).
   Delivery identifies the inbox item, assistant events identify assistant
   messages, and completion identifies the session. The durable log preserves
