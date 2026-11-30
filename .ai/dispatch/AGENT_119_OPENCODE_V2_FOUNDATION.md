@@ -195,7 +195,15 @@ config flag flip, no gateway redeploy, no worker restart.
   public versus durable SSE, request/response and frame caps, malformed input,
   deadlines and redaction.
 - `.venv/bin/python -m pytest tests/test_turn_queue_4b_carrier.py tests/test_turn_queue_carrier_integration.py --tb=short -o cache_dir=/tmp/ai-team-310-pytest-cache`
-  passed **30** carrier tests. Review and CI are tracked in [PR #323](https://github.com/nydiokar/AI-team/pull/323).
+  passed **30** carrier tests.
+- [PR #323](https://github.com/nydiokar/AI-team/pull/323) merged to main as
+  `81fb3ed` on 2026-11-30 after both [CI jobs](https://github.com/nydiokar/AI-team/actions/runs/46406823427)
+  passed. PR #322 landed first. The three technical artifacts are identical
+  to the reviewed revision, and the #323 merge diff has no runtime or config path.
+  The six OpenCode/carrier targets reran against the merged tree and returned
+  **96 passed, 12 skipped**. The two backend usage and telemetry targets from
+  #322 returned **25 passed**. The read-only production health probe reported
+  gateway build `4f5741d`.
 - R1–R5 are recorded in the [audit](../../docs/OPENCODE_V2_MIGRATION_AUDIT.md).
   Delivery identifies the inbox item, assistant events identify assistant
   messages, and completion identifies the session. The durable log preserves
