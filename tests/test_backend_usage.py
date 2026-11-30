@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
+from src.control.routes import monitoring
 from src.services.backend_usage import build_backend_usage
 
 
@@ -26,6 +27,9 @@ class _FakeTS:
 
     def list_turns(self, backend=None, limit=200):
         return list(self._by.get(backend, []))
+
+    def list_model_usage(self, backend=None, limit=200, aggregation="sum"):
+        return list(self._by.get(f"{backend}:models", []))
 
 
 def test_no_telemetry_reports_registry_facts_only():
@@ -144,6 +148,28 @@ def test_additive_backend_still_sums_two_keys():
     assert claude["usage_aggregation"] == "sum"
 
 
+def test_every_observed_model_gets_its_own_usage_without_catalog_allowlist():
+    model_names = [f"codex-model-{number}" for number in range(12)] + ["gpt-6.2-sol"]
+    usage_rows = [
+        {"model": model, "recent_turn_count": 1, "input_tokens": index + 1,
+         "output_tokens": 2, "cache_read_tokens": 0, "cache_creation_tokens": 0}
+        for index, model in enumerate(model_names)
+    ]
+    ts = _FakeTS({
+        "codex": [{"observed_models": model_names, "metrics": {"input_tokens": 100}}],
+        "codex:models": usage_rows,
+    })
+
+    codex = build_backend_usage(_cfg(), valid_backends=["codex"], telemetry_store=ts)["backends"][0]
+
+    assert codex["observed_models"] == model_names
+    assert len(codex["model_usage"]) == len(model_names)
+    sol = next(row for row in codex["model_usage"] if row["model"] == "gpt-6.2-sol")
+    assert sol["recent_usage"]["input_tokens"] == len(model_names)
+    assert sol["recent_turn_count"] == 1
+    assert sol["usage_aggregation"] == "peak"
+
+
 def test_list_turns_failure_is_survived():
     class _Boom:
         def list_turns(self, backend=None, limit=200):
@@ -181,3 +207,39 @@ def test_usage_endpoint_shape(client):
     for b in body["backends"]:
         assert "limit_reason" in b and b["daily_limit"] is None
         assert "account_identity" in b
+
+
+def test_usage_endpoint_carries_unlisted_model_usage(client, monkeypatch):
+    telemetry = _FakeTS({
+        "codex": [{"observed_models": ["gpt-6.2-sol"], "metrics": {"input_tokens": 17}}],
+        "codex:models": [{
+            "model": "gpt-6.2-sol", "recent_turn_count": 1,
+            "input_tokens": 17, "output_tokens": 3,
+        }],
+    })
+    monkeypatch.setattr(control_api, "_telemetry_store", lambda: telemetry)
+
+    response = client.get(
+        "/api/backends/usage", headers={"Authorization": f"Bearer {TOKEN}"}
+    )
+
+    assert response.status_code == 200
+    codex = next(row for row in response.json()["backends"] if row["backend"] == "codex")
+    assert codex["model_usage"][0]["model"] == "gpt-6.2-sol"
+    assert codex["model_usage"][0]["recent_usage"]["input_tokens"] == 17
+
+
+def test_usage_endpoint_rejects_reads_when_concurrency_limit_is_full(client):
+    slots = monitoring._BACKEND_USAGE_READ_SLOTS
+    acquired = [slots.acquire(blocking=False) for _ in range(4)]
+    assert all(acquired)
+    try:
+        response = client.get(
+            "/api/backends/usage", headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        assert response.status_code == 429
+        assert response.json()["detail"] == "backend_usage_busy"
+    finally:
+        for was_acquired in acquired:
+            if was_acquired:
+                slots.release()

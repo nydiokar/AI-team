@@ -635,6 +635,64 @@ class TelemetryStore:
         rows = self.db._conn().execute(sql, params).fetchall()
         return [self._decode_turn(dict(row)) for row in rows]
 
+    def list_model_usage(
+        self, *, backend: str, limit: int = 200, aggregation: str = "sum"
+    ) -> List[Dict[str, Any]]:
+        """Return recent request usage grouped by model in one bounded query.
+
+        The window is the backend's newest turns, matching ``list_turns``. First
+        collapse multiple requests for a model within each turn, then sum turns
+        for additive counters or take the per-model peak for cumulative counters.
+        """
+        if aggregation not in {"sum", "peak"}:
+            raise ValueError(f"unsupported usage aggregation: {aggregation}")
+        aggregate = "SUM" if aggregation == "sum" else "MAX"
+        rows = self.db._conn().execute(
+            f"""
+            WITH recent_turns AS (
+                SELECT turn_id
+                FROM llm_turns
+                WHERE backend = ? AND COALESCE(final_status, '') != 'withdrawn'
+                ORDER BY COALESCE(started_at, created_at) DESC
+                LIMIT ?
+            ), per_turn_model AS (
+                SELECT r.turn_id, r.model,
+                       SUM(r.input_tokens) AS input_tokens,
+                       SUM(r.output_tokens) AS output_tokens,
+                       SUM(r.cache_read_tokens) AS cache_read_tokens,
+                       SUM(r.cache_creation_tokens) AS cache_creation_tokens,
+                       SUM(r.reasoning_tokens) AS reasoning_tokens,
+                       SUM(r.context_tokens) AS context_tokens
+                FROM recent_turns t
+                JOIN llm_model_requests r ON r.turn_id = t.turn_id
+                WHERE r.is_duplicate = 0
+                  AND (
+                    r.usage_granularity = 'request'
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM llm_model_requests request_row
+                        WHERE request_row.turn_id = r.turn_id
+                          AND request_row.is_duplicate = 0
+                          AND request_row.usage_granularity = 'request'
+                    )
+                  )
+                GROUP BY r.turn_id, r.model
+            )
+            SELECT model, COUNT(*) AS recent_turn_count,
+                   {aggregate}(input_tokens) AS input_tokens,
+                   {aggregate}(output_tokens) AS output_tokens,
+                   {aggregate}(cache_read_tokens) AS cache_read_tokens,
+                   {aggregate}(cache_creation_tokens) AS cache_creation_tokens,
+                   {aggregate}(reasoning_tokens) AS reasoning_tokens,
+                   {aggregate}(context_tokens) AS context_tokens
+            FROM per_turn_model
+            GROUP BY model
+            ORDER BY model
+            """,
+            (backend, max(1, min(int(limit), 1000))),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_invocations(self, turn_id: str) -> List[Dict[str, Any]]:
         rows = self.db._conn().execute(
             """

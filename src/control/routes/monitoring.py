@@ -34,6 +34,7 @@ from src.core.build_info import build_info
 
 _HOME_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOBS_READ_SLOTS = threading.BoundedSemaphore(4)
+_BACKEND_USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
 
 
 class _BoundedAuthRoute(APIRoute):
@@ -659,7 +660,10 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # Write surface (U3) — thin adapters over the same services Telegram calls.
     # ----------------------------------------------------------------------
 
-    @router.get("/api/backends/usage", dependencies=[Depends(require_auth)], responses={200: {"model": BackendsUsageOut, "description": "Honest per-backend account/usage view; null + reason for unprovable limits."}})
+    @router.get("/api/backends/usage", dependencies=[Depends(require_auth)], responses={
+        200: {"model": BackendsUsageOut, "description": "Honest per-backend account/usage view; null + reason for unprovable limits."},
+        429: {"description": "Concurrent backend-usage reads are at capacity."},
+    })
     def api_backends_usage() -> JSONResponse:
         """Honest per-backend account/usage view. Emits ONLY provable facts
         (configured/observed model, recent token usage from telemetry) and returns
@@ -669,12 +673,17 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         from src.backends.registry import valid_backend_names
         from src.services.backend_usage import build_backend_usage
 
-        view = build_backend_usage(
-            _cfg,
-            valid_backends=list(valid_backend_names()),
-            telemetry_store=core._telemetry_store(),
-        )
-        return JSONResponse(view)
+        if not _BACKEND_USAGE_READ_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="backend_usage_busy")
+        try:
+            view = build_backend_usage(
+                _cfg,
+                valid_backends=list(valid_backend_names()),
+                telemetry_store=core._telemetry_store(),
+            )
+            return JSONResponse(view)
+        finally:
+            _BACKEND_USAGE_READ_SLOTS.release()
 
     # --- A65 cost monitoring: explorer / case usage / top spenders / projects ---
 

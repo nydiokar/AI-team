@@ -105,6 +105,7 @@ def build_backend_usage(
             "configured_model": _configured_model(cfg, name),
             "observed_models": [],
             "recent_usage": None,          # aggregated tokens from recent turns, or null
+            "model_usage": [],             # request-level usage, grouped by observed model
             "recent_turn_count": 0,
             # How recent_usage was aggregated across turns: "sum" (additive
             # per-invocation counters) or "peak" (cumulative counters — the max
@@ -139,7 +140,7 @@ def build_backend_usage(
                         observed.append(rm)
                     # metrics carries the turn's rolled-up usage when present.
                     _aggregate_usage(usage_totals, turn.get("metrics"), cumulative=cumulative)
-                entry["observed_models"] = observed[:10]
+                entry["observed_models"] = observed
                 entry["recent_turn_count"] = len(turns)
                 if usage_totals:
                     entry["recent_usage"] = usage_totals
@@ -147,6 +148,41 @@ def build_backend_usage(
                 else:
                     # We have turns but no usable token fields — say so honestly.
                     entry["usage_coverage"] = "usage_fields_absent"
+
+            try:
+                model_rows = telemetry_store.list_model_usage(
+                    backend=name, limit=turn_limit,
+                    aggregation="peak" if cumulative else "sum",
+                )
+            except Exception as e:
+                # Older/test telemetry stores can still serve backend totals;
+                # report no per-model usage instead of breaking the endpoint.
+                logger.debug("event=backend_usage_model_rows_failed backend=%s err=%s", name, e)
+                model_rows = []
+
+            models: Dict[Optional[str], Dict[str, Any]] = {}
+            for row in model_rows:
+                model = row.get("model") or None
+                models[model] = {
+                    "model": model,
+                    "recent_turn_count": int(row.get("recent_turn_count") or 0),
+                    "recent_usage": {
+                        key: int(row[key])
+                        for key in _TOKEN_KEYS
+                        if row.get(key) is not None
+                    },
+                    "usage_aggregation": "peak" if cumulative else "sum",
+                }
+            for model in entry["observed_models"]:
+                models.setdefault(model, {
+                    "model": model,
+                    "recent_turn_count": 0,
+                    "recent_usage": None,
+                    "usage_aggregation": "peak" if cumulative else "sum",
+                })
+            entry["model_usage"] = sorted(
+                models.values(), key=lambda row: (row["model"] is None, row["model"] or "")
+            )
 
         backends.append(entry)
 
