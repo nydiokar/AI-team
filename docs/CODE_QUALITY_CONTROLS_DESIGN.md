@@ -7,6 +7,10 @@
 
 Stop defective implementation patterns becoming the examples that subsequent agents copy. Repair concrete defects, make important architectural invariants executable, and verify that both application changes and the controls themselves fail honestly. Formatting is useful hygiene; it cannot establish database coherence or architectural equivalence.
 
+For a concise failure-family → concrete example/provenance → control-plane map, including related
+agent-memory cases and which mechanisms already exist, see the companion
+[Code-quality failure and harness control map](harness/CODE_QUALITY_FAILURE_CONTROL_MAP.md).
+
 The six failure families below were selected for demonstrated impact, recurrence in repository history, and breadth of prevention. They are not frequency estimates: there is no complete incident dataset. Evidence distinguishes current defects, historical incidents already corrected, and risks requiring further measurement. The sweep covered core Python modules and SQL entry points, session stores, orchestration, backend/worker contracts, HTTP resource boundaries, frontend transport, dependency/CI configuration, architecture tooling, and relevant dispatch/history. It is not an exhaustive security, package-vulnerability, or production-load audit.
 
 **Recommended direction:** strengthen the existing data-access and ownership seams, then enforce narrow, tested contracts in CI. Use semantic review to discover missing contracts, not as the sole enforcement of known ones. Keep the graph explorer advisory until its candidates are verified and converted into explicit contracts.
