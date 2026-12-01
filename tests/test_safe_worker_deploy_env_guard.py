@@ -76,3 +76,18 @@ def test_v2_preflight_requires_pinned_opencode_on_path(monkeypatch, tmp_path) ->
     monkeypatch.setattr(safe_worker_deploy.subprocess, "run", lambda *args, **kwargs:
                         CompletedProcess(args, 0, stdout=f"opencode v{V2_VERSION}\n"))
     safe_worker_deploy._check_tools(["opencode-server"])
+
+
+def test_canary_environment_keeps_canary_identity_over_env_file() -> None:
+    base_env = {
+        "AI_TEAM_ENV_FILE": "/worker/.env",
+        "WORKER_NODE_ID": "kanebra",
+        "WORKER_TOKEN": "private-test-token",
+    }
+
+    canary_env = safe_worker_deploy._canary_environment("kanebra-canary", 9101, base_env)
+
+    assert "AI_TEAM_ENV_FILE" not in canary_env
+    assert canary_env["WORKER_NODE_ID"] == "kanebra-canary"
+    assert canary_env["WORKER_TOKEN"] == "private-test-token"
+    assert base_env["WORKER_NODE_ID"] == "kanebra"

@@ -49,6 +49,21 @@ def test_discovery_parses_current_catalog_and_keeps_configured_default(monkeypat
     assert [option.name for option in options if option.is_default] == ["opencode/big-pickle"]
 
 
+def test_discovery_uses_supported_models_command(monkeypatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_popen(args, **kwargs):
+        commands.append(args)
+        return _Proc(kwargs["stdout"], b"opencode/current-model\n")
+
+    monkeypatch.setattr(models_module.subprocess, "Popen", fake_popen)
+
+    assert [option.name for option in models_module._read_opencode_model_list()] == [
+        "opencode/current-model",
+    ]
+    assert commands and commands[0][1:] == ["models"]
+
+
 def test_discovery_rejects_malformed_names_and_duplicates(monkeypatch) -> None:
     output = b"garbage\nopencode/good\nopencode/good\nopencode/bad name\nprovider/model/v2\n"
     monkeypatch.setattr(models_module.subprocess, "Popen",
