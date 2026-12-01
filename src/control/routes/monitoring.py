@@ -716,14 +716,32 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 except (TypeError, ValueError):
                     node_models = {}
 
+        def _advertised_by_nodes(model_backend: str) -> list[dict[str, Any]]:
+            """Fallback for the gateway's own node: use a live worker catalog."""
+            db = core._db()
+            if db is None:
+                return []
+            for row in db.list_nodes(status="online"):
+                try:
+                    caps = json.loads(row.get("model_capabilities") or "{}")
+                except (TypeError, ValueError):
+                    continue
+                rows = caps.get(model_backend) if isinstance(caps, dict) else None
+                if isinstance(rows, list) and rows:
+                    return list(rows)
+            return []
+
         def serialize(model_backend: str) -> list[dict[str, Any]]:
-            # A node only advertises backends it actually discovers a live
-            # catalog for (today: Codex, via its app-server). Backends the
-            # node hasn't advertised fall back to the static gateway catalog
-            # instead of going empty.
+            # An executing node is authoritative for its own catalog. The
+            # gateway's "__local__" view uses its own discovery; when the
+            # control-plane image has no OpenCode CLI, it falls back to a live
+            # worker's advertisement instead of showing a stale static list.
             if node_id != "__local__" and model_backend in node_models:
                 return list(node_models.get(model_backend) or [])
-            return [{"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])} for o in _options(model_backend)]
+            local = _options(model_backend)
+            if not local and model_backend in ("opencode", "opencode-server"):
+                return _advertised_by_nodes(model_backend)
+            return [{"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])} for o in local]
 
         if backend:
             return JSONResponse({

@@ -602,14 +602,12 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
 
     The gateway must not invent or merge model names: an empty result for a
     backend the node runs means that backend did not advertise a usable
-    catalog and the UI should fall back to the static gateway catalog for it
-    (see control_api.api_models). Codex is the only backend with a live,
-    node-specific catalog (its account/model set is discovered through the
-    local app-server); claude and opencode are global/config-driven, so their
-    entries here just mirror the static catalog for parity with the gateway
-    fallback and so every backend the node runs gets an advertised key.
+    catalog and the UI should fall back to the gateway catalog for it (see
+    control_api.api_models). Codex and OpenCode are node-owned: their catalogs
+    come from the CLIs installed in this worker's environment. Claude's global
+    catalog is static. Every backend the node runs gets an advertised key.
     """
-    from config.models import options as _static_options
+    from config.models import available_options as _available_options
 
     discovered: Dict[str, List[Dict[str, Any]]] = {}
     if "codex" in backends:
@@ -631,11 +629,11 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
             logger.warning("event=node_model_discovery_failed backend=codex error=%s", exc,
                            exc_info=not isinstance(exc, FileNotFoundError))
             discovered["codex"] = []
-    for static_backend in ("claude", "opencode", "opencode-server"):
-        if static_backend in backends:
-            discovered[static_backend] = [
+    for catalog_backend in ("claude", "opencode", "opencode-server"):
+        if catalog_backend in backends:
+            discovered[catalog_backend] = [
                 {"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])}
-                for o in _static_options(static_backend)
+                for o in _available_options(catalog_backend)
             ]
     return discovered
 

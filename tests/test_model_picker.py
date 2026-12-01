@@ -27,7 +27,11 @@ def _mk(backend, model=None):
 
 
 # --------------------------------------------------------------------------- catalog
-def test_every_backend_has_exactly_one_default():
+def test_every_backend_has_exactly_one_default(monkeypatch):
+    # OpenCode's live catalog is CLI-discovered; seed the cache with its static
+    # offline fallback so this catalog-invariant test stays paid-free.
+    monkeypatch.setattr(models_module, "_OPENCODE_MODEL_CACHE",
+                        (1.0, list(models_module._OPENCODE_MODELS)))
     for backend in BACKEND_MODELS:
         defaults = [o for o in options(backend) if o.is_default]
         if backend == "codex":
@@ -218,11 +222,11 @@ def test_store_dict_round_trip_preserves_model():
 def test_db_round_trip_preserves_model(tmp_path):
     import src.control.db as dbmod
     db = dbmod.MeshDB(str(tmp_path / "mesh.db"))
-    s = _mk("opencode", "opencode/mimo-v2.5-free")
+    s = _mk("opencode", "opencode/deepseek-v4.1-flash-free")
     s.effort = "high"
     db.upsert_session(s)
     row = db.get_session(s.session_id)
-    assert row["model"] == "opencode/mimo-v2.5-free"
+    assert row["model"] == "opencode/deepseek-v4.1-flash-free"
     assert row["effort"] == "high"
 
 
