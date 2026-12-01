@@ -23,7 +23,7 @@ class NativeOutcome(BaseModel):
 
 
 def native_outcome(
-    page: object, item_id: str, turn_uuid: str, *, compaction: bool,
+    page: object, item_id: str, turn_uuid: str, *, compaction: bool, predecessor: str,
 ) -> NativeOutcome:
     """Read the documented input-to-idle interval in a fenced native session.
 
@@ -39,7 +39,7 @@ def native_outcome(
         raise InvalidTranscript("invalid OpenCode history page")
     seen: set[str] = set()
     owned: list[dict] = []
-    for item in messages:
+    for index, item in enumerate(messages):
         if not isinstance(item, dict):
             raise InvalidTranscript("invalid OpenCode message")
         identity = item.get("id")
@@ -55,6 +55,15 @@ def native_outcome(
                 metadata = item.get("metadata")
                 if kind != "user" or not isinstance(metadata, dict) or metadata.get(OWNER_KEY) != turn_uuid:
                     raise InvalidTranscript("OpenCode input identity mismatch")
+            # Input must directly follow the committed pre-admission head.
+            # Otherwise a competing input may have been delivered before ours
+            # in the same execution and be hidden by the input-to-idle suffix.
+            older = messages[index + 1:index + 2]
+            if predecessor:
+                if not older or not isinstance(older[0], dict) or older[0].get("id") != predecessor:
+                    raise InvalidTranscript("OpenCode input does not follow its admission checkpoint")
+            elif older or page["cursor"].get("next"):
+                raise InvalidTranscript("OpenCode input does not follow an empty admission checkpoint")
             break
         owned.append(item)
     else:

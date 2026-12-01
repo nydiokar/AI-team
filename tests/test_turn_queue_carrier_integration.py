@@ -822,3 +822,40 @@ def test_INT15_oversize_result_is_recovery_hold_with_bounded_diagnostic(db, tmp_
     assert db.get_active_turn("sess-15")["id"] == "t-15"
     assert w._managed_claims_blocked == "oversize_result:t-15"
     assert asyncio.run(w._fetch_pending_managed({"node_id": NODE})) == []
+
+
+def test_native_recovery_requires_current_worker_incarnation(db):
+    client = TestClient(ts.app)
+    _seed_turn(db, "t-native-incarnation", "sess-native-incarnation")
+    token = _claim_start(client, "t-native-incarnation")
+    _register_node(client, incarnation_id="successor")
+    route = "/tasks/t-native-incarnation/enter-recovery"
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    body = {"node_id": NODE, "claim_token": token, "verify_incarnation": True}
+    stale = client.post(route, json={**body, "incarnation_id": "i"}, headers=headers)
+    assert stale.status_code == 403
+    assert _row(db, "t-native-incarnation")["status"] == "running"
+    current = client.post(route, json={**body, "incarnation_id": "successor"}, headers=headers)
+    assert current.status_code == 200
+    assert current.json()["verified_incarnation"] == "successor"
+    assert _row(db, "t-native-incarnation")["status"] == "recovery_required"
+
+
+def test_native_recovery_admission_bound_leaves_claim_held(db):
+    client = TestClient(ts.app)
+    _seed_turn(db, "t-recovery-bound", "sess-recovery-bound")
+    token = _claim_start(client, "t-recovery-bound")
+    slots = ts._MANAGED_RECOVERY_SLOTS
+    held = [slots.acquire(blocking=False) for _ in range(4)]
+    route = "/tasks/t-recovery-bound/enter-recovery"
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    body = {"node_id": NODE, "claim_token": token, "incarnation_id": "i", "verify_incarnation": True}
+    try:
+        assert all(held)
+        assert client.post(route, json=body, headers=headers).status_code == 503
+        assert _row(db, "t-recovery-bound")["status"] == "running"
+    finally:
+        for acquired in held:
+            if acquired:
+                slots.release()
+    assert client.post(route, json=body, headers=headers).status_code == 200

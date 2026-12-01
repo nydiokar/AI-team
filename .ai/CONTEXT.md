@@ -147,14 +147,17 @@ Production cutover needs that ownership proof and populated-store continuity.
 The [audit](../docs/OPENCODE_V2_MIGRATION_AUDIT.md) records probe concurrency, size,
 deadline and native I/O limits. A118 still owns issue #298.
 
-**2026-11-30 — OpenCode V2 worker integration.** The worker's existing turn
-claim fences a native ID in a private V2.4.2 store and recovers through the
-same result spool. The V2 adapter uses one loopback server and retains the
-eight-call admission gate, the 8 MiB JSON and 256 KiB SSE caps, and a
-200-message history window verified against the installed binary. A history
-window without provable ownership remains held. Native IO has socket operation
-timeouts and existing carrier stall/hard-cap policy, rather than a new absolute
-native deadline. See the [cutover procedure](../docs/OPENCODE_V2_MIGRATION_AUDIT.md#10-worker-cutover-and-rollback).
+**2026-12-01 — OpenCode V2 worker integration.** The worker records the exact
+native admission checkpoint on the existing claim. Native recovery rechecks
+token and current worker incarnation with the controller before touching the
+private V2.4.2 store and uses the existing result spool. Eight admitted calls,
+8 MiB HTTP bodies, 256 KiB SSE lines and a 200-message history window bound
+the worker path. The controller recovery receiver admits four handlers,
+caps bodies at 16 KiB and bounds body reads to five seconds. The incarnation
+check adds at most one indexed node read. Native IO has socket
+operation timeouts with existing carrier stall/hard-cap policy. Ambiguous
+history stays held. Deploy the controller before a V2 worker. Hosted-provider
+access remains the production canary gate. See the [cutover procedure](../docs/OPENCODE_V2_MIGRATION_AUDIT.md#10-worker-cutover-and-rollback).
 
 **2026-11-23 — #301 delegated assignment delivery merged (`b87acbf`).** Explicit assignment
 outcomes now reach their owning worker across process death, with a bounded authenticated Case

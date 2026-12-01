@@ -6,7 +6,7 @@ boundary. Both return the same carrier result and use its timeout policy.
 """
 import base64
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 import hashlib
 import json
 import logging
@@ -248,6 +248,7 @@ class _ManagedTurn(BaseModel):
     message_id: str = ""                    # our user message id ("" for compaction)
     target_model: dict[str, str] | None = None
     repo_path: str = ""
+    predecessor: str = ""
     known_ids: List[str] = Field(default_factory=list)  # compaction: pre-submit ids
     phase: str = "reserved"                 # reserved | submitted | held
     cancel_armed: bool = False
@@ -724,6 +725,12 @@ class OpenCodeServerBackend(CodingBackend):
         if status != "idle":
             raise OwnershipConflictError(
                 f"OpenCode session is {status or 'in an unknown state'}; managed turn not submitted")
+        if self._v2_data is None:
+            self._record_managed_process(entry, turn)
+
+    def _record_managed_process(self, entry: _ManagedTurn, turn: TurnControl) -> None:
+        from src.control.turn_queue import OwnershipConflictError
+
         if self._v2_data is not None and turn.ownership is not None and turn.on_process is None:
             raise OwnershipConflictError("OpenCode managed V2 turn requires a durable process callback")
         proc = self._procs.get(entry.key)
@@ -738,9 +745,10 @@ class OpenCodeServerBackend(CodingBackend):
                         "backend_session_id": entry.oc_session_id,
                         "action": "compact_session" if entry.kind == "compaction" else "resume_session",
                         "scope": str(self._v2_data),
+                        "predecessor": entry.predecessor,
                     }
                 recorded = turn.on_process(record)
-                if self._v2_data is not None and recorded is False:
+                if self._v2_data is not None and turn.ownership is not None and recorded is not True:
                     raise OwnershipConflictError("OpenCode recovery identity could not be written to the durable claim")
         elif self._v2_data is not None:
             raise OwnershipConflictError("OpenCode native server identity is unavailable")
@@ -791,6 +799,10 @@ class OpenCodeServerBackend(CodingBackend):
                 existing = self._v2_exists(entry) if v2 else self._message_exists(key, oc_id, mid)
                 if existing is None:
                     raise OwnershipConflictError("could not verify the managed message id before submit")
+                if v2:
+                    if existing:
+                        raise RecoveryRequiredError("OpenCode input already exists; use the durable admission record")
+                    entry.predecessor = self._v2_checkpoint(entry)
                 # Re-bind (our id already recorded ⇒ an earlier invocation of THIS
                 # attempt submitted it): no idle gate, never resubmitted.
                 self._managed_presubmit(entry, turn, require_idle=not existing)
@@ -798,8 +810,11 @@ class OpenCodeServerBackend(CodingBackend):
                     return ExecutionResult(False, "", backend_session_id=oc_id,
                                            errors=["Managed turn cancelled before submission."],
                                            error_class="cancelled", execution_time=time.time() - start)
-                if v2 and not existing:
+                if v2:
                     self._v2_prepare(entry, session)
+                    if self._v2_checkpoint(entry) != entry.predecessor:
+                        raise OwnershipConflictError("OpenCode history changed during admission")
+                    self._record_managed_process(entry, turn)
                 stop_reader = threading.Event()
                 reader_ready = threading.Event()
                 state: Dict[str, Any] = {}  # event-reader telemetry bookkeeping
@@ -885,17 +900,20 @@ class OpenCodeServerBackend(CodingBackend):
             result.errors = ["OpenCode finished this turn without a reply."] + list(result.errors or [])
         return result
 
-    def recover_turn(self, session: Session, *, turn_uuid: str, action: str, scope: str,
+    def recover_turn(self, session: Session, *, turn_uuid: str, native_claim: Mapping[str, object],
                      cancel_requested: bool = False) -> ExecutionResult | None:
         """Recover the fenced native projection after the carrier loses its attempt."""
         from src.control.turn_queue import RecoveryRequiredError
 
-        if self._v2_data is None or scope != str(self._v2_data) or not turn_uuid or not session.backend_session_id:
+        predecessor = native_claim.get("predecessor")
+        if (self._v2_data is None or native_claim.get("scope") != str(self._v2_data) or not turn_uuid
+                or not session.backend_session_id or not isinstance(predecessor, str)):
             raise RecoveryRequiredError("OpenCode V2 recovery requires its original native store and session")
         entry = _ManagedTurn(
             turn_uuid=turn_uuid, session_id=session.session_id,
             message_id=managed_message_id(turn_uuid),
-            kind="compaction" if action == "compact_session" else "turn",
+            kind="compaction" if native_claim.get("action") == "compact_session" else "turn",
+            predecessor=predecessor,
         )
         lock = self._managed_acquire(session)
         try:
@@ -910,6 +928,10 @@ class OpenCodeServerBackend(CodingBackend):
         early = self._managed_native_session(entry, session, time.time())
         if early is not None:
             raise RecoveryRequiredError("OpenCode native server is unavailable for recovery")
+        # Treat the activity read as a gate, never as the terminal result.
+        # Reading the idle projection afterwards closes the race where native
+        # completion commits between a running history read and an idle check.
+        status = self._native_status(entry.key, entry.oc_session_id)
         try:
             outcome = self._v2_history(entry)
         except InvalidTranscript as exc:
@@ -919,7 +941,6 @@ class OpenCodeServerBackend(CodingBackend):
         if outcome.state == "completed":
             return self._v2_result(outcome, session, entry.oc_session_id, time.monotonic() - start,
                                    None, None, recovering=True)
-        status = self._native_status(entry.key, entry.oc_session_id)
         if status != "idle":
             if status == "busy" and outcome.state == "running" and cancel_requested:
                 self._abort_if_ours(entry)
@@ -930,6 +951,8 @@ class OpenCodeServerBackend(CodingBackend):
         if items:
             if outcome.state != "absent" or not self._v2_owned_item(entry, items[0], pending=True):
                 raise RecoveryRequiredError("OpenCode recovery found competing pending input")
+            if self._v2_checkpoint(entry) != entry.predecessor:
+                raise RecoveryRequiredError("OpenCode pending input has a competing predecessor")
             route = f"{self._session_route(entry.oc_session_id)}/inbox/{quote(entry.message_id, safe='')}"
             if cancel_requested:
                 _, err = self._http(entry.key, "DELETE", route, timeout=5)
@@ -953,13 +976,9 @@ class OpenCodeServerBackend(CodingBackend):
                 else "OpenCode is reconciling its original pending input"
             )
         if outcome.state == "running":
-            # The exact input was delivered but the previous process never
-            # committed an idle outcome. Do not replay already-run tools.
-            return ExecutionResult(
-                False, "", backend_session_id=entry.oc_session_id,
-                errors=["OpenCode stopped after delivering the input and before committing an outcome."],
-                error_class="native_execution_interrupted",
-            )
+            # A pending wake can race the activity observation. Without the
+            # durable idle marker, neither failure nor success is established.
+            raise RecoveryRequiredError("OpenCode delivered the input without a committed outcome")
         if self._v2_exists(entry) is not False:
             raise RecoveryRequiredError("OpenCode history has insufficient coverage of the recovered input")
         return None
@@ -1016,6 +1035,21 @@ class OpenCodeServerBackend(CodingBackend):
             if err:
                 raise OwnershipConflictError("OpenCode could not select the requested session model")
 
+    def _v2_checkpoint(self, entry: _ManagedTurn) -> str:
+        from src.control.turn_queue import OwnershipConflictError
+
+        route = self._session_route(entry.oc_session_id)
+        page, err = self._http(entry.key, "GET", f"{route}/message?order=desc&limit=1", timeout=5)
+        data = page.get("data") if isinstance(page, dict) else None
+        if not err and isinstance(data, list):
+            if not data:
+                return ""
+            if len(data) == 1 and isinstance(data[0], dict):
+                identity = data[0].get("id")
+                if isinstance(identity, str) and identity:
+                    return identity
+        raise OwnershipConflictError("OpenCode could not read the native admission checkpoint")
+
     def _submit_v2(self, entry: _ManagedTurn, message: str, turn: TurnControl) -> str | None:
         from src.control.turn_queue import RecoveryRequiredError
 
@@ -1047,7 +1081,20 @@ class OpenCodeServerBackend(CodingBackend):
         data, err = self._http(entry.key, "GET", f"{route}/message?order=desc&limit={HISTORY_LIMIT}", timeout=5)
         if err:
             return None
-        return native_outcome(data, entry.message_id, entry.turn_uuid, compaction=entry.kind == "compaction")
+        if not entry.predecessor and isinstance(data, dict):
+            messages, cursor = data.get("data"), data.get("cursor")
+            following = cursor.get("next") if isinstance(cursor, dict) else None
+            if (isinstance(messages, list) and messages and isinstance(messages[-1], dict)
+                    and messages[-1].get("id") == entry.message_id and isinstance(following, str) and following):
+                # V2.4.2 can emit a next cursor even at the oldest message.
+                # Follow it to prove the admission checkpoint was empty.
+                tail, err = self._http(entry.key, "GET",
+                                       f"{route}/message?cursor={quote(following, safe='')}&limit=1", timeout=5)
+                if err or not isinstance(tail, dict) or tail.get("data") != []:
+                    raise InvalidTranscript("OpenCode could not prove an empty admission checkpoint")
+                data = {**data, "cursor": {**cursor, "next": None}}
+        return native_outcome(data, entry.message_id, entry.turn_uuid,
+                              compaction=entry.kind == "compaction", predecessor=entry.predecessor)
 
     def _await_v2_reply(self, entry: _ManagedTurn, turn: TurnControl) -> NativeOutcome:
         from src.control.turn_queue import RecoveryRequiredError

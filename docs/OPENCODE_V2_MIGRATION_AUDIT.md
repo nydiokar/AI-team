@@ -372,11 +372,13 @@ service, and other writers off that store. Processes under the worker's
 trusted host UID can access its local files by design.
 
 The worker records the server identity, store scope, workspace and native
-session ID on the existing claim before sending input. The deterministic
-message ID and private native admission bind one claim to one input.
-Canonical completion additionally requires the documented input-to-idle
-interval, the exact input kind and owner metadata, and an interval free of
-foreign user or synthetic messages. Assistant content and tool results remain
+session ID on the existing claim before sending input. It also records the
+exact native history head observed on both sides of the idle/inbox admission
+checks. The deterministic message ID and private native admission bind one
+claim to one input. Canonical completion requires that the owned item directly
+follows the recorded head, the documented input-to-idle interval, and no
+foreign user or synthetic message in that interval. Both earlier and later
+competing writes therefore fail closed. Assistant content and tool results remain
 in the native store. The canonical reply and available usage go through the
 ordinary result spool and receipt exchange. SSE supplies activity and
 telemetry. The installed V2.4.2 log returned a watermark without the durable
@@ -384,10 +386,13 @@ event rows, so it supplies no correctness evidence for this path.
 
 A lost acknowledgement is reconciled by the admitted ID. The successor
 reads the same native history and can submit a recovered result through the
-original claim. It wakes an exact, sole pending item by changing its native
-delivery mode. A delivered item with no committed outcome after process loss
-fails visibly without replaying tools. Ambiguous, foreign, or incomplete
-history leaves the claim held for recovery.
+original claim. Before touching native recovery, it revalidates the token and
+its currently registered incarnation through the existing controller recovery
+route. It wakes an exact, sole pending item only when the native history head
+still matches the admission checkpoint. A delivered input without a committed
+idle outcome remains held, even when the activity snapshot reports idle.
+This prevents a concurrent commit or pending wake from becoming a false
+terminal failure. The carrier never resubmits that input or repeats its tools.
 
 ### Acceptance and rollback
 
@@ -397,8 +402,10 @@ history leaves the claim held for recovery.
    `AI_TEAM_ALLOW_OPENCODE_E2E=1` and use `--run-e2e` only for that test file.
    Run the explicit real-provider test with an authorized model and store
    or a loopback model, then use the intended live provider for the canary.
-2. Use a distinct canary identity, disposable workspace and private XDG data
-   directory. Confirm the actual worker's resolved binary is V2.4.2. Enqueue
+2. Deploy a controller with the incarnation-verifying recovery response
+   before activating any V2 worker. Keep the existing worker on its current
+   profile until the provider gate passes. Use a distinct canary identity,
+   disposable workspace and private XDG data directory. Confirm the actual worker's resolved binary is V2.4.2. Enqueue
    a gateway turn, verify its canonical result and native session ID, then
    drain and restart the canary. Verify that a follow-up is claimed and uses
    the same native ID after the restart. Inspect one native tool result,
@@ -436,7 +443,13 @@ the verified history window stays held. HTTP sockets have operation timeouts.
 `TurnControl` owns the in-flight stall and hard-cap policy, while SQLite and
 the native binary can still delay an individual operation. Auth failures,
 invalid envelopes, a busy or nonempty inbox and loss of the native process
-fail closed. The controller's HTTP and database boundaries are unchanged.
+fail closed. The existing managed recovery route keeps its 16 KiB body
+limit and adds a five-second total body-read deadline and four concurrent
+handler slots. Up to 100 connections can buffer about 1.6 MiB of raw request
+bodies plus decoded input and connection overhead before handler admission.
+A busy route returns a retryable 503. The optional incarnation check adds
+at most one indexed node read. SQLite retains its existing lock budget.
+Native I/O still has no cumulative hard deadline.
 
 The disposable acceptance run exercised real V2.4.2 against the real carrier
 and SQLite, including a native read tool, result loss before spooling, worker
@@ -447,3 +460,11 @@ readable. A separate real inference run with a loopback Qwen 2.5 model
 recalled the first turn after a native server restart. The hosted trials on
 this host returned quota or model-availability errors. A successful run on
 the production provider remains a canary gate.
+
+On 2026-12-01, the managed service reported no configured provider or model
+and the native store had no account or credential records. The production
+worker profile had no authorized hosted-provider credentials in its
+environment. Connect an approved OpenCode provider account with quota for
+the configured production model in the actual worker profile. Verify the
+exact model ID and run hosted create/resume before the production canary.
+Any model replacement requires explicit operator approval.

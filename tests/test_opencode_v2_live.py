@@ -3,7 +3,9 @@
 import asyncio
 import json
 import os
+import selectors
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -236,6 +238,8 @@ def test_native_ack_disconnect_and_pending_resume(
         assert submitted == [managed_message_id("lost-ack")]
         sid = session.backend_session_id
         mid = managed_message_id("pending")
+        checkpoint_entry = _ManagedTurn(turn_uuid="pending", session_id=session.session_id, key=key, oc_session_id=sid)
+        predecessor = backend._v2_checkpoint(checkpoint_entry)
         pending, err = send(key, "POST", backend._session_route(sid) + "/prompt", {
             "id": mid, "text": "fixture pending", "metadata": {OWNER_KEY: "pending"}, "resume": False,
         }, 5)
@@ -250,8 +254,10 @@ def test_native_ack_disconnect_and_pending_resume(
             result = None
             while time.monotonic() < until:
                 try:
-                    result = successor.recover_turn(session, turn_uuid="pending", action="resume_session",
-                                                    scope=os.environ["OPENCODE_V2_DATA_HOME"])
+                    result = successor.recover_turn(session, turn_uuid="pending", native_claim={
+                        "action": "resume_session", "scope": os.environ["OPENCODE_V2_DATA_HOME"],
+                        "predecessor": predecessor,
+                    })
                     break
                 except RecoveryRequiredError:
                     time.sleep(0.2)
@@ -260,14 +266,17 @@ def test_native_ack_disconnect_and_pending_resume(
             )
             assert len(calls) == before + 1
             cancelling = managed_message_id("cancelled-pending")
+            predecessor = successor._v2_checkpoint(checkpoint_entry)
             _, error = successor._http(key, "POST", successor._session_route(sid) + "/prompt", {
                 "id": cancelling, "text": "fixture cancellation", "resume": False,
                 "metadata": {OWNER_KEY: "cancelled-pending"},
             }, 5)
             assert error is None
             result = successor.recover_turn(
-                session, turn_uuid="cancelled-pending", action="resume_session",
-                scope=os.environ["OPENCODE_V2_DATA_HOME"], cancel_requested=True,
+                session, turn_uuid="cancelled-pending", native_claim={
+                    "action": "resume_session", "scope": os.environ["OPENCODE_V2_DATA_HOME"],
+                    "predecessor": predecessor,
+                }, cancel_requested=True,
             )
             assert result is not None and result.error_class == "cancelled"
             assert len(calls) == before + 1
@@ -352,6 +361,60 @@ def test_overlapping_submissions_and_private_store_fence(
     finally:
         contender.terminate_active_processes()
         backend.terminate_active_processes()
+
+
+def test_native_store_stays_fenced_after_carrier_process_death(
+    native: tuple[Path, list[dict], threading.Event, threading.Event],
+) -> None:
+    from uuid import uuid4
+
+    from src.core.process_utils import reap_stale_worker_children
+
+    workspace, _, _, _ = native
+    node = f"opencode-test-{uuid4().hex}"
+    command = """
+import os
+import sys
+import time
+from config import config
+from src.backends.opencode import OpenCodeServerBackend
+os.environ["WORKER_NODE_ID"] = sys.argv[2]
+os.environ["WORKER_INCARNATION_ID"] = "old"
+os.environ["OPENCODE_V2_DATA_HOME"] = sys.argv[3]
+backend = OpenCodeServerBackend()
+assert backend._v2_data is not None
+key = backend._server_key(sys.argv[1])
+error = backend._ensure_server(key, sys.argv[1])
+assert error is None, error
+print(backend._procs[key].pid, flush=True)
+time.sleep(60)
+"""
+    contender = OpenCodeServerBackend()
+    carrier = subprocess.Popen(
+        [sys.executable, "-c", command, str(workspace), node, os.environ["OPENCODE_V2_DATA_HOME"]],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert carrier.stdout is not None
+        with selectors.DefaultSelector() as selector:
+            selector.register(carrier.stdout, selectors.EVENT_READ)
+            assert selector.select(timeout=25)
+        native_pid = int(carrier.stdout.readline())
+        carrier.kill()
+        carrier.wait(timeout=5)
+        key = contender._server_key(str(workspace))
+        assert contender._ensure_server(key, str(workspace)) is not None
+        assert native_pid in reap_stale_worker_children("successor", node, names=("opencode",))
+        assert contender._ensure_server(key, str(workspace)) is None
+        assert contender._procs[key].pid != native_pid
+    finally:
+        if carrier.poll() is None:
+            carrier.kill()
+            carrier.wait(timeout=5)
+        reap_stale_worker_children("successor", node, names=("opencode",))
+        contender.terminate_active_processes()
+        if carrier.stdout is not None:
+            carrier.stdout.close()
 
 
 def test_migrate_populated_v1_snapshot_and_preserve_source(

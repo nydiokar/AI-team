@@ -1060,6 +1060,7 @@ async def _execute_task(
     )
     _emit("invocation.started", {"action": action})
 
+    session = None
     try:
         from src.core.interfaces import ExecutionResult as _ER
         from src.core.backend_call import call_backend
@@ -1831,7 +1832,8 @@ class WorkerAgent:
         self._claim_forget(task_id)
         return "released"
 
-    async def _enter_managed_recovery(self, task_id: str, claim_token: str, reason: str) -> bool:
+    async def _enter_managed_recovery(self, task_id: str, claim_token: str, reason: str, *,
+                                      recheck: bool = False, verify_incarnation: bool = False) -> bool:
         """[A82 Stage 3 rework] Move a STARTED managed turn to
         ``recovery_required`` via ``/enter-recovery`` (token-fenced; Stage-2
         ``enter_recovery``). Ownership stays held (durable record + drain guard)
@@ -1840,19 +1842,21 @@ class WorkerAgent:
         ``recovery_acked=False`` so the poll-pass reconciler retries until acked;
         a definitive refusal (row already terminal / not ours) drops the record.
         Returns True iff the server acknowledged the recovery hold."""
-        if self._result_spool is not None:
-            self._result_spool.release_reservation(task_id, claim_token)
+        if not recheck:
+            if self._result_spool is not None:
+                self._result_spool.release_reservation(task_id, claim_token)
+            try:
+                self._claim_record(task_id, claim_token=claim_token, status="recovery_required",
+                                   reason=(reason or "")[:500], recovery_acked=False)
+            except Exception:
+                logger.error("event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True)
         try:
-            self._claim_record(task_id, claim_token=claim_token, status="recovery_required",
-                               reason=(reason or "")[:500], recovery_acked=False)
-        except Exception:
-            logger.error("event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True)
-        try:
-            await asyncio.to_thread(
+            response = await asyncio.to_thread(
                 self._http.post,
                 f"/tasks/{task_id}/enter-recovery",
                 {"node_id": self.cfg.node_id, "claim_token": claim_token,
-                 "incarnation_id": self._incarnation_id, "reason": (reason or "")[:500]},
+                 "incarnation_id": self._incarnation_id, "reason": (reason or "")[:500],
+                 **({"verify_incarnation": True} if verify_incarnation else {})},
             )
         except Exception as e:
             # MINOR-2: only a fenced 409 or a 404 ("no managed turn") is a
@@ -1868,6 +1872,13 @@ class WorkerAgent:
                 "the reconciler (ownership held)", task_id, e,
             )
             return False
+        if verify_incarnation and (
+            not isinstance(response, dict) or response.get("status") != "recovery_required"
+            or response.get("verified_incarnation") != self._incarnation_id
+        ):
+            return False
+        if recheck:
+            return True
         try:
             self._claim_record(task_id, recovery_acked=True)
         except Exception:
@@ -2127,8 +2138,8 @@ class WorkerAgent:
         session = self._session_for(str(rec.get("session_id") or ""), name, {"session": recovery})
         try:
             result = await asyncio.to_thread(
-                recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), action=action,
-                scope=str(recovery.get("scope") or ""), cancel_requested=bool(rec.get("cancel_requested")),
+                recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), native_claim=recovery,
+                cancel_requested=bool(rec.get("cancel_requested")),
             )
             if result is None:
                 return False
@@ -2177,17 +2188,21 @@ class WorkerAgent:
                 if await self._release_managed_claim(tid, tok, not_invoked=True) != "unknown":
                     done += 1
                 continue
-            if not rec.get("recovery_acked"):
+            recovery = rec.get("native_recovery")
+            native = isinstance(recovery, dict)
+            acked = bool(rec.get("recovery_acked"))
+            if not acked or native:
+                options = {"verify_incarnation": True, "recheck": acked} if native else {}
                 ok = await self._enter_managed_recovery(
                     tid, tok, rec.get("reason") or "carrier: invoked attempt without a delivered result",
+                    **options,
                 )
                 if not ok:
                     if tid not in self._managed_claims:
-                        done += 1  # definitively refused ⇒ record dropped
+                        done += 1
                     continue
-                # The server was just consulted; the held-record probe below
-                # starts its rate-limit window now.
-                self._held_probe_at[tid] = time.monotonic()
+                if not acked:
+                    self._held_probe_at[tid] = time.monotonic()
             if rec.get("oversize_artifact"):
                 # [A82 Stage 4e] The complete result sits in carrier artifact
                 # storage: never auto-resolve it to `failed` (that erases the
@@ -2196,7 +2211,6 @@ class WorkerAgent:
                 if await self._probe_held_attempt(tid, tok, rec, "oversize result artifact"):
                     done += 1
                 continue
-            recovery = rec.get("native_recovery")
             if isinstance(recovery, dict):
                 if await self._recover_native_result(tid, tok, rec, recovery):
                     if tid not in self._managed_claims:
