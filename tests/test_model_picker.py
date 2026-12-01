@@ -54,6 +54,29 @@ def test_opencode_cli_and_server_share_one_list():
     assert options("opencode") is options("opencode-server")
 
 
+def test_opencode_default_comes_from_live_catalog(monkeypatch):
+    monkeypatch.setattr(models_module.time, "monotonic", lambda: 1000.0)
+    live_catalog = [
+        models_module.ModelOption("provider/current-model"),
+        models_module.ModelOption("provider/current-default", is_default=True),
+    ]
+    monkeypatch.setattr(models_module, "_OPENCODE_MODEL_CACHE", (1.0, live_catalog))
+
+    assert default_model("opencode") == "provider/current-default"
+    assert default_model("opencode-server") == "provider/current-default"
+
+
+def test_opencode_default_uses_first_live_model_without_marked_default(monkeypatch):
+    monkeypatch.setattr(models_module.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(
+        models_module,
+        "_OPENCODE_MODEL_CACHE",
+        (1.0, [models_module.ModelOption("provider/current-model")]),
+    )
+
+    assert default_model("opencode-server") == "provider/current-model"
+
+
 def test_validation_policy_strict_vs_advisory():
     # Claude rejects unknown names; Codex accepts newly published local models.
     assert validate("claude", "bogus") is None
