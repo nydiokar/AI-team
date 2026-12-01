@@ -42,6 +42,8 @@ Quota control is split across controller and worker execution paths; current pre
 
 Baseline on 2026-12-01: live health reports build `8f47839`; unauthenticated quota API returns 401. The checkout-local quota DB is not proven to be the deployed store: read-only inspection found latest Claude five-hour snapshot 2026-11-15 and Codex unsupported snapshot 2026-11-18; do not treat these as live telemetry. The current worker supervisor retains the running prewarmer on a flag-read error; `decide` can activate on a snapshot with no reset and its half-open branch precedes telemetry and budget checks. Codex `run_oneoff` creates a regular session and `_thread_config` reads configured MCP servers, so it alone does not establish isolation. No provider turns or service restarts were performed.
 
+2026-12-01: Reproduced half-open circuit bypass and stale Claude failure-reason loss. Initial local regressions and guards pass 113 targeted tests; this is preliminary and not the unified implementation. The eligibility guard must move to provider adapter and be integrated with durable scheduling before release. No live verification, PR, deployment or watcher yet.
+
 Execution and verification evidence belongs here. A58/A63 and A93 remain separate existing gates; reconcile their actual state before any live cutover.
 
 ```arch-contract

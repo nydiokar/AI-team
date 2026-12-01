@@ -156,6 +156,23 @@ def test_no_telemetry_never_activates_blind():
     assert warmer.decide(None).action == "skip_no_telemetry"
 
 
+def test_stale_or_incomplete_telemetry_does_not_activate():
+    warmer, _ = _mk([])
+    for row in (
+        {**_snapshot(), "telemetry_quality": "unavailable"},
+        {**_snapshot(), "used_percent": None},
+        {**_snapshot(), "observed_at": _iso(_now() - timedelta(hours=1))},
+        {**_snapshot(), "telemetry_quality": "partial", "unavailable_reason": "claude_get_usage_stale_after_failure"},
+    ):
+        assert warmer.decide(row).action == "skip_no_telemetry"
+
+
+def test_fresh_inactive_claude_reading_remains_eligible():
+    warmer, _ = _mk([])
+    row = {**_snapshot(), "telemetry_quality": "partial", "unavailable_reason": "quota_bucket_incomplete"}
+    assert warmer.decide(row).action == "activate"
+
+
 # --------------------------------------------------------------------------- #
 # 2. Verification against the provider                                         #
 # --------------------------------------------------------------------------- #
@@ -265,6 +282,23 @@ def test_transient_circuit_allows_a_half_open_trial_after_cooldown():
     # Cooldown elapsed: exactly one trial is allowed.
     warmer.state.circuit_opened_at = _now() - timedelta(seconds=3601)
     assert warmer.decide(_closed_window()[0]).action == "activate"
+
+
+def test_half_open_trial_still_requires_telemetry_and_budget():
+    warmer, _ = _mk(_closed_window(), circuit_cooldown_sec=60, max_per_day=1)
+    warmer._open_circuit("consecutive_failures", recoverable=True)
+    warmer.state.circuit_opened_at = _now() - timedelta(seconds=120)
+    assert warmer.decide(None).action == "skip_no_telemetry"
+    warmer.state.activations_today = 1
+    assert warmer.decide(_closed_window()[0]).action == "skip_budget"
+
+
+def test_half_open_trial_respects_minimum_interval():
+    warmer, _ = _mk(_closed_window(), circuit_cooldown_sec=60)
+    warmer._open_circuit("consecutive_failures", recoverable=True)
+    warmer.state.circuit_opened_at = _now() - timedelta(seconds=120)
+    warmer.state.last_activation_at = _now()
+    assert warmer.decide(_closed_window()[0]).action == "skip_min_interval"
 
 
 def test_a_successful_half_open_trial_closes_the_circuit():

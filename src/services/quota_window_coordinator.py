@@ -1576,7 +1576,7 @@ class ClaudeGetUsageQuotaAdapter:
             reason = getattr(snapshot, "unavailable_reason", "") or "claude_get_usage_stale_after_failure"
         if used_percent is None or reset_at is None:
             quality = TelemetryQuality.PARTIAL
-            reason = "quota_bucket_incomplete"
+            reason = reason or "quota_bucket_incomplete"
         if _is_stale_reset(reset_at, getattr(snapshot, "observed_at", self._now())):
             reset_at = None
             quality = TelemetryQuality.PARTIAL

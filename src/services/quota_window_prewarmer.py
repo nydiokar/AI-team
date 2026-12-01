@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -268,7 +269,22 @@ class QuotaWindowPrewarmer:
         now = self._now()
         self._roll_day(now)
 
-        reset_at = normalize_utc(snapshot.get("reset_at")) if snapshot is not None else None
+        observed_at = normalize_utc((snapshot or {}).get("observed_at"))
+        used = (snapshot or {}).get("used_percent")
+        quality = (snapshot or {}).get("telemetry_quality")
+        reason = (snapshot or {}).get("unavailable_reason") or ""
+        if (observed_at is None or not 0 <= (now - observed_at).total_seconds() <= 300
+                or isinstance(used, bool) or not isinstance(used, (int, float))
+                or not math.isfinite(used) or not 0 <= used <= 100
+                or quality not in ("authoritative", "partial")
+                or (quality == "partial" and reason != "quota_bucket_incomplete")
+                or ((snapshot or {}).get("reset_at") is not None
+                    and normalize_utc(snapshot["reset_at"]) is None)):
+            return PrewarmDecision(
+                action="skip_no_telemetry", reason="invalid_or_stale_snapshot",
+                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
+            )
+        reset_at = normalize_utc(snapshot.get("reset_at"))
         window_open = reset_at is not None and reset_at > now
 
         # A healthy OPEN window is positive proof the account and the mechanism
@@ -279,6 +295,7 @@ class QuotaWindowPrewarmer:
         if window_open and self.state.circuit_open and self.state.circuit_recoverable:
             self._close_circuit("window_open")
 
+        half_open = False
         if self.state.circuit_open:
             if self.state.circuit_recoverable:
                 due = (self.state.circuit_opened_at or now) + timedelta(
@@ -287,19 +304,19 @@ class QuotaWindowPrewarmer:
                 if now >= due:
                     # Cooldown elapsed: allow ONE half-open trial. tick_once closes
                     # the circuit on success, or reopens it with a longer backoff.
+                    half_open = True
+                else:
                     return PrewarmDecision(
-                        action="activate", reason="circuit_half_open",
+                        action="skip_circuit_open",
+                        reason=self.state.circuit_reason or "circuit_open",
+                        next_check_at=due,
                     )
+            else:
                 return PrewarmDecision(
                     action="skip_circuit_open",
                     reason=self.state.circuit_reason or "circuit_open",
-                    next_check_at=due,
+                    next_check_at=now + timedelta(seconds=self.poll_interval_sec),
                 )
-            return PrewarmDecision(
-                action="skip_circuit_open",
-                reason=self.state.circuit_reason or "circuit_open",
-                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
-            )
         if snapshot is None:
             return PrewarmDecision(
                 action="skip_no_telemetry", reason="no_five_hour_snapshot",
@@ -331,7 +348,9 @@ class QuotaWindowPrewarmer:
                     action="skip_min_interval", reason="min_interval_not_elapsed",
                     next_check_at=earliest,
                 )
-        return PrewarmDecision(action="activate", reason="no_open_window")
+        return PrewarmDecision(
+            action="activate", reason="circuit_half_open" if half_open else "no_open_window",
+        )
 
     def _roll_day(self, now: datetime) -> None:
         day = now.date().isoformat()
