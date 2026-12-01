@@ -241,7 +241,7 @@ def available_options(backend: str) -> List[ModelOption]:
 
 def default_model(backend: str) -> Optional[str]:
     """Return the catalog default model name for a backend, or None."""
-    catalog = available_options(backend) if backend == "codex" else options(backend)
+    catalog = available_options(backend) if backend in ("codex", "opencode", "opencode-server") else options(backend)
     for opt in catalog:
         if opt.is_default:
             return opt.name
