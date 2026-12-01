@@ -215,7 +215,7 @@ def _find_free_port(preferred: int) -> int:
         return s.getsockname()[1]
 
 
-_MSG_ID_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_NATIVE_ID_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
 def managed_message_id(turn_uuid: str) -> str:
@@ -230,7 +230,7 @@ def managed_message_id(turn_uuid: str) -> str:
     History order is ``time_created`` then ``id`` (``MessageV2.page`` /
     ``latest``), so the hash-derived "time" bytes cannot reorder the turn."""
     digest = hashlib.sha256(f"ai-team.managed-turn:{turn_uuid}".encode()).digest()
-    tail = "".join(_MSG_ID_BASE62[b % 62] for b in digest[6:20])
+    tail = "".join(_NATIVE_ID_BASE62[b % 62] for b in digest[6:20])
     return f"msg_{digest[:6].hex()}{tail}"
 
 
@@ -244,6 +244,7 @@ class _ManagedTurn(BaseModel):
     session_id: str
     key: str = ""
     oc_session_id: str = ""
+    reserved_session_id: str = ""
     kind: str = "turn"                      # "turn" | "compaction"
     message_id: str = ""                    # our user message id ("" for compaction)
     target_model: dict[str, str] | None = None
@@ -332,8 +333,17 @@ class _RejectRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _v2_session_id(session_id: str) -> str:
-    return "ses_" + hashlib.sha256(f"ai-team.native-session:{session_id}".encode()).hexdigest()[:32]
+_V2_SESSION_RESERVATION = "reserved:"
+
+
+def _v2_session_id() -> str:
+    """Use the V2.4.2 SessionID.create wire format for a caller-reserved ID."""
+    # OpenCode's descending identifier packs a millisecond timestamp and a
+    # 12-bit counter into 48 bits. A random suffix distinguishes same-ms IDs.
+    timestamp = time.time_ns() // 1_000_000
+    descending = (~((timestamp << 12) | 1)) & ((1 << 48) - 1)
+    suffix = "".join(secrets.choice(_NATIVE_ID_BASE62) for _ in range(14))
+    return f"ses_{descending:012x}{suffix}"
 
 
 def _v2_token_total(steps: tuple[dict, ...]) -> dict:
@@ -636,13 +646,18 @@ class OpenCodeServerBackend(CodingBackend):
             with self._lock:
                 known = self._native.get(entry.session_id)
             oc_id = known[1] if known and known[0] == key else _stored_native(entry.session_id, key)
-            if oc_id:
+            if self._v2_data is not None and oc_id.startswith(_V2_SESSION_RESERVATION):
+                oc_id = oc_id.removeprefix(_V2_SESSION_RESERVATION)
+                entry.reserved_session_id = oc_id
+            elif oc_id:
                 session.backend_session_id = oc_id
         if oc_id:
             info, ierr = self._http(key, "GET", self._session_route(oc_id), timeout=10)
             if self._v2_data is not None and isinstance(info, dict):
                 info = info.get("data")
             if ierr and _http_status(ierr) == 404:
+                if entry.reserved_session_id:
+                    return None  # The same reserved ID may still be created.
                 raise RecoveryRequiredError(
                     "saved OpenCode native session no longer exists; refusing to re-create it")
             if ierr or not isinstance(info, dict) or info.get("id") != oc_id:
@@ -658,6 +673,9 @@ class OpenCodeServerBackend(CodingBackend):
                 if not isinstance(location, dict) or location.get("directory") != str(Path(session.repo_path).resolve()):
                     raise RecoveryRequiredError("OpenCode session location does not match the pinned workspace")
                 entry.target_model = info.get("model")
+                if entry.reserved_session_id:
+                    self._commit_v2_session_reservation(entry)
+                    session.backend_session_id = oc_id
             entry.oc_session_id = oc_id
             with self._lock:
                 self._native[entry.session_id] = (key, oc_id)
@@ -670,7 +688,18 @@ class OpenCodeServerBackend(CodingBackend):
         agent = self._session_agent(session) or "build"
         body: dict[str, Any] = {"title": session.session_id, "agent": agent}
         if self._v2_data is not None:
-            body.update(id=_v2_session_id(entry.session_id),
+            if not entry.reserved_session_id:
+                entry.reserved_session_id = _v2_session_id()
+                try:
+                    reserved = _native_store(
+                        "INSERT OR IGNORE INTO native_sessions VALUES (?, ?, ?) RETURNING native_id",
+                        (entry.session_id, entry.key, _V2_SESSION_RESERVATION + entry.reserved_session_id),
+                    )
+                except (OSError, sqlite3.Error) as exc:
+                    raise RecoveryRequiredError("OpenCode could not persist its native session reservation") from exc
+                if not reserved:
+                    raise RecoveryRequiredError("OpenCode native session reservation already exists")
+            body.update(id=entry.reserved_session_id,
                         location={"directory": str(Path(session.repo_path).resolve())})
             model = self._v2_model(session)
             if model is not None:
@@ -688,16 +717,34 @@ class OpenCodeServerBackend(CodingBackend):
                                    error_class="server_unavailable", execution_time=time.time() - start)
         if self._v2_data is not None:
             entry.target_model = body.get("model")
-        try:
-            _native_store("INSERT OR REPLACE INTO native_sessions VALUES (?, ?, ?)",
-                          (entry.session_id, entry.key, oc_id))
-        except (OSError, sqlite3.Error):
-            logger.warning("event=opencode_native_store_write_failed session=%s — memory only", entry.session_id)
+            self._commit_v2_session_reservation(entry)
+        else:
+            try:
+                _native_store("INSERT OR REPLACE INTO native_sessions VALUES (?, ?, ?)",
+                              (entry.session_id, entry.key, oc_id))
+            except (OSError, sqlite3.Error):
+                logger.warning("event=opencode_native_store_write_failed session=%s — memory only", entry.session_id)
         session.backend_session_id = oc_id
         entry.oc_session_id = oc_id
         with self._lock:
             self._native[entry.session_id] = (entry.key, oc_id)
         return None
+
+    def _commit_v2_session_reservation(self, entry: _ManagedTurn) -> None:
+        """Publish the confirmed native ID on the existing write-ahead row."""
+        from src.control.turn_queue import RecoveryRequiredError
+
+        native_id = entry.reserved_session_id
+        try:
+            committed = _native_store(
+                "UPDATE native_sessions SET native_id = ? "
+                "WHERE session_id = ? AND server_key = ? AND native_id = ? RETURNING native_id",
+                (native_id, entry.session_id, entry.key, _V2_SESSION_RESERVATION + native_id),
+            )
+        except (OSError, sqlite3.Error) as exc:
+            raise RecoveryRequiredError("OpenCode could not commit its native session reservation") from exc
+        if not committed:
+            raise RecoveryRequiredError("OpenCode native session reservation changed")
 
     def _managed_acquire(self, session: Session) -> threading.Lock:
         """Non-blocking repo lock + capacity; busy ⇒ typed pre-submit conflict."""

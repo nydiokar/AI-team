@@ -371,6 +371,14 @@ distinct store per canary or worker. Keep terminal clients, the background
 service, and other writers off that store. Processes under the worker's
 trusted host UID can access its local files by design.
 
+New V2 sessions reserve an ID in the OpenCode 2.4.2 native format in the
+existing carrier write-ahead store before asking OpenCode to create it.
+A lost create response is reconciled by that exact ID. Existing and imported
+sessions retain their native IDs. Big Pickle rejected the earlier hash-only
+IDs with a free-limit error while accepting native-format IDs on the same
+server, so an empty credential list alone does not establish a provider
+access failure.
+
 The worker records the server identity, store scope, workspace and native
 session ID on the existing claim before sending input. It also records the
 exact native history head observed on both sides of the idle/inbox admission
@@ -461,10 +469,7 @@ recalled the first turn after a native server restart. The hosted trials on
 this host returned quota or model-availability errors. A successful run on
 the production provider remains a canary gate.
 
-On 2026-12-01, the managed service reported no configured provider or model
-and the native store had no account or credential records. The production
-worker profile had no authorized hosted-provider credentials in its
-environment. Connect an approved OpenCode provider account with quota for
-the configured production model in the actual worker profile. Verify the
-exact model ID and run hosted create/resume before the production canary.
-Any model replacement requires explicit operator approval.
+For the hosted gate, use the exact configured model ID from a pinned-only
+canary worker with its own native store. Compare a provider error with the
+same binary and model in the interactive profile before changing account
+configuration. Any model replacement requires explicit operator approval.
