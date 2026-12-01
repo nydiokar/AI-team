@@ -717,10 +717,17 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                     node_models = {}
 
         def _advertised_by_nodes(model_backend: str) -> list[dict[str, Any]]:
-            """Fallback for the gateway's own node: use a live worker catalog."""
+            """Fallback for the gateway's own node: use a live worker catalog.
+
+            Legacy workers still advertise the retired V1 `opencode` backend
+            with a static catalog; a V2-only worker owns the current OpenCode
+            catalog. Prefer the specialized node so the local view cannot go
+            stale because an older multi-backend node answered first.
+            """
             db = core._db()
             if db is None:
                 return []
+            candidates: list[tuple[int, str, list[dict[str, Any]]]] = []
             for row in db.list_nodes(status="online"):
                 try:
                     caps = json.loads(row.get("model_capabilities") or "{}")
@@ -728,8 +735,13 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                     continue
                 rows = caps.get(model_backend) if isinstance(caps, dict) else None
                 if isinstance(rows, list) and rows:
-                    return list(rows)
-            return []
+                    backends = set(row.get("backends") or [])
+                    specialized = int(model_backend in ("opencode", "opencode-server") and "opencode" not in backends)
+                    candidates.append((-specialized, str(row.get("node_id") or ""), list(rows)))
+            if not candidates:
+                return []
+            candidates.sort()
+            return candidates[0][2]
 
         def serialize(model_backend: str) -> list[dict[str, Any]]:
             # An executing node is authoritative for its own catalog. The
