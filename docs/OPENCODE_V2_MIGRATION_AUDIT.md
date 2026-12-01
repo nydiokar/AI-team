@@ -374,10 +374,10 @@ trusted host UID can access its local files by design.
 New V2 sessions reserve an ID in the OpenCode 2.4.2 native format in the
 existing carrier write-ahead store before asking OpenCode to create it.
 A lost create response is reconciled by that exact ID. Existing and imported
-sessions retain their native IDs. Big Pickle rejected the earlier hash-only
-IDs with a free-limit error while accepting native-format IDs on the same
-server, so an empty credential list alone does not establish a provider
-access failure.
+sessions retain their native IDs. Hosted trials with both the old hash-derived
+IDs and these native-format IDs returned the provider's free-tier 429, so ID
+shape alone is not evidence of provider access or remaining quota; the hosted
+canary gate stays open.
 
 The worker records the server identity, store scope, workspace and native
 session ID on the existing claim before sending input. It also records the
@@ -473,3 +473,12 @@ For the hosted gate, use the exact configured model ID from a pinned-only
 canary worker with its own native store. Compare a provider error with the
 same binary and model in the interactive profile before changing account
 configuration. Any model replacement requires explicit operator approval.
+
+The executing worker advertises its current `opencode models --standalone`
+catalog instead of a gateway-maintained list; the gateway's local view falls
+back to a live worker's advertisement when the control-plane image has no CLI.
+On 2026-12-01 that catalog had 11 names and only `opencode/big-pickle`
+overlapped the old static five; a turn using the retired
+`opencode/north-mini-code-free` failed with `Model unavailable`. The same day's
+`opencode/big-pickle` turn hit the provider's real free-tier 429 with a
+~11.8 h retry-after, so model enumeration fixes stale IDs, not quota.

@@ -7,21 +7,26 @@ A "model" here is just a name passed on a CLI flag:
   - OpenCode (both): --model provider/model   (server: body.model={providerID,modelID})
 
 The catalog drives the Telegram picker buttons, the per-backend default, and
-validation. Model strings live ONLY here — backends, config validation, and the
-picker all read from this module.
+validation. Claude names live here; Codex and OpenCode names are discovered
+from the installed worker CLIs, so a stale gateway list cannot hide or invent
+models. Backends, validation and pickers all read from this module.
 
 Validation policy (see MODEL_PICKER_PLAN.md R5/R6):
   - claude: STRICT. Its model aliases are global and stable.
   - codex: ADVISORY. The target worker's installed Codex CLI advertises the
     machine/account model catalog, which can change independently of this gateway.
-  - opencode / opencode-server: ADVISORY. Available models depend on the local
-    opencode.json providers (which differ per worker node), so the gateway cannot
-    know the full set. Unknown names are passed through with a warning, never
-    silently rewritten — this is what makes free-text `/model <name>` usable.
+  - opencode / opencode-server: ADVISORY. Available models are enumerated from
+    the worker's installed CLI, which can differ per node. Unknown names are
+    passed through with a warning, never silently rewritten — this is what
+    makes free-text `/model <name>` usable.
 """
 from __future__ import annotations
 
 import logging
+import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -64,7 +69,8 @@ def validate_effort(backend: str, effort: Optional[str]) -> Optional[str]:
     value = effort.strip().lower()
     return value if value in _EFFORTS.get(backend, ()) else None
 
-# OpenCode CLI and server share one list.
+# OpenCode CLI and server share one seed only for offline fallbacks; the live
+# catalog is discovered from the installed CLI (see _opencode_options).
 _OPENCODE_MODELS: List[ModelOption] = [
     ModelOption("opencode/big-pickle", is_default=True),
     ModelOption("opencode/deepseek-v4-flash-free"),
@@ -110,6 +116,85 @@ def _read_codex_model_list() -> List[ModelOption]:
     return []
 
 
+# OpenCode's catalog is per worker/CLI install. `opencode models --standalone`
+# is metadata only (no model turn) and avoids the background service, which can
+# hang when a worker runs with a private XDG_STATE_HOME. Bound the process and
+# its output; a failed probe must never invent model names.
+_OPENCODE_MODEL_BYTES = 64 * 1024
+_OPENCODE_MODEL_LIMIT = 200
+_OPENCODE_MODEL_TIMEOUT_SEC = 12.0
+_OPENCODE_MODEL_TTL_SEC = 300.0
+_OPENCODE_MODEL_LINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def _read_opencode_model_list() -> List[ModelOption]:
+    """Read the current catalog advertised by the installed OpenCode CLI.
+
+    Output goes to a temporary file rather than an in-memory pipe so a broken
+    CLI cannot exhaust worker memory; only a bounded prefix is parsed. The
+    configured default is preserved when the CLI still advertises it.
+    """
+    exe = shutil.which("opencode") or "opencode"
+    try:
+        with tempfile.TemporaryFile() as out:
+            proc = subprocess.Popen(
+                [exe, "models", "--standalone"],
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+            )
+            try:
+                proc.wait(timeout=_OPENCODE_MODEL_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                logger.warning("event=opencode_model_discovery_timeout")
+                return []
+            if proc.returncode != 0:
+                logger.warning("event=opencode_model_discovery_failed exit=%s", proc.returncode)
+                return []
+            out.seek(0)
+            raw: bytes = out.read(_OPENCODE_MODEL_BYTES + 1)
+    except OSError as exc:
+        logger.warning("event=opencode_model_discovery_unavailable error=%s", exc)
+        return []
+    if len(raw) > _OPENCODE_MODEL_BYTES:
+        logger.warning("event=opencode_model_discovery_truncated bytes=%d", _OPENCODE_MODEL_BYTES)
+    configured = _config_default("opencode-server") or ""
+    names: List[str] = []
+    for line in raw[:_OPENCODE_MODEL_BYTES].decode("utf-8", "replace").splitlines():
+        name = line.strip()
+        if not _OPENCODE_MODEL_LINE.fullmatch(name) or name in names:
+            continue
+        names.append(name)
+        if len(names) >= _OPENCODE_MODEL_LIMIT:
+            break
+    return [ModelOption(name, is_default=(name == configured)) for name in names]
+
+
+_OPENCODE_MODEL_CACHE: tuple[float, List[ModelOption]] = (0.0, [])
+_OPENCODE_MODEL_CACHE_LOCK = threading.Lock()
+
+
+def _opencode_options() -> List[ModelOption]:
+    """Cached, best-effort OpenCode catalog; no stale static fallback."""
+    global _OPENCODE_MODEL_CACHE
+    now: float = time.monotonic()
+    last: float = _OPENCODE_MODEL_CACHE[0]
+    if last == 0.0 or now - last >= _OPENCODE_MODEL_TTL_SEC:
+        with _OPENCODE_MODEL_CACHE_LOCK:
+            now = time.monotonic()
+            last = _OPENCODE_MODEL_CACHE[0]
+            if last == 0.0 or now - last >= _OPENCODE_MODEL_TTL_SEC:
+                discovered = _read_opencode_model_list()
+                if discovered:
+                    _OPENCODE_MODEL_CACHE = (now, discovered)
+                elif _OPENCODE_MODEL_CACHE[1]:
+                    logger.warning("event=opencode_model_discovery_empty keeping_last_good_catalog=true")
+                    _OPENCODE_MODEL_CACHE = (now, _OPENCODE_MODEL_CACHE[1])
+                else:
+                    _OPENCODE_MODEL_CACHE = (now, [])
+    return _OPENCODE_MODEL_CACHE[1]
+
+
 _CODEX_MODEL_CACHE: tuple[float, List[ModelOption]] = (0.0, [])
 _CODEX_MODEL_CACHE_LOCK = threading.Lock()
 
@@ -119,11 +204,14 @@ def _merge_codex_options(discovered: List[ModelOption]) -> List[ModelOption]:
 
 
 def available_options(backend: str) -> List[ModelOption]:
-    """Return picker options, discovering Codex models from the local CLI.
+    """Return picker options, discovering environment-owned CLI catalogs.
 
-    There is deliberately no static fallback. The worker/node that owns the
-    session is the authority for what its account and CLI can use.
+    Codex and OpenCode names come from the CLIs installed on the executing
+    worker, not from a gateway-maintained list. There is deliberately no stale
+    static fallback: an empty catalog means discovery was unavailable.
     """
+    if backend in ("opencode", "opencode-server"):
+        return _opencode_options()
     if backend != "codex":
         return options(backend)
     global _CODEX_MODEL_CACHE
