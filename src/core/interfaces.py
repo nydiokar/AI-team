@@ -2,6 +2,7 @@
 Core interfaces for the Telegram Coding Gateway.
 """
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
 from enum import Enum
@@ -331,6 +332,13 @@ class CodingBackend(ABC):
         raise ManagedUnsupportedError(
             "backend has no compaction operation", backend=type(self).__name__,
         )
+
+    def recover_turn(self, session: "Session", *, turn_uuid: str, native_claim: Mapping[str, object],
+                     cancel_requested: bool = False) -> ExecutionResult | None:
+        """Recover a durably identified attempt without submitting a new prompt."""
+        from src.control.turn_queue import RecoveryRequiredError
+
+        raise RecoveryRequiredError("backend does not support durable result recovery")
 
     def forget_turn(self, session: "Session", turn_uuid: str) -> bool:
         """Drop a server-terminal turn's pending wait, never native work."""

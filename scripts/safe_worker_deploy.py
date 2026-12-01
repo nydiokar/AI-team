@@ -156,10 +156,21 @@ def _check_tools(backends: List[str]) -> None:
             problems.append("codex requested but codex executable is not on PATH")
     if "claude" in backends and shutil.which("claude") is None:
         problems.append("claude requested but claude executable is not on PATH")
-    if "opencode" in backends and shutil.which("opencode") is None:
-        problems.append("opencode requested but opencode executable is not on PATH")
-    if "opencode-server" in backends and shutil.which("opencode") is None:
-        problems.append("opencode-server requested but opencode executable is not on PATH")
+    if {"opencode", "opencode-server"}.intersection(backends):
+        executable = shutil.which("opencode")
+        if executable is None:
+            problems.append("opencode requested but opencode executable is not on PATH")
+        elif os.environ.get("OPENCODE_V2_DATA_HOME"):
+            from src.backends.opencode_v2 import V2_VERSION
+
+            try:
+                checked = subprocess.run([executable, "--version"], check=True, capture_output=True,
+                                         text=True, timeout=5)
+                version = checked.stdout.strip().removeprefix("opencode ").removeprefix("v")
+            except (OSError, subprocess.SubprocessError):
+                version = ""
+            if version != V2_VERSION:
+                problems.append(f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH")
     if problems:
         raise RuntimeError("; ".join(problems))
 

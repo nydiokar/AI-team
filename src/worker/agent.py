@@ -744,6 +744,36 @@ async def _delete_staged_file(staged: Dict[str, Any], http: "_HTTP") -> None:
         logger.warning("event=staged_file_cleanup_failed file_id=%s err=%s", file_id, e)
 
 
+def _execution_payload(raw: Any, session: Any, action: str, elapsed: float, error_detail: str,
+                       errors: list[str], usage: dict | None, invocation_id: str) -> Dict[str, Any]:
+    return {
+        "success": raw.success,
+        "output": _bound_output(raw.output or ""),
+        "errors": errors,
+        "files_modified": list(raw.files_modified or []),
+        "execution_time": elapsed,
+        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+        "return_code": getattr(raw, "return_code", 0),
+        "error_detail": error_detail,
+        # Ship the FULL backend transcript + stderr, not just the bounded
+        # diagnostic: the gateway persists raw_stdout into the artifact,
+        # so an error turn must not lose the agent's complete payload
+        # (previously only a 4k error_detail made it over the wire and
+        # the gateway mirrored raw_stdout=output, hiding the rest).
+        "raw_stdout": _bound_output(getattr(raw, "raw_stdout", "") or ""),
+        "raw_stderr": _bound_output(getattr(raw, "raw_stderr", "") or ""),
+        "error_class": getattr(raw, "error_class", "") or "",
+        "backend_session_id": raw.backend_session_id or "",
+        "driver_type": getattr(session, "driver_type", "") if action in ("create_session", "resume_session") else "",
+        "driver_status": getattr(session, "driver_status", "") if action in ("create_session", "resume_session") else "",
+        "cache_health": getattr(session, "cache_health", "unknown") if action in ("create_session", "resume_session") else "unknown",
+        "cache_unhealthy_count": int(getattr(session, "cache_unhealthy_count", 0) or 0) if action in ("create_session", "resume_session") else 0,
+        "previous_backend_session_ids": list(getattr(session, "previous_backend_session_ids", []) or []) if action in ("create_session", "resume_session") else [],
+        "usage": usage,
+        "telemetry_invocation_id": invocation_id,
+    }
+
+
 async def _execute_task(
     task_row: Dict[str, Any],
     backends: Dict[str, Any],
@@ -1030,6 +1060,7 @@ async def _execute_task(
     )
     _emit("invocation.started", {"action": action})
 
+    session = None
     try:
         from src.core.interfaces import ExecutionResult as _ER
         from src.core.backend_call import call_backend
@@ -1107,32 +1138,8 @@ async def _execute_task(
                 sink.flush()
             except Exception:
                 pass
-            return {
-                "success": raw.success,
-                "output": _bound_output(raw.output or ""),
-                "errors": errors,
-                "files_modified": list(raw.files_modified or []),
-                "execution_time": elapsed,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
-                "return_code": getattr(raw, "return_code", 0),
-                "error_detail": error_detail,
-                # Ship the FULL backend transcript + stderr, not just the bounded
-                # diagnostic: the gateway persists raw_stdout into the artifact,
-                # so an error turn must not lose the agent's complete payload
-                # (previously only a 4k error_detail made it over the wire and
-                # the gateway mirrored raw_stdout=output, hiding the rest).
-                "raw_stdout": _bound_output(getattr(raw, "raw_stdout", "") or ""),
-                "raw_stderr": _bound_output(getattr(raw, "raw_stderr", "") or ""),
-                "error_class": getattr(raw, "error_class", "") or "",
-                "backend_session_id": raw.backend_session_id or "",
-                "driver_type": getattr(session, "driver_type", "") if action in ("create_session", "resume_session") else "",
-                "driver_status": getattr(session, "driver_status", "") if action in ("create_session", "resume_session") else "",
-                "cache_health": getattr(session, "cache_health", "unknown") if action in ("create_session", "resume_session") else "unknown",
-                "cache_unhealthy_count": int(getattr(session, "cache_unhealthy_count", 0) or 0) if action in ("create_session", "resume_session") else 0,
-                "previous_backend_session_ids": list(getattr(session, "previous_backend_session_ids", []) or []) if action in ("create_session", "resume_session") else [],
-                "usage": usage,
-                "telemetry_invocation_id": context.invocation_id if context else "",
-            }
+            return _execution_payload(raw, session, action, elapsed, error_detail, errors, usage,
+                                      context.invocation_id if context else "")
         # Fallback for legacy return types
         _emit(
             "invocation.completed",
@@ -1778,17 +1785,22 @@ class WorkerAgent:
         self._claim_record(task_id, status="running")
         return task_row, claim_token
 
-    def _record_backend_process(self, task_id: str, ident: Dict[str, Any]) -> None:
+    def _record_backend_process(self, task_id: str, ident: Dict[str, Any]) -> bool:
         """[A82 Stage 3 rework 4, B2] Persist the backend process identity for
         this attempt (called by the backend right before the prompt is
         submitted) — the only basis on which a successor carrier may claim the
         backend is gone."""
         if not isinstance(ident, dict) or not isinstance(ident.get("pid"), int):
-            return
+            return False
+        identity = dict(ident)
+        recovery = identity.pop("native_recovery", None)
+        fields = {"native_recovery": recovery} if isinstance(recovery, dict) else {}
         try:
-            self._claim_record(task_id, backend_pid=ident["pid"], backend_identity=dict(ident))
+            self._claim_record(task_id, backend_pid=ident["pid"], backend_identity=identity, **fields)
         except Exception:
             logger.warning("event=managed_backend_identity_persist_failed task_id=%s", task_id)
+            return False
+        return True
 
     async def _release_managed_claim(
         self, task_id: str, claim_token: str, *, not_invoked: bool = False,
@@ -1820,7 +1832,8 @@ class WorkerAgent:
         self._claim_forget(task_id)
         return "released"
 
-    async def _enter_managed_recovery(self, task_id: str, claim_token: str, reason: str) -> bool:
+    async def _enter_managed_recovery(self, task_id: str, claim_token: str, reason: str, *,
+                                      recheck: bool = False, verify_incarnation: bool = False) -> bool:
         """[A82 Stage 3 rework] Move a STARTED managed turn to
         ``recovery_required`` via ``/enter-recovery`` (token-fenced; Stage-2
         ``enter_recovery``). Ownership stays held (durable record + drain guard)
@@ -1829,19 +1842,21 @@ class WorkerAgent:
         ``recovery_acked=False`` so the poll-pass reconciler retries until acked;
         a definitive refusal (row already terminal / not ours) drops the record.
         Returns True iff the server acknowledged the recovery hold."""
-        if self._result_spool is not None:
-            self._result_spool.release_reservation(task_id, claim_token)
+        if not recheck:
+            if self._result_spool is not None:
+                self._result_spool.release_reservation(task_id, claim_token)
+            try:
+                self._claim_record(task_id, claim_token=claim_token, status="recovery_required",
+                                   reason=(reason or "")[:500], recovery_acked=False)
+            except Exception:
+                logger.error("event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True)
         try:
-            self._claim_record(task_id, claim_token=claim_token, status="recovery_required",
-                               reason=(reason or "")[:500], recovery_acked=False)
-        except Exception:
-            logger.error("event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True)
-        try:
-            await asyncio.to_thread(
+            response = await asyncio.to_thread(
                 self._http.post,
                 f"/tasks/{task_id}/enter-recovery",
                 {"node_id": self.cfg.node_id, "claim_token": claim_token,
-                 "incarnation_id": self._incarnation_id, "reason": (reason or "")[:500]},
+                 "incarnation_id": self._incarnation_id, "reason": (reason or "")[:500],
+                 **({"verify_incarnation": True} if verify_incarnation else {})},
             )
         except Exception as e:
             # MINOR-2: only a fenced 409 or a 404 ("no managed turn") is a
@@ -1857,6 +1872,13 @@ class WorkerAgent:
                 "the reconciler (ownership held)", task_id, e,
             )
             return False
+        if verify_incarnation and (
+            not isinstance(response, dict) or response.get("status") != "recovery_required"
+            or response.get("verified_incarnation") != self._incarnation_id
+        ):
+            return False
+        if recheck:
+            return True
         try:
             self._claim_record(task_id, recovery_acked=True)
         except Exception:
@@ -2100,6 +2122,36 @@ class WorkerAgent:
             return True
         return False
 
+    async def _recover_native_result(self, tid: str, tok: str, rec: dict, recovery: dict) -> bool:
+        """Spool a native result through the ordinary fenced delivery path.
+
+        True keeps this record out of generic process-loss resolution. False
+        allows that resolution when the backend proves no input was admitted.
+        """
+        name = str(rec.get("backend") or "")
+        backend = (self._backends or {}).get(name)
+        recover = getattr(backend, "recover_turn", None)
+        if not callable(recover):
+            await self._probe_held_attempt(tid, tok, rec, "recoverable backend unavailable")
+            return True
+        action = str(recovery.get("action") or "")
+        session = self._session_for(str(rec.get("session_id") or ""), name, {"session": recovery})
+        try:
+            result = await asyncio.to_thread(
+                recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), native_claim=recovery,
+                cancel_requested=bool(rec.get("cancel_requested")),
+            )
+            if result is None:
+                return False
+            payload = _execution_payload(
+                result, session, action, result.execution_time, "" if result.success else _backend_error_detail(result),
+                list(result.errors or []), _usage_from_execution_result(result), "",
+            )
+            await self._deliver_managed_result(tid, tok, payload)
+        except Exception as exc:
+            await self._probe_held_attempt(tid, tok, rec, f"native recovery: {str(exc)[:160]}")
+        return True
+
     async def _reconcile_managed_claims(self, batch: int = 8) -> int:
         """[A82 Stage 3 rework, B2] Give every durably held managed attempt a
         live exit (boot + every poll pass, bounded batch, no background tasks).
@@ -2136,17 +2188,21 @@ class WorkerAgent:
                 if await self._release_managed_claim(tid, tok, not_invoked=True) != "unknown":
                     done += 1
                 continue
-            if not rec.get("recovery_acked"):
+            recovery = rec.get("native_recovery")
+            native = isinstance(recovery, dict)
+            acked = bool(rec.get("recovery_acked"))
+            if not acked or native:
+                options = {"verify_incarnation": True, "recheck": acked} if native else {}
                 ok = await self._enter_managed_recovery(
                     tid, tok, rec.get("reason") or "carrier: invoked attempt without a delivered result",
+                    **options,
                 )
                 if not ok:
                     if tid not in self._managed_claims:
-                        done += 1  # definitively refused ⇒ record dropped
+                        done += 1
                     continue
-                # The server was just consulted; the held-record probe below
-                # starts its rate-limit window now.
-                self._held_probe_at[tid] = time.monotonic()
+                if not acked:
+                    self._held_probe_at[tid] = time.monotonic()
             if rec.get("oversize_artifact"):
                 # [A82 Stage 4e] The complete result sits in carrier artifact
                 # storage: never auto-resolve it to `failed` (that erases the
@@ -2155,6 +2211,11 @@ class WorkerAgent:
                 if await self._probe_held_attempt(tid, tok, rec, "oversize result artifact"):
                     done += 1
                 continue
+            if isinstance(recovery, dict):
+                if await self._recover_native_result(tid, tok, rec, recovery):
+                    if tid not in self._managed_claims:
+                        done += 1
+                    continue
             proof: Optional[Dict[str, Any]] = None
             if rec.get("incarnation_id") != self._incarnation_id:
                 # B2: a previous process's attempt resolves ONLY with proof that
@@ -2654,7 +2715,8 @@ class WorkerAgent:
             logger.info("event=boot_reap_disabled node_id=%s", self.cfg.node_id)
             return
         try:
-            reaped = reap_stale_worker_children(self._incarnation_id, self.cfg.node_id)
+            names = ("claude", "claude.exe", "opencode") if os.environ.get("OPENCODE_V2_DATA_HOME") else ("claude", "claude.exe")
+            reaped = reap_stale_worker_children(self._incarnation_id, self.cfg.node_id, names=names)
             if reaped:
                 logger.warning(
                     "event=boot_reaped_stale_children node_id=%s count=%d pids=%s",
@@ -3451,6 +3513,10 @@ class WorkerAgent:
         if not isinstance(target, str) or not target or len(target) > 256:
             detail = "invalid cancellation target"
         else:
+            if target not in self._managed_claims and self._claim_store is not None:
+                stored = self._claim_store.get(target)
+                if stored:
+                    self._managed_claims[target] = stored
             live = target in self._managed_claims
             if live:
                 # [A82 Stage 4b rework] This process holds the attempt: record
@@ -3463,8 +3529,6 @@ class WorkerAgent:
                     logger.warning("event=cancel_managed_persist_failed target=%s", target)
                 detail = "cancel held for the attempt (not invoked yet)"
             rec = dict(self._managed_claims.get(target) or {})
-            if not rec and self._claim_store is not None:
-                rec = dict(self._claim_store.get(target) or {})
             turn_uuid = str(rec.get("turn_uuid") or "")
             backend = (self._backends or {}).get(str(rec.get("backend") or ""))
             cancel = getattr(backend, "cancel", None)

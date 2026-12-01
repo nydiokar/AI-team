@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 import threading
-from typing import Annotated, Any, Dict, Iterable, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, Security, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -49,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 _SLOW_REQUEST_SECONDS = 1.0
 _MESH_HEALTH_SAMPLE_SECONDS = 30.0
+_MANAGED_RECOVERY_SLOTS = threading.BoundedSemaphore(4)
 _JOB_COMPLETION_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOBS_LIST_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOB_RESULT_SLOTS = threading.BoundedSemaphore(4)
@@ -371,8 +372,11 @@ app.add_middleware(
     BodyCapMiddleware,
     rules=[
         (r"/tasks/[^/]+/(result-managed|quiescence)", _MANAGED_ROUTE_BODY_CAP),
-        (r"/tasks/[^/]+/(claim-managed|start-managed|release-managed|enter-recovery)", 16 * 1024),
+        (r"/tasks/[^/]+/(claim-managed|start-managed|release-managed)", 16 * 1024),
     ],
+)
+app.add_middleware(
+    BodyCapMiddleware, rules=[(r"/tasks/[^/]+/enter-recovery", 16 * 1024)], read_deadline_sec=5,
 )
 
 
@@ -1313,9 +1317,19 @@ def release_managed(task_id: str, payload: ManagedAttemptPayload) -> Dict[str, A
 
 class ManagedRecoveryPayload(ManagedAttemptPayload):
     reason: str = Field(default="", max_length=500)
+    verify_incarnation: bool = False
 
 
-@app.post("/tasks/{task_id}/enter-recovery", dependencies=[Depends(_require_auth)])
+def _admit_managed_recovery() -> Iterator[None]:
+    if not _MANAGED_RECOVERY_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="managed recovery capacity is full")
+    try:
+        yield
+    finally:
+        _MANAGED_RECOVERY_SLOTS.release()
+
+
+@app.post("/tasks/{task_id}/enter-recovery", dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)])
 def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dict[str, Any]:
     """[A82 Stage 3 rework] Carrier reports an UNCERTAIN managed outcome
     (uncorrelated result / managed deadline): move its claimed/running attempt
@@ -1331,12 +1345,20 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
     task = db.get_task(task_id)
     if not task or int(task.get("queue_protocol") or 0) != 1:
         raise HTTPException(status_code=404, detail="no managed turn")
+    verified: dict[str, str] = {}
+    if payload.verify_incarnation:
+        current = _registered_incarnation(db, payload.node_id)
+        if not current or payload.incarnation_id != current:
+            # This claim may still be recoverable by the successor sharing the
+            # state directory. A stale carrier must not discard that record.
+            raise HTTPException(status_code=403, detail="native recovery requires the registered worker incarnation")
+        verified["verified_incarnation"] = current
     if not _token_matches(task.get("claim_token"), payload.claim_token) or str(
         task.get("claimed_by") or ""
     ) != payload.node_id:
         raise HTTPException(status_code=409, detail="recovery request from a superseded or foreign attempt")
     if str(task.get("status")) == "recovery_required":
-        return {"status": "recovery_required", "task_id": task_id}  # idempotent
+        return {"status": "recovery_required", "task_id": task_id, **verified}  # idempotent
     try:
         moved = db.enter_recovery(task_id=task_id, claim_token=payload.claim_token, reason=payload.reason)
     except TurnQueueError as e:
@@ -1344,7 +1366,7 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
     if not moved:
         raise HTTPException(status_code=409, detail="turn not in a recoverable state")
     _emit_managed_change(task.get("session_id"), task_id, "recovery_required", "recovery_required")
-    return {"status": "recovery_required", "task_id": task_id}
+    return {"status": "recovery_required", "task_id": task_id, **verified}
 
 
 class _ManagedResultFields(BaseModel):
