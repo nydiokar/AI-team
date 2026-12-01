@@ -120,14 +120,26 @@ def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
     class _DB:
         def list_nodes(self, status: str | None = None) -> list[dict]:
             assert status == "online"
-            return [{
-                "node_id": "opencode-v2", "status": "online",
-                "model_capabilities": json.dumps({
-                    "opencode-server": [
-                        {"name": "opencode/iceman-free", "is_default": True, "efforts": []},
-                    ],
-                }),
-            }]
+            return [
+                {
+                    "node_id": "legacy", "status": "online",
+                    "backends": ["claude", "codex", "opencode", "opencode-server"],
+                    "model_capabilities": json.dumps({
+                        "opencode-server": [
+                            {"name": "opencode/north-mini-code-free", "is_default": False, "efforts": []},
+                        ],
+                    }),
+                },
+                {
+                    "node_id": "opencode-v2", "status": "online",
+                    "backends": ["opencode-server"],
+                    "model_capabilities": json.dumps({
+                        "opencode-server": [
+                            {"name": "opencode/iceman-free", "is_default": True, "efforts": []},
+                        ],
+                    }),
+                },
+            ]
 
     class _Core:
         session_service = None
