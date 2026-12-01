@@ -199,7 +199,8 @@ print("worker_startup_preflight_ok")
 def _preflight(backends: List[str]) -> None:
     _required_env(["WORKER_NODE_ID", "WORKER_TOKEN", "WORKER_TAILSCALE_IP", "CONTROLLER_URL", "WORKER_BACKENDS"])
     _run([sys.executable, "-m", "py_compile", "worker_main.py", "src/worker/agent.py", "src/worker/config.py"])
-    _run([sys.executable, "-m", "py_compile", "src/backends/codex.py", "src/backends/claude_code.py", "src/backends/opencode.py"])
+    _run([sys.executable, "-m", "py_compile", "src/backends/codex_native.py", "src/backends/claude_code.py",
+          "src/backends/opencode.py", "src/backends/opencode_v2.py"])
     _worker_startup_preflight()
     _http_get("/health")
     _check_tools(backends)
