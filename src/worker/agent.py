@@ -1900,16 +1900,26 @@ class WorkerAgent:
         and the ownership hold (retried next pass). A DEFINITIVE 4xx ⇒ the
         envelope moves to the bounded dead-letter dir and the attempt goes to
         recovery (m3) — never retried forever, never blocking replay order."""
+        from src.services.quota_operations import QUOTA_CLAIM_PREFIX
+
+        quota = claim_token.startswith(QUOTA_CLAIM_PREFIX)
+        suffix = "quota" if quota else "result-managed"
         async with self._result_delivery_semaphore:
             try:
                 receipt = await asyncio.to_thread(
                     self._http.post,
-                    f"/tasks/{task_id}/result-managed",
+                    f"/tasks/{task_id}/{suffix}",
                     envelope,
                     timeout=10,
                 )
             except Exception as e:
                 if self._is_definitive_refusal(e):
+                    if quota:
+                        if self._result_spool.dead_letter(task_id, claim_token, "quota_receipt_refused"):
+                            self._pending_result_delivery.discard(task_id)
+                        else:
+                            self._delivery_parked.add(task_id)
+                        return False
                     await self._retire_refused_result(task_id, claim_token, e)
                     return False
                 logger.warning(
@@ -2356,220 +2366,42 @@ class WorkerAgent:
     # Quota observation (harness-side)
     # ------------------------------------------------------------------
 
-    async def _quota_observe_loop(self) -> None:
-        """Observe provider plan quota where each harness lives and ship typed
-        observations to the controller over the explicit HTTP interface.
+    async def _handle_quota_operation(self, task_id: str) -> None:
+        from src.services.quota_operations import (
+            QUOTA_BODY_LIMIT, QUOTA_CLAIM_PREFIX, QuotaOperation, QuotaReceipt, execute_quota_operation,
+        )
 
-        The controller container has no provider binaries or credentials by
-        design, so quota telemetry MUST be read here and crossed to the
-        controller — never spawned controller-side. Claude uses the free
-        ``get_usage`` control request; Codex uses ``account/rateLimits/read``.
-        Neither starts a model turn. Prewarm is a separate, deliberately-OFF
-        concern and is not touched here.
-
-        Provider names come from the coverage registry, not a hardcoded
-        ``claude`` check. Each provider is isolated: one failure never suppresses
-        another provider's observation.
-        """
-        if not self.cfg.quota_observe_enabled:
-            logger.info("event=quota_observe_disabled node_id=%s", self.cfg.node_id)
+        token = f"{QUOTA_CLAIM_PREFIX}{self._incarnation_id}"
+        if self._result_spool.reserve(task_id, token, QUOTA_BODY_LIMIT + 512) is None:
             return
-        providers = self._quota_observation_providers()
-        if not providers:
-            logger.info(
-                "event=quota_observe_no_observable_provider node_id=%s backends=%s",
-                self.cfg.node_id, ",".join(self.cfg.backends),
-            )
-            return
-        interval = max(30, int(self.cfg.quota_observe_interval_sec))
-        logger.info(
-            "event=quota_observe_enabled node_id=%s interval_sec=%d providers=%s",
-            self.cfg.node_id, interval, ",".join(providers),
-        )
-        while not self._shutdown.is_set():
-            await self._observe_quota_once()
-            try:
-                await asyncio.wait_for(self._shutdown.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
-
-    def _quota_observation_providers(self) -> Tuple[str, ...]:
-        from src.services.quota_provider_registry import (
-            coverage_gaps,
-            observable_providers_for_backends,
-        )
-
-        gaps = coverage_gaps(self.cfg.backends)
-        if gaps:
-            logger.warning(
-                "event=quota_provider_coverage_missing node_id=%s backends=%s",
-                self.cfg.node_id, ",".join(gaps),
-            )
-        return observable_providers_for_backends(self.cfg.backends)
-
-    async def _observe_quota_once(self) -> None:
-        """One harness-side read + ship per observable provider. Never raises: a
-        failed read ships an explicit error observation so the controller can
-        surface harness-unavailable (distinct from a valid empty window)."""
-        for provider in self._quota_observation_providers():
-            observed_at = datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z")
-            try:
-                body = await self._build_quota_observation(provider, observed_at)
-                await asyncio.to_thread(
-                    self._http.post, "/telemetry/quota-observation", body, 15,
-                )
-                logger.debug(
-                    "event=quota_observation_shipped node_id=%s provider=%s",
-                    self.cfg.node_id, provider,
-                )
-            except Exception as e:
-                logger.warning(
-                    "event=quota_observation_failed node_id=%s provider=%s err_class=%s",
-                    self.cfg.node_id, provider, type(e).__name__,
-                )
-                await self._post_quota_error(provider, observed_at, type(e).__name__)
-
-    async def _build_quota_observation(self, provider: str, observed_at: str) -> Dict[str, Any]:
-        from src.services.quota_provider_registry import (
-            CLAUDE_OBSERVER,
-            CODEX_OBSERVER,
-            spec_for_provider,
-        )
-
-        spec = spec_for_provider(provider)
-        if spec is None or not spec.observable:
-            raise RuntimeError("quota_provider_not_observable")
-        if spec.observer == CLAUDE_OBSERVER:
-            return await self._build_claude_quota_observation(observed_at)
-        if spec.observer == CODEX_OBSERVER:
-            return await self._build_codex_quota_observation(observed_at)
-        raise RuntimeError(f"quota_observer_not_implemented:{spec.observer}")
-
-    async def _build_claude_quota_observation(self, observed_at: str) -> Dict[str, Any]:
-        from config import config as _config
-        from src.services.claude_usage_control import (
-            _sdk_version,
-            claude_code_version,
-            read_claude_usage_raw_with_new_client,
-        )
-
-        quota_cfg = getattr(_config, "quota", None)
-        claude_cfg = getattr(_config, "claude", None)
-        cli_path = getattr(claude_cfg, "sdk_cli_path", None)
-        timeout = float(getattr(quota_cfg, "claude_get_usage_timeout_sec", 60.0))
-        raw = await read_claude_usage_raw_with_new_client(cli_path=cli_path, timeout=timeout)
-        return {
-            "node_id": self.cfg.node_id,
-            "provider": "claude",
-            "principal_key": getattr(quota_cfg, "claude_principal_key", "") or "",
-            "sdk_version": _sdk_version(),
-            "claude_code_version": claude_code_version(cli_path=cli_path, timeout_sec=2.0),
-            "observed_at": observed_at,
-            "usage": raw,
-        }
-
-    async def _build_codex_quota_observation(self, observed_at: str) -> Dict[str, Any]:
-        from config import config as _config
-
-        backend = (self._backends or {}).get("codex")
-        if backend is None:
-            raise RuntimeError("codex_backend_unavailable")
-        read_limits = getattr(backend, "read_account_rate_limits", None)
-        if not callable(read_limits):
-            raise RuntimeError("codex_quota_reader_unavailable")
-        limits = await asyncio.to_thread(read_limits, 5.0)
-        if not isinstance(limits, dict) or not (
-            limits.get("primary") or limits.get("secondary")
-        ):
-            raise RuntimeError("codex_rate_limits_unavailable")
-        quota_cfg = getattr(_config, "quota", None)
-        return {
-            "node_id": self.cfg.node_id,
-            "provider": "codex",
-            "principal_key": getattr(quota_cfg, "codex_principal_key", "") or "",
-            "observed_at": observed_at,
-            "limits": limits,
-        }
-
-    async def _post_quota_error(self, provider: str, observed_at: str, reason: str) -> None:
         try:
-            await asyncio.to_thread(
-                self._http.post,
-                "/telemetry/quota-observation",
-                {
-                    "node_id": self.cfg.node_id,
-                    "provider": provider,
-                    "observed_at": observed_at,
-                    "error": reason,
-                },
-                15,
-            )
-        except Exception as post_err:
-            logger.warning(
-                "event=quota_observation_error_report_failed node_id=%s provider=%s err_class=%s",
-                self.cfg.node_id, provider, type(post_err).__name__,
-            )
+            path = f"/tasks/{task_id}/quota"
+            owner = {"node_id": self.cfg.node_id, "incarnation_id": self._incarnation_id}
+            try:
+                claimed = await asyncio.to_thread(self._http.post, path, owner, 10)
+                operation = QuotaOperation.model_validate(claimed["operation"])
+            except Exception:
+                return
 
-    # ------------------------------------------------------------------
-    # Window warming (harness-side)
-    # ------------------------------------------------------------------
-
-    def _emit_prewarm_event(self, name: str, payload: Dict[str, Any]) -> None:
-        """Surface prewarmer decisions in the worker log. A turn actually firing
-        is additionally logged by the prewarmer itself at INFO
-        (event=quota_prewarm_window_opened). The controller's events.ndjson is a
-        separate process/volume, so warming visibility lives in the worker log."""
-        logger.info("event=%s node_id=%s payload=%s", name, self.cfg.node_id, payload)
-
-    async def _build_quota_prewarmer(self) -> Optional[Any]:
-        """Construct (do NOT start) a prewarmer against a LOCAL activation-capable
-        coordinator (observe_locally=True). Opening a window costs one real
-        (haiku, max_turns=1) turn, which only a claude-capable worker can spend —
-        the controller container has no binary/credentials. Warming therefore
-        lives here, co-located with the harness that can actually fire it.
-        Its store is this worker's private cache, so space is reclaimed after
-        the daily prune (A93)."""
-        try:
-            from src.services.quota_window_coordinator import (
-                build_quota_coordinator_from_config,
-            )
-            from src.services.quota_window_prewarmer import (
-                build_prewarmer_from_config,
-            )
-
-            coordinator = build_quota_coordinator_from_config(
-                enabled=True, observe_locally=True, reclaim_space=True,
-            )
-            return build_prewarmer_from_config(
-                coordinator=coordinator,
-                enabled=True,
-                event_sink=self._emit_prewarm_event,
-            )
-        except Exception as e:
-            logger.warning(
-                "event=quota_prewarmer_worker_build_failed node_id=%s err_class=%s",
-                self.cfg.node_id, type(e).__name__,
-            )
-            return None
-
-    async def _prewarm_reconcile(self, want: bool, prewarmer: Optional[Any]) -> Optional[Any]:
-        """Bring the running prewarmer in line with the desired on/off state.
-        Idempotent: called every supervisor cycle. Returns the (possibly new or
-        cleared) prewarmer handle. This is the whole dynamic-toggle seam."""
-        if want and prewarmer is None:
-            prewarmer = await self._build_quota_prewarmer()
-            if prewarmer is not None:
-                await prewarmer.start()
-                logger.info(
-                    "event=quota_prewarmer_worker_started node_id=%s", self.cfg.node_id,
-                )
-        elif not want and prewarmer is not None:
-            await prewarmer.stop()
-            prewarmer = None
-            logger.info(
-                "event=quota_prewarmer_worker_stopped node_id=%s", self.cfg.node_id,
-            )
-        return prewarmer
+            self._active_meta.setdefault(task_id, {})["phase"] = "running"
+            self._heartbeat_now.set()
+            try:
+                receipt = await execute_quota_operation(task_id, operation, self._backends or {})
+            except Exception as exc:
+                receipt = QuotaReceipt(error=type(exc).__name__[:96],
+                                       uncertain=operation.kind == "activate", quiet=operation.kind != "activate")
+            body = {**owner, "receipt": receipt.model_dump(mode="json")}
+            if len(json.dumps(body).encode()) > QUOTA_BODY_LIMIT:
+                body["receipt"] = QuotaReceipt(error="quota_receipt_too_large").model_dump()
+            self._result_spool.commit(task_id, token, body)
+            self._pending_result_delivery.add(task_id)
+            self._delivering.add(task_id)
+            try:
+                await self._post_managed_result_once(task_id, token, body)
+            finally:
+                self._delivering.discard(task_id)
+        finally:
+            self._result_spool.release_reservation(task_id, token)
 
     async def _controller_state_ready(self) -> bool:
         """[A88] Claim no work until the controller's flag snapshot is known, so a
@@ -2589,46 +2421,6 @@ class WorkerAgent:
         client = controller_state.active()
         if isinstance(client, RemoteControllerState):
             await client.run(self._shutdown)
-
-    async def _quota_prewarm_supervisor_loop(self) -> None:
-        """Start/stop window warming DYNAMICALLY from the runtime-flag registry.
-
-        Warming can only fire where Claude executes (this worker), but WHETHER it
-        runs stays an operator toggle: the QUOTA_PREWARM_ENABLED boolean in the
-        flag registry (the controller's registry, read via runtime_flag_enabled
-        from the A88 controller-state snapshot — NOT an env var), re-read every cycle so it can be
-        flipped on/off with no restart. That dynamic nature is the point of the
-        registry. The only static gate is the precondition that this worker has a
-        claude harness at all — without it warming can never work, so we never
-        supervise."""
-        if "claude" not in self.cfg.backends:
-            return
-        from src.control.db import runtime_flag_enabled
-
-        interval = max(30, int(self.cfg.quota_observe_interval_sec))
-        logger.info(
-            "event=quota_prewarm_supervisor_started node_id=%s interval_sec=%d",
-            self.cfg.node_id, interval,
-        )
-        prewarmer: Optional[Any] = None
-        try:
-            while not self._shutdown.is_set():
-                try:
-                    want = runtime_flag_enabled("QUOTA_PREWARM_ENABLED")
-                except Exception as e:
-                    logger.warning(
-                        "event=quota_prewarm_flag_read_failed node_id=%s err_class=%s",
-                        self.cfg.node_id, type(e).__name__,
-                    )
-                    want = prewarmer is not None  # hold current state on a read error
-                prewarmer = await self._prewarm_reconcile(want, prewarmer)
-                try:
-                    await asyncio.wait_for(self._shutdown.wait(), timeout=interval)
-                except asyncio.TimeoutError:
-                    pass
-        finally:
-            if prewarmer is not None:
-                await prewarmer.stop()
 
     # ------------------------------------------------------------------
     # Registration
@@ -2866,6 +2658,18 @@ class WorkerAgent:
             # with its own build to surface gateway/worker version skew.
             "build_sha": build_info().git_sha,
             "python_version": sys.version.split()[0],
+        }
+        from config import config
+        from src.services.quota_operations import QUOTA_PROTOCOL
+        from src.services.quota_provider_registry import observable_providers_for_backends
+        from src.services.quota_window_coordinator import _principal_hash
+
+        state["quota_protocol"] = QUOTA_PROTOCOL
+        state["quota_legacy_observe"] = self.cfg.quota_observe_enabled
+        state["quota_principals"] = {
+            provider: _principal_hash(provider, key.strip())
+            for provider in observable_providers_for_backends(self.cfg.backends)
+            if (key := getattr(config.quota, f"{provider}_principal_key", "")).strip()
         }
         mem = self._memory_watchdog_sample()
         if mem is not None:
@@ -3315,6 +3119,17 @@ class WorkerAgent:
         # [A82 pre-cutover rework] Only a backend turn marks the session in
         # flight: a backend-less control row (file delivery, repo inspect)
         # running beside a turn must not clear that turn's mark.
+        from src.services.quota_operations import QUOTA_ACTION
+
+        if task_row.get("action") == QUOTA_ACTION:
+            async with self._semaphore:
+                self._slots_used += 1
+                try:
+                    await self._handle_quota_operation(task_id)
+                finally:
+                    self._slots_used -= 1
+                    self._heartbeat_now.set()
+            return
         marks_turn = task_row.get("action") not in _BACKENDLESS_ACTIONS
         async with self._semaphore:
             self._slots_used += 1
@@ -3668,8 +3483,6 @@ class WorkerAgent:
             )
         )
         heartbeat = asyncio.create_task(self._heartbeat_loop())
-        quota_observer = asyncio.create_task(self._quota_observe_loop())
-        quota_prewarm = asyncio.create_task(self._quota_prewarm_supervisor_loop())
         controller_state_refresh = asyncio.create_task(self._controller_state_loop())
         session_reconcile = asyncio.create_task(self._session_reconcile_loop())
         if self._canary:
@@ -3725,9 +3538,9 @@ class WorkerAgent:
             for t in pending:
                 t.cancel()
 
-        for t in (poller, heartbeat, nudge_listener, job_watcher, quota_observer, quota_prewarm, controller_state_refresh, session_reconcile):
+        for t in (poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile):
             t.cancel()
-        await asyncio.gather(poller, heartbeat, nudge_listener, job_watcher, quota_observer, quota_prewarm, controller_state_refresh, session_reconcile, return_exceptions=True)
+        await asyncio.gather(poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile, return_exceptions=True)
 
         # Authentication is a separately-owned PTY, not a backend process. Close
         # it explicitly so SIGTERM cannot orphan an interactive CLI.

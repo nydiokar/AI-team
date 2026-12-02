@@ -33,7 +33,7 @@ from src.core.interfaces import CodingBackend, ExecutionResult, Session, Session
 from src.core.process_utils import (ensure_node_on_path, process_gone_proof, process_identity,
                                      resolve_codex_executable)
 from src.core.telemetry import EMITTER_PROCESS_INSTANCE_ID, TelemetryContext
-from src.core.turn_liveness import ProgressClock, TurnControl, turn_control
+from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
 from src.core.telemetry_adapters.codex import CodexTelemetryAdapter
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,7 @@ class _ManagedCall(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     turn: TurnControl
     session_key: str = ""
+    isolated: bool = False
     lock: Any = Field(default_factory=threading.Lock)  # a threading.Lock
     submitted: bool = False
     abandoned: bool = False
@@ -357,6 +358,44 @@ class CodexBackend(CodingBackend):
         return self.create_session(session, turn=turn,
                                    telemetry_context=telemetry_context, telemetry_sink=telemetry_sink)
 
+    def prewarm_quota(self, run_id: str, message: str, timeout: float = 90) -> dict[str, object]:
+        """Run an ephemeral, read-only turn on the already owned app-server."""
+        with tempfile.TemporaryDirectory(prefix="ai-team-codex-quota-") as cwd:
+            session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path=cwd,
+                              status=SessionStatus.IDLE, created_at="", updated_at="")
+            turn = TurnControl(turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout))
+            result = self._run_turn(session, message, turn, None, None, compact=False, isolated=True)
+            uncertain = result.error_class == "recovery_required"
+            return {"ok": result.success, "uncertain": uncertain,
+                    "quiet": not uncertain and self.quota_prewarm_quiet(run_id),
+                    "error": result.error_class or ("" if result.success else "codex_prewarm_failed")}
+
+    def quota_prewarm_quiet(self, run_id: str) -> bool:
+        session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path="",
+                          status=SessionStatus.IDLE, created_at="", updated_at="")
+        if self._busy_reason(session):
+            return False
+        with self._lock:
+            thread_id = self._pending_close.get(session.session_id)
+        if thread_id:
+            return self._unload_quota_thread(session.session_id, thread_id)
+        return True
+
+    def _unload_quota_thread(self, key: str, thread_id: str) -> bool:
+        with self._runtime_lock:
+            if self._client:
+                try:
+                    self._client.unload(thread_id)
+                except CodexProtocolError:
+                    with self._lock:
+                        self._pending_close[key] = thread_id
+                    return False
+                self._loaded.pop(thread_id, None)
+                self._sender_attached.pop(thread_id, None)
+        with self._lock:
+            self._pending_close.pop(key, None)
+        return True
+
     def cancel(self, session: Session, turn_uuid: str) -> bool:
         """[A102] The single turn-cancel seam (collapses the four Codex cancel
         mechanisms). With ``turn_uuid``: cancel EXACTLY that turn — arm it (a
@@ -474,7 +513,7 @@ class CodexBackend(CodingBackend):
 
 
     def _run_turn(self, session: Session, message: str, turn: TurnControl, telemetry_context,
-                  telemetry_sink, *, compact: bool) -> ExecutionResult:
+                  telemetry_sink, *, compact: bool, isolated: bool = False) -> ExecutionResult:
         """Run ONE turn: submit ``message`` (or a compaction) tagged with the
         turn uuid on a worker thread, and await progress under ``turn``'s clock.
         Gives up only when ``turn.expired()`` (typed recovery, never an
@@ -494,7 +533,7 @@ class CodexBackend(CodingBackend):
         if not turn_uuid:
             raise OwnershipConflictError("managed Codex turn needs the carrier turn uuid",
                                          task_id=getattr(ownership, "task_id", None))
-        call = _ManagedCall(turn=turn, session_key=session.session_id or "")
+        call = _ManagedCall(turn=turn, session_key=session.session_id or "", isolated=isolated)
         box: dict[str, Any] = {}
 
         def target() -> None:
@@ -536,6 +575,8 @@ class CodexBackend(CodingBackend):
         native_id = session.backend_session_id or ""
         if not submitted:
             return _managed_conflict(native_id, "managed turn deadline expired before submission")
+        if isolated:
+            self.cancel(session, turn_uuid)
         logger.warning("event=codex_managed_turn_deadline turn_uuid=%s — not interrupted; held", turn_uuid)
         return _recovery_required(native_id, "managed turn exceeded its deadline without a terminal "
                                              "result; backend not interrupted")
@@ -795,6 +836,26 @@ class CodexBackend(CodingBackend):
             return _recovery_required(native_id, f"{exc}: prompt acceptance unknown"), False
         return _recovery_required(native_id, f"{exc}: outcome not attributable; not interrupted"), True
 
+    def _quota_thread_config(self, client: CodexAppServerClient, cwd: str) -> dict[str, JsonValue]:
+        return {
+            # Native config merges tables recursively. An empty table does not
+            # remove the user layer, so disable each effective server by name.
+            "mcp_servers": {name: {"enabled": False} for name in client.effective_mcp_servers(cwd)},
+            "web_search": "disabled", "project_doc_max_bytes": 0,
+            "orchestrator.skills.enabled": False, "orchestrator.mcp.enabled": False,
+            "skills.include_instructions": False, "skills.bundled.enabled": False,
+            "model_reasoning_effort": "low", "thread_unload_delay_secs": 0,
+            "tools.experimental_request_user_input.enabled": False,
+            "tools.update_plan.enabled": False,
+            **{f"features.{name}": False for name in (
+                "shell_tool", "apply_patch_freeform", "view_image", "apps", "plugins",
+                "hooks", "codex_hooks", "plugin_hooks", "multi_agent", "multi_agent_v2",
+                "memory_tool", "image_generation", "computer_use", "browser_use",
+                "tool_search", "code_mode", "request_permissions_tool", "goals",
+                "deferred_executor", "default_mode_request_user_input",
+            )},
+        }
+
     def _thread_config(self, session_id: str) -> dict[str, JsonValue]:
         identity: dict[str, JsonValue] = {"SESSION_ID": session_id, "AI_TEAM_SESSION_ID": session_id}
         config: dict[str, JsonValue] = {"shell_environment_policy.set": identity}
@@ -839,6 +900,7 @@ class CodexBackend(CodingBackend):
         release_safe = True
         output: dict[str, str] = {}
         output_size = 0
+        isolation_violation = False
         usage: dict[str, int] = {}
         seen_usage: set[str] = set()
         diagnostic: dict[str, JsonValue] = {}
@@ -899,13 +961,19 @@ class CodexBackend(CodingBackend):
                 client.unload(native_id)
                 self._loaded.pop(native_id, None)
             if native_id not in self._loaded:
-                response = client.attach_thread(native_id, workspace, model, self._thread_config(key))
+                if call.isolated:
+                    settings = self._quota_thread_config(client, workspace)
+                    response = client.attach_thread(native_id, workspace, model, settings, isolated=True)
+                else:
+                    response = client.attach_thread(native_id, workspace, model, self._thread_config(key))
                 thread = response["thread"]
                 returned_id = thread["id"]
                 if native_id and returned_id != native_id:
                     raise CodexProtocolError("codex_thread_identity_mismatch")
                 native_id = returned_id
                 ownership.record_thread(native_id)
+                if call.isolated and (thread.get("ephemeral") is not True or thread.get("environments") != []):
+                    raise _NotSubmitted("codex_quota_isolation_unavailable")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
@@ -941,7 +1009,8 @@ class CodexBackend(CodingBackend):
                 else:
                     response = client.start_turn(native_id, message, workspace, model, effort,
                                                  call.turn_uuid,
-                                                 on_late=start_reply.put_nowait)
+                                                 on_late=start_reply.put_nowait,
+                                                 **({"isolated": True} if call.isolated else {}))
             except CodexRPCTimeout as exc:
                 awaiting_reply = start_reply  # [M1] the prompt may still be accepted, late
                 awaiting_id = exc.request_id
@@ -1015,10 +1084,17 @@ class CodexBackend(CodingBackend):
                                 "model_context_window": native_usage.get("modelContextWindow")}}))
                 if method in ("item/started", "item/completed"):
                     item = params["item"]
+                    if call.isolated and item["type"] not in ("userMessage", "agentMessage", "reasoning"):
+                        isolation_violation = True
+                        active.cancel.set()
                     _publish_codex_activity(telemetry_context, method, item)
                     if method == "item/completed" and item["type"] == "agentMessage":
                         text = item["text"]
                         output_size += len(text.encode())
+                        if call.isolated and output_size > 1024:
+                            isolation_violation = True
+                            active.cancel.set()
+                            continue
                         if output_size > MAX_OUTPUT:
                             raise CodexProtocolError("codex_output_limit_exceeded")
                         output[item["id"]] = text
@@ -1054,11 +1130,14 @@ class CodexBackend(CodingBackend):
                     # Raw stdout is sent to the carrier and may become a stored
                     # diagnostic tail. Expose only the normalized provider reason.
                     stream = {**projection, "error": {"message": errors[0]} if errors else None}
-                    result = ExecutionResult(active.status == "completed", projection["output"], native_id,
+                    if isolation_violation:
+                        error_class, errors = "codex_quota_isolation_violation", ["quota turn exceeded its isolation bound"]
+                    success = active.status == "completed" and not isolation_violation
+                    result = ExecutionResult(success, projection["output"], native_id,
                         files_modified=list(file_changes), errors=errors, error_class=error_class,
                         execution_time=time.monotonic() - started,
                         parsed_output=projection, raw_stdout=json.dumps(stream),
-                        return_code=0 if active.status == "completed" else 1,
+                        return_code=0 if success else 1,
                         file_changes=list(file_changes.values()))
                     return result
         except Exception as exc:
@@ -1100,6 +1179,12 @@ class CodexBackend(CodingBackend):
         finally:
             if client and native_id:
                 client.unsubscribe(native_id)
+            if client and native_id and call.isolated:
+                if release_safe:
+                    self._unload_quota_thread(key, native_id)
+                else:
+                    with self._lock:
+                        self._pending_close[key] = native_id
             if ownership and release_safe:
                 ownership.release()
             with self._lock:

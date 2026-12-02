@@ -277,7 +277,7 @@ def _coerce_reset_at(value: Any) -> Optional[datetime]:
     return None
 
 
-_CURRENT_VERSION = 2
+_CURRENT_VERSION = 4
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -635,7 +635,9 @@ class QuotaWindowStore:
 
     def _init_schema(self) -> None:
         conn = self._conn()
-        conn.executescript(_DDL)
+        from src.services.quota_policy_store import POLICY_DDL
+
+        conn.executescript(_DDL + POLICY_DDL)
         # v1 -> v2: ``active_session_state`` on snapshots (A78 §1). Existing
         # stores get the column via a guarded ALTER inside the write
         # transaction (concurrent openers race the check, not the ALTER);
@@ -647,6 +649,12 @@ class QuotaWindowStore:
                 except sqlite3.OperationalError as exc:  # lost the race — column is there
                     if "duplicate column name" not in str(exc).lower():
                         raise
+            if not any(row[1] == "mirrored" for row in tx.execute("PRAGMA table_info(quota_operations)")):
+                tx.execute("ALTER TABLE quota_operations ADD COLUMN mirrored INTEGER NOT NULL DEFAULT 0")
+            tx.execute(
+                """CREATE INDEX IF NOT EXISTS quota_terminal_unmirrored ON quota_operations(finished)
+                   WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')"""
+            )
             row = tx.execute("SELECT MAX(version) FROM schema_version").fetchone()
             current = row[0] or 0
             if current < _CURRENT_VERSION:
@@ -1479,6 +1487,7 @@ class ClaudeGetUsageQuotaAdapter:
         self._cached_snapshot_at: float = 0.0
         self._last_successful_snapshot: Any | None = None
         self.model_invocations = 0
+        self.primary_prewarm_reading_valid = False
 
     async def identify_principal(self) -> QuotaPrincipal:
         key = self.principal_key or os.getenv("CLAUDE_QUOTA_PRINCIPAL_KEY", "").strip()
@@ -1576,7 +1585,7 @@ class ClaudeGetUsageQuotaAdapter:
             reason = getattr(snapshot, "unavailable_reason", "") or "claude_get_usage_stale_after_failure"
         if used_percent is None or reset_at is None:
             quality = TelemetryQuality.PARTIAL
-            reason = "quota_bucket_incomplete"
+            reason = reason or "quota_bucket_incomplete"
         if _is_stale_reset(reset_at, getattr(snapshot, "observed_at", self._now())):
             reset_at = None
             quality = TelemetryQuality.PARTIAL
@@ -1598,7 +1607,7 @@ class ClaudeGetUsageQuotaAdapter:
     async def detect_active_user_session(self) -> bool | None:
         return None
 
-    async def activate(self, bucket_id: str = "five_hour") -> dict[str, Any]:
+    async def activate(self, bucket_id: str = "five_hour", *, run_id: str = "") -> dict[str, Any]:
         """Start a window by spending the smallest turn the provider accepts
         (spec §8 ``QuotaAdapter.activate``). The scheduler asks the ADAPTER —
         provider contact never leaves this boundary.
@@ -1611,6 +1620,7 @@ class ClaudeGetUsageQuotaAdapter:
 
         result = await open_claude_window_with_minimal_turn(
             model=self.activation_model,
+            run_id=run_id,
             cli_path=self.cli_path,
             timeout=self.timeout_sec,
         )
@@ -1634,9 +1644,11 @@ class ClaudeGetUsageQuotaAdapter:
         now = time.monotonic()
         if self._cached_snapshot is not None and now - self._cached_snapshot_at < self.cache_ttl_sec:
             return self._cached_snapshot
+        self.primary_prewarm_reading_valid = False
         try:
             from src.services.claude_usage_control import (
                 claude_code_version,
+                claude_primary_prewarm_reading_valid,
                 normalize_claude_quota,
                 read_claude_usage_raw_with_new_client,
             )
@@ -1649,6 +1661,7 @@ class ClaudeGetUsageQuotaAdapter:
                     cli_path=self.cli_path,
                     timeout=self.timeout_sec,
                 )
+            self.primary_prewarm_reading_valid = claude_primary_prewarm_reading_valid(raw)
             version_value = self._claude_code_version_value or claude_code_version(
                 cli_path=self.cli_path,
                 timeout_sec=2.0,
@@ -1711,7 +1724,7 @@ def _slug(value: str) -> str:
 class CodexRateLimitWindow(BaseModel):
     used_percent: float = Field(ge=0, le=100, allow_inf_nan=False, strict=True)
     window_minutes: int = Field(gt=0, le=525600, strict=True)
-    resets_at: int = Field(gt=0, le=253402300799, strict=True)
+    resets_at: int | None = Field(gt=0, le=253402300799, strict=True)
 
 
 class CodexRateLimitsObservation(BaseModel):
@@ -1814,6 +1827,9 @@ class CodexRateLimitsQuotaAdapter:
         reset_at = _coerce_reset_at(window.resets_at)
         quality = TelemetryQuality.AUTHORITATIVE
         reason = ""
+        if reset_at is None:
+            quality = TelemetryQuality.PARTIAL
+            reason = "quota_bucket_incomplete"
         if _is_stale_reset(reset_at, observed_at):
             reset_at = None
             quality = TelemetryQuality.PARTIAL

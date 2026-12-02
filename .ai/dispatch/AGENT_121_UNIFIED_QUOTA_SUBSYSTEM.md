@@ -1,0 +1,60 @@
+```yaml
+job_id: AGENT_121_UNIFIED_QUOTA_SUBSYSTEM
+created_at: "2026-12-01T11:44:38.659658+00:00"        # CANONICAL — set once at dispatch, never derive again
+status: active              # ready | active | blocked | done | dead
+owner: Codex
+depends_on: []
+results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
+evidence: []                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-12-01T11:45:00.556480+00:00"
+```
+
+# A121 — Unified quota subsystem
+
+**Design:** [Unified quota subsystem specification](../../docs/UNIFIED_QUOTA_SUBSYSTEM_SPEC.md), revised contract.  
+**Issue:** [#328](https://github.com/nydiokar/AI-team/issues/328).  
+**Owner:** Codex. **Level:** 3.
+
+## Problem and objective
+
+Quota control is split across controller and worker execution paths; current prewarm budgets and circuits are not durable and incomplete telemetry can lead to incorrect activation. Deliver one controller-owned, provider-agnostic observe → decide → activate → observe → verify lifecycle with operational Claude and Codex adapters.
+
+## Scope and requirements
+
+- Establish current telemetry and runtime baseline and acceptance tests, including regressions for existing defects.
+- Centralize revisioned policy, scheduling, persistence and execution authority in existing infrastructure. Support independent observation and prewarm switches, configured principal and worker binding, durable budgets and circuits, atomic admission, deduplication, revision fencing and restart recovery.
+- Reuse the Claude isolated turn and implement an isolated bounded Codex turn through its existing runtime. Verify provider outcomes honestly from fresh quota evidence; ambiguous submissions remain uncertain.
+- Preserve existing telemetry and controls, migrate existing settings with conflict detection, and retire both legacy execution paths together. Avoid new autonomous queues or provider branches in shared orchestration.
+- Add a durable bounded production watcher for five expected cycles per enabled provider, using persisted evidence, with deadline and exactly-once final admin Telegram verdict; it must never initiate activations.
+
+## Acceptance and deployment
+
+- Exercise configuration → scheduler → managed worker → adapter → observation → status with deterministic integration tests, including independent switches, incomplete/malformed/stale telemetry, concurrent ticks, revision races, outages, uncertain submissions, restarts, persisted limits and cutover.
+- Verify real runtimes and telemetry without claiming an unobserved reset as success. Independently review, pass required CI, merge and deploy; verify running configuration and telemetry.
+- Activate the watcher and distinguish implementation completion from the later production acceptance verdict. Never mark acceptance passed without five cycles of evidence.
+- Do not enable live flags silently or restart workers without explicit authorization. Do not fabricate capabilities, cost, verification or success. Preserve unrelated work and existing quota history.
+
+## Milestone
+
+- 2026-12-01: Job created and claimed. Baseline, implementation and production acceptance pending.
+
+## Trail / evidence
+
+Baseline on 2026-12-01: live health reports build `8f47839`; unauthenticated quota API returns 401. The checkout-local quota DB is not proven to be the deployed store: read-only inspection found latest Claude five-hour snapshot 2026-11-15 and Codex unsupported snapshot 2026-11-18; do not treat these as live telemetry. The current worker supervisor retains the running prewarmer on a flag-read error; `decide` can activate on a snapshot with no reset and its half-open branch precedes telemetry and budget checks. Codex `run_oneoff` creates a regular session and `_thread_config` reads configured MCP servers, so it alone does not establish isolation. No provider turns or service restarts were performed.
+
+2026-12-01: Reproduced half-open circuit bypass and stale Claude failure-reason loss. Initial local regressions and guards pass 113 targeted tests; this is preliminary and not the unified implementation. The eligibility guard must move to provider adapter and be integrated with durable scheduling before release. No live verification, PR, deployment or watcher yet.
+
+Execution and verification evidence belongs here. A58/A63 and A93 remain separate existing gates; reconcile their actual state before any live cutover.
+
+```arch-contract
+scope: [src, config, scripts]
+retired:
+  - _quota_prewarm_supervisor_loop
+  - _build_quota_prewarmer
+```
+
+### Implementation takeover, 2026-12-02
+
+- Preserved Terra's half-open budget gate and stale evidence regression. The controller now owns provider policies, durable budgets and circuits, admission fencing, verification and the acceptance ledger in the existing quota database. The worker uses its existing poller, execution slots and durable result spool.
+- The installed Codex app-server initially inherited MCP despite an empty override table. The corrected configuration disables the effective servers by name. A loopback inference fixture captured one native Responses request with zero tools, saw no configured MCP child start and verified quiescence. No paid turn was used for this runtime test.
+- The live controller previously had Claude prewarm enabled. Keep the existing worker behavior during rolling deployment, then migrate after quota-capable workers are visible. Codex prewarm remains opt-in. The operator reported Claude currently lacks a paid plan. Worker promotion and live acceptance are separate gates.

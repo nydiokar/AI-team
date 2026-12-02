@@ -176,13 +176,12 @@ def build_router(
         from src.control.db import RUNTIME_FLAG_DEFINITIONS, render_runtime_flag
 
         db = core._db()
-        return JSONResponse({
-            "ok": True,
-            "flags": [
-                render_runtime_flag(name, db=db)
-                for name in sorted(RUNTIME_FLAG_DEFINITIONS.keys())
-            ],
-        })
+        flags = [render_runtime_flag(name, db=db) for name in sorted(RUNTIME_FLAG_DEFINITIONS)]
+        for flag in flags:
+            if flag["flag_name"] == "QUOTA_PREWARM_ENABLED":
+                flag["registry_writable"] = False
+                flag["description"] = "Legacy migration input. Configure prewarming at /api/quota-config/claude."
+        return JSONResponse({"ok": True, "flags": flags})
 
     @router.put("/api/flags/{flag_name}", responses={200: {"model": FlagSetOut, "description": "Updated runtime flag."}})
     def api_set_flag(flag_name: str, body: RuntimeFlagBody) -> JSONResponse:
@@ -200,6 +199,11 @@ def build_router(
                 status_code=404,
                 detail={"ok": False, "reason": "unknown_flag"},
             )
+        if name == "QUOTA_PREWARM_ENABLED":
+            raise HTTPException(status_code=409, detail={
+                "ok": False, "reason": "quota_flag_migrated",
+                "message": "Use /api/quota-config/claude.",
+            })
         if not runtime_flag_registry_writable(name):
             raise HTTPException(
                 status_code=409,
@@ -247,6 +251,11 @@ def build_router(
                 status_code=404,
                 detail={"ok": False, "reason": "unknown_flag"},
             )
+        if name == "QUOTA_PREWARM_ENABLED":
+            raise HTTPException(status_code=409, detail={
+                "ok": False, "reason": "quota_flag_migrated",
+                "message": "Use /api/quota-config/claude.",
+            })
         if not runtime_flag_registry_writable(name):
             raise HTTPException(
                 status_code=409,

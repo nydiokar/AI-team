@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +18,7 @@ from src.control import app_metrics
 from src.control import control_api as core
 
 from src.control.routes._responses import TokenTotals, UsdSummary
+from src.services.quota_policy_store import PolicyConflict, QuotaPolicy, QuotaPolicyUpdate
 
 if TYPE_CHECKING:
     from src.control.db import MeshDB
@@ -198,6 +199,32 @@ class SystemAlertsOut(BaseModel):
 _QUOTA_READ_SLOTS = threading.BoundedSemaphore(4)
 
 
+class QuotaPolicyOut(BaseModel):
+    provider: str
+    revision: int
+    policy: QuotaPolicy
+
+
+class QuotaProviderStatusOut(BaseModel):
+    revision: int
+    policy: QuotaPolicy
+    capabilities: dict
+    state: dict
+    reason: str
+    next_observe: float
+    next_prewarm: float
+    pending_operation: str | None
+    unsettled_attempt: str | None
+    available_runtimes: list[dict] = Field(default_factory=list)
+    legacy_prewarm_enabled: bool | None = None
+
+
+class QuotaConfigOut(BaseModel):
+    providers: dict[str, QuotaProviderStatusOut]
+    migration: dict[str, str]
+    acceptance: dict
+
+
 class QuotaWindowsOut(BaseModel):
     enabled: bool
     mode: str
@@ -375,6 +402,41 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         rows = db.list_recent_system_alerts(limit=limit) if db is not None else []
         return JSONResponse({"ok": True, "alerts": rows})
 
+    @router.get("/api/quota-config", responses={200: {"model": QuotaConfigOut}})
+    def api_quota_config() -> JSONResponse:
+        if not _QUOTA_READ_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="quota_read_busy")
+        try:
+            scheduler = getattr(orchestrator, "quota_scheduler", None)
+            if scheduler is None:
+                raise HTTPException(status_code=503, detail="quota_scheduler_unavailable")
+            return JSONResponse(scheduler.read_status())
+        except sqlite3.Error:
+            raise HTTPException(status_code=503, detail="quota_store_unavailable") from None
+        finally:
+            _QUOTA_READ_SLOTS.release()
+
+    @router.put(
+        "/api/quota-config/{provider}", responses={200: {"model": QuotaPolicyOut}},
+        openapi_extra={"requestBody": {"required": True, "content": {
+            "application/json": {"schema": QuotaPolicyUpdate.model_json_schema()},
+        }}},
+    )
+    async def api_set_quota_config(provider: str, request: Request) -> JSONResponse:
+        from src.control.quota_http import quota_request
+        scheduler = getattr(orchestrator, "quota_scheduler", None)
+        if scheduler is None:
+            raise HTTPException(status_code=503, detail="quota_scheduler_unavailable")
+
+        def update(payload: QuotaPolicyUpdate) -> dict:
+            try:
+                revision = scheduler.policies.replace(provider, payload)
+            except PolicyConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            return {"provider": provider, "revision": revision, "policy": payload.policy.model_dump()}
+
+        return JSONResponse(await quota_request(request, QuotaPolicyUpdate, update))
+
     @router.get(
         "/api/quota-windows",
         responses={200: {"model": QuotaWindowsOut, "description": "Quota window coordinator + prewarmer status"}},
@@ -410,10 +472,13 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             # The prewarmer's own view (is a window running, when does it end,
             # what did the last activation do) rides on the same read — one
             # place to answer "what is the window rhythm right now?".
-            prewarmer = getattr(orchestrator, "quota_prewarmer", None)
-            status["prewarm"] = (
-                prewarmer.read_status() if prewarmer is not None else {"enabled": False}
-            )
+            scheduler = getattr(orchestrator, "quota_scheduler", None)
+            if scheduler is not None:
+                status["quota_policy"] = scheduler.read_status()
+                status["prewarm"] = status["quota_policy"]["providers"]["claude"]["state"]
+                status["mode"] = "unified"
+            else:
+                status["prewarm"] = {"enabled": False}
             return JSONResponse(status)
         except Exception:
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "quota_store_unavailable"})

@@ -388,6 +388,23 @@ async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_fail
 
 
 @pytest.mark.asyncio
+async def test_claude_stale_inactive_window_keeps_failure_reason():
+    fail = False
+
+    async def read_usage():
+        if fail:
+            raise RuntimeError("unavailable")
+        return _get_usage_response(five=0.0, five_reset=None)
+
+    adapter = ClaudeGetUsageQuotaAdapter(principal_key="account", read_usage=read_usage)
+    await adapter.observe("five_hour")
+    fail = True
+    adapter._cached_snapshot_at = 0.0
+    snapshot = await adapter.observe("five_hour")
+    assert snapshot.unavailable_reason.startswith("claude_get_usage_stale_after_failure:")
+
+
+@pytest.mark.asyncio
 async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_empty_rate_limits(tmp_path):
     now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
     empty = False

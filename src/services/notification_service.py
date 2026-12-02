@@ -547,6 +547,21 @@ class NotificationService:
         except Exception as e:
             logger.debug("maybe_push_case_resume failed case=%s err=%s", case_id, e)
 
+    def quota_acceptance_channel_ready(self) -> bool:
+        from config import config
+
+        tg = self._telegram
+        return bool(config.telegram.notification_chat_id and tg and tg.app)
+
+    async def notify_quota_acceptance(self, verdict: str) -> int:
+        from config import config
+
+        message = await self._telegram.app.bot.send_message(
+            chat_id=config.telegram.notification_chat_id, text=verdict,
+            read_timeout=10, write_timeout=10, connect_timeout=5, pool_timeout=5,
+        )
+        return message.message_id
+
     async def notify_restart(
         self,
         *,

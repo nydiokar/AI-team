@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -268,7 +269,12 @@ class QuotaWindowPrewarmer:
         now = self._now()
         self._roll_day(now)
 
-        reset_at = normalize_utc(snapshot.get("reset_at")) if snapshot is not None else None
+        if not usable_window(snapshot, now):
+            return PrewarmDecision(
+                action="skip_no_telemetry", reason="invalid_or_stale_snapshot",
+                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
+            )
+        reset_at = normalize_utc(snapshot.get("reset_at"))
         window_open = reset_at is not None and reset_at > now
 
         # A healthy OPEN window is positive proof the account and the mechanism
@@ -279,6 +285,7 @@ class QuotaWindowPrewarmer:
         if window_open and self.state.circuit_open and self.state.circuit_recoverable:
             self._close_circuit("window_open")
 
+        half_open = False
         if self.state.circuit_open:
             if self.state.circuit_recoverable:
                 due = (self.state.circuit_opened_at or now) + timedelta(
@@ -287,25 +294,19 @@ class QuotaWindowPrewarmer:
                 if now >= due:
                     # Cooldown elapsed: allow ONE half-open trial. tick_once closes
                     # the circuit on success, or reopens it with a longer backoff.
+                    half_open = True
+                else:
                     return PrewarmDecision(
-                        action="activate", reason="circuit_half_open",
+                        action="skip_circuit_open",
+                        reason=self.state.circuit_reason or "circuit_open",
+                        next_check_at=due,
                     )
+            else:
                 return PrewarmDecision(
                     action="skip_circuit_open",
                     reason=self.state.circuit_reason or "circuit_open",
-                    next_check_at=due,
+                    next_check_at=now + timedelta(seconds=self.poll_interval_sec),
                 )
-            return PrewarmDecision(
-                action="skip_circuit_open",
-                reason=self.state.circuit_reason or "circuit_open",
-                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
-            )
-        if snapshot is None:
-            return PrewarmDecision(
-                action="skip_no_telemetry", reason="no_five_hour_snapshot",
-                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
-            )
-
         if window_open:
             # Someone (usually the operator) is already inside a window. Nothing
             # to buy: come back just after it closes, which is the ONLY moment
@@ -317,6 +318,11 @@ class QuotaWindowPrewarmer:
                 next_check_at=reset_at + timedelta(seconds=self.delay_after_reset_sec),
             )
 
+        if snapshot.get("limit_reached") or snapshot["used_percent"] >= 100:
+            return PrewarmDecision(
+                action="skip_limit_reached", reason="provider_quota_exhausted",
+                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
+            )
         if self.max_per_day and self.state.activations_today >= self.max_per_day:
             return PrewarmDecision(
                 action="skip_budget",
@@ -331,7 +337,9 @@ class QuotaWindowPrewarmer:
                     action="skip_min_interval", reason="min_interval_not_elapsed",
                     next_check_at=earliest,
                 )
-        return PrewarmDecision(action="activate", reason="no_open_window")
+        return PrewarmDecision(
+            action="activate", reason="circuit_half_open" if half_open else "no_open_window",
+        )
 
     def _roll_day(self, now: datetime) -> None:
         day = now.date().isoformat()
@@ -403,8 +411,8 @@ class QuotaWindowPrewarmer:
                 next_check_at=self._now() + timedelta(seconds=self.poll_interval_sec),
             )
 
-        percent_before = _percent(before)
         self._emit("prewarm.activation_started", {})
+        started = self._now()
         result: Dict[str, Any] = await adapter.activate(FIVE_HOUR_BUCKET)
         now = self._now()
         self.state.last_activation_at = now
@@ -428,11 +436,25 @@ class QuotaWindowPrewarmer:
             verified = self._latest_five_hour()
             opened_reset_at = normalize_utc((verified or {}).get("reset_at"))
             opened = opened_reset_at is not None and opened_reset_at > now
+        return self.finish_attempt(before, verified, result, verified_since=started,
+                                   half_open=decision.reason == "circuit_half_open")
+
+    def finish_attempt(
+        self, before: Optional[Dict[str, Any]], verified: Optional[Dict[str, Any]],
+        result: Dict[str, Any], *, verified_since: datetime, half_open: bool,
+        uncertain_if_unverified: bool = False,
+    ) -> PrewarmDecision:
+        now = self._now()
+        observed_at = normalize_utc((verified or {}).get("observed_at"))
+        if not usable_window(verified, now) or observed_at is None or observed_at < verified_since:
+            verified = None
+        opened_reset_at = normalize_utc((verified or {}).get("reset_at"))
+        opened = opened_reset_at is not None and opened_reset_at > now
         self.state.seen_reset_at = opened_reset_at   # new baseline for drift
 
         # COST, measured the only honest way (spec §13): the provider's own
         # utilization delta across the activation, not the prompt we sent.
-        cost_percent = _delta(percent_before, _percent(verified))
+        cost_percent = _delta(_percent(before), _percent(verified))
         self.state.last_cost_percent = cost_percent
         result = {**result, "cost_percent": cost_percent}
         if (cost_percent is not None and self.max_activation_percent > 0
@@ -476,9 +498,12 @@ class QuotaWindowPrewarmer:
         # would mean the anchored-window premise no longer holds. Both are
         # failures of this mechanism and must not be retried on schedule.
         self.state.consecutive_failures += 1
-        self.state.last_outcome = "failed" if not result.get("ok") else "no_window_observed"
+        self.state.last_outcome = (
+            "uncertain" if result.get("uncertain") or (uncertain_if_unverified and result.get("ok"))
+            else "no_window_observed" if result.get("ok") else "failed"
+        )
         self._record(now, self.state.last_outcome, result, opened_reset_at)
-        if decision.reason == "circuit_half_open":
+        if half_open:
             # The one trial we allowed after the cooldown failed too — keep the
             # circuit open but back off longer before the next trial (bounded by
             # circuit_cooldown_max_sec). Never a permanent latch.
@@ -576,9 +601,9 @@ class QuotaWindowPrewarmer:
         except Exception:
             pass
 
-    def read_status(self) -> Dict[str, Any]:
+    def read_status(self, *, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Read-only status for the operator (Control API / diagnostics)."""
-        snapshot = self._latest_five_hour()
+        snapshot = sample if sample is not None else self._latest_five_hour()
         reset_at = normalize_utc((snapshot or {}).get("reset_at"))
         now = self._now()
         return {
@@ -604,6 +629,23 @@ class QuotaWindowPrewarmer:
             "semantics_suspect": self.state.semantics_suspect,
             "history": list(self.state.history[-10:]),
         }
+
+
+def usable_window(snapshot: Optional[Dict[str, Any]], now: datetime) -> bool:
+    row = snapshot or {}
+    observed_at = normalize_utc(row.get("observed_at"))
+    used = row.get("used_percent")
+    quality = row.get("telemetry_quality")
+    reset = row.get("reset_at")
+    return (
+        observed_at is not None and 0 <= (now - observed_at).total_seconds() <= 300
+        and not isinstance(used, bool) and isinstance(used, (int, float))
+        and math.isfinite(used) and 0 <= used <= 100
+        and (quality == "authoritative" or (
+            quality == "partial" and row.get("unavailable_reason") == "quota_bucket_incomplete"
+        ))
+        and (reset is None or normalize_utc(reset) is not None)
+    )
 
 
 def _percent(snapshot: Optional[Dict[str, Any]]) -> Optional[float]:

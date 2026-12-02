@@ -31,7 +31,7 @@ MAX_LATE = 256
 REQUEST_METHODS = frozenset({
     "initialize", "thread/start", "thread/resume", "thread/unsubscribe",
     "thread/archive", "thread/compact/start", "turn/start", "turn/interrupt",
-    "model/list", "thread/read", "account/rateLimits/read",
+    "model/list", "thread/read", "account/rateLimits/read", "config/read",
 })
 CONSUMED_NOTIFICATIONS = frozenset({
     "turn/started", "turn/completed", "thread/tokenUsage/updated",
@@ -169,7 +169,8 @@ class CodexAppServerClient:
             thread.start()
         try:
             self.request("initialize", {"clientInfo": {"name": "ai-team", "version": "1"},
-                                        "capabilities": {"experimentalApi": False}})
+                                        # Per-thread empty environment disables native workspace tools.
+                                        "capabilities": {"experimentalApi": True}})
             self.writes.put_nowait(b'{"method":"initialized","params":{}}\n')
             # Account metadata only: no inference and no token spend. Optional
             # for API-key/older runtimes; never prevent sessions from starting.
@@ -205,13 +206,33 @@ class CodexAppServerClient:
         routed instead of failing the shared client.
         """
         result = self.request("account/rateLimits/read", {}, timeout=timeout)
-        self._set_rate_limits(result.get("rateLimits"))
-        return dict(self.rate_limits)
+        from src.core.telemetry_adapters.codex import native_rate_limits
+
+        limits = native_rate_limits(result.get("rateLimits"))
+        self.rate_limits = limits
+        return dict(limits)
+
+    def effective_mcp_servers(self, cwd: str) -> tuple[str, ...]:
+        result = self.request("config/read", {"cwd": cwd}, timeout=5.0)
+        config = result.get("config")
+        if not isinstance(config, dict):
+            raise CodexProtocolError("codex_quota_config_unavailable")
+        servers = config.get("mcp_servers")
+        if servers is None:
+            return ()
+        if not isinstance(servers, dict):
+            raise CodexProtocolError("codex_quota_mcp_config_invalid")
+        return tuple(servers)
 
     def attach_thread(self, thread_id: str, cwd: str, model: str | None,
-                      config: dict[str, JsonValue]) -> dict[str, JsonValue]:
+                      config: dict[str, JsonValue], *,
+                      isolated: bool = False) -> dict[str, JsonValue]:
         params: dict[str, JsonValue] = {"cwd": cwd, "model": model,
             "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
+        if isolated:
+            params.update({"sandbox": "read-only", "ephemeral": True, "environments": [],
+                           "baseInstructions": "Answer directly in one short reply.",
+                           "developerInstructions": "Do not call tools."})
         if thread_id:
             params.update({"threadId": thread_id, "excludeTurns": True})
         return self.request("thread/resume" if thread_id else "thread/start", params, timeout=RPC_TIMEOUT)
@@ -219,10 +240,13 @@ class CodexAppServerClient:
     def start_turn(self, thread_id: str, message: str, cwd: str,
                    model: str | None, effort: str | None,
                    client_message_id: str | None = None,
-                   on_late: Callable[[dict[str, JsonValue]], None] | None = None) -> dict[str, JsonValue]:
+                   on_late: Callable[[dict[str, JsonValue]], None] | None = None,
+                   *, isolated: bool = False) -> dict[str, JsonValue]:
         params: dict[str, JsonValue] = {"threadId": thread_id,
             "input": [{"type": "text", "text": message}], "cwd": cwd,
             "model": model, "effort": effort}
+        if isolated:
+            params["environments"] = []
         if client_message_id:
             # Native correlation: echoed as the userMessage item's ``clientId``
             # and persisted in the thread's turn history.

@@ -31,6 +31,8 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Quer
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+from src.services.quota_operations import QUOTA_CLAIM_PREFIX, QUOTA_PROTOCOL, QuotaOperation, QuotaReceipt
 from starlette.requests import ClientDisconnect
 
 _STAGING_ROOT = Path(__file__).resolve().parent.parent.parent / "state" / "uploads"
@@ -55,8 +57,6 @@ _JOBS_LIST_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOB_RESULT_SLOTS = threading.BoundedSemaphore(4)
 _JOB_DONE_SLOTS = threading.BoundedSemaphore(4)
 _JOB_WRITE_SLOTS = threading.BoundedSemaphore(4)
-_QUOTA_OBSERVATION_SLOTS = threading.BoundedSemaphore(4)
-_QUOTA_OBSERVATION_BODY_TIMEOUT_SEC = 5.0
 
 # --- Deferred telemetry projection ------------------------------------------
 # Raw telemetry events insert synchronously (fast, indexed). The CPU-bound turn
@@ -747,44 +747,20 @@ async def submit_quota_observation(request: Request) -> Dict[str, Any]:
     services share ``controller/state``), exactly like ``/telemetry/batches``
     shares ``mesh.db``.
     """
-    from src.services.quota_window_coordinator import ingest_worker_quota_observation
+    from src.control.quota_http import quota_request
+    from src.services.quota_policy_store import QuotaPolicyStore
+    from src.services.quota_window_coordinator import _ingest_store, ingest_worker_quota_observation
 
-    if not _QUOTA_OBSERVATION_SLOTS.acquire(blocking=False):
-        raise HTTPException(status_code=429, detail="quota_observation_busy")
-    release_here = True
-    try:
-        body = bytearray()
-        async with asyncio.timeout(_QUOTA_OBSERVATION_BODY_TIMEOUT_SEC):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > 16 * 1024:
-                    raise HTTPException(status_code=413, detail="quota_observation_body_too_large")
-                body.extend(chunk)
-        try:
-            payload = QuotaObservationPayload.model_validate_json(body)
-        except (ValidationError, ValueError):
-            raise HTTPException(status_code=422, detail="invalid_quota_observation") from None
+    def ingest(payload: QuotaObservationPayload) -> Dict[str, Any]:
+        from config import config
 
-        def ingest() -> Dict[str, Any]:
-            return asyncio.run(ingest_worker_quota_observation(**payload.model_dump()))
+        store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
+        if not store.legacy_observation_allowed(payload.provider):
+            return {"accepted": False, "reason": "quota_policy_owns_observation"}
+        return asyncio.run(ingest_worker_quota_observation(**payload.model_dump()))
 
-        future = asyncio.get_running_loop().run_in_executor(None, ingest)
+    return await quota_request(request, QuotaObservationPayload, ingest)
 
-        def finished(done: asyncio.Future[Dict[str, Any]]) -> None:
-            _QUOTA_OBSERVATION_SLOTS.release()
-            if not done.cancelled():
-                done.exception()
-
-        future.add_done_callback(finished)
-        release_here = False
-        result = await asyncio.shield(future)
-        return {"accepted": bool(result.get("accepted")), **result}
-    except TimeoutError:
-        raise HTTPException(status_code=408, detail="quota_observation_body_timeout") from None
-    except (sqlite3.Error, OSError):
-        raise HTTPException(status_code=503, detail="quota_observation_unavailable") from None
-    finally:
-        if release_here:
-            _QUOTA_OBSERVATION_SLOTS.release()
 
 
 # ---------------------------------------------------------------------------
@@ -984,6 +960,24 @@ def control_runtime_flags() -> RuntimeFlagSnapshotOut:
         if r.get("flag_name") in RUNTIME_FLAG_DEFINITIONS
         and runtime_flag_registry_writable(str(r["flag_name"]))
     ]
+    from config import config
+    from src.services.quota_policy_store import QuotaPolicyStore
+    from src.services.quota_window_coordinator import _ingest_store
+
+    legacy_allowed = True
+    if Path(config.quota.db_path).is_file():
+        try:
+            store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
+            claude_policy = store.policies().get("claude")
+            legacy_allowed = not store.legacy_prewarm_retired() and (
+                claude_policy is None or claude_policy[1].prewarm_enabled
+            )
+        except (sqlite3.Error, OSError):
+            legacy_allowed = False
+    if not legacy_allowed:
+        # Explicit false overrides an old carrier's own environment after handoff.
+        rows = [row for row in rows if row.flag_name != "QUOTA_PREWARM_ENABLED"]
+        rows.append(RuntimeFlagRowOut(flag_name="QUOTA_PREWARM_ENABLED", value="0", set_at=""))
     digest = hashlib.sha256(
         json.dumps([[r.flag_name, r.value, r.set_at] for r in rows]).encode()
     ).hexdigest()[:16]
@@ -1051,6 +1045,67 @@ def claim_task(task_id: str, payload: ClaimPayload) -> Dict[str, Any]:
     if task:
         _strip_managed_secrets(task)
     return {"status": "claimed", "task": task}
+
+
+class QuotaWorkerPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_id: str = Field(pattern=r"^[a-zA-Z0-9._:-]{1,128}$")
+    incarnation_id: str = Field(min_length=1, max_length=128)
+    receipt: QuotaReceipt | None = None
+
+
+@app.post("/tasks/{task_id}/quota", dependencies=[Depends(_require_auth)])
+async def quota_worker_operation(task_id: str, request: Request) -> dict[str, Any]:
+    from src.control.quota_http import quota_request
+
+    if not re.fullmatch(r"[a-f0-9]{32}", task_id):
+        raise HTTPException(status_code=422, detail="invalid_quota_task_id")
+    return await quota_request(request, QuotaWorkerPayload, lambda payload: _quota_worker(task_id, payload))
+
+
+def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
+    from config import config
+    from src.services.quota_policy_store import QuotaPolicyStore
+    from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
+    from src.services.quota_scheduler import node_quota_capabilities
+    from src.services.quota_window_coordinator import _ingest_store, utc_now
+
+    db = get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
+    row = store.operation(task_id)
+    if row is None or row["node"] != payload.node_id:
+        raise HTTPException(status_code=409, detail="quota_operation_unavailable")
+    now = utc_now()
+    if payload.receipt is not None:
+        if not store.record(task_id, payload.node_id, payload.receipt, now, incarnation=payload.incarnation_id):
+            raise HTTPException(status_code=409, detail="quota_receipt_refused")
+        return {"status": "accepted", "task_id": task_id,
+                "claim_token": f"{QUOTA_CLAIM_PREFIX}{payload.incarnation_id}"}
+
+    if row["phase"] != "queued":
+        raise HTTPException(status_code=409, detail="quota_operation_unavailable")
+    op = QuotaOperation.model_validate_json(row["request"])
+    node = db.get_node(payload.node_id)
+    capabilities = node_quota_capabilities(node) if node else {}
+    spec = QUOTA_PROVIDER_SPECS[op.provider]
+    legacy_handoff = op.kind == "activate" and spec.legacy_prewarm and any(
+        spec.backend in (cap := node_quota_capabilities(other)).get("backends", [])
+        and cap.get("quota_protocol") != QUOTA_PROTOCOL
+        for other in db.list_nodes("online")
+    )
+    if (node is None or node["incarnation_id"] != payload.incarnation_id or node["status"] != "online"
+            or capabilities.get("quota_protocol") != QUOTA_PROTOCOL or legacy_handoff
+            or (op.kind == "activate" and spec.legacy_prewarm and not store.legacy_prewarm_retired())
+            or spec.backend not in capabilities.get("backends", [])
+            or (op.kind == "activate"
+                and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash)
+            or not db.claim_task(task_id, payload.node_id, quota=True)
+            or not store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)):
+        raise HTTPException(status_code=409, detail="quota_claim_refused")
+    return {"operation": op.model_dump()}
 
 
 def _strip_managed_secrets(row: Dict[str, Any]) -> Dict[str, Any]:

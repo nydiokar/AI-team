@@ -8,12 +8,16 @@ import threading
 import httpx
 import pytest
 
+from src.control import quota_http
 from src.control import task_server as ts
 from src.services import quota_window_coordinator as qwc
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
+    from config import config
+
+    monkeypatch.setattr(config.quota, "db_path", str(tmp_path / "quota.db"))
     monkeypatch.setattr(ts, "_worker_token", lambda: "quota-test")
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=ts.app), base_url="http://test",
@@ -68,9 +72,9 @@ async def test_quota_http_dependency_failure_is_structured(client, monkeypatch) 
 
 @pytest.mark.asyncio
 async def test_quota_slow_body_times_out_and_releases_capacity(client, monkeypatch) -> None:
-    monkeypatch.setattr(ts, "_QUOTA_OBSERVATION_BODY_TIMEOUT_SEC", 0.02)
+    monkeypatch.setattr(quota_http, "_BODY_TIMEOUT_SEC", 0.02)
     slots = threading.BoundedSemaphore(1)
-    monkeypatch.setattr(ts, "_QUOTA_OBSERVATION_SLOTS", slots)
+    monkeypatch.setattr(quota_http, "_SLOTS", slots)
 
     async def slow_body():
         yield b"{"
@@ -88,7 +92,7 @@ async def test_quota_cancelled_waiters_keep_actual_work_bounded(client, monkeypa
     started = threading.Event()
     release = threading.Event()
     slots = threading.BoundedSemaphore(1)
-    monkeypatch.setattr(ts, "_QUOTA_OBSERVATION_SLOTS", slots)
+    monkeypatch.setattr(quota_http, "_SLOTS", slots)
 
     async def blocked(**kwargs):
         started.set()

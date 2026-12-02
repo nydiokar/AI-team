@@ -1093,3 +1093,20 @@ rewrite. **Verify against code before starting — do not trust this prose over 
 - Postgres migration — trigger: >5 nodes or observed SQLite write contention.
 - **M-Mesh** (distributed event bus, shared state store, leader election) — "DO NOT build until the app is operable."
 - **ACP / A2A bridges**, **Supervisor agents & workflow engine**, **Transport/role/prompt/tool registries**, **Native mobile** — all deferred from the cockpit spec; no consuming surface yet.
+
+### A121 quota service bounds
+
+Quota policy mutations, carrier claims and receipts, and legacy observation
+ingest share four request slots per controller process. Each body is streamed
+up to 16 KiB with a five-second read deadline. At 100 callers, at most four
+enter parsing or backing work in each process. The rest receive 429. ASGI and
+SQLite native buffers are outside that bound. The carrier waits ten seconds
+for a claim or receipt request and replays its spooled receipt after a
+transient failure. Malformed requests fail before state mutation. SQLite
+unavailability returns 503. SQLite has a five-second per-lock wait. Native I/O,
+transaction commit and the backing thread have no additional hard deadline.
+The gateway and task-server share the same quota DB. Two admitted provider
+activations can be unsettled at a time, with one active operation per
+configured provider. Provider response size and delivery receipts are bounded.
+Codex unsubscribe acknowledges the subscription release. Native thread
+eviction may finish later. See the [A121 dispatch](dispatch/AGENT_121_UNIFIED_QUOTA_SUBSYSTEM.md).
