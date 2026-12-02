@@ -52,3 +52,9 @@ retired:
   - _quota_prewarm_supervisor_loop
   - _build_quota_prewarmer
 ```
+
+### Implementation takeover, 2026-12-02
+
+- Preserved Terra's half-open budget gate and stale evidence regression. The controller now owns provider policies, durable budgets and circuits, admission fencing, verification and the acceptance ledger in the existing quota database. The worker uses its existing poller, execution slots and durable result spool.
+- The installed Codex app-server initially inherited MCP despite an empty override table. The corrected configuration disables the effective servers by name. A loopback inference fixture captured one native Responses request with zero tools, saw no configured MCP child start and verified quiescence. No paid turn was used for this runtime test.
+- The live controller previously had Claude prewarm enabled. Keep the existing worker behavior during rolling deployment, then migrate after quota-capable workers are visible. Codex prewarm remains opt-in. The operator reported Claude currently lacks a paid plan. Worker promotion and live acceptance are separate gates.

@@ -2572,7 +2572,7 @@ class MeshDB:
                 raise
             logger.warning("event=db_record_audit_turn_failed task_id=%s err=%s", task_id, e)
 
-    def claim_task(self, task_id: str, node_id: str) -> bool:
+    def claim_task(self, task_id: str, node_id: str, *, quota: bool = False) -> bool:
         """Atomically claim a pending task. Returns True if claim succeeded.
 
         [A82 Stage 4e review F4 / Stage 8a] A pending legacy session EXECUTION
@@ -2607,8 +2607,10 @@ class MeshDB:
                         SET status = 'claimed', claimed_by = ?, claimed_at = ?, updated_at = ?,
                             claimer_incarnation = (SELECT incarnation_id FROM nodes WHERE node_id = ?)
                         WHERE id = ? AND status = 'pending' AND COALESCE(queue_protocol, 0) = 0
+                          AND (action = 'quota_operation') = ?
+                          AND (NOT ? OR machine_id = ?)
                         """,
-                        (node_id, now, now, node_id, task_id),
+                        (node_id, now, now, node_id, task_id, quota, quota, node_id),
                     )
                     claimed = conn.execute(
                         "SELECT changes()"
@@ -2637,7 +2639,7 @@ class MeshDB:
                     UPDATE mesh_tasks
                     SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                         claimer_incarnation = NULL, updated_at = ?
-                    WHERE id = ? AND claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0
+                    WHERE id = ? AND claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0 AND action <> 'quota_operation'
                     """,
                     (now, task_id, node_id),
                 )
@@ -2659,7 +2661,7 @@ class MeshDB:
         try:
             with self._write() as conn:
                 rows = conn.execute(
-                    "SELECT id FROM mesh_tasks WHERE claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0",
+                    "SELECT id FROM mesh_tasks WHERE claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0 AND action <> 'quota_operation'",
                     (node_id,),
                 ).fetchall()
                 task_ids = [r[0] for r in rows]
@@ -2669,7 +2671,7 @@ class MeshDB:
                         UPDATE mesh_tasks
                         SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                             claimer_incarnation = NULL, updated_at = ?
-                        WHERE claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0
+                        WHERE claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0 AND action <> 'quota_operation'
                         """,
                         (now, node_id),
                     )
@@ -2851,6 +2853,7 @@ class MeshDB:
                 WHERE t.status = 'claimed'
                   AND t.claimed_at IS NOT NULL
                   AND COALESCE(t.queue_protocol, 0) = 0
+                  AND t.action <> 'quota_operation'
                 """,
             ).fetchall()
             conn.close()

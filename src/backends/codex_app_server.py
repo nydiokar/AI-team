@@ -31,7 +31,7 @@ MAX_LATE = 256
 REQUEST_METHODS = frozenset({
     "initialize", "thread/start", "thread/resume", "thread/unsubscribe",
     "thread/archive", "thread/compact/start", "turn/start", "turn/interrupt",
-    "model/list", "thread/read", "account/rateLimits/read",
+    "model/list", "thread/read", "account/rateLimits/read", "config/read",
 })
 CONSUMED_NOTIFICATIONS = frozenset({
     "turn/started", "turn/completed", "thread/tokenUsage/updated",
@@ -205,13 +205,33 @@ class CodexAppServerClient:
         routed instead of failing the shared client.
         """
         result = self.request("account/rateLimits/read", {}, timeout=timeout)
-        self._set_rate_limits(result.get("rateLimits"))
-        return dict(self.rate_limits)
+        from src.core.telemetry_adapters.codex import native_rate_limits
+
+        limits = native_rate_limits(result.get("rateLimits"))
+        self.rate_limits = limits
+        return dict(limits)
+
+    def effective_mcp_servers(self, cwd: str) -> tuple[str, ...]:
+        result = self.request("config/read", {"cwd": cwd}, timeout=5.0)
+        config = result.get("config")
+        if not isinstance(config, dict):
+            raise CodexProtocolError("codex_quota_config_unavailable")
+        servers = config.get("mcp_servers")
+        if servers is None:
+            return ()
+        if not isinstance(servers, dict):
+            raise CodexProtocolError("codex_quota_mcp_config_invalid")
+        return tuple(servers)
 
     def attach_thread(self, thread_id: str, cwd: str, model: str | None,
-                      config: dict[str, JsonValue]) -> dict[str, JsonValue]:
+                      config: dict[str, JsonValue], *,
+                      isolated: bool = False) -> dict[str, JsonValue]:
         params: dict[str, JsonValue] = {"cwd": cwd, "model": model,
             "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
+        if isolated:
+            params.update({"sandbox": "read-only", "ephemeral": True,
+                           "baseInstructions": "Answer directly in one short reply.",
+                           "developerInstructions": "Do not call tools."})
         if thread_id:
             params.update({"threadId": thread_id, "excludeTurns": True})
         return self.request("thread/resume" if thread_id else "thread/start", params, timeout=RPC_TIMEOUT)

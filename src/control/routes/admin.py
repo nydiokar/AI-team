@@ -200,6 +200,8 @@ def build_router(
                 status_code=404,
                 detail={"ok": False, "reason": "unknown_flag"},
             )
+        if name == "QUOTA_PREWARM_ENABLED":
+            raise HTTPException(status_code=409, detail="Use /api/quota-config/claude")
         if not runtime_flag_registry_writable(name):
             raise HTTPException(
                 status_code=409,
@@ -247,6 +249,8 @@ def build_router(
                 status_code=404,
                 detail={"ok": False, "reason": "unknown_flag"},
             )
+        if name == "QUOTA_PREWARM_ENABLED":
+            raise HTTPException(status_code=409, detail="Use /api/quota-config/claude")
         if not runtime_flag_registry_writable(name):
             raise HTTPException(
                 status_code=409,

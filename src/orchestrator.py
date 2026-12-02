@@ -850,6 +850,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         Sets self.quota_coordinator.
         """
         self.quota_coordinator = None
+        self.quota_scheduler = None
         try:
             from src.control.db import runtime_flag_enabled
             quota_enabled = runtime_flag_enabled("QUOTA_COORDINATOR_ENABLED")
@@ -870,7 +871,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             self.quota_coordinator = build_quota_coordinator_from_config(
                 enabled=True,
                 event_handlers=event_handlers,
-                observe_locally=observe_locally,
+                observe_locally=False,
             )
             logger.info(
                 "event=quota_coordinator_built observe_locally=%s mode=%s",
@@ -880,56 +881,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning(f"Failed to initialize quota coordinator: {e}")
             self.quota_coordinator = None
-        self._build_quota_prewarmer()
+        from src.control.db import get_db
+        from src.services.quota_scheduler import QuotaScheduler
 
-    def _build_quota_prewarmer(self) -> None:
-        """Initialize the window prewarmer (QUOTA_PREWARM_ENABLED flag).
-
-        Strictly downstream of the coordinator: it reads telemetry from the
-        coordinator's store and activates through the coordinator's adapter, so
-        with the coordinator off there is nothing to build. Off ⇒ no object, no
-        task, no model turn — the same zero-side-effect posture as above.
-        """
-        self.quota_prewarmer = None
-        if self.quota_coordinator is None:
-            return
-        try:
-            from src.control.db import runtime_flag_enabled
-            if not runtime_flag_enabled("QUOTA_PREWARM_ENABLED"):
-                return
-            # A prewarmer can only open a window by spending a real model turn
-            # through an activation-capable adapter. On a controller-only host
-            # (ingest_only: GATEWAY_LOCAL_EXECUTION_ENABLED=false) the coordinator
-            # has NO such adapter, so a prewarmer here would tick forever and
-            # never fire — the exact regression the Docker split introduced.
-            # Warming runs where the harness lives (the worker, src/worker/agent.py);
-            # skip loudly here instead of standing up an inert loop that looks
-            # alive but can never activate.
-            if not self._coordinator_can_activate():
-                logger.info(
-                    "event=quota_prewarmer_skipped reason=ingest_only_no_activation_adapter "
-                    "(warming runs on the execution host / worker)"
-                )
-                return
-            from src.services.quota_window_prewarmer import build_prewarmer_from_config
-            self.quota_prewarmer = build_prewarmer_from_config(
-                coordinator=self.quota_coordinator,
-                enabled=True,
-                event_sink=lambda name, payload: self._emit_event(name, None, payload),
+        if self.quota_coordinator is not None:
+            self.quota_scheduler = QuotaScheduler(
+                self.quota_coordinator, get_db(), self._backends,
+                local_execution=observe_locally, notifier=self.notifier,
             )
-        except Exception as e:
-            logger.warning(f"Failed to initialize quota prewarmer: {e}")
-            self.quota_prewarmer = None
-
-    def _coordinator_can_activate(self) -> bool:
-        """True iff the coordinator carries a provider adapter that can spend a
-        turn to open a window. False on an ingest-only controller, whose adapter
-        list is empty by construction (build_quota_coordinator_from_config with
-        observe_locally=False)."""
-        for adapter in getattr(self.quota_coordinator, "adapters", []) or []:
-            if callable(getattr(adapter, "activate", None)):
-                return True
-        return False
 
     # ===========================================================================
     # RESULT PARSING & TEXT EXTRACTION
@@ -5317,14 +5276,8 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         # Start the embedded mesh task server (no-op unless MESH_ENABLED)
         await self._start_embedded_task_server()
-        # Quota observation is disabled by default and observe-only when enabled.
-        if self.quota_coordinator is not None:
-            await self.quota_coordinator.start()
-        # The prewarmer is the one path that may SPEND without a user asking —
-        # separately flagged, off by default, and never built without the
-        # coordinator it verifies against.
-        if getattr(self, "quota_prewarmer", None) is not None:
-            await self.quota_prewarmer.start()
+        if self.quota_scheduler is not None:
+            await self.quota_scheduler.start()
 
         # Start the embedded control API (read surface for the Web UI)
         await self._start_embedded_control_api()
@@ -5406,6 +5359,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                     break
                 await asyncio.sleep(0.1)
 
+        if self.quota_scheduler is not None:
+            await self.quota_scheduler.stop()
+
         # Terminate any live backend child processes before worker cancellation.
         for backend in self._backends.values():
             terminate = getattr(backend, "terminate_active_processes", None)
@@ -5423,10 +5379,6 @@ class TaskOrchestrator(ITaskOrchestrator):
             except Exception as e:
                 logger.error(f"Failed to stop Telegram interface: {e}")
         
-        if getattr(self, "quota_prewarmer", None) is not None:
-            await self.quota_prewarmer.stop()
-        if self.quota_coordinator is not None:
-            await self.quota_coordinator.stop()
         # Stop file watcher
         await self.file_watcher.stop_async()
         self.component_status["file_watcher_running"] = False

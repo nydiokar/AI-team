@@ -27,7 +27,7 @@ _TOOL_TYPES: Dict[str, tuple[str, str]] = {
 class _NativeLimitWindow(BaseModel):
     usedPercent: float = Field(ge=0, le=100, allow_inf_nan=False, strict=True)
     windowDurationMins: int = Field(gt=0, le=525600, strict=True)
-    resetsAt: int = Field(gt=0, strict=True)
+    resetsAt: int | None = Field(gt=0, le=253402300799, strict=True)
 
 
 class _NativeLimits(BaseModel):

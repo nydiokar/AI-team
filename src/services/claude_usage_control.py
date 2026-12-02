@@ -164,6 +164,21 @@ async def read_claude_usage_raw(client: object, *, timeout: float = 60.0) -> dic
     return response
 
 
+def claude_primary_prewarm_reading_valid(raw: dict[str, object]) -> bool:
+    """Accept an explicit empty reset or a valid provider timestamp."""
+    import math
+
+    limits = _object(raw.get("rate_limits")) or {}
+    window = _object(limits.get("five_hour")) or {}
+    used = _number(window.get("utilization"))
+    reset = window.get("resets_at")
+    return (
+        raw.get("rate_limits_available") is True
+        and used is not None and math.isfinite(used) and 0 <= used <= 100
+        and (reset is None or reset == "" or _parse_datetime(reset) is not None)
+    )
+
+
 def normalize_claude_quota(
     raw: dict[str, object],
     *,
@@ -224,9 +239,34 @@ async def read_claude_quota_snapshot(
     return normalize_claude_quota(raw, observed_at=_utc_now())
 
 
+CLAUDE_QUOTA_RUN_ENV = "AI_TEAM_CLAUDE_QUOTA_RUN"
+_claude_quota_runs: set[str] = set()
+
+
+def claude_quota_turn_quiet(run_id: str) -> bool:
+    """Check that the run's SDK call and its stamped Linux child have exited."""
+    import psutil
+
+    if not run_id or run_id in _claude_quota_runs:
+        return False
+    uid = os.geteuid()
+    for process in psutil.process_iter(["uids"]):
+        try:
+            if process.info["uids"] is None or process.info["uids"].effective != uid:
+                continue
+            if process.environ().get(CLAUDE_QUOTA_RUN_ENV) == run_id:
+                return False
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            continue
+        except psutil.AccessDenied:
+            return False
+    return True
+
+
 async def open_claude_window_with_minimal_turn(
     *,
     model: str = "haiku",
+    run_id: str = "",
     cli_path: str | Path | None = None,
     timeout: float = 120.0,
     max_budget_usd: float = 0.05,
@@ -250,11 +290,17 @@ async def open_claude_window_with_minimal_turn(
     incident.
     """
     import tempfile
+    from contextlib import aclosing
 
+    from src.core.test_guard import assert_live_calls_allowed
+
+    assert_live_calls_allowed("claude-quota-prewarm")
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
     out: dict[str, object] = {"ok": False, "usd": None, "session_id": None,
                               "subtype": None, "error": ""}
+    if run_id:
+        _claude_quota_runs.add(run_id)
     try:
         with tempfile.TemporaryDirectory(prefix="ai-team-quota-prewarm-") as tmp:
             options = ClaudeAgentOptions(
@@ -271,29 +317,33 @@ async def open_claude_window_with_minimal_turn(
                 env={
                     **os.environ,
                     "CLAUDE_AGENT_SDK_CLIENT_APP": "ai-team-quota-prewarmer/0",
+                    CLAUDE_QUOTA_RUN_ENV: run_id,
                 },
                 **({"cli_path": str(cli_path)} if cli_path else {}),
             )
 
             async def _run() -> None:
-                async for message in query(prompt=_ACTIVATION_PROMPT, options=options):
-                    if isinstance(message, ResultMessage):
-                        out["ok"] = not bool(getattr(message, "is_error", False))
-                        out["usd"] = getattr(message, "total_cost_usd", None)
-                        out["session_id"] = getattr(message, "session_id", None)
-                        out["subtype"] = getattr(message, "subtype", None)
-                        return
+                async with aclosing(query(prompt=QUOTA_ACTIVATION_PROMPT, options=options)) as messages:
+                    async for message in messages:
+                        if isinstance(message, ResultMessage):
+                            out["ok"] = not bool(getattr(message, "is_error", False))
+                            out["usd"] = getattr(message, "total_cost_usd", None)
+                            out["session_id"] = getattr(message, "session_id", None)
+                            out["subtype"] = getattr(message, "subtype", None)
 
             await asyncio.wait_for(_run(), timeout=max(5.0, timeout))
     except Exception as exc:
+        out["ok"] = False
         out["error"] = f"{type(exc).__name__}"
+    finally:
+        _claude_quota_runs.discard(run_id)
     return out
 
 
 #: Deterministic and boring on purpose (spec §6A): a provider inspecting this
 #: traffic should see a user-authorized scheduler, not something imitating a
 #: person.
-_ACTIVATION_PROMPT: str = "Return only: 0. Do not use tools."
+QUOTA_ACTIVATION_PROMPT: str = "Return only: 0. Do not use tools."
 
 
 async def read_claude_usage_raw_with_new_client(
