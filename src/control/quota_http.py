@@ -15,6 +15,7 @@ from src.services.quota_operations import QUOTA_BODY_LIMIT
 _M = TypeVar("_M", bound=BaseModel)
 _R = TypeVar("_R")
 _SLOTS = threading.BoundedSemaphore(4)
+_BODY_TIMEOUT_SEC = 5.0
 
 
 async def quota_request(request: Request, model: type[_M], work: Callable[[_M], _R]) -> _R:
@@ -23,7 +24,7 @@ async def quota_request(request: Request, model: type[_M], work: Callable[[_M], 
     release_here = True
     try:
         body = bytearray()
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(_BODY_TIMEOUT_SEC):
             async for chunk in request.stream():
                 if len(body) + len(chunk) > QUOTA_BODY_LIMIT:
                     raise HTTPException(status_code=413, detail="quota_observation_body_too_large")

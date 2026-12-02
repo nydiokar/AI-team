@@ -169,7 +169,8 @@ class CodexAppServerClient:
             thread.start()
         try:
             self.request("initialize", {"clientInfo": {"name": "ai-team", "version": "1"},
-                                        "capabilities": {"experimentalApi": False}})
+                                        # Per-thread empty environment disables native workspace tools.
+                                        "capabilities": {"experimentalApi": True}})
             self.writes.put_nowait(b'{"method":"initialized","params":{}}\n')
             # Account metadata only: no inference and no token spend. Optional
             # for API-key/older runtimes; never prevent sessions from starting.
@@ -229,7 +230,7 @@ class CodexAppServerClient:
         params: dict[str, JsonValue] = {"cwd": cwd, "model": model,
             "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
         if isolated:
-            params.update({"sandbox": "read-only", "ephemeral": True,
+            params.update({"sandbox": "read-only", "ephemeral": True, "environments": [],
                            "baseInstructions": "Answer directly in one short reply.",
                            "developerInstructions": "Do not call tools."})
         if thread_id:
@@ -239,10 +240,13 @@ class CodexAppServerClient:
     def start_turn(self, thread_id: str, message: str, cwd: str,
                    model: str | None, effort: str | None,
                    client_message_id: str | None = None,
-                   on_late: Callable[[dict[str, JsonValue]], None] | None = None) -> dict[str, JsonValue]:
+                   on_late: Callable[[dict[str, JsonValue]], None] | None = None,
+                   *, isolated: bool = False) -> dict[str, JsonValue]:
         params: dict[str, JsonValue] = {"threadId": thread_id,
             "input": [{"type": "text", "text": message}], "cwd": cwd,
             "model": model, "effort": effort}
+        if isolated:
+            params["environments"] = []
         if client_message_id:
             # Native correlation: echoed as the userMessage item's ``clientId``
             # and persisted in the thread's turn history.

@@ -318,6 +318,11 @@ class QuotaWindowPrewarmer:
                 next_check_at=reset_at + timedelta(seconds=self.delay_after_reset_sec),
             )
 
+        if snapshot.get("limit_reached") or snapshot["used_percent"] >= 100:
+            return PrewarmDecision(
+                action="skip_limit_reached", reason="provider_quota_exhausted",
+                next_check_at=now + timedelta(seconds=self.poll_interval_sec),
+            )
         if self.max_per_day and self.state.activations_today >= self.max_per_day:
             return PrewarmDecision(
                 action="skip_budget",

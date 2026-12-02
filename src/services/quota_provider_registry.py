@@ -34,6 +34,7 @@ class QuotaProviderSpec(BaseModel):
     backend: str = ""
     prewarm_bucket: str = ""
     anchored: bool = False
+    legacy_prewarm: bool = False
     #: True only for observers this process may run without a remote worker.
     #: Codex quota is observed harness-side so the controller never spawns it.
     local_observer: bool = False
@@ -50,6 +51,7 @@ QUOTA_PROVIDER_SPECS: dict[str, QuotaProviderSpec] = {
         backend="claude",
         prewarm_bucket="five_hour",
         anchored=True,
+        legacy_prewarm=True,
         local_observer=True,
     ),
     "codex": QuotaProviderSpec(

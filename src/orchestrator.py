@@ -874,9 +874,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 observe_locally=False,
             )
             logger.info(
-                "event=quota_coordinator_built observe_locally=%s mode=%s",
+                "event=quota_coordinator_built local_runtime_enabled=%s",
                 observe_locally,
-                "local_observe" if observe_locally else "ingest_only",
             )
         except Exception as e:
             logger.warning(f"Failed to initialize quota coordinator: {e}")
@@ -5276,9 +5275,6 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         # Start the embedded mesh task server (no-op unless MESH_ENABLED)
         await self._start_embedded_task_server()
-        if self.quota_scheduler is not None:
-            await self.quota_scheduler.start()
-
         # Start the embedded control API (read surface for the Web UI)
         await self._start_embedded_control_api()
 
@@ -5313,6 +5309,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 logger.error(f"Failed to start Telegram interface: {e}")
                 await self.stop()
                 raise
+        if self.quota_scheduler is not None:
+            await self.quota_scheduler.start()
+
         await self._recover_stale_busy_sessions()
         self._start_stale_busy_reconciler()
         self._start_wake_dispatcher()

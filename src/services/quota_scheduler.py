@@ -88,7 +88,31 @@ class QuotaScheduler:
                 await self._provider_tick(provider, revision, policy, now, capable, legacy_backends)
             except Exception:
                 logger.warning("event=quota_provider_tick_failed provider=%s", provider, exc_info=True)
+        await asyncio.to_thread(self._mirror_transport)
         await self._watch_acceptance(now)
+
+    def _mirror_transport(self) -> None:
+        for row in self.policies.transport_outcomes():
+            if self.db is not None and row["node"] != LOCAL_NODE:
+                task = self.db.get_task(row["id"])
+                if task:
+                    if row["receipt"] is None:
+                        if task["status"] in ("claimed", "pending") and not self.db.cancel_task(
+                            row["id"], "quota_operation_ended",
+                        ):
+                            continue
+                    else:
+                        receipt = QuotaReceipt.model_validate_json(row["receipt"])
+                        if task["status"] != ("completed" if receipt.ok else "failed"):
+                            if receipt.ok:
+                                self.db.complete_task(row["id"], {"success": True})
+                            else:
+                                self.db.fail_task(row["id"], receipt.error or "quota_operation_failed",
+                                                  result={"success": False})
+                            task = self.db.get_task(row["id"])
+                            if task and task["status"] != ("completed" if receipt.ok else "failed"):
+                                continue
+            self.policies.acknowledge_transport(row["id"], row["receipt"])
 
     def _migrate_legacy(self, nodes: list[dict[str, Any]], now: datetime) -> None:
         from config import config
@@ -117,7 +141,7 @@ class QuotaScheduler:
                 if cap.get("quota_protocol") != QUOTA_PROTOCOL:
                     old_capable = True
                     continue
-                if cap.get("quota_legacy_observe") or spec.anchored and legacy_prewarm:
+                if cap.get("quota_legacy_observe") or spec.legacy_prewarm and legacy_prewarm:
                     candidates[row["node_id"]] = (
                         bool(cap.get("quota_legacy_observe")), cap.get("quota_principals", {}).get(provider, ""),
                     )
@@ -125,16 +149,18 @@ class QuotaScheduler:
                 key = getattr(cfg, f"{provider}_principal_key", "")
                 candidates[LOCAL_NODE] = (self.coordinator.enabled,
                                           _principal_hash(provider, key) if key else "")
-            if not candidates or old_capable and spec.anchored and legacy_prewarm:
+            if not candidates or old_capable and spec.legacy_prewarm and legacy_prewarm:
                 continue
+            prewarm = spec.legacy_prewarm and legacy_prewarm
+            if prewarm:
+                candidates = {node: binding for node, binding in candidates.items() if binding[1]}
+                if not candidates:
+                    self._migration_status(provider, "legacy_prewarm_requires_explicit_account")
+                    continue
             if len(candidates) != 1:
                 self._migration_status(provider, "multiple_legacy_runtimes")
                 continue
             node, (observe, principal) = next(iter(candidates.items()))
-            prewarm = spec.anchored and legacy_prewarm
-            if prewarm and not principal:
-                self._migration_status(provider, "legacy_prewarm_requires_explicit_account")
-                continue
             try:
                 self.policies.replace(provider, QuotaPolicyUpdate(expected_revision=0, policy=QuotaPolicy(
                     observation_enabled=observe, prewarm_enabled=prewarm, node_id=node, principal_hash=principal,
@@ -144,9 +170,10 @@ class QuotaScheduler:
                     max_activation_percent=cfg.prewarm_max_activation_percent,
                     circuit_cooldown_sec=cfg.prewarm_circuit_cooldown_sec,
                     circuit_cooldown_max_sec=cfg.prewarm_circuit_cooldown_max_sec,
-                    model=cfg.prewarm_model if spec.anchored else "",
+                    model=cfg.prewarm_model if spec.legacy_prewarm else "",
                 )), legacy_warm_until=(
-                    (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+                    max((now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0),
+                        now + timedelta(seconds=cfg.prewarm_min_interval_sec)).timestamp()
                     if prewarm else 0
                 ))
             except (PolicyConflict, ValueError):
@@ -202,7 +229,7 @@ class QuotaScheduler:
                 )
             return
         schedule = await asyncio.to_thread(ps.schedule, provider, policy)
-        legacy_retired = not spec.anchored or (
+        legacy_retired = not spec.legacy_prewarm or (
             spec.backend not in legacy_backends
             and await asyncio.to_thread(ps.legacy_prewarm_retired)
         )
@@ -249,11 +276,6 @@ class QuotaScheduler:
         if activate is not None:
             await asyncio.to_thread(self.policies.reserve, op.provider, revision, policy, "activate",
                                     now, context=activate)
-        if self.db is not None and row["node"] != LOCAL_NODE:
-            if receipt is not None:
-                await asyncio.to_thread(self.db.complete_task, row["id"], {"success": receipt.ok})
-            else:
-                await asyncio.to_thread(self.db.cancel_task, row["id"], "quota_operation_deadline")
 
     def _advance(
         self, row: dict[str, Any], op: QuotaOperation, policy: QuotaPolicy, revision: int,
@@ -339,7 +361,25 @@ class QuotaScheduler:
         )
 
     def read_status(self) -> dict[str, Any]:
-        return self.policies.status(utc_now())
+        from src.control.db import runtime_flag_enabled
+
+        data = self.policies.status(utc_now())
+        nodes = self.db.list_nodes("online") if self.db is not None else []
+        reachable = [(row["node_id"], node_quota_capabilities(row)) for row in nodes]
+        legacy_warm = runtime_flag_enabled("QUOTA_PREWARM_ENABLED")
+        for provider, status in data["providers"].items():
+            spec = QUOTA_PROVIDER_SPECS[provider]
+            status["available_runtimes"] = [
+                {"node_id": node, "quota_protocol": cap.get("quota_protocol", 0),
+                 "principal_hash": cap.get("quota_principals", {}).get(provider, "")}
+                for node, cap in reachable if spec.backend in cap.get("backends", [])
+            ]
+            if spec.legacy_prewarm:
+                status["legacy_prewarm_enabled"] = bool(
+                    legacy_warm and not self.policies.legacy_prewarm_retired()
+                    and (not status["revision"] or status["policy"]["prewarm_enabled"])
+                )
+        return data
 
     async def _watch_acceptance(self, now: datetime) -> None:
         from src.services.quota_acceptance import check_quota_acceptance

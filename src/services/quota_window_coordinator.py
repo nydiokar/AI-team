@@ -277,7 +277,7 @@ def _coerce_reset_at(value: Any) -> Optional[datetime]:
     return None
 
 
-_CURRENT_VERSION = 3
+_CURRENT_VERSION = 4
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -649,6 +649,12 @@ class QuotaWindowStore:
                 except sqlite3.OperationalError as exc:  # lost the race — column is there
                     if "duplicate column name" not in str(exc).lower():
                         raise
+            if not any(row[1] == "mirrored" for row in tx.execute("PRAGMA table_info(quota_operations)")):
+                tx.execute("ALTER TABLE quota_operations ADD COLUMN mirrored INTEGER NOT NULL DEFAULT 0")
+            tx.execute(
+                """CREATE INDEX IF NOT EXISTS quota_terminal_unmirrored ON quota_operations(finished)
+                   WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')"""
+            )
             row = tx.execute("SELECT MAX(version) FROM schema_version").fetchone()
             current = row[0] or 0
             if current < _CURRENT_VERSION:

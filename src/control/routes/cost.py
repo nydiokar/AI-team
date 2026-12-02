@@ -18,6 +18,7 @@ from src.control import app_metrics
 from src.control import control_api as core
 
 from src.control.routes._responses import TokenTotals, UsdSummary
+from src.services.quota_policy_store import PolicyConflict, QuotaPolicy, QuotaPolicyUpdate
 
 if TYPE_CHECKING:
     from src.control.db import MeshDB
@@ -198,6 +199,32 @@ class SystemAlertsOut(BaseModel):
 _QUOTA_READ_SLOTS = threading.BoundedSemaphore(4)
 
 
+class QuotaPolicyOut(BaseModel):
+    provider: str
+    revision: int
+    policy: QuotaPolicy
+
+
+class QuotaProviderStatusOut(BaseModel):
+    revision: int
+    policy: QuotaPolicy
+    capabilities: dict
+    state: dict
+    reason: str
+    next_observe: float
+    next_prewarm: float
+    pending_operation: str | None
+    unsettled_attempt: str | None
+    available_runtimes: list[dict] = Field(default_factory=list)
+    legacy_prewarm_enabled: bool | None = None
+
+
+class QuotaConfigOut(BaseModel):
+    providers: dict[str, QuotaProviderStatusOut]
+    migration: dict[str, str]
+    acceptance: dict
+
+
 class QuotaWindowsOut(BaseModel):
     enabled: bool
     mode: str
@@ -375,7 +402,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         rows = db.list_recent_system_alerts(limit=limit) if db is not None else []
         return JSONResponse({"ok": True, "alerts": rows})
 
-    @router.get("/api/quota-config")
+    @router.get("/api/quota-config", responses={200: {"model": QuotaConfigOut}})
     def api_quota_config() -> JSONResponse:
         if not _QUOTA_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="quota_read_busy")
@@ -389,11 +416,14 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         finally:
             _QUOTA_READ_SLOTS.release()
 
-    @router.put("/api/quota-config/{provider}")
+    @router.put(
+        "/api/quota-config/{provider}", responses={200: {"model": QuotaPolicyOut}},
+        openapi_extra={"requestBody": {"required": True, "content": {
+            "application/json": {"schema": QuotaPolicyUpdate.model_json_schema()},
+        }}},
+    )
     async def api_set_quota_config(provider: str, request: Request) -> JSONResponse:
         from src.control.quota_http import quota_request
-        from src.services.quota_policy_store import PolicyConflict, QuotaPolicyUpdate
-
         scheduler = getattr(orchestrator, "quota_scheduler", None)
         if scheduler is None:
             raise HTTPException(status_code=503, detail="quota_scheduler_unavailable")

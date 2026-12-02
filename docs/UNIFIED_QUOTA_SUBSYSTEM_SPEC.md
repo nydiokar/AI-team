@@ -485,3 +485,40 @@ The engineering agent should execute in separately reviewable, inactive-by-defau
 9. **T8 — rollout and retirement:** staged deploy, natural observations, one scheduler owner, verification/rollback, then remove legacy prewarmer/flag/env paths and retire worker-local quota cache under approved archival plan. Update docs and dispatch closure.
 
 Do not collapse T0, T6 or T7 into code defaults. A green fake-adapter test proves scheduler correctness, not provider policy approval or live quota semantics.
+
+## Implementation and rollout
+
+The controller accepts revisioned changes through authenticated
+`GET /api/quota-config` and `PUT /api/quota-config/{provider}`. A PUT body
+contains `expected_revision` and `policy`. The two independent switches are
+`observation_enabled` and `prewarm_enabled`. Use the selected carrier's
+`node_id` and its configured account hash from `available_runtimes`.
+A carrier computes that hash from the provider-specific principal key in its
+existing runtime configuration. An empty hash permits observation and blocks
+prewarming. The API reports the active revision, next due times, budget,
+circuit, and any unsettled attempt. Legacy status remains on
+`GET /api/quota-windows`.
+
+Existing workers retain the old Claude switch until carrier handoff. The
+controller imports the legacy settings once it sees a unique configured
+Claude account on the upgraded carrier fleet. If the binding is ambiguous,
+the quota API reports the migration conflict. For a live legacy warm switch,
+the import waits through the previous UTC budget day and the minimum
+activation interval before its first turn. Existing observations and history
+stay in the quota store. Codex prewarming requires an explicit enabled policy.
+
+The Codex adapter uses the installed app-server's ephemeral thread and
+explicit empty environment. It disables effective MCP entries, plugins,
+hooks, skills and native utility tools. The real-runtime loopback fixture
+checks the inference request, MCP side effects, and native quiescence. It
+runs without external network access in CI. Provider utilization is reported
+only from observed counters. Codex has a hard local waiting deadline with
+native ownership retained while settlement is uncertain.
+
+The controller keeps acceptance state in the quota store. It watches the
+first five settled cycles for each enabled provider, reports PASS only for
+five verified opens per provider, and produces a FAIL verdict at the
+seven-day deadline when evidence is incomplete. It uses the existing admin
+Telegram channel. Telegram has no send idempotency key. A definite receipt
+is persisted and an ambiguous send remains fenced for operator visibility.
+The watcher has no path to initiate a provider turn.

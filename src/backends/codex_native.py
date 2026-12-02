@@ -383,7 +383,7 @@ class CodexBackend(CodingBackend):
 
     def _unload_quota_thread(self, key: str, thread_id: str) -> bool:
         with self._runtime_lock:
-            if self._client and thread_id in self._loaded:
+            if self._client:
                 try:
                     self._client.unload(thread_id)
                 except CodexProtocolError:
@@ -842,6 +842,8 @@ class CodexBackend(CodingBackend):
             # remove the user layer, so disable each effective server by name.
             "mcp_servers": {name: {"enabled": False} for name in client.effective_mcp_servers(cwd)},
             "web_search": "disabled", "project_doc_max_bytes": 0,
+            "orchestrator.skills.enabled": False, "orchestrator.mcp.enabled": False,
+            "skills.include_instructions": False, "skills.bundled.enabled": False,
             "model_reasoning_effort": "low", "thread_unload_delay_secs": 0,
             "tools.experimental_request_user_input.enabled": False,
             "tools.update_plan.enabled": False,
@@ -969,6 +971,8 @@ class CodexBackend(CodingBackend):
                     raise CodexProtocolError("codex_thread_identity_mismatch")
                 native_id = returned_id
                 ownership.record_thread(native_id)
+                if call.isolated and (thread.get("ephemeral") is not True or thread.get("environments") != []):
+                    raise _NotSubmitted("codex_quota_isolation_unavailable")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
@@ -1004,7 +1008,8 @@ class CodexBackend(CodingBackend):
                 else:
                     response = client.start_turn(native_id, message, workspace, model, effort,
                                                  call.turn_uuid,
-                                                 on_late=start_reply.put_nowait)
+                                                 on_late=start_reply.put_nowait,
+                                                 **({"isolated": True} if call.isolated else {}))
             except CodexRPCTimeout as exc:
                 awaiting_reply = start_reply  # [M1] the prompt may still be accepted, late
                 awaiting_id = exc.request_id

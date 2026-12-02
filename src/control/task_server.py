@@ -964,13 +964,20 @@ def control_runtime_flags() -> RuntimeFlagSnapshotOut:
     from src.services.quota_policy_store import QuotaPolicyStore
     from src.services.quota_window_coordinator import _ingest_store
 
+    legacy_allowed = True
     if Path(config.quota.db_path).is_file():
-        store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
-        claude_policy = store.policies().get("claude")
-        if store.legacy_prewarm_retired() or (claude_policy and not claude_policy[1].prewarm_enabled):
-            # Explicit false overrides an old carrier's own environment after handoff.
-            rows = [row for row in rows if row.flag_name != "QUOTA_PREWARM_ENABLED"]
-            rows.append(RuntimeFlagRowOut(flag_name="QUOTA_PREWARM_ENABLED", value="0", set_at=""))
+        try:
+            store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
+            claude_policy = store.policies().get("claude")
+            legacy_allowed = not store.legacy_prewarm_retired() and (
+                claude_policy is None or claude_policy[1].prewarm_enabled
+            )
+        except (sqlite3.Error, OSError):
+            legacy_allowed = False
+    if not legacy_allowed:
+        # Explicit false overrides an old carrier's own environment after handoff.
+        rows = [row for row in rows if row.flag_name != "QUOTA_PREWARM_ENABLED"]
+        rows.append(RuntimeFlagRowOut(flag_name="QUOTA_PREWARM_ENABLED", value="0", set_at=""))
     digest = hashlib.sha256(
         json.dumps([[r.flag_name, r.value, r.set_at] for r in rows]).encode()
     ).hexdigest()[:16]
@@ -1084,14 +1091,14 @@ def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
     node = db.get_node(payload.node_id)
     capabilities = node_quota_capabilities(node) if node else {}
     spec = QUOTA_PROVIDER_SPECS[op.provider]
-    legacy_handoff = op.kind == "activate" and spec.anchored and any(
+    legacy_handoff = op.kind == "activate" and spec.legacy_prewarm and any(
         spec.backend in (cap := node_quota_capabilities(other)).get("backends", [])
         and cap.get("quota_protocol") != QUOTA_PROTOCOL
         for other in db.list_nodes("online")
     )
     if (node is None or node["incarnation_id"] != payload.incarnation_id or node["status"] != "online"
             or capabilities.get("quota_protocol") != QUOTA_PROTOCOL or legacy_handoff
-            or (op.kind == "activate" and spec.anchored and not store.legacy_prewarm_retired())
+            or (op.kind == "activate" and spec.legacy_prewarm and not store.legacy_prewarm_retired())
             or spec.backend not in capabilities.get("backends", [])
             or (op.kind == "activate"
                 and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash)

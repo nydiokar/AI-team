@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS quota_operations (
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, node TEXT NOT NULL,
     request TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL,
     phase TEXT NOT NULL, context TEXT NOT NULL DEFAULT '{}', started REAL,
-    receipt TEXT, finished REAL, incarnation TEXT
+    receipt TEXT, finished REAL, incarnation TEXT, mirrored INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS quota_one_operation
     ON quota_operations(provider) WHERE phase IN ('queued', 'claimed', 'received');
@@ -287,11 +287,13 @@ class QuotaPolicyStore:
                                (run_id,)).fetchone()
             if row is None or row["node"] != node or row["incarnation"] != incarnation:
                 return False
-            if row["phase"] in ("received", "done"):
+            if row["receipt"] is not None:
                 return row["receipt"] == encoded
+            op = QuotaOperation.model_validate_json(row["request"])
+            if row["phase"] == "done" and op.kind != "activate":
+                return True  # stale delivery of an expired read
             if row["phase"] not in ("claimed", "uncertain"):
                 return False
-            op = QuotaOperation.model_validate_json(row["request"])
             if receipt.evidence:
                 evidence = receipt.evidence
                 principal = evidence.principal
@@ -305,10 +307,22 @@ class QuotaPolicyStore:
                         or any(p != op.provider or k != principal.principal_hash for p, k, _ in pairs)):
                     return False
             conn.execute(
-                "UPDATE quota_operations SET phase=CASE WHEN phase='uncertain' THEN phase ELSE 'received' END, receipt=?, finished=? WHERE id=?",
+                """UPDATE quota_operations SET phase=CASE WHEN phase='uncertain' THEN phase ELSE 'received' END,
+                   receipt=?, finished=?, mirrored=0 WHERE id=?""",
                 (encoded, now.timestamp(), run_id),
             )
             return True
+
+    def transport_outcomes(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.store._conn().execute(
+            """SELECT id,node,receipt FROM quota_operations
+               WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')
+               ORDER BY finished LIMIT 16""",
+        )]
+
+    def acknowledge_transport(self, run_id: str, receipt: str | None) -> None:
+        with self.store._write() as conn:
+            conn.execute("UPDATE quota_operations SET mirrored=1 WHERE id=? AND receipt IS ?", (run_id, receipt))
 
     def prewarmer(self, provider: str, policy: QuotaPolicy, now: datetime) -> QuotaWindowPrewarmer:
         warm = QuotaWindowPrewarmer(
