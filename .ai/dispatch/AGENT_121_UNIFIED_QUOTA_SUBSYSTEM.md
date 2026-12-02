@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_121_UNIFIED_QUOTA_SUBSYSTEM
 created_at: "2026-12-01T11:44:38.659658+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: active              # ready | active | blocked | done | dead
+status: blocked              # ready | active | blocked | done | dead
 owner: Codex
 depends_on: []
 results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-01T11:45:00.556480+00:00"
+updated_at: "2026-12-02T10:25:24.955335+00:00"
 ```
 
 # A121 — Unified quota subsystem
@@ -64,3 +64,8 @@ retired:
 - PR #335 merged as `e2679b4` after 306 targeted regressions, both hosted checks and both native loopback turns passed. The hosted suites reported 3,472 passed and 3,469 passed in isolated Docker. The quota schema rehearsal preserved 38,876 snapshots and upgraded v2 to v4.
 - The first production rollout verified both controller services and both existing worker connections, seven latest quota buckets, two Codex turn-telemetry windows, and the persisted acceptance row. Both workers still advertised the legacy protocol. The existing Claude flag remained enabled across rollout.
 - Production lacks the optional Telegram polling package. A read-only Telegram API check authenticated the existing configured admin chat. Verdict delivery now uses that same chat through a bounded outbound call when polling is absent.
+
+- PR #336 merged and deployed as `62383c5` on 2026-12-02. Both reviewed PRs passed their hosted checks. Final CI reported 3,473 Python tests and 3,470 in isolated Docker. The deployed gateway and task server both report `62383c5` and are healthy. Mesh schema remains 51. Quota schema is 4. Both production workers returned to service with their existing incarnations.
+- Authenticated production reads confirm seven quota buckets and two Codex turn-telemetry windows. The policy route requires authentication. The persisted watcher is active and waiting for enabled provider policies. The live image's outbound notifier is ready without the polling library, and the configured admin chat authenticated with Telegram. The verdict test verified five settled cycles per provider and a single receipt through concurrent checks. Telegram delivery can remain uncertain when its response is lost.
+- The quota backup is `~/ai-team-data/backups/quota-pre-a121-20261202T1008Z.db`. The deployment tag is `deploy/20261202T1024Z-62383c5`. The immediate rollback image is `ai-team:pre-62383c5`.
+- Carrier cutover still requires explicitly authorized promotion of Horse and Kanebra. At 10:24 UTC Horse was idle on `0568493`. Kanebra was on `fda8115` and hosted the active A121 turn. The legacy Claude setting remains in effect during handoff. The current Claude account returned unavailable subscription quota. Codex prewarming requires an explicit bound account policy, and the live Codex read already showed an open window. No production acceptance verdict has been issued. Keep #328 open until the cutover and natural acceptance evidence are available.

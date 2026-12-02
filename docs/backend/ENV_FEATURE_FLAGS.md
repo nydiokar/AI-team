@@ -88,7 +88,7 @@ covered the dead branch. Branches: `feat/retire-rollout-flags` (batch 1, PR #275
 | `JOBS_READ_MODE` / `OPENCODE_MODE` / `CLAUDE_DRIVER_TYPE` | config/migration | controller / server / sdk | check other values still needed | mode selectors, not booleans | 🧱 separate job |
 
 **Kept on purpose (not rollout flags):** `CACHE_HEARTBEAT_ACTIVE` (paid-turn switch, ON via `.env`),
-`QUOTA_PREWARM_ENABLED` (live cost switch by design), `CASE_QUOTA_RESUME_AUTO`,
+`QUOTA_PREWARM_ENABLED` (legacy migration input as of A121), `CASE_QUOTA_RESUME_AUTO`,
 `CASE_RESPAWN_REQUIRES_APPROVAL`, `CLAUDE_SKIP_PERMISSIONS`, `GUARDED_WRITE`, `CONTROL_API_ENABLED`,
 `CONTROL_API_DOCS`, `TELEMETRY_ENABLED`, `TELEMETRY_DETAILED_EVENTS`, `WORKER_ACCEPT_UNPINNED`,
 `WORKER_CANARY`, `WORKER_REAP_STALE_SESSIONS`, `CLAUDE_SDK_MAX_TURNS`, `CLAUDE_SDK_MAX_BUDGET_USD`.
@@ -246,7 +246,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 
 | Flag | Managed? | Default | Purpose | Code seam |
 |------|----------|---------|---------|-----------|
-| `QUOTA_COORDINATOR_ENABLED` | ✅ YES | false | Construct and start the observe-only quota coordinator at gateway startup. When off, no quota DB is created. | `orchestrator.py`, `quota_window_coordinator.py` |
+| `QUOTA_COORDINATOR_ENABLED` | ✅ YES | false | Starts the shared quota scheduler and enables its policy API. Each provider has independent observation and prewarming switches. | `orchestrator.py`, `quota_scheduler.py` |
 | `QUOTA_DB_PATH` | ✅ YES | `state/quota_windows.db` | Dedicated SQLite store for quota observations. | `config/settings.py`, `quota_window_coordinator.py` |
 | `QUOTA_OBSERVE_INTERVAL_SEC` | ✅ YES | 300 | Worker observation cadence for provider plan quota (Claude `get_usage`, Codex `account/rateLimits/read`; no model turn). | `worker/config.py`, `worker/agent.py` |
 | `QUOTA_OBSERVE_MAX_INTERVAL_SEC` | ✅ YES | 21600 | Maximum adaptive sleep once reset telemetry is known. | `config/settings.py`, `quota_window_coordinator.py` |
@@ -255,7 +255,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 | `CLAUDE_STATUS_LINE_JSON_PATH` | ⚠ NO | `state/claude_statusline_latest.json` | **Not a quota knob.** Output path for the terminal status-line capture script, read via `os.getenv` by the script itself (it is a Claude Code `statusLine` command, not gateway code). The quota coordinator does not read this file — `get_usage` is the only quota source. | `scripts/claude_statusline_capture.py` |
 | `CLAUDE_QUOTA_PRINCIPAL_KEY` | ✅ YES | "" | Operator-provided stable account label used only to derive `principal_hash`. | `config/settings.py`, `quota_window_coordinator.py` |
 | `CODEX_QUOTA_PRINCIPAL_KEY` | ✅ YES | "" | Optional stable label for the Codex account observed by the worker; only a hash and safe label are stored. | `config/settings.py`, `quota_window_coordinator.py`, `worker/agent.py` |
-| `QUOTA_PREWARM_ENABLED` | ✅ YES | false | **The only path in the gateway that spends without a user asking.** When telemetry shows NO open 5-hour window, spend one minimal `haiku` turn to start one, then re-observe to VERIFY a window actually opened. Requires `QUOTA_COORDINATOR_ENABLED` (reads/activates through its adapter). Deliberately has **no quiet hours** — see the deviation note below. | `orchestrator.py`, `quota_window_prewarmer.py` |
+| `QUOTA_PREWARM_ENABLED` | Legacy handoff | false | Existing carriers retain this setting during upgrade. A121 imports the legacy Claude settings after carrier handoff. Configure observation and prewarming through the [quota policy API](../UNIFIED_QUOTA_SUBSYSTEM_SPEC.md#implementation-and-rollout). | `quota_scheduler.py`, `task_server.py` |
 | `QUOTA_PREWARM_MODEL` | ✅ YES | `haiku` | Model for the activation turn. Cheapest tier on purpose, and it keeps the opus/fable weekly-scoped buckets out of it. | `config/settings.py`, `quota_window_coordinator.py` |
 | `QUOTA_PREWARM_MIN_INTERVAL_SEC` | ✅ YES | 3600 | Floor between two activations, independent of what telemetry says. | `config/settings.py`, `quota_window_prewarmer.py` |
 | `QUOTA_PREWARM_MAX_PER_DAY` | ✅ YES | 8 | Hard daily activation budget (a 5-hour rhythm needs ~5). | `config/settings.py`, `quota_window_prewarmer.py` |
