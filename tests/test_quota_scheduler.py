@@ -356,3 +356,27 @@ async def test_offline_legacy_claude_carrier_does_not_release_cutover(quota):
     assert quota.scheduler.policies.legacy_prewarm_retired()
     assert revision == 1 and policy.prewarm_enabled and policy.node_id == "carrier"
     assert not quota.fake.turns["claude"]
+
+
+@pytest.mark.asyncio
+async def test_quota_verdict_uses_configured_chat_without_polling_package(monkeypatch):
+    from io import BytesIO
+    from urllib.parse import parse_qs
+
+    from src.services import notification_service
+
+    monkeypatch.setattr(config.telegram, "bot_token", "fixture-token")
+    monkeypatch.setattr(config.telegram, "notification_chat_id", 77)
+    calls = []
+
+    def send(url, *, data, timeout):
+        calls.append((url, parse_qs(data.decode()), timeout))
+        return BytesIO(b'{"ok":true,"result":{"message_id":19}}')
+
+    monkeypatch.setattr(notification_service, "urlopen", send)
+    notifier = notification_service.NotificationService(orchestrator=SimpleNamespace(telegram_interface=None))
+    assert notifier.quota_acceptance_channel_ready()
+    assert await notifier.notify_quota_acceptance("Quota acceptance PASS") == 19
+    assert calls == [("https://api.telegram.org/botfixture-token/sendMessage", {
+        "chat_id": ["77"], "text": ["Quota acceptance PASS"],
+    }, 10)]
