@@ -58,3 +58,9 @@ retired:
 - Preserved Terra's half-open budget gate and stale evidence regression. The controller now owns provider policies, durable budgets and circuits, admission fencing, verification and the acceptance ledger in the existing quota database. The worker uses its existing poller, execution slots and durable result spool.
 - The installed Codex app-server initially inherited MCP despite an empty override table. The corrected configuration disables the effective servers by name. A loopback inference fixture captured one native Responses request with zero tools, saw no configured MCP child start and verified quiescence. No paid turn was used for this runtime test.
 - The live controller previously had Claude prewarm enabled. Keep the existing worker behavior during rolling deployment, then migrate after quota-capable workers are visible. Codex prewarm remains opt-in. The operator reported Claude currently lacks a paid plan. Worker promotion and live acceptance are separate gates.
+
+### Production rollout, 2026-12-02
+
+- PR #335 merged as `e2679b4` after 306 targeted regressions, both hosted checks and both native loopback turns passed. The hosted suites reported 3,472 passed and 3,469 passed in isolated Docker. The quota schema rehearsal preserved 38,876 snapshots and upgraded v2 to v4.
+- The first production rollout verified both controller services and both existing worker connections, seven latest quota buckets, two Codex turn-telemetry windows, and the persisted acceptance row. Both workers still advertised the legacy protocol. The existing Claude flag remained enabled across rollout.
+- Production lacks the optional Telegram polling package. A read-only Telegram API check authenticated the existing configured admin chat. Verdict delivery now uses that same chat through a bounded outbound call when polling is absent.

@@ -16,14 +16,29 @@ Design rules (same as the rest of the codebase):
 - best-effort delivery per channel
 - all formatting lives here or in ``result_text``, not in the orchestrator
 """
+import asyncio
+import json
 import logging
 import re
+from urllib.parse import urlencode
+from urllib.request import urlopen
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from src.services.result_text import session_reply_text, short_failure_reason, format_file_change_lines, trim_reply_for_chat
 
 logger = logging.getLogger(__name__)
+
+
+def _send_admin_telegram(token: str, chat_id: int, message: str) -> int:
+    body = urlencode({"chat_id": chat_id, "text": message}).encode("utf-8")
+    with urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=body, timeout=10) as response:
+        payload = json.loads(response.read(16385))
+    result = payload.get("result") if isinstance(payload, dict) and payload.get("ok") is True else None
+    message_id = result.get("message_id") if isinstance(result, dict) else None
+    if type(message_id) is not int or message_id <= 0:
+        raise RuntimeError("telegram_acceptance_receipt_unavailable")
+    return message_id
 
 
 class NotificationService:
@@ -550,17 +565,22 @@ class NotificationService:
     def quota_acceptance_channel_ready(self) -> bool:
         from config import config
 
-        tg = self._telegram
-        return bool(config.telegram.notification_chat_id and tg and tg.app)
+        return bool(config.telegram.bot_token and config.telegram.notification_chat_id)
 
     async def notify_quota_acceptance(self, verdict: str) -> int:
         from config import config
 
-        message = await self._telegram.app.bot.send_message(
-            chat_id=config.telegram.notification_chat_id, text=verdict,
-            read_timeout=10, write_timeout=10, connect_timeout=5, pool_timeout=5,
-        )
-        return message.message_id
+        chat_id = config.telegram.notification_chat_id
+        tg = self._telegram
+        if tg and tg.app:
+            message = await tg.app.bot.send_message(
+                chat_id=chat_id, text=verdict,
+                read_timeout=10, write_timeout=10, connect_timeout=5, pool_timeout=5,
+            )
+            return message.message_id
+        # The production gateway omits the optional polling package. Outbound
+        # notification uses the same Bot API identity and admin chat.
+        return await asyncio.to_thread(_send_admin_telegram, config.telegram.bot_token, chat_id, verdict)
 
     async def notify_restart(
         self,
