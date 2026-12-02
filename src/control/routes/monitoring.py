@@ -719,15 +719,14 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         def _advertised_by_nodes(model_backend: str) -> list[dict[str, Any]]:
             """Fallback for the gateway's own node: use a live worker catalog.
 
-            Legacy workers still advertise the retired V1 `opencode` backend
-            with a static catalog; a V2-only worker owns the current OpenCode
-            catalog. Prefer the specialized node so the local view cannot go
-            stale because an older multi-backend node answered first.
+            Prefer the configured local carrier, which owns the local execution
+            path. Otherwise prefer the specialized node so the local view cannot
+            go stale because an older multi-backend node answered first.
             """
             db = core._db()
             if db is None:
                 return []
-            candidates: list[tuple[int, str, list[dict[str, Any]]]] = []
+            candidates: list[tuple[int, int, str, list[dict[str, Any]]]] = []
             for row in db.list_nodes(status="online"):
                 try:
                     caps = json.loads(row.get("model_capabilities") or "{}")
@@ -735,13 +734,27 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                     continue
                 rows = caps.get(model_backend) if isinstance(caps, dict) else None
                 if isinstance(rows, list) and rows:
-                    backends = set(row.get("backends") or [])
+                    raw_backends = row.get("backends") or []
+                    if isinstance(raw_backends, str):
+                        try:
+                            raw_backends = json.loads(raw_backends)
+                        except (TypeError, ValueError):
+                            raw_backends = []
+                    backends = set(raw_backends) if isinstance(raw_backends, list) else set()
+                    is_local_carrier = int(
+                        str(row.get("node_id") or "") == config.mesh.local_carrier_node_id
+                    )
                     specialized = int(model_backend in ("opencode", "opencode-server") and "opencode" not in backends)
-                    candidates.append((-specialized, str(row.get("node_id") or ""), list(rows)))
+                    candidates.append((
+                        -is_local_carrier,
+                        -specialized,
+                        str(row.get("node_id") or ""),
+                        list(rows),
+                    ))
             if not candidates:
                 return []
             candidates.sort()
-            return candidates[0][2]
+            return candidates[0][3]
 
         def serialize(model_backend: str) -> list[dict[str, Any]]:
             # An executing node is authoritative for its own catalog. The

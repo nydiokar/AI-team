@@ -130,7 +130,7 @@ def test_worker_advertises_discovered_opencode_models(monkeypatch) -> None:
 
 
 def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
-    from src.control.routes.monitoring import build_router
+    from src.control.routes import monitoring
 
     class _DB:
         def list_nodes(self, status: str | None = None) -> list[dict]:
@@ -138,7 +138,7 @@ def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
             return [
                 {
                     "node_id": "legacy", "status": "online",
-                    "backends": ["claude", "codex", "opencode", "opencode-server"],
+                    "backends": json.dumps(["claude", "codex", "opencode", "opencode-server"]),
                     "model_capabilities": json.dumps({
                         "opencode-server": [
                             {"name": "opencode/north-mini-code-free", "is_default": False, "efforts": []},
@@ -147,7 +147,7 @@ def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
                 },
                 {
                     "node_id": "opencode-v2", "status": "online",
-                    "backends": ["opencode-server"],
+                    "backends": json.dumps(["opencode-server"]),
                     "model_capabilities": json.dumps({
                         "opencode-server": [
                             {"name": "opencode/iceman-free", "is_default": True, "efforts": []},
@@ -160,9 +160,10 @@ def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
         session_service = None
         quota_coordinator = None
 
+    monkeypatch.setattr(monitoring.config.mesh, "local_carrier_node_id", "")
     monkeypatch.setattr("src.control.control_api._db", lambda: _DB())
     monkeypatch.setattr(models_module, "_opencode_options", lambda: [])
-    router = build_router(_Core(), require_auth=lambda: None)
+    router = monitoring.build_router(_Core(), require_auth=lambda: None)
     route = next(
         r for r in router.routes
         if isinstance(r, APIRoute) and r.path == "/api/models"
@@ -171,4 +172,50 @@ def test_local_api_falls_back_to_a_live_worker_catalog(monkeypatch) -> None:
 
     assert json.loads(response.body)["models"] == [
         {"name": "opencode/iceman-free", "is_default": True, "efforts": []},
+    ]
+
+
+def test_local_api_prefers_configured_carrier_catalog(monkeypatch) -> None:
+    from src.control.routes import monitoring
+
+    class _DB:
+        def list_nodes(self, status: str | None = None) -> list[dict]:
+            assert status == "online"
+            return [
+                {
+                    "node_id": "Horse", "status": "online",
+                    "backends": json.dumps(["claude", "codex", "opencode", "opencode-server"]),
+                    "model_capabilities": json.dumps({
+                        "opencode-server": [
+                            {"name": "opencode/retired-model", "is_default": False, "efforts": []},
+                        ],
+                    }),
+                },
+                {
+                    "node_id": "kanebra", "status": "online",
+                    "backends": json.dumps(["claude", "codex", "opencode", "opencode-server"]),
+                    "model_capabilities": json.dumps({
+                        "opencode-server": [
+                            {"name": "opencode/live-model", "is_default": True, "efforts": []},
+                        ],
+                    }),
+                },
+            ]
+
+    class _Core:
+        session_service = None
+        quota_coordinator = None
+
+    monkeypatch.setattr(monitoring.config.mesh, "local_carrier_node_id", "kanebra")
+    monkeypatch.setattr("src.control.control_api._db", lambda: _DB())
+    monkeypatch.setattr(models_module, "_opencode_options", lambda: [])
+    router = monitoring.build_router(_Core(), require_auth=lambda: None)
+    route = next(
+        r for r in router.routes
+        if isinstance(r, APIRoute) and r.path == "/api/models"
+    )
+    response = route.endpoint(backend="opencode-server", node_id="__local__")
+
+    assert json.loads(response.body)["models"] == [
+        {"name": "opencode/live-model", "is_default": True, "efforts": []},
     ]
