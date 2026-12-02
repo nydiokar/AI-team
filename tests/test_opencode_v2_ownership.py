@@ -125,3 +125,58 @@ def test_recovery_holds_an_admitted_input_without_idle_even_when_status_is_idle(
     monkeypatch.setattr(backend, "_v2_inbox", lambda *_: [])
     with pytest.raises(RecoveryRequiredError, match="without a committed outcome"):
         backend._recover_v2_entry(entry, session, cancel_requested=False)
+
+
+@pytest.mark.parametrize("created_before_disconnect", [True, False])
+def test_first_session_reuses_native_format_id_after_lost_create_ack(
+    tmp_path, monkeypatch, created_before_disconnect: bool,
+) -> None:
+    import re
+    import time
+
+    from src.backends.opencode import OpenCodeServerBackend, _ManagedTurn
+    from src.core.interfaces import Session, SessionStatus
+
+    monkeypatch.setenv("WORKER_STATE_DIR", str(tmp_path / "carrier"))
+    monkeypatch.setenv("OPENCODE_V2_DATA_HOME", str(tmp_path / "native"))
+    first = OpenCodeServerBackend()
+    successor = OpenCodeServerBackend()
+    for backend in (first, successor):
+        monkeypatch.setattr(backend, "_ensure_server", lambda *_: None)
+    creates: list[dict] = []
+
+    def lose_create_ack(_key, method, _url, body):
+        assert method == "POST"
+        creates.append(body)
+        return None, "transport disconnected"
+
+    def reconcile(_key, method, url, body=None, **_):
+        if method == "GET":
+            assert url.endswith(creates[0]["id"])
+            return ({"data": creates[0]}, None) if created_before_disconnect else (None, "HTTP 404 absent")
+        creates.append(body)
+        return {"data": body}, None
+
+    monkeypatch.setattr(first, "_http", lose_create_ack)
+    monkeypatch.setattr(successor, "_http", reconcile)
+    session = Session(session_id="gateway-session", backend="opencode-server", repo_path=str(tmp_path),
+                      status=SessionStatus.IDLE, created_at="", updated_at="")
+    attempt = _ManagedTurn(turn_uuid="turn", session_id=session.session_id, key=first._server_key(str(tmp_path)))
+    start = time.time()
+    failure = first._managed_create_native(attempt, session, start)
+    assert failure is not None and not failure.success
+    assert session.backend_session_id == ""
+    native_id = creates[0]["id"]
+    assert re.fullmatch(r"ses_[0-9a-f]{12}[0-9A-Za-z]{14}", native_id)
+    native_epoch_ms = ((~int(native_id[4:16], 16)) & ((1 << 48) - 1)) // 4096
+    assert (int(start * 1000) & ((1 << 36) - 1)) <= native_epoch_ms <= (int(time.time() * 1000) & ((1 << 36) - 1))
+
+    recovered = _ManagedTurn(turn_uuid="turn", session_id=session.session_id)
+    assert successor._managed_native_session(recovered, session, start) is None
+    if not created_before_disconnect:
+        assert not recovered.oc_session_id
+        assert successor._managed_create_native(recovered, session, start) is None
+        assert [create["id"] for create in creates] == [native_id, native_id]
+    else:
+        assert len(creates) == 1
+    assert recovered.oc_session_id == session.backend_session_id == native_id

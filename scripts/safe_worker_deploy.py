@@ -199,7 +199,8 @@ print("worker_startup_preflight_ok")
 def _preflight(backends: List[str]) -> None:
     _required_env(["WORKER_NODE_ID", "WORKER_TOKEN", "WORKER_TAILSCALE_IP", "CONTROLLER_URL", "WORKER_BACKENDS"])
     _run([sys.executable, "-m", "py_compile", "worker_main.py", "src/worker/agent.py", "src/worker/config.py"])
-    _run([sys.executable, "-m", "py_compile", "src/backends/codex.py", "src/backends/claude_code.py", "src/backends/opencode.py"])
+    _run([sys.executable, "-m", "py_compile", "src/backends/codex_native.py", "src/backends/claude_code.py",
+          "src/backends/opencode.py", "src/backends/opencode_v2.py"])
     _worker_startup_preflight()
     _http_get("/health")
     _check_tools(backends)
@@ -209,8 +210,15 @@ def _pm2_delete(app: str) -> None:
     _run([_pm2_cmd(), "delete", app], check=False)
 
 
-def _start_canary(app: str, node_id: str, port: int) -> None:
-    env = os.environ.copy()
+def _canary_environment(node_id: str, port: int, base_env: Dict[str, str] | None = None) -> Dict[str, str]:
+    """Build the canary environment without letting .env overwrite its identity.
+
+    worker_main.py loads a configured AI_TEAM_ENV_FILE with override=True. The
+    canary inherits that file's production WORKER_NODE_ID unless the configured
+    path is removed; the default .env load then preserves our process overrides.
+    """
+    env: Dict[str, str] = (base_env if base_env is not None else os.environ).copy()
+    env.pop("AI_TEAM_ENV_FILE", None)
     env.update(
         {
             "WORKER_NODE_ID": node_id,
@@ -221,6 +229,11 @@ def _start_canary(app: str, node_id: str, port: int) -> None:
             "PYTHONUNBUFFERED": "1",
         }
     )
+    return env
+
+
+def _start_canary(app: str, node_id: str, port: int) -> None:
+    env = _canary_environment(node_id, port)
     log_dir = ROOT / "logs"
     log_dir.mkdir(exist_ok=True)
     _pm2_delete(app)

@@ -716,14 +716,57 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 except (TypeError, ValueError):
                     node_models = {}
 
+        def _advertised_by_nodes(model_backend: str) -> list[dict[str, Any]]:
+            """Fallback for the gateway's own node: use a live worker catalog.
+
+            Prefer the configured local carrier, which owns the local execution
+            path. Otherwise prefer the specialized node so the local view cannot
+            go stale because an older multi-backend node answered first.
+            """
+            db = core._db()
+            if db is None:
+                return []
+            candidates: list[tuple[int, int, str, list[dict[str, Any]]]] = []
+            for row in db.list_nodes(status="online"):
+                try:
+                    caps = json.loads(row.get("model_capabilities") or "{}")
+                except (TypeError, ValueError):
+                    continue
+                rows = caps.get(model_backend) if isinstance(caps, dict) else None
+                if isinstance(rows, list) and rows:
+                    raw_backends = row.get("backends") or []
+                    if isinstance(raw_backends, str):
+                        try:
+                            raw_backends = json.loads(raw_backends)
+                        except (TypeError, ValueError):
+                            raw_backends = []
+                    backends = set(raw_backends) if isinstance(raw_backends, list) else set()
+                    is_local_carrier = int(
+                        str(row.get("node_id") or "") == config.mesh.local_carrier_node_id
+                    )
+                    specialized = int(model_backend in ("opencode", "opencode-server") and "opencode" not in backends)
+                    candidates.append((
+                        -is_local_carrier,
+                        -specialized,
+                        str(row.get("node_id") or ""),
+                        list(rows),
+                    ))
+            if not candidates:
+                return []
+            candidates.sort()
+            return candidates[0][3]
+
         def serialize(model_backend: str) -> list[dict[str, Any]]:
-            # A node only advertises backends it actually discovers a live
-            # catalog for (today: Codex, via its app-server). Backends the
-            # node hasn't advertised fall back to the static gateway catalog
-            # instead of going empty.
+            # An executing node is authoritative for its own catalog. The
+            # gateway's "__local__" view uses its own discovery; when the
+            # control-plane image has no OpenCode CLI, it falls back to a live
+            # worker's advertisement instead of showing a stale static list.
             if node_id != "__local__" and model_backend in node_models:
                 return list(node_models.get(model_backend) or [])
-            return [{"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])} for o in _options(model_backend)]
+            local = _options(model_backend)
+            if not local and model_backend in ("opencode", "opencode-server"):
+                return _advertised_by_nodes(model_backend)
+            return [{"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])} for o in local]
 
         if backend:
             return JSONResponse({

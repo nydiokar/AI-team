@@ -371,6 +371,14 @@ distinct store per canary or worker. Keep terminal clients, the background
 service, and other writers off that store. Processes under the worker's
 trusted host UID can access its local files by design.
 
+New V2 sessions reserve an ID in the OpenCode 2.4.2 native format in the
+existing carrier write-ahead store before asking OpenCode to create it.
+A lost create response is reconciled by that exact ID. Existing and imported
+sessions retain their native IDs. Hosted trials with both the old hash-derived
+IDs and these native-format IDs returned the provider's free-tier 429, so ID
+shape alone is not evidence of provider access or remaining quota; the hosted
+canary gate stays open.
+
 The worker records the server identity, store scope, workspace and native
 session ID on the existing claim before sending input. It also records the
 exact native history head observed on both sides of the idle/inbox admission
@@ -461,10 +469,16 @@ recalled the first turn after a native server restart. The hosted trials on
 this host returned quota or model-availability errors. A successful run on
 the production provider remains a canary gate.
 
-On 2026-12-01, the managed service reported no configured provider or model
-and the native store had no account or credential records. The production
-worker profile had no authorized hosted-provider credentials in its
-environment. Connect an approved OpenCode provider account with quota for
-the configured production model in the actual worker profile. Verify the
-exact model ID and run hosted create/resume before the production canary.
-Any model replacement requires explicit operator approval.
+For the hosted gate, use the exact configured model ID from a pinned-only
+canary worker with its own native store. Compare a provider error with the
+same binary and model in the interactive profile before changing account
+configuration. Any model replacement requires explicit operator approval.
+
+The executing worker advertises its current `opencode models --standalone`
+catalog instead of a gateway-maintained list; the gateway's local view falls
+back to a live worker's advertisement when the control-plane image has no CLI.
+On 2026-12-01 that catalog had 11 names and only `opencode/big-pickle`
+overlapped the old static five; a turn using the retired
+`opencode/north-mini-code-free` failed with `Model unavailable`. The same day's
+`opencode/big-pickle` turn hit the provider's real free-tier 429 with a
+~11.8 h retry-after, so model enumeration fixes stale IDs, not quota.

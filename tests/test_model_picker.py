@@ -27,7 +27,11 @@ def _mk(backend, model=None):
 
 
 # --------------------------------------------------------------------------- catalog
-def test_every_backend_has_exactly_one_default():
+def test_every_backend_has_exactly_one_default(monkeypatch):
+    # OpenCode's live catalog is CLI-discovered; seed the cache with its static
+    # offline fallback so this catalog-invariant test stays paid-free.
+    monkeypatch.setattr(models_module, "_OPENCODE_MODEL_CACHE",
+                        (1.0, list(models_module._OPENCODE_MODELS)))
     for backend in BACKEND_MODELS:
         defaults = [o for o in options(backend) if o.is_default]
         if backend == "codex":
@@ -48,6 +52,29 @@ def test_claude_default_is_sonnet_not_opus():
 
 def test_opencode_cli_and_server_share_one_list():
     assert options("opencode") is options("opencode-server")
+
+
+def test_opencode_default_comes_from_live_catalog(monkeypatch):
+    monkeypatch.setattr(models_module.time, "monotonic", lambda: 1000.0)
+    live_catalog = [
+        models_module.ModelOption("provider/current-model"),
+        models_module.ModelOption("provider/current-default", is_default=True),
+    ]
+    monkeypatch.setattr(models_module, "_OPENCODE_MODEL_CACHE", (1.0, live_catalog))
+
+    assert default_model("opencode") == "provider/current-default"
+    assert default_model("opencode-server") == "provider/current-default"
+
+
+def test_opencode_default_uses_first_live_model_without_marked_default(monkeypatch):
+    monkeypatch.setattr(models_module.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(
+        models_module,
+        "_OPENCODE_MODEL_CACHE",
+        (1.0, [models_module.ModelOption("provider/current-model")]),
+    )
+
+    assert default_model("opencode-server") == "provider/current-model"
 
 
 def test_validation_policy_strict_vs_advisory():
@@ -218,11 +245,11 @@ def test_store_dict_round_trip_preserves_model():
 def test_db_round_trip_preserves_model(tmp_path):
     import src.control.db as dbmod
     db = dbmod.MeshDB(str(tmp_path / "mesh.db"))
-    s = _mk("opencode", "opencode/mimo-v2.5-free")
+    s = _mk("opencode", "opencode/deepseek-v4.1-flash-free")
     s.effort = "high"
     db.upsert_session(s)
     row = db.get_session(s.session_id)
-    assert row["model"] == "opencode/mimo-v2.5-free"
+    assert row["model"] == "opencode/deepseek-v4.1-flash-free"
     assert row["effort"] == "high"
 
 
