@@ -601,9 +601,9 @@ class QuotaWindowPrewarmer:
         except Exception:
             pass
 
-    def read_status(self) -> Dict[str, Any]:
+    def read_status(self, *, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Read-only status for the operator (Control API / diagnostics)."""
-        snapshot = self._latest_five_hour()
+        snapshot = sample if sample is not None else self._latest_five_hour()
         reset_at = normalize_utc((snapshot or {}).get("reset_at"))
         now = self._now()
         return {

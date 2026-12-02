@@ -78,7 +78,7 @@ jobs:
           docker run --rm --network none --entrypoint python
           -e PYTHONPATH=/workspace -v "$GITHUB_WORKSPACE:/workspace" -w /workspace
           ai-team-worker-check tests/fixtures/native_agent_smoke.py
-      - name: Verify the native Codex quota turn against loopback inference
+      - name: Verify native Claude and Codex quota turns against loopback inference
         run: >-
           docker run --rm --network none --entrypoint python
           -e PYTHONPATH=/workspace -v "$GITHUB_WORKSPACE:/workspace" -w /workspace

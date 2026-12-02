@@ -900,6 +900,7 @@ class CodexBackend(CodingBackend):
         release_safe = True
         output: dict[str, str] = {}
         output_size = 0
+        isolation_violation = False
         usage: dict[str, int] = {}
         seen_usage: set[str] = set()
         diagnostic: dict[str, JsonValue] = {}
@@ -1084,12 +1085,14 @@ class CodexBackend(CodingBackend):
                 if method in ("item/started", "item/completed"):
                     item = params["item"]
                     if call.isolated and item["type"] not in ("userMessage", "agentMessage", "reasoning"):
+                        isolation_violation = True
                         active.cancel.set()
                     _publish_codex_activity(telemetry_context, method, item)
                     if method == "item/completed" and item["type"] == "agentMessage":
                         text = item["text"]
                         output_size += len(text.encode())
                         if call.isolated and output_size > 1024:
+                            isolation_violation = True
                             active.cancel.set()
                             continue
                         if output_size > MAX_OUTPUT:
@@ -1127,11 +1130,14 @@ class CodexBackend(CodingBackend):
                     # Raw stdout is sent to the carrier and may become a stored
                     # diagnostic tail. Expose only the normalized provider reason.
                     stream = {**projection, "error": {"message": errors[0]} if errors else None}
-                    result = ExecutionResult(active.status == "completed", projection["output"], native_id,
+                    if isolation_violation:
+                        error_class, errors = "codex_quota_isolation_violation", ["quota turn exceeded its isolation bound"]
+                    success = active.status == "completed" and not isolation_violation
+                    result = ExecutionResult(success, projection["output"], native_id,
                         files_modified=list(file_changes), errors=errors, error_class=error_class,
                         execution_time=time.monotonic() - started,
                         parsed_output=projection, raw_stdout=json.dumps(stream),
-                        return_code=0 if active.status == "completed" else 1,
+                        return_code=0 if success else 1,
                         file_changes=list(file_changes.values()))
                     return result
         except Exception as exc:

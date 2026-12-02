@@ -54,6 +54,11 @@ class QuotaScheduler:
         if self._task is None:
             self._task = asyncio.create_task(self._loop())
 
+    def _fence_interrupted_notification(self) -> None:
+        # A previous process may have sent the message before losing the reply.
+        with self.policies.store._write() as conn:
+            conn.execute("UPDATE quota_acceptance SET delivery='delivery_uncertain' WHERE delivery='sending'")
+
     async def stop(self) -> None:
         if self._task is None:
             return
@@ -65,8 +70,12 @@ class QuotaScheduler:
             await asyncio.gather(*self._local.values(), return_exceptions=True)
 
     async def _loop(self) -> None:
+        notification_fenced = False
         while True:
             try:
+                if not notification_fenced:
+                    await asyncio.to_thread(self._fence_interrupted_notification)
+                    notification_fenced = True
                 await self.tick()
                 await self.coordinator.prune_once_daily()
             except Exception:
@@ -123,12 +132,33 @@ class QuotaScheduler:
         legacy_prewarm = runtime_flag_enabled("QUOTA_PREWARM_ENABLED")
         cfg = config.quota
         claude_backend = QUOTA_PROVIDER_SPECS["claude"].backend
-        claude_nodes = [
-            cap for row in nodes if claude_backend in (cap := node_quota_capabilities(row)).get("backends", [])
-        ]
-        if (self.local_execution and not claude_nodes or claude_nodes
-                and all(cap.get("quota_protocol") == QUOTA_PROTOCOL for cap in claude_nodes)):
-            self._migration_status("cutover", "legacy_carriers_retired")
+        claude_nodes = {
+            row["node_id"]: cap for row in nodes
+            if claude_backend in (cap := node_quota_capabilities(row)).get("backends", [])
+        }
+        if not self.policies.legacy_prewarm_retired():
+            # Capture old live writers before starting the handoff. A carrier
+            # going offline after that must not make its live legacy process
+            # disappear from the cutover requirement.
+            with self.coordinator.store._write() as conn:
+                row = conn.execute("SELECT value FROM quota_policy_meta WHERE key='legacy:fleet'").fetchone()
+                expected = set(json.loads(row["value"])) if row else set()
+                old = {node for node, cap in claude_nodes.items()
+                       if cap.get("quota_protocol") != QUOTA_PROTOCOL} if legacy_prewarm else set()
+                if old - expected:
+                    expected.update(old)
+                    conn.execute(
+                        """INSERT INTO quota_policy_meta VALUES ('legacy:fleet',?)
+                           ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                        (json.dumps(sorted(expected)),),
+                    )
+                upgraded = {node for node, cap in claude_nodes.items()
+                            if cap.get("quota_protocol") == QUOTA_PROTOCOL}
+                if ((self.local_execution or bool(claude_nodes))
+                        and upgraded == claude_nodes.keys() and expected <= upgraded):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO quota_policy_meta VALUES ('legacy:cutover','legacy_carriers_retired')",
+                    )
         for provider, spec in QUOTA_PROVIDER_SPECS.items():
             if provider in current or not spec.observable:
                 continue
@@ -149,7 +179,10 @@ class QuotaScheduler:
                 key = getattr(cfg, f"{provider}_principal_key", "")
                 candidates[LOCAL_NODE] = (self.coordinator.enabled,
                                           _principal_hash(provider, key) if key else "")
-            if not candidates or old_capable and spec.legacy_prewarm and legacy_prewarm:
+            if not candidates or (
+                spec.legacy_prewarm and legacy_prewarm
+                and (old_capable or not self.policies.legacy_prewarm_retired())
+            ):
                 continue
             prewarm = spec.legacy_prewarm and legacy_prewarm
             if prewarm:

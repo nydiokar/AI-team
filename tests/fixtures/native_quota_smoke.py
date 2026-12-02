@@ -1,10 +1,11 @@
-"""Run the real Codex quota turn against an isolated loopback inference fixture.
+"""Run the real Claude and Codex quota turns against loopback inference.
 
 Run explicitly outside pytest with PYTHONPATH set to the repo root. The fixture
 provides a fake key and the only model endpoint. It never uses existing auth.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -15,7 +16,9 @@ from typing import Any
 from uuid import uuid4
 
 from src.backends.codex_native import CodexBackend
-from src.services.claude_usage_control import QUOTA_ACTIVATION_PROMPT
+from src.services.claude_usage_control import (
+    QUOTA_ACTIVATION_PROMPT, claude_quota_turn_quiet, open_claude_window_with_minimal_turn,
+)
 
 
 def responses_stream(model: str) -> bytes:
@@ -41,6 +44,27 @@ def responses_stream(model: str) -> bytes:
         {"type": "response.output_item.done", "output_index": 0, "item": item},
         {"type": "response.completed", "response": response},
     ]
+    return event_stream(events)
+
+
+def anthropic_stream(model: str) -> bytes:
+    message = {
+        "id": "msg_quota", "type": "message", "role": "assistant", "model": model,
+        "content": [], "stop_reason": None, "stop_sequence": None,
+        "usage": {"input_tokens": 10, "output_tokens": 0},
+    }
+    return event_stream([
+        {"type": "message_start", "message": message},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "0"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ])
+
+
+def event_stream(events: list[dict[str, Any]]) -> bytes:
     return "".join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events).encode()
 
 
@@ -56,8 +80,14 @@ def main() -> None:
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            requests.append((self.path, body))
-            self.respond("text/event-stream", responses_stream(body["model"]))
+            if self.path.startswith("/v1/messages"):
+                requests.append(("claude", body))
+                self.respond("text/event-stream", anthropic_stream(body["model"]))
+            elif self.path == "/v1/responses":
+                requests.append(("codex", body))
+                self.respond("text/event-stream", responses_stream(body["model"]))
+            else:
+                self.respond("application/json", b"{}")
 
         def respond(self, content_type: str, body: bytes) -> None:
             self.send_response(200)
@@ -93,14 +123,35 @@ args = ["-c", "touch {root}/mcp-started"]
                 result = backend.prewarm_quota(run_id, QUOTA_ACTIVATION_PROMPT, timeout=30)
                 assert result["ok"] and result["quiet"], result
                 assert len(requests) == 1, len(requests)
-                path, request = requests[0]
-                assert path == "/v1/responses", path
+                provider, request = requests[0]
+                assert provider == "codex", provider
                 assert request.get("tools") == [], request.get("tools")
                 assert QUOTA_ACTIVATION_PROMPT in json.dumps(request["input"])
                 assert not (smoke_home / "mcp-started").exists()
                 assert backend.quota_prewarm_quiet(run_id)
                 assert not backend._loaded, "quota thread remained in the carrier's loaded set"
                 print("Codex native quota turn passed: one request, zero tools, no MCP, quiescent")
+                requests.clear()
+                claude_settings = {
+                    "CLAUDE_CONFIG_DIR": str(smoke_home / "claude"),
+                    "ANTHROPIC_AUTH_TOKEN": "mock-key",
+                    "ANTHROPIC_API_KEY": "mock-key",
+                    "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                }
+                os.environ.update(claude_settings)
+                os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+                os.environ.pop("CLAUDECODE", None)
+                run_id = uuid4().hex
+                result = asyncio.run(open_claude_window_with_minimal_turn(run_id=run_id, timeout=30))
+                assert result["ok"], result["error"]
+                assert len(requests) == 1, len(requests)
+                provider, request = requests[0]
+                assert provider == "claude", provider
+                assert not request.get("tools")
+                assert QUOTA_ACTIVATION_PROMPT in json.dumps(request["messages"])
+                assert claude_quota_turn_quiet(run_id)
+                print("Claude native quota turn passed: one request, zero tools, child reaped")
             finally:
                 backend.terminate_active_processes()
                 server.shutdown()

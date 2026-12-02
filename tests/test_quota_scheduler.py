@@ -335,3 +335,24 @@ async def test_acceptance_requires_five_cycles_for_each_provider(quota, final_ou
     assert len(notifier.messages) == 1
     assert ("PASS" if final_outcome == "opened" else "FAIL") in notifier.messages[0]
     assert reopened.status(now)["acceptance"]["delivery"] == "sent:7"
+
+
+@pytest.mark.asyncio
+async def test_offline_legacy_claude_carrier_does_not_release_cutover(quota):
+    quota.db.set_runtime_flag("QUOTA_PREWARM_ENABLED", True)
+    quota.db.upsert_node("legacy", "", 1, ["claude"], 2, incarnation_id="old")
+    await tick(quota)
+    quota.db.mark_node_offline("legacy")
+    await tick(quota)
+    assert not quota.scheduler.policies.legacy_prewarm_retired()
+    assert "claude" not in quota.scheduler.policies.policies()
+
+    quota.db.upsert_node("legacy", "", 1, ["claude"], 2, incarnation_id="new")
+    quota.db.heartbeat_node("legacy", live_state=json.dumps({
+        "incarnation_id": "new", "quota_protocol": 1,
+    }))
+    await tick(quota)
+    revision, policy = quota.scheduler.policies.policies()["claude"]
+    assert quota.scheduler.policies.legacy_prewarm_retired()
+    assert revision == 1 and policy.prewarm_enabled and policy.node_id == "carrier"
+    assert not quota.fake.turns["claude"]

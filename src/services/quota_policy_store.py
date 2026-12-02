@@ -150,11 +150,15 @@ class QuotaPolicyStore:
             state = self.schedule(provider, policy)
             warm = self.prewarmer(provider, policy, now)
             warm._roll_day(now)
+            sample = (
+                self.store.latest_snapshot(provider, policy.principal_hash, spec.prewarm_bucket)
+                if policy.principal_hash and spec.prewarm_bucket else None
+            )
             providers[provider] = {
                 "revision": revision, "policy": policy.model_dump(),
                 "capabilities": {"observation": spec.observable, "prewarm": bool(spec.prewarm_bucket),
                                  "unsupported_reason": spec.unsupported_reason},
-                "state": warm.read_status(), "reason": state["reason"],
+                "state": warm.read_status(sample=sample), "reason": state["reason"],
                 "next_observe": state["next_observe"], "next_prewarm": state["next_prewarm"],
                 "pending_operation": (self.active(provider) or {}).get("id"),
                 "unsettled_attempt": (self.unsettled(provider) or {}).get("id"),
