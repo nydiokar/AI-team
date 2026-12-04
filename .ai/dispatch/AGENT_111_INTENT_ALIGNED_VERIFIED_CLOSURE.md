@@ -561,9 +561,20 @@ labels were available; P0 records that remaining preparation explicitly instead 
    explicitly labelled legacy behavior; migration never invents historical evidence or enrolls
    existing rows. A feature flag at Case birth enrolls new Cases as protected. Turning admission
    off blocks new protected Cases but never silently disables enforcement for an enrolled Case.
-2. Use additive tables in the current DB: immutable `case_contract_revisions` keyed by
-   `(case_id, revision)` (owner source task/message ref + digest, interpretation/criteria JSON,
-   creator and authorization); `case_obligations` keyed by stable obligation ID and revision;
+2. Capture original input at its trusted ingress. `/api/manager` stores the exact bounded objective
+   and digest before starting the first Manager turn, keyed by its idempotent invocation identity;
+   the resulting task ID is attached afterward with a CAS. For an existing Web/Telegram Manager,
+   protected `open_case` requires a valid session-scoped capability. The controller resolves the
+   active canonical turn for that capability's session, verifies its source is an external
+   operator turn (not a worker wake/Manager continuation), and reads/hashes its stored prompt.
+   It never trusts a Manager-supplied task ID or copied text as provenance. A Manager acting on a
+   worker wake must continue its existing Case, not birth a new owner contract from the wake text.
+   If there is no eligible active operator turn, protected Case creation is refused; legacy mode
+   stays explicit.
+3. Use additive tables in the current DB: immutable `case_contract_revisions` keyed by
+   `(case_id, revision)` (source kind/ref/digest, exact owner input for direct invocation, derived
+   interpretation/criteria JSON, creator and authorization); `case_obligations` keyed by stable
+   obligation ID and revision;
    `case_submissions` keyed by submission ID (Case, obligation, assignment/task, revision, claims,
    bounded artifact refs/digests, submitter); and `case_review_receipts` keyed by receipt ID
    (submission, revision, reviewer principal, verdict, inspected evidence digests, challenge
@@ -571,15 +582,21 @@ labels were available; P0 records that remaining preparation explicitly instead 
    with `UPDATE ... WHERE active_revision = expected_revision` CAS; submissions and receipts reject
    stale revisions and duplicate IDs. Rework creates a new submission for the same obligation;
    acceptance of an unrelated task cannot satisfy it.
-3. Keep one capability table storing only a token hash plus capability ID, actual session
-   principal, role, allowed actions, Case, assignment/submission, revision and expiry. The
-   controller mints scoped credentials when it admits the Manager/assignment/reviewer session and
-   injects them only into its per-session MCP environment (Claude) or per-thread MCP environment
-   (Codex); request transport uses a dedicated `AITeamCase` auth scheme, validated before body
-   parsing. Shared bearer alone cannot create a review receipt. OpenCode currently lacks per-session
-   MCP; explicitly refuse protected Manager/reviewer operation there until its tool identity is
-   safely isolated. Do not infer identity from `AI_TEAM_SESSION_ID` alone.
-4. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
+4. Keep one capability table storing only a token hash plus capability ID, actual session
+   principal, role, allowed actions, Case, assignment/submission, revision and expiry. A Manager
+   session receives only a `create_case` credential at role boot; after Case admission the
+   controller issues a Case-scoped Manager revise/close credential, a target worker submit
+   credential for its exact assignment, and a fresh reviewer-only credential for one submission.
+   An operator revision/waiver uses the operator credential and records the originating request
+   identity/digest. The controller mints these only after resolving canonical session role and
+   membership, then injects each into that session's own MCP environment (Claude) or thread's MCP
+   environment (Codex). Agent tools send `Authorization: AITeamCase <token>`; validation binds the
+   exact session/action/Case/assignment/submission/revision and expiry before body parsing. Shared
+   bearer alone cannot create a review receipt; author and reviewer principal IDs must differ.
+   OpenCode currently lacks per-session MCP; explicitly refuse protected Manager/reviewer operation
+   there until its tool identity is safely isolated. Do not infer identity from
+   `AI_TEAM_SESSION_ID` alone.
+5. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
    supported refs are Case-associated task/result artifact IDs and immutable repository commit
    SHAs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
    rejected or INSUFFICIENT. A dedicated Case evidence reader reuses `mesh_tasks`/the confined
@@ -593,14 +610,14 @@ labels were available; P0 records that remaining preparation explicitly instead 
    isolated repository tools; there is no new arbitrary command runner. Ordinary tests use fake
    reviewer behavior; actual model judgment stays behind explicit data/provider/budget and
    held-out quality gates.
-5. P2 makes the only successful protected close a single DB transaction: recheck the active
+6. P2 makes the only successful protected close a single DB transaction: recheck the active
    revision, every required obligation/submission/current receipt and reviewer independence in a
    bounded batched query; conditionally update the nonterminal Case (`status` and typed outcome /
    disposition) and append the event with a CAS. Protected `update_flow_run(status=closed)` is
    rejected; cancellation/abandonment remains explicit and cannot satisfy success. Manual Web
    cleanup uses the non-success disposition, and `/api/work`/UI project success vs cleanup.
    Retire the count gate and its public hint when this policy cuts over.
-6. After an independent reviewer accepts the corrected P0 plan, stage the additive P1 schema/API
+7. After an independent reviewer accepts the corrected P0 plan, stage the additive P1 schema/API
    work on `feat/a111-p1`, with focused tests and measured boundary behavior. Keep the existing
    four DB-mutation and two concurrent-review ceilings, 64 KiB contract/submission payload,
    <=32 criteria, <=64 evidence refs, bounded reads, and explicit timeout/resource failures from
