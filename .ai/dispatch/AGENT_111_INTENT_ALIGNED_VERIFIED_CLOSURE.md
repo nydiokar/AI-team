@@ -816,8 +816,10 @@ open. A commit or test count alone cannot close the dispatch.
   and cleanup-outcome projection reproductions remain strict xfails. Focused offline verification:
   `.venv/bin/pytest tests/test_case_evidence.py tests/test_telegram_session_flow.py tests/test_case_closure.py tests/test_review_emitter.py tests/test_control_api_work.py --tb=short -o addopts='' -q`
   → **92 passed, 7 xfailed** in 22.44s. Xfails are the expected current-behavior gaps, not
-  acceptance evidence. No production code has changed; final independent approval to begin P0/P1
-  production work is pending.
+  acceptance evidence. The independent P0 plan review accepted starting production work and found
+  no remaining P0/P1 plan blocker. The reviewer did not rerun the focused suite. Before P1 closes,
+  implementation verification must exercise the protections through the actual Telegram ingress
+  and evidence API, including persistence of the trusted Telegram actor identity.
 
 ## Milestone (burndown)
 
