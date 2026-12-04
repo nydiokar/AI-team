@@ -402,6 +402,12 @@ idle outcome remains held, even when the activity snapshot reports idle.
 This prevents a concurrent commit or pending wake from becoming a false
 terminal failure. The carrier never resubmits that input or repeats its tools.
 
+A clean worker restart may have no recovery claim to open the store. The
+carrier's pre-start quiescence check can open the same fenced private V2
+server for an existing native session. It requires an authenticated idle
+state and an empty native inbox before the carrier starts the claim. An
+unavailable store, unknown state or pending native input keeps the turn queued.
+
 ### Acceptance and rollback
 
 1. Run the focused unit suite and the opt-in
@@ -458,6 +464,16 @@ bodies plus decoded input and connection overhead before handler admission.
 A busy route returns a retryable 503. The optional incarnation check adds
 at most one indexed node read. SQLite retains its existing lock budget.
 Native I/O still has no cumulative hard deadline.
+
+Cold quiescence runs in the carrier's existing execution slots, shares one
+serialized V2 startup with a 15-second readiness polling budget, and uses
+the existing 8 MiB HTTP response cap and five-second operation timeouts
+for status and inbox. Concurrent reads remain bounded by the worker's
+configured execution capacity, with up to 8 MiB of raw response data per
+read plus decode and socket overhead. At 100 configured slots that is up
+to 800 MiB of raw response data, before overhead. The production worker
+must remain within its established slot configuration. Native I/O can
+exceed an individual readiness or read budget.
 
 The disposable acceptance run exercised real V2.4.2 against the real carrier
 and SQLite, including a native read tool, result loss before spooling, worker
