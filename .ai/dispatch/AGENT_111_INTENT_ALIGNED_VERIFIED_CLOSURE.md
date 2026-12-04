@@ -571,17 +571,19 @@ labels were available; P0 records that remaining preparation explicitly instead 
    worker wake must continue its existing Case, not birth a new owner contract from the wake text.
    If there is no eligible active operator turn, protected Case creation is refused; legacy mode
    stays explicit.
-3. Use additive tables in the current DB: immutable `case_contract_revisions` keyed by
-   `(case_id, revision)` (source kind/ref/digest, exact owner input for direct invocation, derived
-   interpretation/criteria JSON, creator and authorization); `case_obligations` keyed by stable
-   obligation ID and revision;
-   `case_submissions` keyed by submission ID (Case, obligation, assignment/task, revision, claims,
-   bounded artifact refs/digests, submitter); and `case_review_receipts` keyed by receipt ID
-   (submission, revision, reviewer principal, verdict, inspected evidence digests, challenge
-   result). Keep bulk evidence outside event payloads. Revision activation uses one transaction
-   with `UPDATE ... WHERE active_revision = expected_revision` CAS; submissions and receipts reject
-   stale revisions and duplicate IDs. Rework creates a new submission for the same obligation;
-   acceptance of an unrelated task cannot satisfy it.
+3. Use additive tables in the current DB: immutable `case_intakes` keyed by Case (source kind/ref,
+   exact bounded owner input or canonical task ref, digest, actor/identity and invocation ID); one
+   source record is never replaced by a later interpretation. Immutable `case_contract_revisions`
+   keyed by `(case_id, revision)` reference that intake and hold derived interpretation/criteria,
+   creator, authorization and base revision. `case_obligations` hold stable obligation IDs,
+   current revision, requirement and required/optional state; `case_submissions` are keyed by
+   submission ID (Case, obligation, assignment/task, revision, claims, bounded artifact
+   refs/digests, submitter); `case_review_receipts` are keyed by receipt ID (submission, revision,
+   reviewer principal, verdict, controller-recorded inspected digests and challenge result). Keep
+   bulk evidence outside event payloads. Revision activation uses one transaction with
+   `UPDATE ... WHERE active_revision = expected_revision` CAS; submissions and receipts reject stale
+   revisions and duplicate IDs. Rework creates a new submission for the same obligation; acceptance
+   of an unrelated task cannot satisfy it.
 4. Keep one capability table storing only a token hash plus capability ID, actual session
    principal, role, allowed actions, Case, assignment/submission, revision and expiry. A Manager
    session receives only a `create_case` credential at role boot; after Case admission the
@@ -599,9 +601,11 @@ labels were available; P0 records that remaining preparation explicitly instead 
 5. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
    supported refs are Case-associated task/result artifact IDs and immutable repository commit
    SHAs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
-   rejected or INSUFFICIENT. A dedicated Case evidence reader reuses `mesh_tasks`/the confined
-   `results/<task_id>.json` fallback, checks encoded size before loading, caps each artifact at
-   256 KiB and each review bundle at 1 MiB, and records the server-computed digest on each read.
+   rejected or INSUFFICIENT. A dedicated
+   `GET /api/cases/{case_id}/submissions/{submission_id}/evidence/{ref_id}` reader reuses
+   `mesh_tasks`/the confined `results/<task_id>.json` fallback, checks encoded size before loading,
+   caps each artifact at 256 KiB and each review bundle at 1 MiB, and records the server-computed
+   digest on each read.
    Reviewer read admission shares four slots; two independent reviews may run at once. The existing
    Scientific Governor worker receives controller-assembled contract, obligation and reference
    context plus the bounded content from that reader. Its final receipt can cite only digest reads
