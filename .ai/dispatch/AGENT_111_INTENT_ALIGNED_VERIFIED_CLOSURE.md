@@ -43,9 +43,10 @@ Deliver both outcomes together:
 
 Root cause established in this tree: semantic review is largely role prose; the existing central
 closure path verifies caller-supplied reconciliation and lifecycle conditions, not demonstrated
-fitness to owner intent. The advancement gate rewards activity counts. The existing Scientific
-Governor is a review convention, not a mandatory authority check. Distribution/deployment and
-whole-loop production acceptance remain incomplete. This is not evidence of intentional sabotage.
+fitness to owner intent. The optional `MANAGER_ADVANCEMENT_GATE` uses activity proxies but defaults
+OFF, so it is not a current production cause. The existing Scientific Governor is a review
+convention, not a mandatory authority check. Distribution/deployment and whole-loop production
+acceptance remain incomplete. This is not evidence of intentional sabotage.
 
 Success is fewer invalid acceptances AND less operator rescue at acceptable cost. A gate that
 creates endless reviews, blocks sound negative research, or demands ritual rework also fails.
@@ -63,9 +64,9 @@ SDK turn and USD ceilings null. No live data was mutated and no worker restarted
 
 | Existing seam | Observed behavior | Consequence |
 |---|---|---|
-| `src/control/db.py:6913` `open_case` | Stores objective/criteria; does not establish immutable owner provenance or authorized revisions. `update_flow_run` at 6643 permits objective updates. | Preserve raw owner input separately from derived interpretation; bind reviews to a revision. |
+| `MeshDB.open_case` | Stores `objective_lock` and optional criteria; no separate source-owner identity/hash or authorized revision history. `update_flow_run` can write the column internally, though no production mutator was found in the current callsite audit. | Preserve owner input separately from derived interpretation; bind reviews to an authorized revision. |
 | `src/control/db.py:7075` `close_case` | Central terminal operation; checks child Cases, approvals, criterion labels and latest Case-level review. | Strengthen this operation; do not introduce another closer. Latest verdict alone cannot cover every submitted task. |
-| `src/orchestrator.py:6211` `close_case` | Requires Manager continuation plan; optional advancement gate allows two dispatches, rework, or a 40-character attestation. | Activity and text length cannot prove value. Replace the heuristic when the evidence gate cuts over. |
+| `TaskOrchestrator.close_case` | Requires Manager continuation plan; optional `MANAGER_ADVANCEMENT_GATE` allows two dispatches, rework, or a 40-character attestation. The flag defaults OFF. | When enabled, activity and text length do not prove value. Retire the heuristic at evidence-policy cutover; do not describe it as a current production cause. |
 | `src/orchestrator.py:6359`, `src/control/routes/cases.py:340` | Review accepts verdict/reason/optional task id. Tagged review acknowledges the task's inbox message. | Evolve the same review path; preserve acknowledgement semantics without treating acknowledgement as acceptance. |
 | `src/control/routes/cases.py:317`, `control_api.py:1456` | Shared bearer auth; route supplies actor=`manager`, not an authenticated session principal. | Tool allowlists and an actor string do not enforce reviewer independence. Scoped authority is required. |
 | `src/core/task_state_truth.py:76` | `completed` is a terminal execution result. | Keep execution truth distinct from delivery acceptance and Case satisfaction. |
@@ -440,10 +441,16 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
 
 ### Current caller → authority → store → projection map
 
-- `open_case` (`scripts/mcp_manager.py` → `/api/cases` → `Orchestrator.open_case` →
-  `MeshDB.open_case`) stores one objective string and optional free-form criteria. It does not
-  capture a distinct source-owner message identity/hash, preserve interpretation revisions, or
-  establish controller-issued authority for later decisions.
+- Owner input can enter at Web `/api/manager` → `TaskOrchestrator.invoke_manager`, which opens a
+  Case and stores the same objective as `objective_lock`, then sends a first assignment rendered
+  from that objective. Existing Manager sessions receive Web/Telegram user turns through the
+  managed session queue (`TelegramInterface` calls `submit_instruction`); Telegram has no separate
+  Case-close/review route. A later MCP
+  `open_case` (`scripts/mcp_manager.py` → `/api/cases` → `MeshDB.open_case`) stores the Manager-
+  supplied objective and free-form criteria. Neither route stores a source-message/task identity
+  and hash alongside the owner wording, creates interpretation revisions, or establishes
+  controller-issued decision authority. `objective_lock` is the canonical stored string; no
+  production writer changing it was found, but it does not prove which owner input it represents.
 - `dispatch_worker` (`scripts/mcp_manager.py` → `/api/instructions` or `/api/sessions` →
   existing queue/worker) submits the Manager's `objective` as task description. A Case link and
   durable delegated assignment add membership, explicit worker disposition, recovery, and inbox
@@ -457,14 +464,17 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
   caller-supplied reason/task id. The route hardcodes `actor="manager"`; its shared bearer does
   not identify a session, so that actor field does not prove reviewer independence. Tagged task
   reviews acknowledge inbox delivery; that acknowledgment is not itself acceptance evidence.
+  `append_flow_event` permits a tagged task ID when there is no matching delegated assignment,
+  so legacy/generic task review events are also part of the future obligation-scope audit.
 - `close_case` (MCP → API → orchestrator → `MeshDB.close_case`) is the normal terminal writer.
   It checks open children, approvals, text-matched criterion reconciliation, latest Case-level
   rework, and unresolved delegated assignments. It does not require immutable evidence receipts
-  or an independent Case-level verdict. The optional advancement gate still accepts two dispatches,
-  any rework event, or a 40-character attestation; none proves useful contribution. The Web
-  operator-close route defaults to waiving criteria, calls this closer with its default
-  `outcome="closed"`, then appends `case.operator_closed`; the Work projection still buckets it as
-  ordinary closed. That is cleanup, not evidence that the objective was satisfied.
+  or an independent Case-level verdict. The optional advancement gate is **OFF by default**; when
+  enabled it accepts two dispatches, any rework event, or a 40-character attestation, none of which
+  proves useful contribution. The Web operator-close route defaults to waiving criteria, calls
+  this closer with its default `outcome="closed"`, then appends `case.operator_closed`; the Work
+  projection still buckets it as ordinary closed. That is cleanup, not evidence that the objective
+  was satisfied.
 - `MeshDB.update_flow_run` permits internal callers to write `status`; current call sites include
   resumable `blocked`/`open` transitions. It is not a public close endpoint. The legacy
   `scripts/backfill_stale_cases.py` writes `cancelled` directly in a one-shot cleanup transaction
@@ -472,13 +482,21 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
   forced-close call sites use `outcome="cancelled"` for withdrawn/abandoned work. All status writers
   and cleanup paths still need P2 bypass coverage. Case brief/read models expose lifecycle,
   assignment and latest-review projections, not objective/evidence-version acceptance.
+- The Work API (`/api/work`, `/api/work/{case_id}`, Case timeline) reads the canonical flow row,
+  links and events; `web/src/screens/WorkDetailScreen.tsx` offers operator close and the
+  `work_read_model`/`workPresentation` layer treats `closed` as terminal without a success vs.
+  cleanup disposition. The main Web work detail is read-only for evidence acceptance; the Manager
+  performs review/closure through MCP. Telegram sends turns to a session and receives its result,
+  not a second Case-review protocol. Server `case_bucket` treats `cancelled` as terminal, but the
+  client `isClosedCaseStatus` helper does not include `cancelled`; affiliation labels can disagree
+  if cancellation is used to distinguish cleanup. P4 must reconcile both projections.
 - Claude session MCP children receive `AI_TEAM_SESSION_ID` from the per-session environment, and
   Codex MCP servers receive it in per-thread configuration. The Manager helper reads that value,
   but the control API authenticates with a shared dashboard/worker bearer; the session id is not a
   controller-verified reviewer principal. OpenCode MCP is server-process scoped and explicitly
   refuses per-session sender capability, so it has no equivalent scoped agent-sender identity.
-  No federation route was found that writes Case closure/review records; federation readers are
-  read-only projections here.
+  The inspected federation surface exposes read projections; no Case closure/review federation
+  writer was found in this source audit (verify again when defining the P2 scope).
 - The Scientific Governor is a documented six-question review convention and an available worker
   role loader; the manager-composed dispatch envelope is not controller-assembled authority or an
   enforced acceptance receipt. Existing fixture rendering does not establish model quality.
@@ -492,14 +510,16 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
    can therefore supersede an earlier Case-level rework even when the acceptance refers to a
    different task. The delegated-assignment SQL adds a per-assignment check, but ordinary tasks
    and future obligations are not uniformly bound to it.
-3. Owner intent is represented by a mutable Case objective plus Manager-authored dispatch text.
-   There is no controller-built, versioned intent packet in the current task boundary. A worker
-   can receive a narrower task without the parent criteria or remaining obligations.
+3. Owner input is stored as the Case `objective_lock` string, but without a source-message/task
+   identity/hash or authorized revision history; no production mutator of `objective_lock` was
+   found in the current callsite audit. The controller does not build a versioned intent packet
+   into dispatch. A worker can receive a narrower Manager-authored task without parent criteria or
+   remaining obligations.
 4. The actor label and review verdict are caller supplied under shared bearer authentication;
    there is no scoped expiring capability proving the reviewer is distinct from the author.
-5. Attestation length and dispatch/rework counts are activity proxies. They admit both pointless
-   extra work and unsupported closure, while making a valid one-pass result pay an unnecessary
-   gate when the flag is active.
+5. Attestation length and dispatch/rework counts are activity proxies. If the currently-OFF gate is
+   enabled, they admit both pointless extra work and unsupported closure, while making a valid
+   one-pass result pay an unnecessary gate.
 6. Manual Web cleanup writes the same `closed` status as objective success after criteria are
    waived. Although `case.operator_closed` is in the event stream, the canonical Work bucket and
    compact session-affiliation status only project `closed`; UI/report consumers cannot reliably
@@ -510,11 +530,15 @@ incident. No authorized real delegation traces or owner-labelled ORACLE artifact
 this turn; semantic-mismatch examples remain synthetic. Baseline focused tests were run with
 `.venv/bin/pytest tests/test_case_closure.py tests/test_review_emitter.py --tb=short -q` and passed
 (47 tests; no paid or live calls). The system `pytest` command is not on PATH; use the repo venv.
-On `feat/a111-p0-regressions`, a strict-xfail regression now exercises the cross-task supersession
-case with a real temporary MeshDB. `.venv/bin/pytest
-tests/test_review_emitter.py::test_close_remains_blocked_after_unrelated_task_accept --tb=short -q`
-produced the expected xfail, and the full two-module run reports 47 passed / 1 xfailed. The
-reproduction is test-only; the current behavior remains uncorrected pending the review gate.
+On `feat/a111-p0-regressions`, a strict-xfail regression exercises cross-scope review supersession
+with a real temporary MeshDB, and an API-route regression invokes the real closer to verify
+operator cleanup cannot be reported as successful closure. Both reproduce expected failures.
+The focused three-module command
+`.venv/bin/pytest tests/test_case_closure.py tests/test_review_emitter.py tests/test_control_api_work.py --tb=short -o addopts='' -q`
+completed with **69 passed, 2 xfailed** in 20.10s. The reproductions are test-only; current behavior
+remains uncorrected pending the review gate. The unassigned tagged task ID in the first test is
+intentional: it models the generic review writer that current code permits when no delegated
+assignment row exists.
 
 Synthetic friction examples for P0 coverage (not historical incidents):
 
@@ -531,21 +555,57 @@ labels were available; P0 records that remaining preparation explicitly instead 
 
 ### Bounded P0/P1 implementation plan
 
-1. Add non-vacuous temp-DB/API regressions for unsupported `met`, cross-task rework supersession,
-   valid first-pass closure, cancellation/recovery, and reviewer identity/scope. Keep current
-   behavior as the explicit RED baseline before production changes.
-2. Design one additive, versioned Case contract/submission/review record set in the existing
-   DB/API path. Keep owner input and Manager interpretation distinct; bind assignment context to
-   the active Case revision and parent obligations. Reuse delegated assignment, inbox and queue.
-3. Add controller-issued, expiring, scoped capabilities for submit/review/revise/close, enforced
-   in DB transactions. Bind evidence references/digests and receipts to the active revision; keep
-   cancellation available and project it separately from satisfied closure. Preserve the existing
-   operator-close ability, but record its outcome as cancelled/abandoned (or a typed disposition)
-   so cleanup cannot project as objective success.
-4. After the P0 gate below is satisfied, stage the smallest P1 schema/API slice on
-   `feat/a111-p1`, with additive migration, focused tests and service-boundary measurements. P2
-   then moves acceptance into the sole `MeshDB.close_case` transaction and retires the count gate;
-   no second coordinator or review system is introduced.
+1. Keep test-only P0 reproductions for cross-scope review supersession and cleanup outcome, then
+   add protected-Case tests for evidence-less `met`, valid first-pass/negative closure, revision
+   races, cancellation/recovery, and author/reviewer identity. Legacy unprotected Cases retain
+   explicitly labelled legacy behavior; migration never invents historical evidence or enrolls
+   existing rows. A feature flag at Case birth enrolls new Cases as protected. Turning admission
+   off blocks new protected Cases but never silently disables enforcement for an enrolled Case.
+2. Use additive tables in the current DB: immutable `case_contract_revisions` keyed by
+   `(case_id, revision)` (owner source task/message ref + digest, interpretation/criteria JSON,
+   creator and authorization); `case_obligations` keyed by stable obligation ID and revision;
+   `case_submissions` keyed by submission ID (Case, obligation, assignment/task, revision, claims,
+   bounded artifact refs/digests, submitter); and `case_review_receipts` keyed by receipt ID
+   (submission, revision, reviewer principal, verdict, inspected evidence digests, challenge
+   result). Keep bulk evidence outside event payloads. Revision activation uses one transaction
+   with `UPDATE ... WHERE active_revision = expected_revision` CAS; submissions and receipts reject
+   stale revisions and duplicate IDs. Rework creates a new submission for the same obligation;
+   acceptance of an unrelated task cannot satisfy it.
+3. Keep one capability table storing only a token hash plus capability ID, actual session
+   principal, role, allowed actions, Case, assignment/submission, revision and expiry. The
+   controller mints scoped credentials when it admits the Manager/assignment/reviewer session and
+   injects them only into its per-session MCP environment (Claude) or per-thread MCP environment
+   (Codex); request transport uses a dedicated `AITeamCase` auth scheme, validated before body
+   parsing. Shared bearer alone cannot create a review receipt. OpenCode currently lacks per-session
+   MCP; explicitly refuse protected Manager/reviewer operation there until its tool identity is
+   safely isolated. Do not infer identity from `AI_TEAM_SESSION_ID` alone.
+4. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
+   supported refs are Case-associated task/result artifact IDs and immutable repository commit
+   SHAs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
+   rejected or INSUFFICIENT. A dedicated Case evidence reader reuses `mesh_tasks`/the confined
+   `results/<task_id>.json` fallback, checks encoded size before loading, caps each artifact at
+   256 KiB and each review bundle at 1 MiB, and records the server-computed digest on each read.
+   Reviewer read admission shares four slots; two independent reviews may run at once. The existing
+   Scientific Governor worker receives controller-assembled contract, obligation and reference
+   context plus the bounded content from that reader. Its final receipt can cite only digest reads
+   recorded by the controller for that reviewer/session, submission and revision; missing or
+   changed refs yield INSUFFICIENT. Repository commit inspection remains in the reviewer worker's
+   isolated repository tools; there is no new arbitrary command runner. Ordinary tests use fake
+   reviewer behavior; actual model judgment stays behind explicit data/provider/budget and
+   held-out quality gates.
+5. P2 makes the only successful protected close a single DB transaction: recheck the active
+   revision, every required obligation/submission/current receipt and reviewer independence in a
+   bounded batched query; conditionally update the nonterminal Case (`status` and typed outcome /
+   disposition) and append the event with a CAS. Protected `update_flow_run(status=closed)` is
+   rejected; cancellation/abandonment remains explicit and cannot satisfy success. Manual Web
+   cleanup uses the non-success disposition, and `/api/work`/UI project success vs cleanup.
+   Retire the count gate and its public hint when this policy cuts over.
+6. After an independent reviewer accepts the corrected P0 plan, stage the additive P1 schema/API
+   work on `feat/a111-p1`, with focused tests and measured boundary behavior. Keep the existing
+   four DB-mutation and two concurrent-review ceilings, 64 KiB contract/submission payload,
+   <=32 criteria, <=64 evidence refs, bounded reads, and explicit timeout/resource failures from
+   the service-boundary section. Reuse the delegated assignment, queue, inbox, and existing closer;
+   add no coordinator or review runtime.
 
 Rejected: adding more Manager prose (does not prevent missing context); selecting only the latest
 review or requiring longer attestations (does not bind evidence or obligations); treating task
@@ -553,11 +613,17 @@ completion/inbox consumption as acceptance (collapses execution and objective tr
 the Scientific Governor directly from its existing prose fixture (no scoped identity or evidence
 receipt).
 
-**Plan gate not yet cleared:** the P0 packet requires an independent reviewer to challenge timeout/
-cost alternatives, assignment/case scope, bypass coverage, and the proposed DB authority model
-before production code changes. No independent review receipt is available in this turn, so P1
-implementation remains behind that explicit engineering gate. This is not an operator approval
-request; it is missing required review evidence.
+**Independent review 1 — 2026-12-04: not accepted for production implementation.** The reviewer
+confirmed the criterion/review/identity gaps and found the operator-close cleanup projection gap.
+Required corrections were: mark the activity gate default-OFF; do not claim a production
+`objective_lock` mutator without a callsite; complete the `/api/manager`, Telegram, operator-close,
+and status/projection trace; add the cleanup regression; and make enrollment, legacy compatibility,
+CAS/obligation storage, capability issuance/transport, artifact inspection, and OpenCode support
+scope concrete. The caller/projection trace, test and data-model plan above address those findings;
+they require a second independent review before production code. No paid/model or live runtime
+evidence was claimed. Timeout/quota policy is unchanged because no causal evidence supports
+changing it. The model reviewer cost/latency remains behind existing authorization and calibration
+gates.
 
 ## Implementation map and verification targets
 
