@@ -494,6 +494,11 @@ incident. No authorized real delegation traces or owner-labelled ORACLE artifact
 this turn; semantic-mismatch examples remain synthetic. Baseline focused tests were run with
 `.venv/bin/pytest tests/test_case_closure.py tests/test_review_emitter.py --tb=short -q` and passed
 (47 tests; no paid or live calls). The system `pytest` command is not on PATH; use the repo venv.
+On `feat/a111-p0-regressions`, a strict-xfail regression now exercises the cross-task supersession
+case with a real temporary MeshDB. `.venv/bin/pytest
+tests/test_review_emitter.py::test_close_remains_blocked_after_unrelated_task_accept --tb=short -q`
+produced the expected xfail, and the full two-module run reports 47 passed / 1 xfailed. The
+reproduction is test-only; the current behavior remains uncorrected pending the review gate.
 
 Synthetic friction examples for P0 coverage (not historical incidents):
 
