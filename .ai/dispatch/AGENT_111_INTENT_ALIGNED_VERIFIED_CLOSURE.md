@@ -558,8 +558,10 @@ labels were available; P0 records that remaining preparation explicitly instead 
 1. Keep test-only P0 reproductions for cross-scope review supersession and cleanup outcome, then
    before production edits add protected-Case RED tests for evidence-less `met`, missing independent
    Case-level receipt, valid fresh receipt, first-pass/negative closure, revision races,
-   cancellation/recovery, and author/reviewer identity. Legacy unprotected Cases retain explicitly
-   labelled legacy behavior; migration never invents historical evidence or enrolls existing rows.
+   cancellation/recovery, author/reviewer identity, unauthorized Telegram users when the allowlist
+   is empty, missing Telegram session ownership, and cross-Case/nonterminal evidence references.
+   Legacy unprotected Cases retain explicitly labelled legacy behavior; migration never invents
+   historical evidence or enrolls existing rows.
    A feature flag at Case birth enrolls new Cases as protected. Turning admission off blocks new
    protected Cases but never silently disables enforcement for an enrolled Case.
 2. Capture original input at its trusted ingress. `/api/manager` stores the exact bounded objective
@@ -592,14 +594,16 @@ labels were available; P0 records that remaining preparation explicitly instead 
    credential for its exact assignment, and a fresh reviewer-only credential for one submission.
    An operator revision/waiver uses a distinct operator principal. On Web/API, only an explicitly
    configured `DASHBOARD_TOKEN` that differs from `WORKER_TOKEN` establishes that principal;
-   `_dashboard_token()`'s worker-token fallback is never sufficient. On Telegram, the ingress
-   records the authorized `user_id` only after `_check_user_permission` and
-   `_user_can_access_session` succeed, and the task stores that actor identity. The controller
-   binds any operator revision capability to that exact owner user and source task. If neither
-   trust path is available, protected enrollment/revision/waiver fails closed; shared worker
-   bearer and caller-supplied actor text never establish operator authority. The controller mints
-   agent capabilities only after resolving canonical session role and membership, then injects
-   each into that session's own MCP environment (Claude) or thread's MCP environment (Codex).
+   `_dashboard_token()`'s worker-token fallback is never sufficient. On Telegram, protected
+   authority requires a nonempty configured allowlist, exact membership in it, and an exact
+   `session.owner_user_id == user_id` match. The current permissive cases (empty allowlist and
+   unowned session) remain usable for legacy turns but cannot mint a protected authority. After
+   those checks, ingress records the `user_id` on the canonical task and the controller binds any
+   operator revision capability to that exact owner and source task. If neither trust path is
+   available, protected enrollment/revision/waiver fails closed; shared worker bearer and
+   caller-supplied actor text never establish operator authority. The controller mints agent
+   capabilities only after resolving canonical session role and membership, then injects each into
+   that session's own MCP environment (Claude) or thread's MCP environment (Codex).
    Agent tools send `Authorization: AITeamCase <token>`; validation binds the
    exact session/action/Case/assignment/submission/revision and expiry before body parsing. Shared
    bearer alone cannot create a review receipt; author and reviewer principal IDs must differ.
@@ -607,15 +611,29 @@ labels were available; P0 records that remaining preparation explicitly instead 
    there until its tool identity is safely isolated. Do not infer identity from
    `AI_TEAM_SESSION_ID` alone.
 5. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
-   supported evidence refs are Case-associated task/result artifact IDs and registered job result
-   IDs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
-   rejected or INSUFFICIENT. Repository commit SHAs may be retained as provenance metadata, but
-   are **not evidence** in the initial policy. Until a trusted controller reader records the actual
-   bounded source snapshot and its digest, commit-only claims remain INSUFFICIENT. A dedicated
+   supported evidence refs are task/result artifacts proven to belong to the Case via a Case task
+   link or delegated-assignment membership, and registered jobs whose `launch_case_id` equals the
+   Case or whose assignment joins to it. A job ref is accepted only after it is terminal and its
+   canonical result is present. The evidence reader rejects cross-Case refs, unassigned task IDs,
+   nonterminal jobs, arbitrary paths/URLs and protected data without explicit authority. Repository
+   commit SHAs may be retained as provenance metadata, but are **not evidence** in the initial
+   policy. Until a trusted controller reader records the actual bounded source snapshot and its
+   digest, commit-only claims remain INSUFFICIENT. A dedicated
    `GET /api/cases/{case_id}/submissions/{submission_id}/evidence/{ref_id}` reader reuses
    `mesh_tasks`/the confined `results/<task_id>.json` fallback, checks encoded size before loading,
    caps each artifact at 256 KiB and each review bundle at 1 MiB, and records the server-computed
    digest on each read.
+   The DB seam is `MeshDB.resolve_case_evidence_ref(case_id, ref_id)`: typed task/job references
+   resolve only through canonical rows, and invalid, cross-Case, or not-yet-terminal refs raise
+   `ValueError` for the HTTP layer to reject. A `job:<id>` is admissible only when its job row is
+   linked by `launch_case_id` to this Case or its delegated assignment joins to this Case, its
+   status is `done`, `failed`, or `lost`, and its durable terminal row has `finished_at`; that row's
+   status/exit/tail fields are the canonical bounded job result. Tests cover a valid same-Case
+   terminal job plus rejection of cross-Case terminal and same-Case running jobs. The protected
+   Telegram seam is `TelegramInterface._is_protected_case_operator(user_id, session)`, which is
+   true only for nonempty allowlist membership and exact non-null session ownership; tests cover
+   empty allowlist and ownerless-session rejection while legacy access helpers retain their
+   current permissive behavior.
    Reviewer read admission shares four slots; two independent reviews may run at once. The existing
    Scientific Governor worker receives controller-assembled contract, obligation and reference
    context plus the bounded content from that reader. Its final receipt can cite only digest reads
@@ -784,6 +802,22 @@ open. A commit or test count alone cannot close the dispatch.
   state/proof gap. Audit used an existing working Python/PyYAML environment because this
   checkout's Windows venv exposes an incomplete `yaml` module. No dependencies were changed.
 - This verifies job preparation only; implementation, model measurements and pilots remain open.
+
+### P0 source-grounding follow-up — 2026-12-04
+
+- The third independent review found two remaining admission gaps: protected Telegram authority
+  must not inherit the legacy empty-allowlist or ownerless-session allowances, and job evidence
+  must be proven Case-linked and terminal. The plan now preserves legacy access while requiring a
+  nonempty allowlist plus exact session ownership for protected authority. It specifies a
+  Case-scoped evidence resolver which rejects cross-Case and nonterminal job references and
+  accepts only terminal rows with a durable result.
+- Added strict-xfail RED tests for those two Telegram cases, cross-Case terminal jobs, same-Case
+  running jobs, and a valid same-Case terminal job. The earlier unrelated-task review supersession
+  and cleanup-outcome projection reproductions remain strict xfails. Focused offline verification:
+  `.venv/bin/pytest tests/test_case_evidence.py tests/test_telegram_session_flow.py tests/test_case_closure.py tests/test_review_emitter.py tests/test_control_api_work.py --tb=short -o addopts='' -q`
+  → **92 passed, 7 xfailed** in 22.44s. Xfails are the expected current-behavior gaps, not
+  acceptance evidence. No production code has changed; final independent approval to begin P0/P1
+  production work is pending.
 
 ## Milestone (burndown)
 
