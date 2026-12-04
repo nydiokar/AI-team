@@ -44,29 +44,19 @@ def _make_session(
 # HTTP transport
 # ---------------------------------------------------------------------------
 
-def test_server_http_timeout_aborts_turn_and_preserves_server():
-    b = OpenCodeServerBackend()
-    key = "/repo"
+def test_server_http_timeout_leaves_v2_admission_for_reconciliation():
+    backend = OpenCodeServerBackend()
+    key = backend._server_key("/repo")
+    proc = object()
+    backend._procs[key] = proc
+    backend._base_urls[key] = "http://127.0.0.1:4096"
+    with patch.object(backend, "_open_url", side_effect=TimeoutError) as request:
+        response, err = backend._http(key, "POST", "/api/session/ses_1/prompt", {"text": "test"}, timeout=7)
 
-    class _Proc:
-        pid = 4242
-
-    proc = _Proc()
-    b._procs[key] = proc
-    b._base_urls[key] = "http://127.0.0.1:4096"
-    with (
-        patch("src.backends.opencode.urllib.request.urlopen", side_effect=TimeoutError("timed out")),
-        patch.object(b, "_http", wraps=b._http) as http_spy,
-    ):
-        response, err = b._http(key, "POST", "/session/ses_1/message", {"parts": []}, timeout=7)
-
-    assert response == {}
-    assert "timed out" in err
-    # A timed-out /message POST aborts the running generation but keeps the
-    # shared server + native session so the next turn can resume.
-    assert b._procs[key] is proc
-    assert b._base_urls[key] == "http://127.0.0.1:4096"
-    assert http_spy.call_args_list[1].args[2] == "/session/ses_1/abort"
+    assert response == {} and "timed out" in err
+    assert backend._procs[key] is proc
+    assert request.call_count == 1
+    assert request.call_args.args[0].get_method() == "POST"
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +121,24 @@ def test_server_startup_capacity_is_bounded(tmp_path):
     popen.assert_not_called()
 
 
+def test_v1_binary_never_launches_the_backend(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    monkeypatch.setenv("WORKER_STATE_DIR", str(tmp_path / "carrier"))
+    monkeypatch.delenv("OPENCODE_V2_DATA_HOME", raising=False)
+    backend = OpenCodeServerBackend()
+    with (
+        patch("src.core.test_guard.assert_live_calls_allowed", return_value=None),
+        patch("src.backends.opencode.subprocess.run", return_value=CompletedProcess(
+            ["opencode", "--version"], 0, stdout="1.18.32\n"
+        )),
+        patch("src.backends.opencode.subprocess.Popen") as popen,
+    ):
+        error = backend._ensure_server(backend._server_key(str(tmp_path)), str(tmp_path))
+    assert error and "required on the worker PATH" in error
+    popen.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # Activity / telemetry emission (structural, redacted)
 # ---------------------------------------------------------------------------
@@ -140,35 +148,15 @@ def test_server_activity_emits_safe_tool_label_without_arguments(monkeypatch):
     stop = threading.Event()
     ready = threading.Event()
     session_id = "ses_live"
-    event = {
-        "payload": {
-            "type": "message.part.updated",
-            "properties": {
-                "sessionID": session_id,
-                "part": {"type": "tool", "tool": "bash", "state": {
-                    "status": "running", "input": {"command": "SECRET_COMMAND"},
-                }},
-            },
-        },
-    }
-    unrecognized_tool_event = {
-        "payload": {
-            "type": "message.part.updated",
-            "properties": {
-                "sessionID": session_id,
-                "part": {"type": "tool", "tool": "bash SECRET_COMMAND", "state": {
-                    "status": "running", "input": {"command": "SECRET_COMMAND"},
-                }},
-            },
-        },
-    }
+    events = [
+        {"type": "session.tool.input.started", "data": {"sessionID": session_id, "id": "call-1", "name": "bash"}},
+        {"type": "session.tool.called", "data": {"sessionID": session_id, "id": "call-1",
+                                               "input": {"command": "SECRET_COMMAND"}}},
+    ]
 
     class _Stream:
         def __init__(self):
-            self._lines = [
-                b"data: " + json.dumps(event).encode() + b"\n",
-                b"data: " + json.dumps(unrecognized_tool_event).encode() + b"\n",
-            ]
+            self._lines = [b"data: " + json.dumps(event).encode() + b"\n" for event in events]
 
         def __enter__(self):
             return self
@@ -184,7 +172,7 @@ def test_server_activity_emits_safe_tool_label_without_arguments(monkeypatch):
 
     emitted = []
     monkeypatch.setattr(backend, "_base_urls", {"/repo": "http://localhost"})
-    monkeypatch.setattr("src.backends.opencode.urllib.request.urlopen", lambda *_a, **_k: _Stream())
+    monkeypatch.setattr(backend, "_open_url", lambda *_a, **_k: _Stream())
     monkeypatch.setattr("src.core.observability.emit_event", lambda *a, **kw: emitted.append((a, kw)))
     context = TelemetryContext(
         turn_id="task-live", invocation_id="inv-live", node_id="worker", session_id="gateway-session"
@@ -235,7 +223,7 @@ def test_server_malformed_sse_is_reported_as_transport_error(monkeypatch):
 
     reader_state = {}
     monkeypatch.setattr(backend, "_base_urls", {"/repo": "http://localhost"})
-    monkeypatch.setattr("src.backends.opencode.urllib.request.urlopen", lambda *_a, **_k: _Stream())
+    monkeypatch.setattr(backend, "_open_url", lambda *_a, **_k: _Stream())
     backend._read_activity_events("/repo", "ses_live", None, None, stop, ready, turn_control("u-mal"), reader_state)
     assert ready.is_set()
     assert "malformed" in reader_state["error"]

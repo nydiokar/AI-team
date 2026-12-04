@@ -160,7 +160,7 @@ def _check_tools(backends: List[str]) -> None:
         executable = shutil.which("opencode")
         if executable is None:
             problems.append("opencode requested but opencode executable is not on PATH")
-        elif os.environ.get("OPENCODE_V2_DATA_HOME"):
+        else:
             from src.backends.opencode_v2 import V2_VERSION
 
             try:

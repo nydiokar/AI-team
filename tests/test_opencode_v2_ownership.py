@@ -103,8 +103,8 @@ def test_recovery_reads_committed_history_after_idle_observation(tmp_path, monke
                              assistants=({"content": [{"type": "text", "text": "owned"}], "finish": "stop"},))
 
     monkeypatch.setattr(backend, "_native_status", native_status)
-    monkeypatch.setattr(backend, "_v2_history", history)
-    result = backend._recover_v2_entry(entry, session, cancel_requested=False)
+    monkeypatch.setattr(backend, "_native_outcome", history)
+    result = backend._recover_native_entry(entry, session, cancel_requested=False)
     assert result is not None and result.success and result.output == "owned"
 
 
@@ -121,10 +121,10 @@ def test_recovery_holds_an_admitted_input_without_idle_even_when_status_is_idle(
                       created_at="", updated_at="")
     monkeypatch.setattr(backend, "_managed_native_session", lambda *_: None)
     monkeypatch.setattr(backend, "_native_status", lambda *_: "idle")
-    monkeypatch.setattr(backend, "_v2_history", lambda *_: NativeOutcome(state="running"))
-    monkeypatch.setattr(backend, "_v2_inbox", lambda *_: [])
+    monkeypatch.setattr(backend, "_native_outcome", lambda *_: NativeOutcome(state="running"))
+    monkeypatch.setattr(backend, "_native_inbox", lambda *_: [])
     with pytest.raises(RecoveryRequiredError, match="without a committed outcome"):
-        backend._recover_v2_entry(entry, session, cancel_requested=False)
+        backend._recover_native_entry(entry, session, cancel_requested=False)
 
 
 @pytest.mark.parametrize("created_before_disconnect", [True, False])

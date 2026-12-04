@@ -61,7 +61,7 @@ def test_discovery_uses_supported_models_command(monkeypatch) -> None:
     assert [option.name for option in models_module._read_opencode_model_list()] == [
         "opencode/current-model",
     ]
-    assert commands and commands[0][1:] == ["models"]
+    assert commands and commands[0][1:] == ["models", "--standalone"]
 
 
 def test_discovery_rejects_malformed_names_and_duplicates(monkeypatch) -> None:

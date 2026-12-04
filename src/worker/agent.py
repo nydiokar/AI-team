@@ -2505,7 +2505,7 @@ class WorkerAgent:
             logger.info("event=boot_reap_disabled node_id=%s", self.cfg.node_id)
             return
         try:
-            names = ("claude", "claude.exe", "opencode") if os.environ.get("OPENCODE_V2_DATA_HOME") else ("claude", "claude.exe")
+            names = ("claude", "claude.exe", "opencode") if "opencode-server" in self.cfg.backends else ("claude", "claude.exe")
             reaped = reap_stale_worker_children(self._incarnation_id, self.cfg.node_id, names=names)
             if reaped:
                 logger.warning(

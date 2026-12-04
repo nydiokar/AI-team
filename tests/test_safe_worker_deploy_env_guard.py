@@ -62,12 +62,12 @@ def test_override_not_read_from_env_file(loose_env_file, monkeypatch, tmp_path):
         safe_worker_deploy._assert_env_file_private(loose_env_file)
 
 
-def test_v2_preflight_requires_pinned_opencode_on_path(monkeypatch, tmp_path) -> None:
+def test_v2_preflight_requires_pinned_opencode_on_path(monkeypatch) -> None:
     from subprocess import CompletedProcess
 
     from src.backends.opencode_v2 import V2_VERSION
 
-    monkeypatch.setenv("OPENCODE_V2_DATA_HOME", str(tmp_path / "v2-data"))
+    monkeypatch.delenv("OPENCODE_V2_DATA_HOME", raising=False)
     monkeypatch.setattr(safe_worker_deploy.shutil, "which", lambda _name: "/opt/test/opencode")
     monkeypatch.setattr(safe_worker_deploy.subprocess, "run", lambda *args, **kwargs:
                         CompletedProcess(args, 0, stdout="1.18.32\n"))

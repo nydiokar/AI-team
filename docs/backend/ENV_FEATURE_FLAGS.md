@@ -85,7 +85,7 @@ covered the dead branch. Branches: `feat/retire-rollout-flags` (batch 1, PR #275
 | `QUOTA_DIGEST_TELEGRAM_ENABLED` | temporary | **false** (registry + `.env`) | feature deleted (`src/services/quota_digest.py`, `notify_quota_digest`, `QUOTA_DIGEST_INTERVAL_SEC`) | self-labelled temporary, never ON | ✅ `abeb3e4` |
 | `GATEWAY_LOCAL_EXECUTION_ENABLED` | architectural | false (compose) | belongs to A102 | **code default is `True`**: never drop the compose line before the code | 🧱 A102 |
 | `MESH_ENABLED` / `MESH_EMBEDDED_SERVER` / `MESH_SHADOW_WRITE` | architectural | true / false / true (env) | separate job | the pre-split single-process fallback; 22+ refs | 🧱 separate job |
-| `JOBS_READ_MODE` / `OPENCODE_MODE` / `CLAUDE_DRIVER_TYPE` | config/migration | controller / server / sdk | check other values still needed | mode selectors, not booleans | 🧱 separate job |
+| `JOBS_READ_MODE` / `CLAUDE_DRIVER_TYPE` | config/migration | controller / sdk | check other values still needed | mode selectors | 🧱 separate job |
 
 **Kept on purpose (not rollout flags):** `CACHE_HEARTBEAT_ACTIVE` (paid-turn switch, ON via `.env`),
 `QUOTA_PREWARM_ENABLED` (legacy migration input as of A121), `CASE_QUOTA_RESUME_AUTO`,
@@ -232,7 +232,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 | `OPENCODE_TIMEOUT_SEC` | ✅ YES | (settings default) | Per-task timeout for OpenCode backend. | `config/settings.py:519` |
 | `OPENCODE_DEFAULT_MODEL` | ✅ YES | (settings default) | Default model for OpenCode. | `config/settings.py:525` |
 | `OPENCODE_DEFAULT_AGENT` | ✅ YES | (settings default) | Default agent for OpenCode. | `config/settings.py:544` |
-| `OPENCODE_MODE` | ✅ YES | (settings default) | OpenCode execution mode. | `config/settings.py:556` |
+| `OPENCODE_V2_DATA_HOME` | Optional | `opencode-data` under the worker's carrier state | OpenCode's private native store path. Put an override in the configured worker env file when migrating an existing store. | `src/backends/opencode.py` |
 | `OPENCODE_ALLOWED_ROOT` | ⚠ NO | (falls back to CLAUDE_ALLOWED_ROOT) | OpenCode filesystem root. Not managed; falls back to `CLAUDE_ALLOWED_ROOT`. | `backends/opencode.py:821` |
 | `CODEX_DEFAULT_MODEL` | ✅ YES | (settings default) | Default model for Codex backend. | `config/settings.py:538` |
 | `CODEX_NODE_PATH` / `NODE_EXE` | ⚠ NO | (PATH lookup) | Node.js binary path for Codex/OpenCode on Windows. Not managed. | `backends/codex.py:123` |

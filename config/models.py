@@ -116,10 +116,8 @@ def _read_codex_model_list() -> List[ModelOption]:
     return []
 
 
-# OpenCode's catalog is per worker/CLI install. `opencode models` lists model
-# metadata without running a model turn; `--standalone` is not supported by the
-# V1.18 CLI used on workers. Bound the process and its output; a failed probe
-# must never invent model names.
+# OpenCode's catalog is per worker/CLI install. Bound the standalone V2 catalog
+# process and its output. A failed discovery must never invent model names.
 _OPENCODE_MODEL_BYTES = 64 * 1024
 _OPENCODE_MODEL_LIMIT = 200
 _OPENCODE_MODEL_TIMEOUT_SEC = 12.0
@@ -138,7 +136,7 @@ def _read_opencode_model_list() -> List[ModelOption]:
     try:
         with tempfile.TemporaryFile() as out:
             proc = subprocess.Popen(
-                [exe, "models"],
+                [exe, "models", "--standalone"],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
             )
             try:
