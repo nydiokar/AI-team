@@ -80,6 +80,7 @@ def test_operator_close_waives_completion_criteria(client, db, orch):
             fid,
             {
                 "actor": "operator",
+                "outcome": "cancelled",
                 "criteria_reconciliation": [
                     {
                         "criterion": "tests green",
@@ -97,10 +98,6 @@ def test_operator_close_waives_completion_criteria(client, db, orch):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A111 P0: operator cleanup must project as cancelled/abandoned, not objective success",
-)
 def test_operator_cleanup_has_non_success_outcome(client, db, orch, monkeypatch):
     import src.control.db as db_mod
     from src.orchestrator import TaskOrchestrator
@@ -120,10 +117,9 @@ def test_operator_cleanup_has_non_success_outcome(client, db, orch, monkeypatch)
     work = client.get("/api/work", headers=_auth())
     assert work.status_code == 200
     case = next(row for row in work.json()["cases"] if row["flow_run_id"] == fid)
-    assert (
-        case.get("disposition") in {"cancelled", "abandoned"}
-        or case.get("outcome") in {"cancelled", "abandoned"}
-    )
+    assert case["status"] == "cancelled"
+    events = db.list_flow_events(fid, limit=20)
+    assert any(event["event_type"] == "case.operator_cancelled" for event in events)
 
 
 # --- list ------------------------------------------------------------------

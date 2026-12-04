@@ -71,6 +71,7 @@ export function roleTone(role: CaseSessionRole): Tone {
 // read model buckets it. A closed affiliated case is history, not active work.
 const CLOSED_CASE_STATUSES = new Set([
   "closed",
+  "cancelled",
   "superseded",
   "done",
   "complete",

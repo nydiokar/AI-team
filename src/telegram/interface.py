@@ -561,6 +561,21 @@ class TelegramInterface:
             return True
         return session.owner_user_id == user_id
 
+    def _is_protected_case_operator(self, user_id: int, session: Optional[Session]) -> bool:
+        """Whether Telegram identity can establish protected Case authority.
+
+        Legacy session access intentionally permits an empty allowlist and old
+        ownerless sessions. Neither allowance is strong enough to authorize a
+        protected Case mutation.
+        """
+        return bool(
+            self.allowed_users
+            and user_id in self.allowed_users
+            and session is not None
+            and session.owner_user_id is not None
+            and session.owner_user_id == user_id
+        )
+
     def _format_path_resolution_error(self, result: PathResolution) -> str:
         lines = [f"❌ {result.error}"]
         if result.suggestions:

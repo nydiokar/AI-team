@@ -78,6 +78,7 @@ logger = logging.getLogger(__name__)
 
 _mesh_health_sample_lock = threading.Lock()
 _mesh_health_last_sample: Dict[str, float] = {}
+_CASE_EVIDENCE_MAX_BYTES = 256 * 1024
 
 
 class CaseReasonEvidence(BaseModel):
@@ -87,6 +88,18 @@ class CaseReasonEvidence(BaseModel):
     status: str | None
     quota_paused: bool
     retry_paused: bool
+
+
+class CaseEvidenceReference(BaseModel):
+    """One controller-resolved, Case-scoped evidence source."""
+    model_config = ConfigDict(frozen=True)
+
+    case_id: str
+    reference_id: str
+    kind: str
+    source_id: str
+    content: str
+    digest: str
 
 # ---------------------------------------------------------------------------
 # Schema version — DERIVED from the migration list (see _get_migrations()).
@@ -7326,13 +7339,12 @@ class MeshDB:
                     f"completion_criteria not reconciled: {unresolved}"
                 )
 
-        # [M3.2] Unresolved-rework gate. The
-        # LATEST review.* event is authoritative: if it is 'review.rework_requested'
-        # it has NOT been superseded by a later accept/waive (else that later event
-        # would be the latest), so the Case cannot honestly close.
+        # [M3.2] Unresolved Case-level rework gate. A task-scoped accept/waive
+        # only resolves its own task; it cannot supersede a Case-level request.
         if not force:
             review_events = self.list_flow_events_of_types(
                 flow_run_id, sorted(_REVIEW_EVENT_TYPES), newest_first=True, limit=1,
+                case_level_only=True,
             )
             if review_events and review_events[0].get("event_type") == "review.rework_requested":
                 raise CaseCloseBlocked(
@@ -7503,13 +7515,19 @@ class MeshDB:
 
     def list_flow_events_of_types(
         self, flow_run_id: str, event_types: List[str], *, newest_first: bool = False,
-        limit: int = 5000,
+        limit: int = 5000, case_level_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """[A104 I7] A Case's events of the given types only (filtered in SQL
-        BEFORE the bound, so unrelated history can never push them out)."""
+        BEFORE the bound, so unrelated history can never push them out).
+
+        ``case_level_only`` excludes task/job-scoped verdicts; they cannot
+        supersede a Case-level review obligation.
+        """
         types = [str(t) for t in event_types] or [""]
+        scope_filter: str = " AND entity_type IS NULL AND entity_id IS NULL" if case_level_only else ""
         rows = self._conn().execute(
-            f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))}) "
+            f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))})"
+            f"{scope_filter} "
             f"ORDER BY id {'DESC' if newest_first else 'ASC'} LIMIT ?",
             (flow_run_id, *types, int(limit)),
         ).fetchall()
@@ -8978,19 +8996,31 @@ class MeshDB:
         ).fetchall()
         review_by_task: Dict[str, Dict[str, Any]] = {}
         latest_case_review: Optional[Dict[str, Any]] = None
+        review_types: List[str] = sorted(_REVIEW_EVENT_TYPES)
+        review_placeholders: str = ",".join("?" * len(review_types))
+        case_review = conn.execute(
+            "SELECT event_type, payload_json FROM flow_events "
+            f"WHERE flow_run_id=? AND event_type IN ({review_placeholders}) "
+            "AND entity_type IS NULL AND entity_id IS NULL ORDER BY id DESC LIMIT 1",
+            (case_id, *review_types),
+        ).fetchone()
+        if case_review is not None:
+            pl = _event_payload(dict(case_review)) or {}
+            latest_case_review = {
+                "verdict": pl.get("verdict"),
+                "reason": pl.get("reason"),
+                "event_type": case_review["event_type"],
+            }
         for e in conn.execute(
             "SELECT event_type, entity_type, entity_id, payload_json FROM flow_events "
-            "WHERE flow_run_id = ? AND event_type LIKE 'review.%' ORDER BY id DESC LIMIT 500",
-            (case_id,),
+            f"WHERE flow_run_id=? AND event_type IN ({review_placeholders}) "
+            "AND entity_type='task' AND entity_id IS NOT NULL ORDER BY id DESC LIMIT 500",
+            (case_id, *review_types),
         ).fetchall():
-            if e["event_type"] not in _REVIEW_EVENT_TYPES:
-                continue
             pl = _event_payload(dict(e)) or {}
             rec = {"verdict": pl.get("verdict"), "reason": pl.get("reason"),
                    "event_type": e["event_type"]}
-            if latest_case_review is None:
-                latest_case_review = rec  # newest first
-            if e["entity_type"] == "task" and e["entity_id"] and e["entity_id"] not in review_by_task:
+            if e["entity_id"] not in review_by_task:
                 review_by_task[str(e["entity_id"])] = rec
         live = ("queued", "pending", "claimed", "running", "recovery_required")
         workers: List[Dict[str, Any]] = []
@@ -9043,6 +9073,94 @@ class MeshDB:
             "ready_waits": ready,
             "wait_groups": wait_groups,
         }
+
+    def resolve_case_evidence_ref(self, case_id: str, ref_id: str) -> CaseEvidenceReference:
+        """Resolve one bounded task/job reference that is proven to belong to a Case.
+
+        This is a read-only DB seam for the later protected evidence API. It never
+        accepts caller paths or URLs and never treats a running task/job as a result.
+        """
+        normalized_case_id: str = str(case_id or "").strip()
+        normalized_ref: str = str(ref_id or "").strip()
+        if not normalized_case_id or len(normalized_case_id) > 256:
+            raise ValueError("invalid case id")
+        if len(normalized_ref) > 512 or ":" not in normalized_ref:
+            raise ValueError("invalid evidence reference")
+        if self.get_flow_run(normalized_case_id) is None:
+            raise ValueError("unknown case")
+
+        kind, source_id = normalized_ref.split(":", 1)
+        if not source_id or len(source_id) > 256:
+            raise ValueError("invalid evidence reference")
+        if kind == "job":
+            row = self._conn().execute(
+                "SELECT j.id, j.status, j.finished_at, j.exit_code, "
+                "CASE WHEN length(CAST(COALESCE(j.tail, '') AS BLOB)) <= ? "
+                "THEN j.tail ELSE NULL END AS bounded_tail, "
+                "length(CAST(COALESCE(j.tail, '') AS BLOB)) AS tail_bytes "
+                "FROM jobs j WHERE j.id=? AND (j.launch_case_id=? OR EXISTS ("
+                "SELECT 1 FROM delegated_assignments a WHERE a.assignment_id=j.assignment_id "
+                "AND a.case_id=?))",
+                (_CASE_EVIDENCE_MAX_BYTES, source_id, normalized_case_id, normalized_case_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("job evidence is not linked to this case")
+            if row["status"] not in ("done", "failed", "lost") or not row["finished_at"]:
+                raise ValueError("job evidence has no durable terminal result")
+            if int(row["tail_bytes"] or 0) > _CASE_EVIDENCE_MAX_BYTES:
+                raise ValueError("job evidence exceeds 256 KiB")
+            content: str = json.dumps(
+                {
+                    "job_id": str(row["id"]),
+                    "status": str(row["status"]),
+                    "exit_code": row["exit_code"],
+                    "tail": str(row["bounded_tail"] or ""),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
+        elif kind == "task":
+            task_content_sql: str = (
+                "COALESCE(NULLIF(t.reply_text,''), NULLIF(t.result,''), "
+                "NULLIF(t.parsed_output_json,''), NULLIF(t.file_changes_json,''), "
+                "NULLIF(t.files_modified_json,''))"
+            )
+            row = self._conn().execute(
+                "SELECT t.id, t.status, "
+                f"CASE WHEN length(CAST({task_content_sql} AS BLOB)) <= ? "
+                f"THEN {task_content_sql} ELSE NULL END AS bounded_content, "
+                f"length(CAST({task_content_sql} AS BLOB)) AS content_bytes FROM mesh_tasks t "
+                "WHERE t.id=? AND t.status='completed' AND (t.flow_run_id=? OR EXISTS ("
+                "SELECT 1 FROM delegated_assignments a WHERE a.case_id=? "
+                "AND (a.assignment_id=t.assignment_id OR a.active_turn_id=t.id)) OR EXISTS ("
+                "SELECT 1 FROM flow_links l WHERE l.flow_run_id=? AND l.entity_type='task' "
+                "AND l.entity_id=t.id))",
+                (
+                    _CASE_EVIDENCE_MAX_BYTES, source_id, normalized_case_id,
+                    normalized_case_id, normalized_case_id,
+                ),
+            ).fetchone()
+            if row is None:
+                raise ValueError("task evidence is incomplete or not linked to this case")
+            if int(row["content_bytes"] or 0) > _CASE_EVIDENCE_MAX_BYTES:
+                raise ValueError("task evidence exceeds 256 KiB")
+            content = str(row["bounded_content"] or "")
+            if not content.strip():
+                raise ValueError("task evidence has no canonical result")
+        else:
+            raise ValueError("unsupported evidence reference kind")
+
+        if len(content.encode("utf-8")) > _CASE_EVIDENCE_MAX_BYTES:
+            raise ValueError("evidence reference exceeds 256 KiB")
+        return CaseEvidenceReference(
+            case_id=normalized_case_id,
+            reference_id=normalized_ref,
+            kind=kind,
+            source_id=source_id,
+            content=content,
+            digest=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        )
 
     def create_approval(
         self,

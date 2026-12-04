@@ -656,13 +656,13 @@ class CaseResumeBody(BaseModel):
 
 
 class CaseOperatorCloseBody(BaseModel):
-    """Operator manual Case closure.
+    """Operator cancellation/abandonment of a stale Case.
 
     ``reason`` is written into the audit trail. Stored completion criteria are
-    waived by default with that reason, so stale blocked Cases can be closed
-    deliberately without weakening the Manager close contract.
+    waived by default so cleanup can terminate stale work without marking it as
+    objective success or weakening the Manager close contract.
     """
-    reason: Optional[str] = Field(default="operator_manual_close", max_length=256)
+    reason: Optional[str] = Field(default="operator_manual_cancel", max_length=256)
     waive_completion_criteria: bool = True
 
 

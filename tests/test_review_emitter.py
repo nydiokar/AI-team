@@ -253,10 +253,6 @@ def test_close_allowed_after_later_accept(monkeypatch, tmp_path):
     assert db.close_case(fid) is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A111 P0: a different task's later accept must not clear unresolved Case-level rework",
-)
 def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
@@ -273,6 +269,8 @@ def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
         payload={"verdict": "accepted", "reason": "task B is acceptable"},
     )
 
+    brief = db.get_case_brief(fid)
+    assert brief["latest_review"]["verdict"] == "rework_requested"
     with pytest.raises(CaseCloseBlocked, match="unresolved rework"):
         db.close_case(fid)
 

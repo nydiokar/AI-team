@@ -158,11 +158,12 @@ function WorkDetail({ id }: { id: string | undefined }) {
   const closeManually = async () => {
     if (!summary) return;
     const ok = window.confirm(
-      "Close this case manually? It will move to closed and leave linked sessions warm.",
+      "Cancel this case? It will be recorded as cancelled, not as completed work. " +
+        "Linked sessions stay warm.",
     );
     if (!ok) return;
     try {
-      await closeCase.mutateAsync({ reason: "operator_manual_close" });
+      await closeCase.mutateAsync({ reason: "operator_manual_cancel" });
     } catch {
       // useMutation owns the error state rendered below.
     }
@@ -249,7 +250,7 @@ function WorkDetail({ id }: { id: string | undefined }) {
                   <div className="mt-4 flex items-center justify-between gap-3 border-t border-hairline/60 pt-3">
                     <p className="min-w-0 text-[12px] text-ink-muted">
                       {closeCase.error
-                        ? `Close failed: ${closeCase.error.message}`
+                        ? `Cancellation failed: ${closeCase.error.message}`
                         : caseState.error
                           ? `State failed: ${caseState.error.message}`
                           : "State"}
@@ -269,7 +270,7 @@ function WorkDetail({ id }: { id: string | undefined }) {
                         disabled={caseState.isPending || closeCase.isPending}
                         onClick={() => void closeManually()}
                       >
-                        Close
+                        Cancel case
                       </Button>
                     </div>
                   </div>

@@ -751,7 +751,7 @@ def build_router(
         """
         from src.control.db import _parse_completion_criteria
 
-        note = (body.reason or "operator_manual_close").strip()[:256] or "operator_manual_close"
+        note = (body.reason or "operator_manual_cancel").strip()[:256] or "operator_manual_cancel"
         reconciliation = None
         db = core._db()
         if db is None:
@@ -770,6 +770,7 @@ def build_router(
         result = orchestrator.close_case(
             case_id,
             actor="operator",
+            outcome="cancelled",
             criteria_reconciliation=reconciliation,
         )
         if not result.get("ok"):
@@ -782,9 +783,9 @@ def build_router(
             try:
                 db.append_flow_event(
                     case_id,
-                    "case.operator_closed",
+                    "case.operator_cancelled",
                     "operator",
-                    payload={"reason": note},
+                    payload={"reason": note, "outcome": "cancelled"},
                 )
             except Exception as exc:
                 logger.warning(

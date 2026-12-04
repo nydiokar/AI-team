@@ -48,26 +48,27 @@ class _DummyContext:
         self.args = args or []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A111 P0: an empty legacy allowlist cannot establish protected Case authority",
-)
 def test_empty_telegram_allowlist_cannot_authorize_protected_case():
     bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[])
     session = SimpleNamespace(owner_user_id=1)
 
+    assert bot._check_user_permission(1) is True
     assert bot._is_protected_case_operator(1, session) is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A111 P0: an unowned legacy session cannot establish protected Case authority",
-)
 def test_ownerless_telegram_session_cannot_authorize_protected_case():
     bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
     session = SimpleNamespace(owner_user_id=None)
 
+    assert bot._user_can_access_session(1, session) is True
     assert bot._is_protected_case_operator(1, session) is False
+
+
+def test_owned_allowlisted_telegram_user_can_authorize_protected_case():
+    bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
+    session = SimpleNamespace(owner_user_id=1)
+
+    assert bot._is_protected_case_operator(1, session) is True
 
 
 class _DummyCallbackQuery:
