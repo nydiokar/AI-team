@@ -2,6 +2,7 @@ import shutil
 import uuid
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import json
 
@@ -45,6 +46,28 @@ class _DummyUpdate:
 class _DummyContext:
     def __init__(self, args=None):
         self.args = args or []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P0: an empty legacy allowlist cannot establish protected Case authority",
+)
+def test_empty_telegram_allowlist_cannot_authorize_protected_case():
+    bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[])
+    session = SimpleNamespace(owner_user_id=1)
+
+    assert bot._is_protected_case_operator(1, session) is False
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P0: an unowned legacy session cannot establish protected Case authority",
+)
+def test_ownerless_telegram_session_cannot_authorize_protected_case():
+    bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
+    session = SimpleNamespace(owner_user_id=None)
+
+    assert bot._is_protected_case_operator(1, session) is False
 
 
 class _DummyCallbackQuery:

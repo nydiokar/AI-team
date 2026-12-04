@@ -253,6 +253,30 @@ def test_close_allowed_after_later_accept(monkeypatch, tmp_path):
     assert db.close_case(fid) is True
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P0: a different task's later accept must not clear unresolved Case-level rework",
+)
+def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    fid = db.open_case("obj", "sess-1")
+    db.append_flow_event(
+        fid, "review.rework_requested", "manager",
+        payload={"verdict": "rework_requested", "reason": "repair obligation A"},
+    )
+    # `record_review` currently permits an unassigned task id. This reproduces the
+    # cross-scope case explicitly; P2 must bind every accepted review to a current
+    # Case obligation and submission before allowing it to supersede anything.
+    assert db.assignment_for_turn("unrelated-task") is None
+    db.append_flow_event(
+        fid, "review.accepted", "manager", entity_type="task", entity_id="unrelated-task",
+        payload={"verdict": "accepted", "reason": "task B is acceptable"},
+    )
+
+    with pytest.raises(CaseCloseBlocked, match="unresolved rework"):
+        db.close_case(fid)
+
+
 def test_close_allowed_after_later_waive(monkeypatch, tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
