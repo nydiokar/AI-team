@@ -992,7 +992,7 @@ class OpenCodeServerBackend(CodingBackend):
             if status == "busy" and outcome.state == "running" and cancel_requested:
                 self._abort_if_ours(entry)
             raise RecoveryRequiredError("OpenCode recovered attempt has not become idle")
-        items = self._v2_inbox(entry)
+        items = self._v2_inbox(entry.key, entry.oc_session_id)
         if items is None or len(items) > 1:
             raise RecoveryRequiredError("OpenCode recovery cannot prove exclusive pending input")
         if items:
@@ -1030,8 +1030,8 @@ class OpenCodeServerBackend(CodingBackend):
             raise RecoveryRequiredError("OpenCode history has insufficient coverage of the recovered input")
         return None
 
-    def _v2_inbox(self, entry: _ManagedTurn) -> list[dict] | None:
-        payload, err = self._http(entry.key, "GET", self._session_route(entry.oc_session_id) + "/inbox", timeout=5)
+    def _v2_inbox(self, key: str, oc_id: str) -> list[dict] | None:
+        payload, err = self._http(key, "GET", self._session_route(oc_id) + "/inbox", timeout=5)
         items = payload.get("data") if isinstance(payload, dict) else None
         if err or not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             return None
@@ -1058,7 +1058,7 @@ class OpenCodeServerBackend(CodingBackend):
             ) else None
         if _http_status(err) != 404:
             return None
-        items = self._v2_inbox(entry)
+        items = self._v2_inbox(entry.key, entry.oc_session_id)
         if items is None:
             return None
         for item in items:
@@ -1073,7 +1073,7 @@ class OpenCodeServerBackend(CodingBackend):
     def _v2_prepare(self, entry: _ManagedTurn, session: Session) -> None:
         from src.control.turn_queue import OwnershipConflictError
 
-        if self._v2_inbox(entry) != []:
+        if self._v2_inbox(entry.key, entry.oc_session_id) != []:
             raise OwnershipConflictError("OpenCode cannot prove an empty inbox before starting a turn")
         model = self._v2_model(session)
         if model is not None and entry.target_model != model:
@@ -1443,7 +1443,7 @@ class OpenCodeServerBackend(CodingBackend):
         if status == "busy":
             return True
         if self._v2_data is not None:
-            return self._v2_inbox(entry) != []
+            return self._v2_inbox(entry.key, entry.oc_session_id) != []
         if entry.kind == "compaction" or not entry.message_id:
             return False
         exists = self._message_exists(entry.key, entry.oc_session_id, entry.message_id)
@@ -1455,7 +1455,7 @@ class OpenCodeServerBackend(CodingBackend):
 
     def is_quiescent(self, session: Session) -> bool:
         """No native work for ``session`` is in flight: no running local attempt,
-        every held attempt natively resolved, and ``/session/status`` idle.
+        every held attempt natively resolved, and the native session idle.
         Unknown / unreachable ⇒ False. No native session at all ⇒ True."""
         sid = session.session_id or ""
         with self._lock:
@@ -1470,9 +1470,14 @@ class OpenCodeServerBackend(CodingBackend):
         key = self._server_key(session.repo_path) if session.repo_path else (known[0] if known else "")
         if not key:
             return False
+        if self._v2_data is not None:
+            # The carrier checks quiescence before calling resume. A cold V2
+            # worker must open its fenced store to inspect an existing session.
+            if self._ensure_server(key, session.repo_path):
+                return False
+            return self._native_status(key, oc_id) == "idle" and self._v2_inbox(key, oc_id) == []
         if not self._base_urls.get(key):
-            # A quiescence probe must NOT start a server. No live server for this
-            # repo ⇒ its native state is unknown ⇒ not quiescent (fail closed).
+            # Without a live V1 server for this repo, native state is unknown.
             return False
         return self._native_status(key, oc_id) == "idle"
 

@@ -208,6 +208,22 @@ def test_real_worker_persists_tool_turn_and_recovers_after_native_restart(
             assert len(calls) == prior_calls + 1
         finally:
             successor.terminate_active_processes()
+
+        # A clean restart has no held claim to prime the native server.
+        successor = OpenCodeServerBackend()
+        worker = _worker(tmp_path, controller, incarnation="inc-3")
+        worker.cfg.backends = ["opencode-server"]
+        worker._backends = {"opencode-server": successor}
+        worker._register()
+        try:
+            enqueue("oc-cold-resume", "fixture after a clean restart")
+            asyncio.run(handle("oc-cold-resume"))
+            row = _row(db, "oc-cold-resume")
+            assert row["status"] == "completed", row.get("result") or row.get("blocked_reason")
+            assert _sess(db, session.session_id)["backend_session_id"] == session.backend_session_id
+            assert len(calls) == prior_calls + 2
+        finally:
+            successor.terminate_active_processes()
     finally:
         backend.terminate_active_processes()
 
@@ -261,9 +277,7 @@ def test_native_ack_disconnect_and_pending_resume(
                     break
                 except RecoveryRequiredError:
                     time.sleep(0.2)
-            assert result is not None and result.success, successor._v2_inbox(
-                _ManagedTurn(turn_uuid="pending", session_id=session.session_id, key=key, oc_session_id=sid)
-            )
+            assert result is not None and result.success, successor._v2_inbox(key, sid)
             assert len(calls) == before + 1
             cancelling = managed_message_id("cancelled-pending")
             predecessor = successor._v2_checkpoint(checkpoint_entry)
