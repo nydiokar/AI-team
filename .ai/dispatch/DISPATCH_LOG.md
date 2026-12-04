@@ -40,10 +40,11 @@ rollout; a separate investigation job does not gate starting the build.
 <a id="A118"></a>
 <a id="A119"></a>
 <a id="A120"></a>
+<a id="A121"></a>
 
 | # | Dispatch | Date | Level | Status | One-line |
 |---|---|---|---|---|---|
-| A121 | `AGENT_121_UNIFIED_QUOTA_SUBSYSTEM.md` | 2026-12-01 | 3 | merged and controller-live `62383c5`; worker promotion gated — [issue #328](https://github.com/nydiokar/AI-team/issues/328) | Quota policy, telemetry and durable Telegram watcher verified. Production cycles await worker promotion and eligible provider quota. |
+| A121 | `AGENT_121_UNIFIED_QUOTA_SUBSYSTEM.md` | 2026-12-01 | 3 | controller-live `62383c5`; authorized carrier rollout in progress — [issue #328](https://github.com/nydiokar/AI-team/issues/328) | Quota policy, telemetry and durable Telegram watcher verified. Production cycles await worker promotion and eligible provider quota. |
 | A120 | `AGENT_120_UNIFIED_TURN_FAILURES.md` | 2026-11-27 | 3 | done on 2026-11-28, PR #315 (`804563b`) live on `4f5741d` — [issue #313](https://github.com/nydiokar/AI-team/issues/313) | Production gateway, task server and kanebra verified. The transcript keeps the failure reason and partial reply separate. Horse follow-up is operator-owned. |
 | A119 | `AGENT_119_OPENCODE_V2_FOUNDATION.md` | 2026-11-26 | 3 | done 2026-11-30 — PR #323 `81fb3ed`; [issue #310](https://github.com/nydiokar/AI-team/issues/310) | Paid-free probe and V2 contract fixtures; reply ownership and populated-store continuity gate runtime cutover. Audit: `docs/OPENCODE_V2_MIGRATION_AUDIT.md`. |
 | A117 | `AGENT_117_TELEMETRY_CONTEXT_ECONOMICS.md` | 2026-11-17 | 3 | active — PR #293 merged `05fad0a`; gateway/task-server live; worker activation gated | **Issue #144 context/recovery economics.** Three P1 corrections; 384 targeted Python/41 web checks plus both CI jobs pass. Read-only production API/mobile check passes. Native worker activation, receipts and calibration remain open. |

@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_121_UNIFIED_QUOTA_SUBSYSTEM
 created_at: "2026-12-01T11:44:38.659658+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: blocked              # ready | active | blocked | done | dead
+status: active              # ready | active | blocked | done | dead
 owner: Codex
 depends_on: []
 results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-02T10:25:24.955335+00:00"
+updated_at: "2026-12-04T08:37:48.315248+00:00"
 ```
 
 # A121 — Unified quota subsystem
@@ -69,3 +69,10 @@ retired:
 - Authenticated production reads confirm seven quota buckets and two Codex turn-telemetry windows. The policy route requires authentication. The persisted watcher is active and waiting for enabled provider policies. The live image's outbound notifier is ready without the polling library, and the configured admin chat authenticated with Telegram. The verdict test verified five settled cycles per provider and a single receipt through concurrent checks. Telegram delivery can remain uncertain when its response is lost.
 - The quota backup is `~/ai-team-data/backups/quota-pre-a121-20261202T1008Z.db`. The deployment tag is `deploy/20261202T1024Z-62383c5`. The immediate rollback image is `ai-team:pre-62383c5`.
 - Carrier cutover still requires explicitly authorized promotion of Horse and Kanebra. At 10:24 UTC Horse was idle on `0568493`. Kanebra was on `fda8115` and hosted the active A121 turn. The legacy Claude setting remains in effect during handoff. The current Claude account returned unavailable subscription quota. Codex prewarming requires an explicit bound account policy, and the live Codex read already showed an open window. No production acceptance verdict has been issued. Keep #328 open until the cutover and natural acceptance evidence are available.
+
+### Authorized carrier rollout, 2026-12-04
+
+- The operator authorized both carrier upgrades after drain and Codex prewarming for Kanebra's authenticated account. Claude observation is enabled under policy revision 1. Its unavailable subscription keeps Claude prewarming outside this acceptance campaign.
+- Kanebra still loaded `fda8115` and hosted the active A121 turn. The supervised `ai-team-a121-kanebra.service` waits for a verified drain before one restart. It checks the new PID, incarnation, heartbeat, build and advertised account binding before enabling the Codex policy, then verifies a scheduled observation and acceptance enrollment.
+- Horse last reported at 2026-12-03 23:24:54 UTC. Its Tailscale peer was offline, and both direct SSH and Tailscale SSH timed out. Its local workload and promotion remain unverified.
+- The production watcher owns the final Telegram verdict. The persistent A121 cron companion checks the authenticated verdict every three minutes. A verified Codex PASS for Kanebra publishes the acceptance evidence, updates the dispatch and closes issue #328. A failure leaves both open. The handoff and companion logs are under `~/.local/state/ai-team-a121/`.
