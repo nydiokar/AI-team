@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from src.control.db import CaseCloseBlocked, MeshDB
+from src.control.db import CaseCloseBlocked, MeshDB, ScopeForbiddenError
 
 
 _OWNER_INPUT = "Determine whether the registered output satisfies the owner requirement."
@@ -51,7 +51,7 @@ def _terminal_job(db: MeshDB, case_id: str, job_id: str) -> str:
 def _submission(db: MeshDB, case_id: str, *, claim: str = _CLAIM) -> str:
     db._conn().execute(
         """
-        INSERT INTO delegated_assignments (
+        INSERT OR IGNORE INTO delegated_assignments (
             assignment_id, case_id, requester_session_id, worker_session_id,
             expected_deliverable, active_turn_id, state, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)
@@ -213,3 +213,107 @@ def test_protected_case_recovery_reconstructs_pending_obligation(tmp_path):
     assert recovered["acceptance"]["active_revision"] == 1
     assert recovered["acceptance"]["obligations"][0]["obligation_id"] == "owner-requirement"
     assert recovered["acceptance"]["obligations"][0]["state"] == "awaiting_review"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P1: preserve immutable owner wording and its digest across revisions and replay",
+)
+def test_protected_case_preserves_original_intake_across_revision_and_retry(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case_id = _protected_case(db)
+    assert _protected_case(db) == case_id
+    original = db.get_case_intake(case_id)
+    assert original["owner_input"] == _OWNER_INPUT
+    assert original["owner_digest"] == hashlib.sha256(_OWNER_INPUT.encode("utf-8")).hexdigest()
+
+    assert db.revise_case_contract(
+        case_id,
+        expected_revision=1,
+        interpretation="Authorized clarification of the owner objective.",
+        obligations=[
+            {"obligation_id": "owner-requirement", "requirement": "Clarified requirement.", "required": True}
+        ],
+        actor_identity="operator:web:user-1",
+        authorization_ref="operator-capability-1",
+    ) == 2
+    revised = db.get_case_intake(case_id)
+    assert revised["owner_input"] == original["owner_input"]
+    assert revised["owner_digest"] == original["owner_digest"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P1: same-key/same-body retries replay one submission after a lost response",
+)
+def test_protected_submission_retry_is_idempotent_and_conflicts_on_body_change(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case_id = _protected_case(db)
+    _terminal_job(db, case_id, "job-1")
+
+    first = _submission(db, case_id)
+    replay = _submission(db, case_id)
+    assert replay == first
+    with pytest.raises(ValueError):
+        db.submit_case_evidence(
+            case_id=case_id,
+            submission_id="submission-1",
+            obligation_id="owner-requirement",
+            revision=1,
+            assignment_id="assignment-1",
+            task_id="worker-task-1",
+            submitter_id="worker-session",
+            claims=[{"claim": "changed request body", "evidence_refs": ["job:job-1"]}],
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P1: scoped capability rejects a different Case and expires at its durable deadline",
+)
+def test_case_capability_rejects_wrong_case_and_expired_token(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case_id = _protected_case(db)
+    other_case_id = db.open_case("legacy case", "other-manager")
+    _submission(db, case_id)
+    token = db.issue_case_capability(
+        case_id=case_id,
+        session_id="worker-session",
+        role="worker",
+        actions=["submit"],
+        assignment_id="assignment-1",
+        revision=1,
+        ttl_sec=120,
+    )
+
+    with pytest.raises(ScopeForbiddenError):
+        db.validate_case_capability(
+            token, case_id=other_case_id, session_id="worker-session",
+            action="submit", assignment_id="assignment-1", revision=1,
+        )
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    db._conn().execute(
+        "UPDATE case_capabilities SET expires_at='2000-01-01T00:00:00+00:00' WHERE token_hash=?",
+        (token_hash,),
+    )
+    with pytest.raises(ScopeForbiddenError):
+        db.validate_case_capability(
+            token, case_id=case_id, session_id="worker-session",
+            action="submit", assignment_id="assignment-1", revision=1,
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P1: a receipt over replaced evidence cannot satisfy the current Case",
+)
+def test_evidence_replacement_invalidates_previous_review_receipt(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case_id = _protected_case(db)
+    digest = _terminal_job(db, case_id, "job-1")
+    _submission(db, case_id)
+    _acceptance_receipt(db, case_id, digest)
+    db._conn().execute("UPDATE jobs SET tail='replacement output' WHERE id='job-1'")
+
+    with pytest.raises(CaseCloseBlocked):
+        db.close_case(case_id)

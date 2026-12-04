@@ -71,6 +71,23 @@ def test_owned_allowlisted_telegram_user_can_authorize_protected_case():
     assert bot._is_protected_case_operator(1, session) is True
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="A111 P1: trusted Telegram operator identity must reach the canonical task admission",
+)
+@pytest.mark.asyncio
+async def test_telegram_turn_passes_verified_owner_identity(monkeypatch, isolated_session_store):
+    orchestrator = _DummyOrchestrator()
+    bot = TelegramInterface("", orchestrator, allowed_users=[1])
+    session = SessionStore().create(
+        "claude", str(Path.cwd()), telegram_chat_id=100, owner_user_id=1,
+    )
+
+    await bot._queue_instruction(_DummyUpdate(user_id=1), "check the result", session)
+
+    assert orchestrator.created_tasks[-1]["actor_identity"] == "telegram:1"
+
+
 class _DummyCallbackQuery:
     def __init__(self, data: str):
         self.data = data
@@ -97,7 +114,10 @@ class _DummyOrchestrator:
         from src.services.session_service import SessionService
         self.session_service = SessionService(SessionStore(), repo_path_validator=lambda _p: None)
 
-    async def submit_instruction(self, description, task_type=None, target_files=None, session_id=None, cwd=None, source="runtime"):
+    async def submit_instruction(
+        self, description, task_type=None, target_files=None, session_id=None, cwd=None,
+        source="runtime", actor_identity=None,
+    ):
         task_id = f"task_{len(self.created_tasks) + 1}"
         self.created_tasks.append(
             {
@@ -108,6 +128,7 @@ class _DummyOrchestrator:
                 "session_id": session_id,
                 "cwd": cwd,
                 "source": source,
+                "actor_identity": actor_identity,
             }
         )
         return task_id
