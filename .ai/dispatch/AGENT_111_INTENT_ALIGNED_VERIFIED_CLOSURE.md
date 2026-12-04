@@ -461,12 +461,24 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
   It checks open children, approvals, text-matched criterion reconciliation, latest Case-level
   rework, and unresolved delegated assignments. It does not require immutable evidence receipts
   or an independent Case-level verdict. The optional advancement gate still accepts two dispatches,
-  any rework event, or a 40-character attestation; none proves useful contribution. Operator and
-  orphan-cleanup paths can explicitly cancel/force-close and must remain distinct from success.
+  any rework event, or a 40-character attestation; none proves useful contribution. The Web
+  operator-close route defaults to waiving criteria, calls this closer with its default
+  `outcome="closed"`, then appends `case.operator_closed`; the Work projection still buckets it as
+  ordinary closed. That is cleanup, not evidence that the objective was satisfied.
 - `MeshDB.update_flow_run` permits internal callers to write `status`; current call sites include
-  resumable `blocked` transitions. It is not a public close endpoint, but all status writers and
-  cleanup paths need to be covered by the P2 bypass audit. Case brief/read models expose lifecycle,
+  resumable `blocked`/`open` transitions. It is not a public close endpoint. The legacy
+  `scripts/backfill_stale_cases.py` writes `cancelled` directly in a one-shot cleanup transaction
+  (with a `flow.status_changed` audit event); it does not mark successful completion. Internal
+  forced-close call sites use `outcome="cancelled"` for withdrawn/abandoned work. All status writers
+  and cleanup paths still need P2 bypass coverage. Case brief/read models expose lifecycle,
   assignment and latest-review projections, not objective/evidence-version acceptance.
+- Claude session MCP children receive `AI_TEAM_SESSION_ID` from the per-session environment, and
+  Codex MCP servers receive it in per-thread configuration. The Manager helper reads that value,
+  but the control API authenticates with a shared dashboard/worker bearer; the session id is not a
+  controller-verified reviewer principal. OpenCode MCP is server-process scoped and explicitly
+  refuses per-session sender capability, so it has no equivalent scoped agent-sender identity.
+  No federation route was found that writes Case closure/review records; federation readers are
+  read-only projections here.
 - The Scientific Governor is a documented six-question review convention and an available worker
   role loader; the manager-composed dispatch envelope is not controller-assembled authority or an
   enforced acceptance receipt. Existing fixture rendering does not establish model quality.
@@ -488,6 +500,10 @@ historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencie
 5. Attestation length and dispatch/rework counts are activity proxies. They admit both pointless
    extra work and unsupported closure, while making a valid one-pass result pay an unnecessary
    gate when the flag is active.
+6. Manual Web cleanup writes the same `closed` status as objective success after criteria are
+   waived. Although `case.operator_closed` is in the event stream, the canonical Work bucket and
+   compact session-affiliation status only project `closed`; UI/report consumers cannot reliably
+   distinguish accepted success from deliberate cleanup without reading event history.
 
 These are source-confirmed structural gaps, not claims about a particular historical scientific
 incident. No authorized real delegation traces or owner-labelled ORACLE artifacts were present in
@@ -523,7 +539,9 @@ labels were available; P0 records that remaining preparation explicitly instead 
    the active Case revision and parent obligations. Reuse delegated assignment, inbox and queue.
 3. Add controller-issued, expiring, scoped capabilities for submit/review/revise/close, enforced
    in DB transactions. Bind evidence references/digests and receipts to the active revision; keep
-   cancellation available and project it separately from satisfied closure.
+   cancellation available and project it separately from satisfied closure. Preserve the existing
+   operator-close ability, but record its outcome as cancelled/abandoned (or a typed disposition)
+   so cleanup cannot project as objective success.
 4. After the P0 gate below is satisfied, stage the smallest P1 schema/API slice on
    `feat/a111-p1`, with additive migration, focused tests and service-boundary measurements. P2
    then moves acceptance into the sole `MeshDB.close_case` transaction and retires the count gate;
