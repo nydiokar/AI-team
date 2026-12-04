@@ -556,11 +556,12 @@ labels were available; P0 records that remaining preparation explicitly instead 
 ### Bounded P0/P1 implementation plan
 
 1. Keep test-only P0 reproductions for cross-scope review supersession and cleanup outcome, then
-   add protected-Case tests for evidence-less `met`, valid first-pass/negative closure, revision
-   races, cancellation/recovery, and author/reviewer identity. Legacy unprotected Cases retain
-   explicitly labelled legacy behavior; migration never invents historical evidence or enrolls
-   existing rows. A feature flag at Case birth enrolls new Cases as protected. Turning admission
-   off blocks new protected Cases but never silently disables enforcement for an enrolled Case.
+   before production edits add protected-Case RED tests for evidence-less `met`, missing independent
+   Case-level receipt, valid fresh receipt, first-pass/negative closure, revision races,
+   cancellation/recovery, and author/reviewer identity. Legacy unprotected Cases retain explicitly
+   labelled legacy behavior; migration never invents historical evidence or enrolls existing rows.
+   A feature flag at Case birth enrolls new Cases as protected. Turning admission off blocks new
+   protected Cases but never silently disables enforcement for an enrolled Case.
 2. Capture original input at its trusted ingress. `/api/manager` stores the exact bounded objective
    and digest before starting the first Manager turn, keyed by its idempotent invocation identity;
    the resulting task ID is attached afterward with a CAS. For an existing Web/Telegram Manager,
@@ -589,19 +590,28 @@ labels were available; P0 records that remaining preparation explicitly instead 
    session receives only a `create_case` credential at role boot; after Case admission the
    controller issues a Case-scoped Manager revise/close credential, a target worker submit
    credential for its exact assignment, and a fresh reviewer-only credential for one submission.
-   An operator revision/waiver uses the operator credential and records the originating request
-   identity/digest. The controller mints these only after resolving canonical session role and
-   membership, then injects each into that session's own MCP environment (Claude) or thread's MCP
-   environment (Codex). Agent tools send `Authorization: AITeamCase <token>`; validation binds the
+   An operator revision/waiver uses a distinct operator principal. On Web/API, only an explicitly
+   configured `DASHBOARD_TOKEN` that differs from `WORKER_TOKEN` establishes that principal;
+   `_dashboard_token()`'s worker-token fallback is never sufficient. On Telegram, the ingress
+   records the authorized `user_id` only after `_check_user_permission` and
+   `_user_can_access_session` succeed, and the task stores that actor identity. The controller
+   binds any operator revision capability to that exact owner user and source task. If neither
+   trust path is available, protected enrollment/revision/waiver fails closed; shared worker
+   bearer and caller-supplied actor text never establish operator authority. The controller mints
+   agent capabilities only after resolving canonical session role and membership, then injects
+   each into that session's own MCP environment (Claude) or thread's MCP environment (Codex).
+   Agent tools send `Authorization: AITeamCase <token>`; validation binds the
    exact session/action/Case/assignment/submission/revision and expiry before body parsing. Shared
    bearer alone cannot create a review receipt; author and reviewer principal IDs must differ.
    OpenCode currently lacks per-session MCP; explicitly refuse protected Manager/reviewer operation
    there until its tool identity is safely isolated. Do not infer identity from
    `AI_TEAM_SESSION_ID` alone.
 5. Worker submissions carry bounded references and claims, not self-certified acceptance. Initial
-   supported refs are Case-associated task/result artifact IDs and immutable repository commit
-   SHAs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
-   rejected or INSUFFICIENT. A dedicated
+   supported evidence refs are Case-associated task/result artifact IDs and registered job result
+   IDs; unknown task IDs, arbitrary paths/URLs and protected data without explicit authority are
+   rejected or INSUFFICIENT. Repository commit SHAs may be retained as provenance metadata, but
+   are **not evidence** in the initial policy. Until a trusted controller reader records the actual
+   bounded source snapshot and its digest, commit-only claims remain INSUFFICIENT. A dedicated
    `GET /api/cases/{case_id}/submissions/{submission_id}/evidence/{ref_id}` reader reuses
    `mesh_tasks`/the confined `results/<task_id>.json` fallback, checks encoded size before loading,
    caps each artifact at 256 KiB and each review bundle at 1 MiB, and records the server-computed
@@ -610,10 +620,10 @@ labels were available; P0 records that remaining preparation explicitly instead 
    Scientific Governor worker receives controller-assembled contract, obligation and reference
    context plus the bounded content from that reader. Its final receipt can cite only digest reads
    recorded by the controller for that reviewer/session, submission and revision; missing or
-   changed refs yield INSUFFICIENT. Repository commit inspection remains in the reviewer worker's
-   isolated repository tools; there is no new arbitrary command runner. Ordinary tests use fake
-   reviewer behavior; actual model judgment stays behind explicit data/provider/budget and
-   held-out quality gates.
+   changed refs yield INSUFFICIENT. A reviewer worker may use its repository tools to investigate
+   a commit, but that observation cannot satisfy evidence acceptance unless a future trusted reader
+   records it. There is no new arbitrary command runner. Ordinary tests use fake reviewer behavior;
+   actual model judgment stays behind explicit data/provider/budget and held-out quality gates.
 6. P2 makes the only successful protected close a single DB transaction: recheck the active
    revision, every required obligation/submission/current receipt and reviewer independence in a
    bounded batched query; conditionally update the nonterminal Case (`status` and typed outcome /
@@ -645,6 +655,17 @@ they require a second independent review before production code. No paid/model o
 evidence was claimed. Timeout/quota policy is unchanged because no causal evidence supports
 changing it. The model reviewer cost/latency remains behind existing authorization and calibration
 gates.
+
+**Independent review 2 — 2026-12-04: not accepted for production implementation.** The reviewer
+found two remaining holes: a commit SHA was described as evidence without a controller-recorded
+snapshot/digest, and the operator principal's credential boundary was unspecified. The plan above
+now treats commit SHAs as provenance only (commit-only acceptance is INSUFFICIENT until a trusted
+reader exists) and defines Web operator authority as an explicit dashboard credential distinct from
+the worker token, with Telegram authority rooted in its authorized/owning user ID recorded at task
+ingress. Missing either authority path fails closed. The reviewer also requested evidence-less
+`met` and missing-review-receipt tests before source edits; these are now explicit in the TDD order.
+A third independent review is required before production code. No production implementation has
+started.
 
 ## Implementation map and verification targets
 
