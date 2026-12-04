@@ -223,12 +223,12 @@ the Python adapter's contract tests prove drift is a recurring cost.
 |---|---|---|---|
 | Prompt `id` idempotency + `409` on reuse | V2 prompt schema | Replaces hand-rolled deterministic-id reconciliation; duplicate admission is prevented while the native store retains the item | **Adopt** as the primary submission identity, with gateway `turn_uuid` also in `metadata`. |
 | Opaque `metadata` on prompt/user message/session | V2 prompt + `Session.Message.User` | Carries ownership/task lineage without relying on message genealogy | **Adopt**; define a versioned key namespace and never expose secrets there. |
-| `delivery: steer\|queue`, `resume:false` | V2 prompt schema | Native backpressure and deferred admission | **Defer** until the ownership contract is settled; enabling queue silently changes turn ordering. |
-| `session.inbox.*` events | V2 OpenAPI | Gives enqueue/deliver/cancel provenance for the id we submitted | **Adopt** in the SSE parser; correlate by `inboxID`, never by proximity. |
-| `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*` | V2 OpenAPI | Replaces vanished `message.part.updated`/`session.error`; restores `turn.touch()`, activity, tool telemetry | **Adopt** with a bounded allow-list; keep unknown events ignored, never trusted as success. |
-| `session.usage.recorded\|updated`, assistant `tokens`/`cost` | V2 OpenAPI | Current usage reader only understands `message.info.tokens` | **Adopt**; keep `telemetry.coverage/unavailable` when fields are missing. |
+| `delivery: steer\|queue`, `resume:false` | V2 prompt schema | Native backpressure and deferred admission | Ordinary managed input uses `queue` after the carrier verifies idle and an empty inbox. Recovery can wake the sole owned pending item by changing delivery on the same ID. Deferred admission remains outside the normal turn path. |
+| `session.inbox.*` events | V2 OpenAPI | Identifies delivery for the ID we submitted | The SSE reader accepts owned delivery as a progress hint using `inboxID`. The admitted item and durable history determine recovery and completion. |
+| `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*` | V2 OpenAPI | Restores progress, activity and tool telemetry | The reader filters by native session and event family. Activity uses registered labels and excludes tool inputs. Completion comes from committed history. |
+| `session.usage.recorded\|updated`, assistant `tokens`/`cost` | V2 OpenAPI | Carries available model usage | Final usage comes from owned assistant or compaction records. SSE usage remains advisory and contributes no duplicate totals. Missing fields remain unavailable. |
 | `/api/experimental/session/{id}/wait` (204) | V2 OpenAPI | Could replace 1s poll + idle grace loops | **Defer**: experimental, 204 has no payload, must be proven against retry/compaction. |
-| `/api/session/{id}/interrupt?resume=true\|false` | V2 OpenAPI | More controlled cancellation than old abort | **Defer** until A118's cancel ownership is resolved; session-wide interruption can still hit another owner's work. |
+| `/api/session/{id}/interrupt?resume=true\|false` | V2 OpenAPI | More controlled cancellation than old abort | Send `resume=false` only after proving the running interval belongs to the claim. An ambiguous interval keeps cancellation held. |
 | Session `parentID` + automatic `<background-result kind="subagent">` to parent | V2 session create schema | Native child-session result delivery | **Do not adopt for gateway mesh delegation** in this refactor; gateway workers/tasks remain the ownership layer. Evaluate separately. |
 | `fork`, `revert`, `diff`, `synthetic`, `inbox` routes | V2 OpenAPI | Native checkpoints/recovery/visibility | **Evaluate** the read-only inbox for ack reconciliation. **Defer** mutations and other recovery APIs. |
 | `@opencode/client` / `@opencode/sdk` | V2 docs | Generated contract, fewer parser bugs | **Defer** a Node sidecar; revisit only if contract drift is proven recurring. |
@@ -242,7 +242,7 @@ the Python adapter's contract tests prove drift is a recurring cost.
 | Decision | Owner | Disposition and evidence |
 |---|---|---|
 | R1 submission and result identity | OpenCode adapter and A118 | Adopt `Session.Message.ID` and versioned, non-secret inbox metadata for admission. Reject proximity, synthetic markers and session-level success as proof of reply ownership. The delivered, step and execution schemas expose distinct keys. Activation requires durable causal provenance or an enforceable, independently reviewed exclusive-writer contract. |
-| R2 inbox policy | Carrier | Preserve one admitted gateway turn per session. Defer explicit delivery overrides and paused admission. Omitting delivery still selects V2's default steering, so a pre-submit idle read does not provide an atomic fence. |
+| R2 inbox policy | Carrier | Preserve one admitted gateway turn per session. Check an empty inbox and the same history head around admission, queue the exact input, and reject competing writers after admission. Paused admission remains outside the normal turn path. |
 | R3 auth and process | OpenCode adapter / worker operations | Prefer private per-worker servers with generated credentials in memory and loopback-only listeners. Use authenticated JSON readiness and HTTP/SSE requests. A managed-service cutover requires a separate decision on store migration, writer isolation and process/FD bounds. |
 | R4 optional APIs | Adapter and carrier | Defer wait, session-wide interruption, fork/revert, native child-session delegation and a Node sidecar. Read-only inbox/log APIs deserve evaluation for reconciliation. Keep cancellation fail-closed when ownership is unknown; session-wide `resume` control is not fencing. |
 | R5 incident and release | A118 / worker operations | V1 structural findings and V2 schema analysis do not identify the reported incident's runtime. V2 promotion requires independent ownership review, a version- and store-specific migration rehearsal, and observed carrier-to-transcript results. |
@@ -354,12 +354,13 @@ guard and the A102/A118 ownership contracts remain authoritative.
 
 ## 10. Worker cutover and rollback
 
-The existing `opencode-server` backend selects V2 when its worker env file
-sets `OPENCODE_V2_DATA_HOME`. An unset value selects V1. The V2 profile
-requires OpenCode **2.4.2** first on that worker's actual PATH. The existing
-native worker deploy preflight and the adapter's authenticated readiness check
-both enforce the pin. The controller still owns the same backend name, turn
-claims, results, and session affinity in SQLite.
+The existing `opencode-server` backend speaks V2 and requires OpenCode
+**2.4.2** first on the worker's actual PATH. The native worker deploy preflight
+and authenticated readiness check both enforce the pin. The default private
+store is `opencode-data` under the carrier state directory. Set
+`OPENCODE_V2_DATA_HOME` in the worker's env file to retain an existing private
+store at another location. This setting changes the store location. The
+controller keeps the same backend name, turn claims, results, and session affinity.
 
 ### Ownership and recovery
 
@@ -374,7 +375,8 @@ trusted host UID can access its local files by design.
 New V2 sessions reserve an ID in the OpenCode 2.4.2 native format in the
 existing carrier write-ahead store before asking OpenCode to create it.
 A lost create response is reconciled by that exact ID. Existing and imported
-sessions retain their native IDs. Hosted trials with both the old hash-derived
+sessions retain their native IDs, including old write-ahead records whose
+workspace and native session match. Hosted trials with both the old hash-derived
 IDs and these native-format IDs returned the provider's free-tier 429, so ID
 shape alone is not evidence of provider access or remaining quota; the hosted
 canary gate stays open.

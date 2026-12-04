@@ -34,6 +34,16 @@ from tests.test_turn_queue_carrier_integration import db as carrier_db  # noqa: 
 
 pytestmark = pytest.mark.e2e
 _FIXTURE_TEXT = "fixture content read by the tool"
+_FIXTURE_SUMMARY = (
+    "## Objective\n- Retain the fixture context.\n\n"
+    "## Requirements\n- Continue the fixture.\n\n"
+    "## Decisions\n- Use prior notes.\n\n"
+    "## Work State\n### Completed\n- Earlier notes.\n"
+    "### Active\n- Fixture turn.\n### Blocked\n- None.\n\n"
+    "## Next Move\n- Reply to the current prompt.\n\n"
+    "## Relevant Files\n- None.\n\n"
+    "## Important Context\n- The marker is fixture result."
+)
 
 
 class FixtureProvider(BaseHTTPRequestHandler):
@@ -46,6 +56,16 @@ class FixtureProvider(BaseHTTPRequestHandler):
         size = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(size))
         self.server.calls.append(body)
+        instructions = " ".join(str(m.get("content")) for m in body["messages"] if m.get("role") == "user")
+        if "fixture-trigger-overflow" in instructions and not self.server.overflow:
+            self.server.overflow = True
+            data = json.dumps({"error": {"code": "context_length_exceeded", "type": "invalid_request_error",
+                                        "message": "This model's maximum context length was exceeded."}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if any("fixture-hold-request" in str(m.get("content")) for m in body["messages"] if m.get("role") == "user"):
             self.server.waiting.set()
             self.server.release.wait(timeout=10)
@@ -56,7 +76,6 @@ class FixtureProvider(BaseHTTPRequestHandler):
                            for e in body["messages"])
         functions = [e.get("function", {}) for e in body.get("tools", [])]
         read = next((fn for fn in functions if fn.get("name", "").casefold() == "read"), None)
-        instructions = " ".join(str(m.get("content")) for m in body["messages"] if m.get("role") == "user")
         if "fixture-use-read" in instructions and read and not self.server.read_requested:
             self.server.read_requested = True
             properties = read.get("parameters", {}).get("properties", {})
@@ -68,6 +87,8 @@ class FixtureProvider(BaseHTTPRequestHandler):
             chunks = [({"role": "assistant"}, None), (begin, None), (args, None), ({}, "tool_calls")]
         else:
             answer = "fixture result with a tool" if found_result else "fixture result"
+            if "You MUST summarize the conversation above" in instructions:
+                answer = _FIXTURE_SUMMARY
             chunks = [({"role": "assistant"}, None), ({"content": answer}, None), ({}, "stop")]
         for delta, finish in chunks:
             frame = {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1,
@@ -100,6 +121,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Pa
     with ThreadingHTTPServer(("127.0.0.1", 0), FixtureProvider) as provider:
         provider.calls = []
         provider.read_requested = False
+        provider.overflow = False
         provider.waiting = threading.Event()
         provider.release = threading.Event()
         provider.workspace = workspace
@@ -255,7 +277,7 @@ def test_native_ack_disconnect_and_pending_resume(
         sid = session.backend_session_id
         mid = managed_message_id("pending")
         checkpoint_entry = _ManagedTurn(turn_uuid="pending", session_id=session.session_id, key=key, oc_session_id=sid)
-        predecessor = backend._v2_checkpoint(checkpoint_entry)
+        predecessor = backend._native_checkpoint(checkpoint_entry)
         pending, err = send(key, "POST", backend._session_route(sid) + "/prompt", {
             "id": mid, "text": "fixture pending", "metadata": {OWNER_KEY: "pending"}, "resume": False,
         }, 5)
@@ -277,10 +299,10 @@ def test_native_ack_disconnect_and_pending_resume(
                     break
                 except RecoveryRequiredError:
                     time.sleep(0.2)
-            assert result is not None and result.success, successor._v2_inbox(key, sid)
+            assert result is not None and result.success, successor._native_inbox(key, sid)
             assert len(calls) == before + 1
             cancelling = managed_message_id("cancelled-pending")
-            predecessor = successor._v2_checkpoint(checkpoint_entry)
+            predecessor = successor._native_checkpoint(checkpoint_entry)
             _, error = successor._http(key, "POST", successor._session_route(sid) + "/prompt", {
                 "id": cancelling, "text": "fixture cancellation", "resume": False,
                 "metadata": {OWNER_KEY: "cancelled-pending"},
@@ -318,6 +340,55 @@ def test_native_compaction_reports_the_result_for_its_owned_item(
         assert result.error_class != "recovery_required"
         if not result.success:
             assert result.errors and item.get("status") == "failed"
+    finally:
+        backend.terminate_active_processes()
+
+
+def test_native_auto_compaction_keeps_the_owned_reply(native) -> None:
+    workspace, _, _, _ = native
+    config_path = Path(os.environ["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json"
+    config = json.loads(config_path.read_text())
+    config["compaction"] = {"keep": {"tokens": 256}}
+    config_path.write_text(json.dumps(config))
+    backend = OpenCodeServerBackend()
+    session = _session(workspace)
+    context = "Earlier notes: " + ("alpha bravo charlie delta echo foxtrot " * 220)
+    session.last_user_message = context
+    try:
+        first = backend.create_session(session, turn=turn_control("overflow-first"))
+        assert first.success, first.errors
+        for index in range(3):
+            previous = backend.resume_session(session, f"{index} " + context, turn=turn_control(f"older-{index}"))
+            assert previous.success, previous.errors
+        result = backend.resume_session(session, "fixture-trigger-overflow", turn=turn_control("overflow-retry"))
+        assert result.success, result.errors
+        assert result.output == "fixture result"
+        assert result.backend_session_id == first.backend_session_id
+        rows = _native_history(backend, session)
+        assert [row["type"] for row in rows[:4]] == ["idle", "assistant", "compaction", "user"]
+        assert rows[2]["reason"] == "auto" and rows[2]["status"] == "completed"
+        assert rows[3]["id"] == managed_message_id("overflow-retry")
+    finally:
+        backend.terminate_active_processes()
+
+
+def test_native_default_store_oneoff_and_nondestructive_close(native, monkeypatch) -> None:
+    workspace, _, _, _ = native
+    monkeypatch.delenv("OPENCODE_V2_DATA_HOME")
+    backend = OpenCodeServerBackend()
+    session = _session(workspace)
+    try:
+        first = backend.create_session(session, turn=turn_control("retained"))
+        assert first.success, first.errors
+        backend.close(session)
+        assert _native_history(backend, session)
+        oneoff = backend.run_oneoff(str(workspace), "fixture one-off", turn=turn_control("oneoff"))
+        assert oneoff.success and oneoff.output == "fixture result"
+        assert oneoff.backend_session_id == ""
+        key = backend._server_key(str(workspace))
+        sessions, err = backend._http(key, "GET", "/api/session")
+        assert err is None
+        assert [row["id"] for row in sessions["data"]] == [first.backend_session_id]
     finally:
         backend.terminate_active_processes()
 
@@ -396,7 +467,7 @@ os.environ["WORKER_NODE_ID"] = sys.argv[2]
 os.environ["WORKER_INCARNATION_ID"] = "old"
 os.environ["OPENCODE_V2_DATA_HOME"] = sys.argv[3]
 backend = OpenCodeServerBackend()
-assert backend._v2_data is not None
+assert backend._native_data is not None
 key = backend._server_key(sys.argv[1])
 error = backend._ensure_server(key, sys.argv[1])
 assert error is None, error
@@ -508,19 +579,20 @@ def test_migrate_populated_v1_snapshot_and_preserve_source(
     finally:
         successor.terminate_active_processes()
 
-    # Roll back to the untouched legacy store, keeping the V2 copy for its
-    # new writes. The production runbook applies this only to a drained canary.
+    # Read the untouched legacy store with its original binary. The gateway
+    # adapter now requires V2 and never opens this store through the V1 API.
     with monkeypatch.context() as legacy:
         legacy.setenv("PATH", v1_path + os.pathsep + v2_path)
         legacy.setenv("XDG_DATA_HOME", str(v1_store))
         legacy.setenv("XDG_CONFIG_HOME", str(v1_config))
         legacy.delenv("OPENCODE_V2_DATA_HOME")
-        rollback = OpenCodeServerBackend()
-        try:
-            assert rollback._ensure_server(rollback._server_key(session.repo_path), session.repo_path) is None
-            assert {entry["info"]["id"] for entry in _native_history(rollback, session)} == old_ids
-        finally:
-            rollback.terminate_active_processes()
+        original = subprocess.run(
+            [str(Path(v1_path) / "opencode"), "export", sid, "--pure"],
+            cwd=workspace, capture_output=True, text=True, timeout=30, check=True,
+        )
+        messages = json.loads(original.stdout)["messages"]
+        assert {entry["info"]["id"] for entry in messages} == old_ids
+        assert _FIXTURE_TEXT in json.dumps(messages)
 
 
 def test_real_model_create_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

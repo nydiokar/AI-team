@@ -61,7 +61,6 @@ _MANAGED_ENV_KEYS = {
     "MESH_TASK_SERVER_PORT",
     "OPENCODE_DEFAULT_AGENT",
     "OPENCODE_DEFAULT_MODEL",
-    "OPENCODE_MODE",
     "OPENCODE_TIMEOUT_SEC",
     "OPENCODE_V2_DATA_HOME",
     "TELEGRAM_MESSAGE_BUFFER_SEC",
@@ -169,24 +168,13 @@ class TelegramConfig:
             
 @dataclass
 class OpenCodeConfig:
-    """OpenCode backend configuration.
-
-    The CLI backend is retired; legacy mode values remain accepted as metadata.
-    mode="server" → OpenCodeServerBackend (persistent HTTP server, env: OPENCODE_MODE=server)
-
-    The active backend is selected by the gateway session's `backend` field:
-      "opencode-server" → persistent server adapter
-    The retired "opencode" name is refused at admission.
-    OPENCODE_MODE is reserved for future auto-wiring.
-    """
+    """Configuration for the worker's OpenCode v2 server backend."""
     default_model: Optional[str] = "opencode/big-pickle"
     default_agent: Optional[str] = None
     timeout_seconds: int = 1800           # 30 min wall-clock cap (inactivity timeout is primary)
     collect_diff: bool = True
     run_tests_after: bool = False
     test_command: Optional[str] = None
-    mode: str = "cli"                     # "cli" | "server" — informational; see docstring
-    server_host: str = "127.0.0.1"        # bind address for opencode serve
     server_port: int = 4096               # preferred port; falls back to any free port
 
 @dataclass
@@ -672,12 +660,6 @@ class Config:
             v = os.getenv("OPENCODE_DEFAULT_AGENT")
             if v:
                 self.opencode.default_agent = v
-        except Exception:
-            pass
-        try:
-            v = os.getenv("OPENCODE_MODE")
-            if v in ("cli", "server"):
-                self.opencode.mode = v
         except Exception:
             pass
         # Quota coordinator enablement is read through the runtime flag registry
