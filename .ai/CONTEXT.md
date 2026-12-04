@@ -79,8 +79,9 @@ optional and not justified by present measurements. No worker restarted.
    acceptance in existing `record_review`/`close_case`, integrate the existing Scientific Governor,
    measure quality/friction and demonstrate useful hands-off work. Execution completion stays
    separate from objective acceptance. One queue/inbox/closer; retire the activity-count gate.
-   Engineering can start without S1; model quality, domain labels and production activation are
-   distinct gates. Packet authored, implementation not started; no paid run or worker restart.
+   P0 source map and bounded plan recorded 2026-12-04; P1 awaits the packet's independent review
+   gate. Engineering can proceed without S1; model quality, domain labels and production activation
+   are distinct gates. No paid run or worker restart.
 
 2. **System-One decision layer (TypeSafe Jev), advisory → Governor programme.** Spec
    `docs/SYSTEM_ONE_DECISION_LAYER_SPEC.md` (accepted 2026-10-05). Next: **A94** (core + replay +
@@ -109,7 +110,7 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 |---|---|---|---|---|
 | **A117** | `AGENT_117_TELEMETRY_CONTEXT_ECONOMICS.md` | — | **active** — PR #293 merged; gateway/task-server live `05fad0a` | Context/advice, recovery lineage and SDK estimates verified; worker activation/natural acceptance remain explicit gates. |
 | **A118** | `AGENT_118_OPENCODE_REPLY_RECOVERY.md` | — | **active** — issue #298; P0 evidence review in progress; no implementation merged | Reconstruct the reported OpenCode missing-reply incident, determine whether managed-turn ownership/correlation is structurally wrong, and repair the proven cause with end-to-end attribution and visibility regressions. |
-| **A111** | `AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md` | staged gates in packet | **ready — operator-approved; issue #292** — implementation not started | P0–P6: failure/friction traces → inherited intent → evidence-bound closure → existing reviewer → recovery/bounds → measured quality/usability → useful hands-off proof. Coordinates A116 (A114 retired 2026-11-26 by SDK-budget abstention); reserved activation gates remain. |
+| **A111** | `AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md` | staged gates in packet | **active — P0 source map and plan recorded 2026-12-04; independent plan review pending before production code** | P0–P6: failure/friction traces → inherited intent → evidence-bound closure → existing reviewer → recovery/bounds → measured quality/usability → useful hands-off proof. Coordinates A116 (A114 retired 2026-11-26 by SDK-budget abstention); reserved activation gates remain. |
 | **A105** | `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md` | A104 ✅ | **active** — PRs #280/#281 merged; live `7d39020`; natural acceptance pending (stale marker is this external gate, not missing engineering) | Shared bounded HTTP turn signal wakes scheduler, effects and inbox; polls remain recovery. Await three natural eligible completions ≤2s and 24h observation; no paid proof turn. |
 | **A102** | `AGENT_102_UNIFY_BACKEND_PATHWAYS.md` | — | **blocked** — S2 merged + gateway live (`7c6d01a`); worker promotion and natural S3 acceptance pending | One carrier-owned `TurnControl` and natural backend operations; shims, rollout gates and dead gateway session execution removed. Worker restart needs the operator decision and drain/ancestry checks; no paid proof turn. |
 | **A93** | `AGENT_93_QUOTA_DB_AUTO_PRUNING.md` | — | **blocked — live gate on Kanebra (code merged 2026-11-26)** | Bounded retention for both quota stores; 108 targeted tests green, but one real UTC-daily prune cycle on merged code is still required. Read-only Kanebra steps are in the packet; controller-side prune needs `QUOTA_COORDINATOR_ENABLED` on (A58 decision). |

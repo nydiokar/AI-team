@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE
 created_at: "2026-11-09T22:22:08.839169+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: ready              # ready | active | blocked | done | dead
+status: active              # ready | active | blocked | done | dead
 owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A111             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-11-09T22:26:45.559708+00:00"
+updated_at: "2026-12-04T16:39:41.086028+00:00"
 ```
 
 # DISPATCH — A111 · One bounded objective, intent preserved, independently verified closure
@@ -432,6 +432,110 @@ underlying DB/tool work ends, even if the HTTP waiter is cancelled.
 No new limit is claimed as implemented by this packet. Any deferred boundary requires a concrete
 reason and scope note in CONTEXT before its implementation stage can close.
 
+## P0 findings — 2026-12-04
+
+Re-grounded on `main` at `f011629` after PRs #301/#302; the earlier line references above are
+historical. The repo venv is `.venv` (Python 3.12 here), with Python dependencies in
+`pyproject.toml`; frontend dependencies use pnpm under `web/`. No live state or worker was touched.
+
+### Current caller → authority → store → projection map
+
+- `open_case` (`scripts/mcp_manager.py` → `/api/cases` → `Orchestrator.open_case` →
+  `MeshDB.open_case`) stores one objective string and optional free-form criteria. It does not
+  capture a distinct source-owner message identity/hash, preserve interpretation revisions, or
+  establish controller-issued authority for later decisions.
+- `dispatch_worker` (`scripts/mcp_manager.py` → `/api/instructions` or `/api/sessions` →
+  existing queue/worker) submits the Manager's `objective` as task description. A Case link and
+  durable delegated assignment add membership, explicit worker disposition, recovery, and inbox
+  delivery (PR #301); they do not automatically bind the original owner objective, full parent
+  obligations, criteria revision, or accepted evidence to the worker task.
+- Worker completion is execution state in the queue/task stores. Assignment outcomes are durable
+  and visible through `get_case_brief`, but completion is not acceptance. Inbox consumption is
+  independently recorded and assignment-specific review is checked before normal Case closure.
+- `record_review` (`scripts/mcp_manager.py` → `/api/cases/{id}/review` → orchestrator →
+  `flow_events`) records `review.accepted`, `review.rework_requested`, or `review.waived` with
+  caller-supplied reason/task id. The route hardcodes `actor="manager"`; its shared bearer does
+  not identify a session, so that actor field does not prove reviewer independence. Tagged task
+  reviews acknowledge inbox delivery; that acknowledgment is not itself acceptance evidence.
+- `close_case` (MCP → API → orchestrator → `MeshDB.close_case`) is the normal terminal writer.
+  It checks open children, approvals, text-matched criterion reconciliation, latest Case-level
+  rework, and unresolved delegated assignments. It does not require immutable evidence receipts
+  or an independent Case-level verdict. The optional advancement gate still accepts two dispatches,
+  any rework event, or a 40-character attestation; none proves useful contribution. Operator and
+  orphan-cleanup paths can explicitly cancel/force-close and must remain distinct from success.
+- `MeshDB.update_flow_run` permits internal callers to write `status`; current call sites include
+  resumable `blocked` transitions. It is not a public close endpoint, but all status writers and
+  cleanup paths need to be covered by the P2 bypass audit. Case brief/read models expose lifecycle,
+  assignment and latest-review projections, not objective/evidence-version acceptance.
+- The Scientific Governor is a documented six-question review convention and an available worker
+  role loader; the manager-composed dispatch envelope is not controller-assembled authority or an
+  enforced acceptance receipt. Existing fixture rendering does not establish model quality.
+
+### Confirmed failure mechanics and minimal target
+
+1. `_unreconciled_criteria` accepts a matching criterion string with `status="met"` (or
+   `met: true`) without evidence identity or inspection receipt. Unknown labels alone do not
+   resolve a different criterion; the exploit is an unsupported claim against the correct label.
+2. `MeshDB.close_case` reads only the newest Case-level review event for rework. A later accept
+   can therefore supersede an earlier Case-level rework even when the acceptance refers to a
+   different task. The delegated-assignment SQL adds a per-assignment check, but ordinary tasks
+   and future obligations are not uniformly bound to it.
+3. Owner intent is represented by a mutable Case objective plus Manager-authored dispatch text.
+   There is no controller-built, versioned intent packet in the current task boundary. A worker
+   can receive a narrower task without the parent criteria or remaining obligations.
+4. The actor label and review verdict are caller supplied under shared bearer authentication;
+   there is no scoped expiring capability proving the reviewer is distinct from the author.
+5. Attestation length and dispatch/rework counts are activity proxies. They admit both pointless
+   extra work and unsupported closure, while making a valid one-pass result pay an unnecessary
+   gate when the flag is active.
+
+These are source-confirmed structural gaps, not claims about a particular historical scientific
+incident. No authorized real delegation traces or owner-labelled ORACLE artifacts were present in
+this turn; semantic-mismatch examples remain synthetic. Baseline focused tests were run with
+`.venv/bin/pytest tests/test_case_closure.py tests/test_review_emitter.py --tb=short -q` and passed
+(47 tests; no paid or live calls). The system `pytest` command is not on PATH; use the repo venv.
+
+Synthetic friction examples for P0 coverage (not historical incidents):
+
+| Intended outcome | Context currently received / first divergence | Current tool behavior | Harness adaptation to test |
+|---|---|---|---|
+| Owner needs the complete Case objective achieved | Worker gets Manager's narrower `dispatch_worker(objective=...)`; parent criteria and remaining obligations are not automatically attached | Worker can complete and report a locally correct result | Controller assembles bounded current contract + parent obligations; regression rejects conflicting Case/revision |
+| Owner needs an operationally useful result, not a proxy metric | Case criteria are free-form text; no typed population/operation/decision/evidence relation is enforced | Manager may label a matching criterion `met` without a checkable receipt | Require criterion-to-claim-to-evidence binding; leave semantic judgments to artifact review and calibrated evaluation |
+| A valid one-pass negative result should close when evidence satisfies the contract | Execution is complete and evidence is valid, but the optional gate sees only one dispatch | Gate asks for more activity or a long exhaustion attestation | First-pass/valid-negative controls pass without ritual re-dispatch; unsupported claims still refuse |
+| A rejected obligation must survive later unrelated task success | Rework and accept events share one Case event stream; closure reads the newest verdict | A later accept can hide older unresolved Case-level rework | Bind rework/acceptance to immutable obligation and submission identity; close checks every current obligation |
+
+These rows are specification-level synthetic cases only. The development/held-out artifact set,
+owner labels and actual friction counters are not prepared because no authorized real examples or
+labels were available; P0 records that remaining preparation explicitly instead of inventing data.
+
+### Bounded P0/P1 implementation plan
+
+1. Add non-vacuous temp-DB/API regressions for unsupported `met`, cross-task rework supersession,
+   valid first-pass closure, cancellation/recovery, and reviewer identity/scope. Keep current
+   behavior as the explicit RED baseline before production changes.
+2. Design one additive, versioned Case contract/submission/review record set in the existing
+   DB/API path. Keep owner input and Manager interpretation distinct; bind assignment context to
+   the active Case revision and parent obligations. Reuse delegated assignment, inbox and queue.
+3. Add controller-issued, expiring, scoped capabilities for submit/review/revise/close, enforced
+   in DB transactions. Bind evidence references/digests and receipts to the active revision; keep
+   cancellation available and project it separately from satisfied closure.
+4. After the P0 gate below is satisfied, stage the smallest P1 schema/API slice on
+   `feat/a111-p1`, with additive migration, focused tests and service-boundary measurements. P2
+   then moves acceptance into the sole `MeshDB.close_case` transaction and retires the count gate;
+   no second coordinator or review system is introduced.
+
+Rejected: adding more Manager prose (does not prevent missing context); selecting only the latest
+review or requiring longer attestations (does not bind evidence or obligations); treating task
+completion/inbox consumption as acceptance (collapses execution and objective truth); and enabling
+the Scientific Governor directly from its existing prose fixture (no scoped identity or evidence
+receipt).
+
+**Plan gate not yet cleared:** the P0 packet requires an independent reviewer to challenge timeout/
+cost alternatives, assignment/case scope, bypass coverage, and the proposed DB authority model
+before production code changes. No independent review receipt is available in this turn, so P1
+implementation remains behind that explicit engineering gate. This is not an operator approval
+request; it is missing required review evidence.
+
 ## Implementation map and verification targets
 
 Use symbol lookup before reading/editing these modules; line numbers above are the inspected
@@ -523,8 +627,9 @@ Record stage PRs, targeted commands/results, baseline/current revisions, fault t
 inputs/hidden labels/output identities, owner decisions, pilot timelines and cross-layer limits.
 Never list a report's existence as proof of the underlying scientific claim.
 
-Planning verification is recorded below; it does not satisfy runtime acceptance. `status` remains
-ready until implementation starts and cannot become done merely because the plan is committed.
+Planning verification below does not satisfy runtime acceptance. Status became `active` on
+2026-12-04 when P0 source mapping began; P0/P1 implementation and whole-objective acceptance remain
+open. A commit or test count alone cannot close the dispatch.
 
 ### Planning verification — 2026-11-10
 
