@@ -400,6 +400,7 @@ class TelegramInterface:
                     session_id=active_session.session_id,
                     cwd=active_session.repo_path,
                     source="telegram_session",
+                    actor_identity=self._protected_case_actor_identity(user_id, active_session),
                 )
             except TurnQueueError as err:
                 active_session.last_user_message, active_session.status = prior
@@ -568,13 +569,27 @@ class TelegramInterface:
         ownerless sessions. Neither allowance is strong enough to authorize a
         protected Case mutation.
         """
+        allowed_users: list[int] = getattr(self, "allowed_users", [])
         return bool(
-            self.allowed_users
-            and user_id in self.allowed_users
+            allowed_users
+            and user_id in allowed_users
             and session is not None
             and session.owner_user_id is not None
             and session.owner_user_id == user_id
         )
+
+    def _protected_case_actor_identity(self, user_id: int, session: Optional[Session]) -> Optional[str]:
+        """Return Telegram identity for an allowlisted owner turn when protected admission is on."""
+        if not self._is_protected_case_operator(user_id, session) or session is None:
+            return None
+        try:
+            from config import config
+
+            if config.mesh.protected_cases_enabled:
+                return f"telegram:{user_id}"
+        except Exception:
+            return None
+        return None
 
     def _format_path_resolution_error(self, result: PathResolution) -> str:
         lines = [f"❌ {result.error}"]
@@ -1372,6 +1387,7 @@ class TelegramInterface:
                     session_id=active_session.session_id,
                     cwd=active_session.repo_path,
                     source="telegram_session",
+                    actor_identity=self._protected_case_actor_identity(update.effective_user.id, active_session),
                 )
             except TurnQueueError as err:
                 active_session.last_user_message, active_session.status = prior
@@ -2145,6 +2161,7 @@ class TelegramInterface:
                         cwd=active_session.repo_path,
                         source="telegram_session",
                         extra_metadata={"staged_file": staged_file_meta},
+                        actor_identity=self._protected_case_actor_identity(user_id, active_session),
                     )
                 except TurnQueueError as err:
                     shutil.rmtree(stage_dir, ignore_errors=True)
@@ -2174,6 +2191,7 @@ class TelegramInterface:
                         cwd=active_session.repo_path,
                         source="telegram_session",
                         extra_metadata={"staged_file": staged_file_meta},
+                        actor_identity=self._protected_case_actor_identity(user_id, active_session),
                     )
                 except Exception as e:
                     await update.message.reply_text(f"❌ Failed to create task: {e}")
@@ -2201,6 +2219,7 @@ class TelegramInterface:
                             "staged_file": staged_file_meta,
                             "task_type": "fetch_staged_file",
                         },
+                        actor_identity=self._protected_case_actor_identity(user_id, active_session),
                     )
                 except Exception as e:
                     if enrolled:  # nothing was queued: drop the orphaned stage
@@ -2249,6 +2268,7 @@ class TelegramInterface:
                         target_files=[str(dest)],
                         cwd=active_session.repo_path,
                         source="telegram_session",
+                        actor_identity=self._protected_case_actor_identity(user_id, active_session),
                     )
                 except Exception as e:
                     await update.message.reply_text(f"❌ Failed to create task: {e}")

@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 _SLOW_REQUEST_SECONDS = 1.0
 _MESH_HEALTH_SAMPLE_SECONDS = 30.0
 _MANAGED_RECOVERY_SLOTS = threading.BoundedSemaphore(4)
+_MANAGED_CLAIM_SLOTS = threading.BoundedSemaphore(4)
 _JOB_COMPLETION_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOBS_LIST_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOB_RESULT_SLOTS = threading.BoundedSemaphore(4)
@@ -377,6 +378,11 @@ app.add_middleware(
 )
 app.add_middleware(
     BodyCapMiddleware, rules=[(r"/tasks/[^/]+/enter-recovery", 16 * 1024)], read_deadline_sec=5,
+)
+app.add_middleware(
+    BodyCapMiddleware,
+    rules=[(r"/tasks/[^/]+/claim-managed", 16 * 1024, 4)],
+    read_deadline_sec=5,
 )
 
 
@@ -1146,6 +1152,9 @@ class ManagedClaimPayload(BaseModel):
     # holds for the row's session (None ⇒ it holds none ⇒ mint). It can only
     # avoid a re-mint; it can never choose the capability's binding.
     sender_capability_generation: Optional[int] = Field(default=None, ge=0, le=2**31)
+    # The Case capability already held by this carrier for the canonical
+    # session. It can only renew the same database binding; it cannot select one.
+    case_capability_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @app.get("/tasks/pending-managed", dependencies=[Depends(_require_auth)])
@@ -1195,8 +1204,7 @@ def _registered_managed_backends(node_id: Optional[str]) -> List[str]:
     return list(node.capabilities.managed_backends or [])
 
 
-@app.post("/tasks/{task_id}/claim-managed", dependencies=[Depends(_require_auth)])
-def claim_managed(task_id: str, payload: ManagedClaimPayload) -> Dict[str, Any]:
+def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> Dict[str, Any]:
     """Claim a managed turn, minting a fresh per-attempt token and returning the
     FROZEN execution payload in the response (design §6). The carrier executes
     THIS response, not the poll snapshot. A lost claim response is resolved by
@@ -1235,6 +1243,29 @@ def claim_managed(task_id: str, payload: ManagedClaimPayload) -> Dict[str, Any]:
     # row — non-secret columns only.
     row = db.get_task(task_id) or {}
     _emit_managed_change(row.get("session_id"), task_id, "claimed", row.get("status"))
+    try:
+        case_capability = db.issue_case_capability_for_claim(
+            task_id, str(token), payload.node_id, payload.incarnation_id,
+            presented_capability_id=payload.case_capability_id,
+        )
+    except Exception as e:
+        # A claim that cannot receive its required Case authority must never
+        # reach the backend. It is still unstarted, so release it back to queue.
+        try:
+            db.release_turn(
+                task_id, str(token), backend_not_invoked=True, node_id=payload.node_id,
+            )
+        except Exception:
+            logger.exception("event=case_capability_claim_release_failed task_id=%s", task_id)
+        from .turn_queue import TurnQueueError
+
+        if isinstance(e, TurnQueueError):
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        logger.exception("event=case_capability_claim_failed task_id=%s", task_id)
+        raise HTTPException(status_code=503, detail="Protected Case capability could not be issued") from e
+    case_capability_payload = case_capability.model_dump(exclude_none=True) if case_capability else None
+    if case_capability_payload is not None and not case_capability.birth:
+        case_capability_payload.pop("birth", None)
     return {
         "status": "claimed",
         "claim_token": str(token),
@@ -1242,6 +1273,7 @@ def claim_managed(task_id: str, payload: ManagedClaimPayload) -> Dict[str, Any]:
         # capability (raw secret only when minted for this claim). Top-level,
         # never inside the frozen task payload the carrier may persist.
         "sender_capability": _sender_capability_for_claim(db, task_id, str(token), payload),
+        "case_capability": case_capability_payload,
         # The frozen execution payload the carrier must run (design §5).
         "task": {
             "id": token.task_id,
@@ -1274,6 +1306,17 @@ def _sender_capability_for_claim(
                        task_id, getattr(e, "code", type(e).__name__))
         return None
     return grant.model_dump() if grant is not None else None
+
+
+@app.post("/tasks/{task_id}/claim-managed", dependencies=[Depends(_require_auth)])
+def claim_managed(task_id: str, payload: ManagedClaimPayload) -> Dict[str, Any]:
+    """Bound the authenticated claim + capability DB work to four callers."""
+    if not _MANAGED_CLAIM_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="managed claim capacity reached")
+    try:
+        return _claim_managed_impl(task_id, payload)
+    finally:
+        _MANAGED_CLAIM_SLOTS.release()
 
 
 class ManagedAttemptPayload(BaseModel):

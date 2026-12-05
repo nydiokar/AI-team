@@ -122,6 +122,49 @@ def test_P1_01_enrolled_session_gets_one_durable_managed_turn(tmp_path, monkeypa
     assert "task_created" in o.events and "turn.accepted" in o.events
 
 
+def test_telegram_protected_owner_identity_persists_on_managed_turn(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from config import config as app_config
+    from src.telegram.interface import TelegramInterface
+
+    monkeypatch.setattr(app_config.mesh, "protected_cases_enabled", True)
+    db, orchestrator = _setup(tmp_path, monkeypatch)
+    session = _sess()
+    session.owner_user_id = 1
+    db.upsert_session(session)
+    session = _sess()
+    case_id = db.open_protected_case(
+        objective="Check the requested result",
+        session_id=session.session_id,
+        owner_input="Check the requested result exactly",
+        source_kind="telegram",
+        source_ref="telegram-message-17",
+        actor_identity="telegram:1",
+        invocation_id="telegram-invoke-17",
+        obligations=[{
+            "obligation_id": "owner-objective",
+            "requirement": "Check the requested result exactly",
+        }],
+    )
+
+    class _Message:
+        async def reply_text(self, _text, **_kwargs):
+            return None
+
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=1),
+        effective_chat=SimpleNamespace(id=100),
+        message=_Message(),
+    )
+    bot = TelegramInterface("", orchestrator, allowed_users=[1])
+    asyncio.run(bot._queue_instruction(update, "Inspect the current result", session))
+
+    admitted = _managed_rows(db)[-1]
+    assert admitted["actor_identity"] == "telegram:1"
+    assert admitted["flow_run_id"] == case_id
+
+
 # P1-02 (unenrolled → legacy path) and P1-02b (no-mesh-DB → legacy) RETIRED at
 # the A82 Stage-8b convergence cutoff: a non-enrolled session turn is now refused
 # unconditionally (LegacyExecutionRetiredError), proven by

@@ -71,12 +71,8 @@ def test_owned_allowlisted_telegram_user_can_authorize_protected_case():
     assert bot._is_protected_case_operator(1, session) is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A111 P1: trusted Telegram operator identity must reach the canonical task admission",
-)
 @pytest.mark.asyncio
-async def test_telegram_turn_passes_verified_owner_identity(monkeypatch, isolated_session_store):
+async def test_legacy_telegram_turn_does_not_claim_protected_owner_identity(monkeypatch, isolated_session_store):
     orchestrator = _DummyOrchestrator()
     bot = TelegramInterface("", orchestrator, allowed_users=[1])
     session = SessionStore().create(
@@ -85,7 +81,40 @@ async def test_telegram_turn_passes_verified_owner_identity(monkeypatch, isolate
 
     await bot._queue_instruction(_DummyUpdate(user_id=1), "check the result", session)
 
+    assert orchestrator.created_tasks[-1]["actor_identity"] is None
+
+
+@pytest.mark.asyncio
+async def test_protected_telegram_owner_turn_records_actor_before_case_birth(monkeypatch, isolated_session_store):
+    monkeypatch.setattr(config.mesh, "protected_cases_enabled", True)
+    orchestrator = _DummyOrchestrator()
+    bot = TelegramInterface("", orchestrator, allowed_users=[1])
+    session = SessionStore().create(
+        "claude", str(Path.cwd()), telegram_chat_id=100, owner_user_id=1,
+    )
+
+    await bot._queue_instruction(_DummyUpdate(user_id=1), "start a protected objective", session)
+
     assert orchestrator.created_tasks[-1]["actor_identity"] == "telegram:1"
+
+
+def test_web_birth_turn_actor_requires_explicit_dashboard_identity(monkeypatch):
+    import hashlib
+
+    from src.control import control_api
+    from src.control.control_api import _web_owner_actor_identity
+
+    monkeypatch.setattr(config.mesh, "protected_cases_enabled", True)
+    token = "dashboard-secret"
+    monkeypatch.setattr(
+        control_api, "_is_explicit_dashboard_credential",
+        lambda candidate: candidate == f"Bearer {token}",
+    )
+
+    assert _web_owner_actor_identity(f"Bearer {token}") == "operator:web:" + hashlib.sha256(
+        f"Bearer {token}".encode("utf-8"),
+    ).hexdigest()[:24]
+    assert _web_owner_actor_identity("Bearer worker-token") is None
 
 
 class _DummyCallbackQuery:

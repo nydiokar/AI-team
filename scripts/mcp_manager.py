@@ -195,8 +195,6 @@ def _api_request(method: str, path: str, payload: Optional[Dict[str, Any]] = Non
     a node that holds only the shared mesh WORKER_TOKEN (and not the gateway-local
     DASHBOARD_TOKEN) still authenticates. See _token_candidates()."""
     tokens = _token_candidates()
-    if not tokens:
-        raise RuntimeError("DASHBOARD_TOKEN/WORKER_TOKEN not set — cannot reach control API")
     url = f"{_base_url()}{path}"
     data = json.dumps(payload).encode() if payload is not None else None
     req_headers = {
@@ -204,6 +202,43 @@ def _api_request(method: str, path: str, payload: Optional[Dict[str, Any]] = Non
         "Content-Type": "application/json",
         **(headers or {}),
     }
+    case_capability: str = os.environ.get("AI_TEAM_CASE_CAPABILITY", "").strip()
+    case_birth_capability: str = os.environ.get("AI_TEAM_CASE_BIRTH_CAPABILITY", "").strip()
+    case_path: bool = path.startswith("/api/cases/")
+    case_birth_call: bool = method == "POST" and path == "/api/cases" and bool(case_birth_capability)
+    payload_case_id: str = (
+        str(payload.get("case_id") or "").strip()
+        if path in {"/api/instructions", "/api/sessions"} and isinstance(payload, dict) else ""
+    )
+    case_scoped_call: bool = case_path or bool(payload_case_id)
+    if case_birth_call or (case_capability and case_scoped_call):
+        session_id: str = _self_session_id()
+        if not session_id:
+            raise RuntimeError("protected Case API call requires this Manager session identity")
+        req_headers["Authorization"] = (
+            f"AITeamCaseBirth {case_birth_capability}"
+            if case_birth_call else f"AITeamCase {case_capability}"
+        )
+        req_headers["X-AI-Team-Session-ID"] = session_id
+        if payload_case_id:
+            req_headers["X-AI-Team-Case-ID"] = payload_case_id
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers=req_headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read()
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            raise RuntimeError(f"HTTP {e.code} on {method} {path}: {detail}") from e
+        except Exception as e:
+            raise RuntimeError(f"Could not reach control API at {url}: {e}") from e
+    if not tokens:
+        raise RuntimeError("DASHBOARD_TOKEN/WORKER_TOKEN not set — cannot reach control API")
     last_auth_error: Optional[str] = None
     for token in tokens:
         req_headers["Authorization"] = f"Bearer {token}"
@@ -554,6 +589,13 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
     expected = _bounded_text(args.get("expected_deliverable"), "expected_deliverable", 2000, required=False)
     operation_id = _bounded_text(args.get("operation_id"), "operation_id", 128, required=False)
     requester = _self_session_id()
+    protected_case_dispatch: bool = bool(
+        case_id and os.environ.get("AI_TEAM_CASE_CAPABILITY", "").strip()
+    )
+    if protected_case_dispatch and not expected:
+        raise ValueError("Protected Case dispatch requires an expected_deliverable")
+    if protected_case_dispatch and not operation_id:
+        raise ValueError("Protected Case dispatch requires a stable operation_id for replay safety")
     if expected and (not case_id or parent_flow_run_id or not requester):
         raise ValueError("expected_deliverable requires your current Manager identity and case_id")
     dispatch_headers = {"X-AI-Team-Principal": "automation"}
@@ -645,6 +687,11 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
         # CreateSessionBody.backend is REQUIRED (no default) — omitting it 422s and
         # silently drops the observable-session path back to a legacy one-off.
         sess_body: Dict[str, Any] = {"repo_path": cwd, "backend": backend}
+        if case_id:
+            # Let the controller reject an unauthorized protected Case before it
+            # creates a worker session; the later instruction call is not a safe
+            # place to discover that the Manager credential is missing.
+            sess_body["case_id"] = case_id
         if model:
             # CreateSessionBody.model is optional and flows create_session → session
             # row → ClaudeAgentOptions(model=…). This is the ONLY correct seam for a
@@ -1390,6 +1437,64 @@ def _check_inbox(args: Dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tool: revise_case_contract (owner-attributable interpretation update)
+# ---------------------------------------------------------------------------
+
+def _revise_case_contract(args: Dict[str, Any]) -> str:
+    """Submit an owner-attributable clarification to the active Case contract."""
+    case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS)
+    expected_raw = args.get("expected_revision")
+    if isinstance(expected_raw, bool) or not isinstance(expected_raw, int) or expected_raw < 1:
+        raise ValueError("expected_revision must be a positive integer")
+    interpretation = _bounded_text(args.get("interpretation"), "interpretation", 65536)
+    raw_obligations = args.get("obligations")
+    if not isinstance(raw_obligations, list) or not 1 <= len(raw_obligations) <= 32:
+        raise ValueError("obligations must contain 1 to 32 entries")
+    obligations: list[dict[str, Any]] = []
+    for index, item in enumerate(raw_obligations):
+        if not isinstance(item, dict):
+            raise ValueError(f"obligations[{index}] must be an object")
+        obligation_id = _bounded_text(item.get("obligation_id"), f"obligations[{index}].obligation_id", 128)
+        requirement = _bounded_text(item.get("requirement"), f"obligations[{index}].requirement", 4096)
+        required = item.get("required", True)
+        if not isinstance(required, bool):
+            raise ValueError(f"obligations[{index}].required must be a boolean")
+        obligations.append({
+            "obligation_id": obligation_id,
+            "requirement": requirement,
+            "required": required,
+        })
+    criteria_raw = args.get("completion_criteria", [])
+    if not isinstance(criteria_raw, list) or len(criteria_raw) > 32:
+        raise ValueError("completion_criteria must contain at most 32 strings")
+    completion_criteria = [
+        _bounded_text(value, f"completion_criteria[{index}]", 4096)
+        for index, value in enumerate(criteria_raw)
+    ]
+    payload: Dict[str, Any] = {
+        "expected_revision": expected_raw,
+        "interpretation": interpretation,
+        "obligations": obligations,
+        "completion_criteria": completion_criteria,
+    }
+    key_digest = hashlib.sha256(
+        json.dumps(
+            {"case_id": case_id, **payload}, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8"),
+    ).hexdigest()
+    response = _api_request(
+        "POST",
+        f"/api/cases/{urllib.parse.quote(str(case_id), safe='')}/contract",
+        payload,
+        headers={"Idempotency-Key": f"case-revision:{key_digest}"},
+    )
+    revision = response.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+        raise RuntimeError("Contract revision response did not contain a valid revision")
+    return f"Protected Case contract revised to revision {revision}."
+
+
+# ---------------------------------------------------------------------------
 # Tool: close_case  (the Manager's Decision surface — A37 authoritative close)
 # ---------------------------------------------------------------------------
 
@@ -1399,25 +1504,16 @@ def _close_case(args: Dict[str, Any]) -> str:
     A REFUSAL (unmet completion_criteria / open child work / pending approval) is a
     normal decision signal, not an error — the Manager must resolve it and retry.
     ``criteria_reconciliation`` is an optional list recording each criterion as met
-    or waived-with-reason. ``exhaustion_attestation`` is required ONLY when the Case
-    earned no advancement evidence (a single dispatch, no rework) and the advancement
-    gate is active: state mechanistically why this lane is exhausted against the
-    objective and what the next priority is (>=40 chars)."""
+    or waived-with-reason."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
     outcome = _bounded_text(args.get("outcome"), "outcome", 32, required=False) or "closed"
     continuation_plan = _bounded_text(
         args.get("continuation_plan"), "continuation_plan", _MAX_OBJECTIVE_CHARS,
         required=True,
     )
-    exhaustion_attestation = _bounded_text(
-        args.get("exhaustion_attestation"), "exhaustion_attestation", _MAX_OBJECTIVE_CHARS,
-        required=False,
-    )
     reconciliation = args.get("criteria_reconciliation")
     body: Dict[str, Any] = {"outcome": outcome}
     body["continuation_plan"] = continuation_plan
-    if exhaustion_attestation:
-        body["exhaustion_attestation"] = exhaustion_attestation
     if reconciliation is not None:
         if not isinstance(reconciliation, list):
             raise ValueError("criteria_reconciliation must be a list")
@@ -1492,6 +1588,40 @@ def _record_review(args: Dict[str, Any]) -> str:
     return (
         f"record_review did NOT record on Case {case_id}: {result.get('reason')}. "
         f"Resolve and retry."
+    )
+
+
+def _submit_case_evidence(args: Dict[str, Any]) -> str:
+    """Submit a completed protected assignment's claims and durable evidence refs."""
+    case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
+    submission_id = _bounded_text(args.get("submission_id"), "submission_id", 128, required=True)
+    obligation_id = _bounded_text(args.get("obligation_id"), "obligation_id", 128, required=True)
+    task_id = _bounded_text(args.get("task_id"), "task_id", 128, required=True)
+    claims_raw = args.get("claims")
+    if not isinstance(claims_raw, list) or not 1 <= len(claims_raw) <= 32:
+        raise ValueError("claims must contain 1 to 32 entries")
+    claims: list[dict[str, Any]] = []
+    for index, value in enumerate(claims_raw):
+        if not isinstance(value, dict):
+            raise ValueError(f"claims[{index}] must be an object")
+        claim = _bounded_text(value.get("claim"), f"claims[{index}].claim", 4096, required=True)
+        refs_raw = value.get("evidence_refs")
+        if not isinstance(refs_raw, list) or not 1 <= len(refs_raw) <= 64:
+            raise ValueError(f"claims[{index}].evidence_refs must contain 1 to 64 references")
+        refs = [
+            _bounded_text(ref, f"claims[{index}].evidence_refs[{ref_index}]", 500, required=True)
+            for ref_index, ref in enumerate(refs_raw)
+        ]
+        claims.append({"claim": claim, "evidence_refs": refs})
+    result = _api_request(
+        "POST",
+        f"/api/cases/{urllib.parse.quote(case_id)}/submissions",
+        {"obligation_id": obligation_id, "task_id": task_id, "claims": claims},
+        headers={"Idempotency-Key": submission_id},
+    )
+    return (
+        f"Protected Case submission {result.get('submission_id')} recorded for obligation "
+        f"{obligation_id} at contract revision {result.get('revision')}."
     )
 
 
@@ -1769,6 +1899,42 @@ _TOOLS = [
         },
     },
     {
+        "name": "revise_case_contract",
+        "description": (
+            "Request an attributable clarification to YOUR active protected Case contract. Use when "
+            "the original Web or Telegram owner clarifies intent in a live Manager turn. Preserve the "
+            "original objective and full scope; revise interpretation, obligations, and checkable "
+            "completion criteria only as needed to reflect that owner clarification. The gateway "
+            "accepts this only from the original owner's active turn or an explicit operator action. "
+            "If a delegated assignment is active or unresolved, resolve it before retrying the revision."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "maxLength": 256},
+                "expected_revision": {"type": "integer", "minimum": 1},
+                "interpretation": {"type": "string", "minLength": 1, "maxLength": 65536},
+                "obligations": {
+                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {
+                        "type": "object", "additionalProperties": False,
+                        "properties": {
+                            "obligation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                            "requirement": {"type": "string", "minLength": 1, "maxLength": 4096},
+                            "required": {"type": "boolean"},
+                        },
+                        "required": ["obligation_id", "requirement"],
+                    },
+                },
+                "completion_criteria": {
+                    "type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 4096},
+                },
+            },
+            "required": ["case_id", "expected_revision", "interpretation", "obligations"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "whoami",
         "description": (
             "Report YOUR OWN identity (read-only): your gateway session id — the id open_case, "
@@ -1881,10 +2047,6 @@ _TOOLS = [
                     "description": "Optional list reconciling each completion criterion. Each entry needs a \"status\": e.g. [{\"criterion\":\"tests green\",\"status\":\"met\"}] or [{\"criterion\":\"docs updated\",\"status\":\"waived\",\"reason\":\"out of scope\"}]. A boolean \"met\" is NOT accepted — the Case will refuse to close.",
                     "items": {"type": "object"},
                 },
-                "exhaustion_attestation": {
-                    "type": "string",
-                    "description": "Required ONLY when the Case earned no advancement evidence (a single dispatch, no rework) and the advancement gate is active: state mechanistically why this lane is exhausted against the objective and what the next priority is (>=40 chars). If you instead went deeper (a second dispatch) or sent rework, this is not needed.",
-                },
             },
             "required": ["case_id", "continuation_plan"],
         },
@@ -1911,6 +2073,41 @@ _TOOLS = [
                 "task_id": {"type": "string", "description": "The worker task_id this verdict is about (from dispatch_worker / the wake's 'Finished since your last turn' list). Tag it so the harness treats this finish as consumed and won't re-surface it as a redundant wake."},
             },
             "required": ["case_id", "verdict"],
+        },
+    },
+    {
+        "name": "submit_case_evidence",
+        "description": (
+            "After recording a completed assignment disposition, submit factual claims and durable "
+            "Case-linked evidence references for one protected Case obligation. The controller binds "
+            "your identity, assignment, and active contract revision from your claim capability. "
+            "Evidence references must also appear in your completed assignment disposition. Reuse "
+            "submission_id only for an exact retry."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string"},
+                "submission_id": {"type": "string", "maxLength": 128},
+                "obligation_id": {"type": "string", "maxLength": 128},
+                "task_id": {"type": "string", "maxLength": 128, "description": "The current turn_id from the durable assignment context."},
+                "claims": {
+                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {
+                        "type": "object", "additionalProperties": False,
+                        "properties": {
+                            "claim": {"type": "string", "minLength": 1, "maxLength": 4096},
+                            "evidence_refs": {
+                                "type": "array", "minItems": 1, "maxItems": 64,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 500},
+                            },
+                        },
+                        "required": ["claim", "evidence_refs"],
+                    },
+                },
+            },
+            "required": ["case_id", "submission_id", "obligation_id", "task_id", "claims"],
+            "additionalProperties": False,
         },
     },
     {
@@ -2097,12 +2294,14 @@ _TOOL_IMPLS = {
     "whoami": _whoami,
     "check_inbox": _check_inbox,
     "open_case": _open_case,
+    "revise_case_contract": _revise_case_contract,
     "get_case": _get_case,
     "get_case_brief": _get_case_brief,
     "resume_assignment": _resume_assignment,
     "read_session_history": _read_session_history,
     "close_case": _close_case,
     "record_review": _record_review,
+    "submit_case_evidence": _submit_case_evidence,
     "reconcile_waits": _reconcile_waits,
     "arm_wait_group": _arm_wait_group,
     "publish_spec": _publish_spec,

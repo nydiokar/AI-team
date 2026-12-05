@@ -115,7 +115,58 @@ def test_API_new_turn_request_route_returns_202_after_commit(client, orch, monke
     assert orch.submitted == [("hello", "sess-1", "/tmp/repo", "web_session")]
 
 
-def _save_test_session(orch):
+def test_API_operator_manager_turn_request_carries_protected_owner_identity(
+    client, orch, monkeypatch,
+):
+    """The canonical queue route preserves the trusted Web owner actor on Manager turns."""
+    import hashlib
+
+    from config import config as app_config
+    from src.control import db as control_db
+
+    monkeypatch.setattr(control_db, "get_db", lambda: None)
+    _save_test_session(orch, case_role="manager")
+    session = orch.session_service.store.get("sess-1")
+    session.case_role = "manager"
+    monkeypatch.setattr(
+        orch.session_service.store,
+        "get",
+        lambda session_id: session if session_id == "sess-1" else None,
+    )
+    monkeypatch.setattr(app_config.mesh, "protected_cases_enabled", True)
+    monkeypatch.setattr(
+        control_api, "_is_explicit_dashboard_credential",
+        lambda candidate: candidate == f"Bearer {TOKEN}",
+    )
+    expected_actor = "operator:web:" + hashlib.sha256(
+        f"Bearer {TOKEN}".encode("utf-8"),
+    ).hexdigest()[:24]
+
+    async def enrolled(_session_id):
+        return True
+
+    admitted_actor: list[str | None] = []
+
+    async def submit(_orchestrator, _body, _session, _operation_id, **kwargs):
+        admitted_actor.append(kwargs.get("protected_actor_identity"))
+        return TurnAdmission("task_web_1", status="queued", revision=1,
+                             queue_sequence=1, idempotent_replay=False)
+
+    monkeypatch.setattr(control_api, "_session_turn_queue_enrolled", enrolled)
+    monkeypatch.setattr(control_api, "_submit_managed_instruction", submit)
+    monkeypatch.setattr(control_api, "_db", lambda: None)
+
+    response = client.post(
+        "/api/sessions/sess-1/turn-requests",
+        headers=_auth(),
+        json={"body": "start a protected objective", "operation_id": "op-owner"},
+    )
+
+    assert response.status_code == 202
+    assert admitted_actor == [expected_actor]
+
+
+def _save_test_session(orch, *, case_role: str | None = None) -> None:
     """Create a session so the route reaches the managed admission seam."""
     from src.core.interfaces import Session, SessionStatus
     from datetime import datetime, timezone
@@ -130,6 +181,7 @@ def _save_test_session(orch):
             created_at=now,
             updated_at=now,
             machine_id="worker-a",
+            case_role=case_role,
         )
     )
 

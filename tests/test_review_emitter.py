@@ -158,8 +158,8 @@ def test_review_route_idempotency_key_dedupes_retry(monkeypatch, client, db):
         verdict="accepted", reason="ok", task_id="task_abc123",
     )
 
-    first = endpoint(fid, body, idempotency_key="review-case-task-verdict")
-    second = endpoint(fid, body, idempotency_key="review-case-task-verdict")
+    first = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
+    second = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
 
     assert first.status_code == 200, first.body
     assert second.status_code == 200, second.body
@@ -186,6 +186,7 @@ def test_review_route_db_failure_is_structured_retryable(monkeypatch, db):
     r = endpoint(
         fid,
         control_api.CaseReviewBody(verdict="accepted", reason="ok"),
+        request=None,
         idempotency_key=None,
     )
 

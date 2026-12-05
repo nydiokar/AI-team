@@ -54,6 +54,7 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
         "mcp__manager__whoami",
         "mcp__manager__check_inbox",
         "mcp__manager__open_case",
+        "mcp__manager__revise_case_contract",
         "mcp__manager__get_case",
         "mcp__manager__read_session_history",
         "mcp__manager__close_case",
@@ -68,7 +69,9 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
         "mcp__manager__decompose_case",
         "mcp__manager__release_worker",
     ],
-    WORKER_TOOL_PROFILE: [],
+    # The Worker can submit only its current assignment result; the gateway
+    # capability narrows this tool to the claimed Case and contract revision.
+    WORKER_TOOL_PROFILE: ["mcp__manager__submit_case_evidence"],
 }
 
 
@@ -118,8 +121,7 @@ def manager_tool_names() -> List[str]:
 def worker_tool_names() -> List[str]:
     """Static ``worker_v1`` tool names — mirrors :func:`manager_tool_names`.
 
-    Honestly EMPTY: a Worker gets base + the driver defaults, nothing more. Kept as
-    an explicit resolver (not an inline ``[]``) so the worker grant has the same
-    seam as the manager grant and can grow if a real need appears.
+    A Worker gets only the protected evidence-submission tool beyond base tools.
+    Its server-side claim capability limits the tool to the current assignment.
     """
     return profile_tool_names(WORKER_TOOL_PROFILE)

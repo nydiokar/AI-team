@@ -86,6 +86,7 @@ def test_claude_adapter_appends_to_preset():
         "mcp__manager__whoami",
         "mcp__manager__check_inbox",
         "mcp__manager__open_case",
+        "mcp__manager__revise_case_contract",
         "mcp__manager__get_case",
         "mcp__manager__read_session_history",
         "mcp__manager__close_case",
@@ -394,26 +395,29 @@ def test_close_case_tool_success_and_refusal(monkeypatch):
     assert "REFUSED" in refused and "completion_criteria" in refused
 
 
-def test_api_close_case_returns_result_dict():
+def test_api_close_case_returns_result_dict(monkeypatch):
     from src.control import control_api
+    import src.control.db as db_module
 
     calls = {}
 
     def _close(case_id, *, outcome="closed", actor="operator", criteria_reconciliation=None,
-               continuation_plan=None, exhaustion_attestation=None,
+               continuation_plan=None,
                resolve_pending_approvals=False, force=False):
         calls.update(case_id=case_id, actor=actor, outcome=outcome, continuation_plan=continuation_plan,
-                     exhaustion_attestation=exhaustion_attestation,
                      resolve_pending_approvals=resolve_pending_approvals)
         return {"ok": False, "closed": False, "reason": "case has 1 open child flow(s)"}
 
     orch = types.SimpleNamespace(close_case=_close)
+    monkeypatch.setattr(
+        db_module, "get_db", lambda: types.SimpleNamespace(get_flow_run=lambda _case_id: None),
+    )
     app = control_api.build_control_api(orch)
     body = control_api.CaseCloseBody(continuation_plan="Next: resolve the open child flow.")
     # Routes live in included APIRouters (src/control/routes/); iterate the effective routes.
     route = next(r for r in iter_route_contexts(app.routes)
                  if getattr(r, "path", None) == "/api/cases/{case_id}/close")
-    result = route.endpoint("c1", body).body
+    result = route.endpoint("c1", body, None).body
     # A blocked close is a normal 200 decision signal, not an HTTP error.
     assert b"case has 1 open child flow(s)" in result
     assert calls["case_id"] == "c1" and calls["actor"] == "manager"

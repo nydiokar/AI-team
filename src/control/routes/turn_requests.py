@@ -127,7 +127,7 @@ def build_router(
         scheme, _, value = (request.headers.get("authorization") or "").partition(" ")
         if scheme.strip().lower() == _SENDER_AUTH_SCHEME.lower():
             return await core._validate_agent_sender(value.strip(), str(request.path_params.get("session_id") or ""))
-        await require_auth(creds)
+        await require_auth(request, creds)
         return None
 
     @router.post("/api/sessions/{session_id}/turn-requests", status_code=202,
@@ -154,6 +154,11 @@ def build_router(
             idem = request.headers.get("idempotency-key")
             if idem is not None and idem != body.operation_id:
                 raise HTTPException(status_code=422, detail={"ok": False, "reason": "operation_id_mismatch"})
+        protected_actor_identity: Optional[str] = None
+        if sender is None and session.case_role == "manager":
+            protected_actor_identity = core._web_owner_actor_identity(
+                request.headers.get("authorization", ""),
+            )
         if not await core._session_turn_queue_enrolled(session_id):
             raise HTTPException(status_code=409, detail={"ok": False, "reason": "session_not_enrolled"})
         if sender is not None:
@@ -162,6 +167,7 @@ def build_router(
             admitted = await core._submit_managed_instruction(
                 orchestrator, InstructionBody(description=body.body), session,
                 body.operation_id,
+                protected_actor_identity=protected_actor_identity,
             )
         if not isinstance(admitted, TurnAdmission):
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "admission_receipt_missing"})

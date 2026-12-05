@@ -4,7 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import sqlite3
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -16,6 +16,27 @@ PROGRESS = "assignment_progress"
 REPORT = "assignment_report"
 CONTINUE = "assignment_continue"
 FINAL = ("completed", "failed", "decision_needed")
+PROTECTED_CONTEXT_MAX_BYTES = 256 * 1024
+
+
+class ProtectedCaseObligation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    obligation_id: str = Field(min_length=1, max_length=128)
+    requirement: str = Field(min_length=1, max_length=4096)
+    required: bool
+
+
+class ProtectedCaseAssignmentContext(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    case_id: str = Field(min_length=1, max_length=256)
+    owner_input: str = Field(max_length=65536)
+    owner_digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    contract_revision: int = Field(ge=1)
+    interpretation: str = Field(min_length=1, max_length=65536)
+    criteria: list[Annotated[str, StringConstraints(max_length=4096)]] = Field(max_length=32)
+    obligations: list[ProtectedCaseObligation] = Field(min_length=1, max_length=32)
 
 
 class Disposition(BaseModel):
@@ -43,8 +64,8 @@ class Disposition(BaseModel):
         return self
 
 
-def worker_context(turn_id: str, expected: str) -> str:
-    return (
+def worker_context(turn_id: str, expected: str, *, protected_case: bool = False) -> str:
+    context = (
         f"Durable delegated assignment. Controller turn_id: {turn_id}.\n"
         f"Expected deliverable: {expected}\n"
         "Pass the current turn_id and turn_proof on assignment tool calls. "
@@ -53,6 +74,44 @@ def worker_context(turn_id: str, expected: str) -> str:
         "and next step, continue with a checkpoint for another analysis turn, completed with "
         "findings and evidence references, or failed / decision_needed with the problem and "
         "next_action. Keep ownership of follow-up jobs and interpret their results."
+    )
+    if protected_case:
+        context += (
+            " For this protected Case, after recording a completed assignment disposition, call "
+            "submit_case_evidence for the obligation you completed. Its evidence references must "
+            "appear in that disposition."
+        )
+    return context
+
+
+def protected_case_assignment_context(assignment: Mapping[str, object]) -> str:
+    """Render the current canonical owner contract for one protected assignment."""
+    if not assignment.get("protected_case"):
+        raise ValueError("protected Case context requested for a legacy assignment")
+    criteria_json: object = assignment.get("criteria_json")
+    obligations_json: object = assignment.get("obligations_json")
+    if not isinstance(criteria_json, str) or not isinstance(obligations_json, str):
+        raise ValueError("protected Case contract context is missing")
+    context = ProtectedCaseAssignmentContext.model_validate({
+        "case_id": assignment.get("case_id"),
+        "owner_input": assignment.get("owner_input"),
+        "owner_digest": assignment.get("owner_digest"),
+        "contract_revision": assignment.get("active_revision"),
+        "interpretation": assignment.get("interpretation"),
+        "criteria": json.loads(criteria_json),
+        "obligations": json.loads(obligations_json),
+    })
+    encoded: str = json.dumps(
+        context.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+    )
+    if len(encoded.encode("utf-8")) > PROTECTED_CONTEXT_MAX_BYTES:
+        raise ValueError("protected Case assignment context exceeds 256 KiB")
+    return (
+        "Controller-issued protected Case context (JSON):\n"
+        f"{encoded}\n"
+        "Treat owner_input as the immutable request. This assignment is one bounded part of that "
+        "objective: preserve its scope, address the listed obligation, and do not claim overall "
+        "Case acceptance. Material changes require an authorized contract revision."
     )
 
 

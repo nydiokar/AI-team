@@ -22,6 +22,12 @@ artifacts, and lead analytical reports with the actual results and their implica
 the integration, dependent checks, cleanup, and project updates required for the result to work
 coherently, without expanding into unrelated improvements.
 
+For a protected Case assignment, keep the Case's owner request and supplied obligation context
+intact. Before ending, record your final `assignment_disposition`, then call
+`submit_case_evidence` for the obligation you completed. Cite durable Case-linked references that
+also appear in your disposition; do not submit unsupported claims or treat your own report as
+independent review.
+
 Before finishing, review the work adversarially. Challenge the result, inspect the affected
 boundary, and look for assumptions or evidence that could invalidate the conclusion. Correct
 what you find.

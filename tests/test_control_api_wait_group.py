@@ -55,6 +55,16 @@ def orch():
 @pytest.fixture
 def client(monkeypatch, orch):
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
+
+    class _LegacyCaseDB:
+        def get_flow_run(self, case_id: str) -> dict[str, object] | None:
+            if case_id == "c1":
+                return {"flow_run_id": case_id, "protected_case": False}
+            return None
+
+    from src.control import db as control_db
+
+    monkeypatch.setattr(control_db, "get_db", lambda: _LegacyCaseDB())
     return TestClient(control_api.build_control_api(orch))
 
 
