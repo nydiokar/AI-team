@@ -88,8 +88,11 @@ optional and not justified by present measurements. No worker restarted.
    pre-auth Case body pools cap raw buffering at 11.25 MiB/process; including manager/instruction
    and turn-request pools, the documented aggregate is 30,025,728 bytes (about 28.63 MiB), before
    decoded objects and ASGI overhead. Final targeted revalidation passed 245 tests; required CI
-   passed (standard test job 3m48s; isolated Docker job 6m46s). Gateway deployment is pending. A
-   fresh independent no-edit code-review verdict is still pending. The feature remains default-off. Model quality,
+   passed (standard test job 3m48s; isolated Docker job 6m46s). Gateway/task-server are deployed on
+   `218b6b4`, schema 53 (migrations 52–53), and healthy. Two nodes are online but both report a
+   build mismatch; no worker was restarted. The protected-Case setting is false in both containers.
+   The online backup and rollback image are recorded in the packet. A fresh independent no-edit
+   code-review verdict is still pending. Model quality,
    domain labels, protected production enrollment and worker promotion retain their packet gates;
    no paid run or worker restart is authorized.
 
@@ -120,7 +123,7 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 |---|---|---|---|---|
 | **A117** | `AGENT_117_TELEMETRY_CONTEXT_ECONOMICS.md` | — | **active** — PR #293 merged; gateway/task-server live `05fad0a` | Context/advice, recovery lineage and SDK estimates verified; worker activation/natural acceptance remain explicit gates. |
 | **A118** | `AGENT_118_OPENCODE_REPLY_RECOVERY.md` | — | **active** — issue #298; P0 evidence review in progress; no implementation merged | Reconstruct the reported OpenCode missing-reply incident, determine whether managed-turn ownership/correlation is structurally wrong, and repair the proven cause with end-to-end attribution and visibility regressions. |
-| **A111** | `AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md` | staged gates in packet | **active — P0 plan accepted; P1/P2 merged PR #339 (`41defce8`); targeted 245 tests + both required CI jobs pass; gateway deployment pending; feature default-off** | P0–P6: failure/friction traces → inherited intent → evidence-bound closure → existing reviewer → recovery/bounds → measured quality/usability → useful hands-off proof. Coordinates A116 (A114 retired 2026-11-26 by SDK-budget abstention); held-out quality, pilots and protected production enrollment remain reserved gates. |
+| **A111** | `AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md` | staged gates in packet | **active — P0 plan accepted; P1/P2 merged PR #339 (`41defce8`); targeted 245 tests + both required CI jobs pass; gateway/task-server live `218b6b4`, schema 53; workers mismatch and remain untouched; feature default-off** | P0–P6: failure/friction traces → inherited intent → evidence-bound closure → existing reviewer → recovery/bounds → measured quality/usability → useful hands-off proof. Coordinates A116 (A114 retired 2026-11-26 by SDK-budget abstention); held-out quality, pilots and protected production enrollment remain reserved gates. |
 | **A105** | `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md` | A104 ✅ | **active** — PRs #280/#281 merged; live `7d39020`; natural acceptance pending (stale marker is this external gate, not missing engineering) | Shared bounded HTTP turn signal wakes scheduler, effects and inbox; polls remain recovery. Await three natural eligible completions ≤2s and 24h observation; no paid proof turn. |
 | **A102** | `AGENT_102_UNIFY_BACKEND_PATHWAYS.md` | — | **blocked** — S2 merged + gateway live (`7c6d01a`); worker promotion and natural S3 acceptance pending | One carrier-owned `TurnControl` and natural backend operations; shims, rollout gates and dead gateway session execution removed. Worker restart needs the operator decision and drain/ancestry checks; no paid proof turn. |
 | **A93** | `AGENT_93_QUOTA_DB_AUTO_PRUNING.md` | — | **blocked — live gate on Kanebra (code merged 2026-11-26)** | Bounded retention for both quota stores; 108 targeted tests green, but one real UTC-daily prune cycle on merged code is still required. Read-only Kanebra steps are in the packet; controller-side prune needs `QUOTA_COORDINATOR_ENABLED` on (A58 decision). |

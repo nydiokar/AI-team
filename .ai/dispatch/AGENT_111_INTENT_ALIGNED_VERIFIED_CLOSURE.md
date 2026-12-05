@@ -6,7 +6,7 @@ owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A111             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-05T13:50:08.657831+00:00"
+updated_at: "2026-12-05T14:01:12.158703+00:00"
 ```
 
 # DISPATCH — A111 · One bounded objective, intent preserved, independently verified closure
@@ -15,8 +15,9 @@ updated_at: "2026-12-05T13:50:08.657831+00:00"
 **Type:** staged engineering + empirical review calibration + production acceptance.
 **Authored:** 2026-11-10, Europe/Vilnius. **Revised:** 2026-11-17.
 **Packet:** P0 plan review accepted 2026-12-04; P1/P2 implementation merged in PR #339 at
-`41defce8` on 2026-12-05. Both required CI jobs pass; gateway deployment is pending. The
-protected-Case feature flag remains default-off.
+`41defce8` on 2026-12-05. Both required CI jobs pass. Gateway/task-server are deployed on
+`218b6b4`, schema 53; both workers remain on a different build and were not restarted. The
+protected-Case feature flag remains default-off, and P3/P5/P6 remain open.
 **Issue:** [#292](https://github.com/nydiokar/AI-team/issues/292) — execution entry point; this packet owns scope/state/evidence.
 **Authorization:** operator-requested autonomous implementation, verification and shipping
 within this packet and the repository workflow. Make routine engineering decisions and
@@ -920,10 +921,9 @@ open. A commit or test count alone cannot close the dispatch.
   `test_protected_case_api.py` and `test_turn_queue_api.py`. No full/e2e suite was run.
 - `py_compile`, `git diff --check` pass. Dispatch audit: 121 packets, 0 missing/orphan state blocks;
   strict mode still flags unrelated stale A105/A117/A118 packets. A fresh independent no-edit
-  code-review verdict is still pending. Offline checks do not prove model judgment, held-out
-  accuracy, protected production behavior or useful pilots.
-- A fresh independent no-edit code-review verdict is still pending. These offline checks do not
-  demonstrate model judgment, held-out accuracy, protected production behavior or useful pilots.
+  code-review verdict is still pending. Manual adversarial review found no remaining P0/P1 in the
+  merged implementation. Offline checks do not prove model judgment, held-out accuracy, protected
+  production behavior or useful pilots.
 - Required PR CI for merged PR #339 passed on `41defce8`: the standard test job completed in 3m48s
   and the isolated Docker job in 6m46s. The first CI run had exposed three regressions, all fixed
   before merge: the default Worker profile advertised `submit_case_evidence` without a claim
@@ -933,8 +933,20 @@ open. A commit or test count alone cannot close the dispatch.
   the Worker profile empty and grants submission only to a Worker session holding a claim
   capability, adds a one-slot 3,407,872-byte spec-body cap, and checks Case-level and task-scoped
   rework independently. Final targeted revalidation passed 245 tests; `py_compile` and
-  `git diff --check` passed. Gateway deployment is pending. No worker restarted and no protected
+  `git diff --check` passed. Gateway deployment is recorded below. No worker restarted and no protected
   Case feature flag was enabled.
+- **Deployment — 2026-12-05:** deployed main `218b6b4` to gateway and task-server. Preflight was GO;
+  online SQLite backup `/home/cifran/ai-team-data/backups/mesh-pre-218b6b4-20261205T1351Z.db`
+  passed `PRAGMA integrity_check` at schema 51 (SHA-256
+  `56a49bf509ef1fd1cfd4c717787ba525410b1b1a3b2573404834fdc38eb1099f`, 360,886,272 bytes).
+  Migrations 52–53 applied; both Compose services are healthy and report build `218b6b4`, and the
+  task-server reports schema 53, two online nodes, zero pending/claimed tasks and no degraded mesh.
+  The two online workers report a build mismatch; no worker was restarted. `config.mesh.protected_cases_enabled`
+  is `False` in both containers. Docker rollback image: `ai-team:pre-218b6b4`; deployed image:
+  `ai-team:prod-218b6b4`; annotated remote tag:
+  `deploy/20261205T1351Z-218b6b4`. The live-state probe reports zero main commits not deployed.
+  The feature was not activated and no protected production behavior was exercised. The dispatch
+  remains open for worker promotion, reviewer integration, held-out quality evaluation and pilots.
 
 ## Milestone (burndown)
 
