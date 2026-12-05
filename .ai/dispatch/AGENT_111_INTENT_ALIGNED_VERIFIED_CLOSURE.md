@@ -6,7 +6,7 @@ owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A111             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-05T13:21:12.007669+00:00"
+updated_at: "2026-12-05T13:50:08.657831+00:00"
 ```
 
 # DISPATCH — A111 · One bounded objective, intent preserved, independently verified closure
@@ -14,8 +14,9 @@ updated_at: "2026-12-05T13:21:12.007669+00:00"
 **Level:** 3 (agent authority, DB invariants, distributed recovery, service boundaries).
 **Type:** staged engineering + empirical review calibration + production acceptance.
 **Authored:** 2026-11-10, Europe/Vilnius. **Revised:** 2026-11-17.
-**Packet:** P0 plan review accepted 2026-12-04; P1/P2 implementation underway on `feat/a111-p1`.
-The implementation remains unmerged and the protected-Case feature flag remains default-off.
+**Packet:** P0 plan review accepted 2026-12-04; P1/P2 implementation merged in PR #339 at
+`41defce8` on 2026-12-05. Both required CI jobs pass; gateway deployment is pending. The
+protected-Case feature flag remains default-off.
 **Issue:** [#292](https://github.com/nydiokar/AI-team/issues/292) — execution entry point; this packet owns scope/state/evidence.
 **Authorization:** operator-requested autonomous implementation, verification and shipping
 within this packet and the repository workflow. Make routine engineering decisions and
@@ -923,6 +924,17 @@ open. A commit or test count alone cannot close the dispatch.
   accuracy, protected production behavior or useful pilots.
 - A fresh independent no-edit code-review verdict is still pending. These offline checks do not
   demonstrate model judgment, held-out accuracy, protected production behavior or useful pilots.
+- Required PR CI for merged PR #339 passed on `41defce8`: the standard test job completed in 3m48s
+  and the isolated Docker job in 6m46s. The first CI run had exposed three regressions, all fixed
+  before merge: the default Worker profile advertised `submit_case_evidence` without a claim
+  capability (and Manager-server absence fell back to that profile); the generic 256 KiB Case
+  pre-parse rule rejected schema-valid maximum-sized specs before Pydantic; and a Case-level-only
+  legacy rework query stopped task-level rework from blocking close. The final implementation keeps
+  the Worker profile empty and grants submission only to a Worker session holding a claim
+  capability, adds a one-slot 3,407,872-byte spec-body cap, and checks Case-level and task-scoped
+  rework independently. Final targeted revalidation passed 245 tests; `py_compile` and
+  `git diff --check` passed. Gateway deployment is pending. No worker restarted and no protected
+  Case feature flag was enabled.
 
 ## Milestone (burndown)
 
