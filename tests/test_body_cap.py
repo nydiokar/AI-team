@@ -130,6 +130,7 @@ def test_control_api_installs_deadline_and_bounded_case_birth_body_gate():
     from src.control.control_api import (
         _BODY_READ_DEADLINE_SEC,
         _CASE_INTAKE_MAX_REQUEST_BYTES,
+        _CASE_SPEC_MAX_REQUEST_BYTES,
         _INSTRUCTIONS_MAX_REQUEST_BYTES,
         _TURN_REQUESTS_MAX_REQUEST_BYTES,
         _preparse_byte_guard,
@@ -155,4 +156,5 @@ def test_control_api_installs_deadline_and_bounded_case_birth_body_gate():
     assert (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4) in app.options["rules"]
     assert (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4) in app.options["rules"]
     assert (r"/api/cases", _CASE_INTAKE_MAX_REQUEST_BYTES, 1) in app.options["rules"]
+    assert (r"/api/cases/[^/]+/spec", _CASE_SPEC_MAX_REQUEST_BYTES, 1) in app.options["rules"]
     assert (r"/api/cases/[^/]+(?:/.*)?", 256 * 1024, 4) in app.options["rules"]

@@ -124,8 +124,36 @@ def test_role_worker_grants_only_scoped_case_submission(monkeypatch):
     monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
     monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
     tools = set(cd._session_allowed_tools(role="worker"))
-    assert _ROLE_WORKER_TOOLS <= tools
+    assert not (_ROLE_WORKER_TOOLS & tools)
     assert not (_ROLE_MANAGER_TOOLS & tools)
+
+    scoped_tools = set(cd._session_allowed_tools(
+        role="worker", case_submission_enabled=True,
+    ))
+    assert _ROLE_WORKER_TOOLS <= scoped_tools
+    assert not (_ROLE_MANAGER_TOOLS & scoped_tools)
+
+
+def test_case_submission_tool_cannot_be_added_by_worker_profile_overlay(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
+    _set_dynamic(monkeypatch, dynamic=True, overlay=json.dumps({
+        "profiles": {"worker_v1": sorted(_ROLE_WORKER_TOOLS)},
+    }))
+
+    tools = set(cd._session_allowed_tools(role="worker"))
+    assert not (_ROLE_WORKER_TOOLS & tools)
+    scoped_tools = set(cd._session_allowed_tools(
+        role="worker", case_submission_enabled=True,
+    ))
+    assert _ROLE_WORKER_TOOLS <= scoped_tools
+
+
+def test_manager_without_server_falls_back_to_no_role_tools(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: False)
+    tools = cd._session_allowed_tools(role="manager")
+    assert tools == list(cd._DEFAULT_TOOLS)
 
 
 def test_jobs_grant_independent_of_manager(monkeypatch):

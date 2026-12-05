@@ -8891,6 +8891,22 @@ class MeshDB:
                     "rework_requested)"
                 )
 
+        # A task-scoped rework is a separate legacy review obligation. Keep it
+        # blocking until a later task-scoped accept/waive resolves that review
+        # cycle; a Case-level verdict cannot silently clear it (or vice versa).
+        if not force:
+            scoped_review = self._conn().execute(
+                "SELECT event_type FROM flow_events WHERE flow_run_id=? "
+                "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
+                f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
+                "ORDER BY id DESC LIMIT 1",
+                (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
+            ).fetchone()
+            if scoped_review is not None and scoped_review["event_type"] == "review.rework_requested":
+                raise CaseCloseBlocked(
+                    "case has an unresolved task review rework request"
+                )
+
         now = _now()
         with self._managed_write("close_case") as conn:
             if not force and outcome == "closed":

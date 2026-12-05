@@ -80,11 +80,15 @@ optional and not justified by present measurements. No worker restarted.
    measure quality/friction and demonstrate useful hands-off work. Execution completion stays
    separate from objective acceptance. One queue/inbox/closer; retire the activity-count gate.
    P0 source map and bounded plan recorded and independently accepted 2026-12-04. P1/P2 engineering
-   is underway on `feat/a111-p1`; an implementation adversarial review found P0/P1 gaps, now fixed
-   in the working tree. Follow-up review removed the legacy activity-count gate, fixed protected-route
-   OpenAPI schemas and alternate turn-request auth/owner attribution, and bounded ingress bodies;
-   463 cross-layer and 719 selector-direct tests pass. A fresh independent no-edit code-review
-   verdict is still pending. The feature remains default-off. Model quality,
+   is underway on `feat/a111-p1`; the first PR CI run found worker tool leakage, spec-body limit
+   mismatch and a task-rework closure regression. The working tree now grants evidence submission
+   only to a Worker session holding a Case claim capability, restores task-review closure checks,
+   and gives spec authoring a 3,407,872-byte pre-parse cap with one concurrent read. The seven
+   pre-auth Case body pools cap raw buffering at 11.25 MiB/process; including manager/instruction
+   and turn-request pools, the documented aggregate is 30,025,728 bytes (about 28.63 MiB), before
+   decoded objects and ASGI overhead. The prior 463 cross-layer and 719 selector-direct runs passed;
+   final targeted revalidation passed 245 tests, and PR CI rerun is pending. A fresh independent
+   no-edit code-review verdict is still pending. The feature remains default-off. Model quality,
    domain labels, protected production enrollment and worker promotion retain their packet gates;
    no paid run or worker restart is authorized.
 

@@ -145,6 +145,25 @@ def test_role_boot_worker_roleful_only_with_explicit_opt_in(monkeypatch):
     assert not any("manager" in t for t in tools)
 
 
+def test_role_boot_worker_grants_case_submission_only_with_claim_capability(monkeypatch):
+    from src.backends import claude_driver as d
+    monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
+    inst = _driver()
+    inst._case_capabilities = {"w1": "claim-token"}
+
+    _sp, tools = inst._role_boot(_worker_session(role_boot="worker"))
+    assert "mcp__manager__submit_case_evidence" in tools
+    assert not any(
+        name in tools
+        for name in (
+            "mcp__manager__dispatch_worker",
+            "mcp__manager__close_case",
+            "mcp__manager__record_review",
+        )
+    )
+
+
 def test_role_boot_load_failure_falls_back_to_default(monkeypatch):
     """A worker-role load failure must log + fall back to (None, None), never block boot."""
     from src.backends import claude_driver as d

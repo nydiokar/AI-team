@@ -145,6 +145,12 @@ _CASE_INTAKE_MAX_REQUEST_BYTES = (
     2 * _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
     + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
 )
+# Case spec authoring reuses the bounded instruction-sized text field, so its
+# route needs the matching serialized JSON allowance before schema validation.
+_CASE_SPEC_MAX_REQUEST_BYTES = (
+    _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
+    + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
+)
 # New turn-request route (Stage 6) whole-request cap (design §8: 256 KiB).
 _TURN_REQUESTS_MAX_REQUEST_BYTES = 256 * 1024
 # Body-read deadline for the capped routes (design §8 "Time").
@@ -366,6 +372,7 @@ def _preparse_byte_guard(app: Any) -> None:
             # or JSON parsing so concurrent large requests have a known ceiling.
             (r"/api/manager", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
             (r"/api/cases", _CASE_INTAKE_MAX_REQUEST_BYTES, 1),
+            (r"/api/cases/[^/]+/spec", _CASE_SPEC_MAX_REQUEST_BYTES, 1),
             (r"/api/cases/[^/]+/submissions", 64 * 1024, 4),
             (r"/api/cases/[^/]+/submissions/[^/]+/review", 64 * 1024, 2),
             (r"/api/cases/[^/]+/closure-review", 64 * 1024, 2),

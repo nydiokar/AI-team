@@ -54,11 +54,13 @@ from src.core.roles import (
     MANAGER_ROLE_ID,
     MANAGER_TOOL_PROFILE,
     WORKER_ROLE_ID,
-    WORKER_TOOL_PROFILE,
     load_manager_role,
     load_worker_role,
 )
-from src.backends.claude_role_adapter import claude_system_prompt
+from src.backends.claude_role_adapter import (
+    CASE_SUBMISSION_TOOL_NAME,
+    claude_system_prompt,
+)
 # [A108] Tool names resolve through the overlay-aware source (controller-authoritative
 # when TOOL_PROFILES_DYNAMIC is ON, else the static seed) — same signatures as the
 # adapter's static helpers, so the grant logic below is unchanged.
@@ -584,7 +586,11 @@ def _manager_mcp_server_for_case_capability(
         return None
 
 
-def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
+def _session_allowed_tools(
+    role: Optional[str] = None,
+    *,
+    case_submission_enabled: bool = False,
+) -> List[str]:
     """Assemble a Claude session's allowed-tool list: the built-in defaults, the
     UNIVERSAL base profile, and the role's own profile. Pure + gated so the grant
     logic is unit-testable without booting the SDK.
@@ -596,7 +602,9 @@ def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
       3. The role's own profile, resolved via ``tool_profile_for_role`` — the ONE
          role→profile map. A new role/subtype is a registry entry, not a branch
          here. ``manager_v1`` tools additionally require the 'manager' server
-         configured; without it the role falls back to least-privilege (base only).
+         configured; without it the role gets no role-profile tools. The protected
+         assignment-submission tool is granted only to a Worker holding a Case
+         claim capability, independently of the general role profile.
 
     The Manager grant is scoped per session via the role→profile registry.
     """
@@ -606,11 +614,21 @@ def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
     if role:
         profile = tool_profile_for_role(role)
         # manager_v1 tools live on the 'manager' MCP server; if it is not
-        # configured on this node, drop to least-privilege (base only) rather
-        # than naming tools no server will answer.
+        # configured on this node, drop all role-profile tools rather than
+        # falling back to another profile or naming tools no server will answer.
         if profile == MANAGER_TOOL_PROFILE and not _mcp_manager_configured():
-            profile = WORKER_TOOL_PROFILE
-        tools.extend(profile_tool_names(profile))
+            profile = ""
+        role_tools = [
+            name for name in profile_tool_names(profile)
+            if name != CASE_SUBMISSION_TOOL_NAME
+        ]
+        if (
+            role == WORKER_ROLE_ID
+            and case_submission_enabled
+            and _mcp_manager_configured()
+        ):
+            role_tools.append(CASE_SUBMISSION_TOOL_NAME)
+        tools.extend(role_tools)
     return tools
 
 
@@ -2032,7 +2050,16 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             # default path below.
             if getattr(session, "role_boot", None) == WORKER_ROLE_ID:
                 role = load_worker_role()
-                return claude_system_prompt(role), _session_allowed_tools(role=WORKER_ROLE_ID)
+                # The assignment tool is a capability: only a claim token already
+                # provisioned for this canonical session can add it to the grant.
+                # _get_or_create calls _role_boot while holding the driver lock.
+                case_capability = getattr(self, "_case_capabilities", {}).get(
+                    getattr(session, "session_id", ""),
+                )
+                return claude_system_prompt(role), _session_allowed_tools(
+                    role=WORKER_ROLE_ID,
+                    case_submission_enabled=bool(case_capability),
+                )
             return None, None
         except Exception as e:
             logger.warning(

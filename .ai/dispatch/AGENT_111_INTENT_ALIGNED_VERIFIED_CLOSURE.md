@@ -415,14 +415,16 @@ the underlying DB/tool work ends, even if the HTTP waiter is cancelled.
 
 - **Ingress/body memory:** capped mutating Case requests have a five-second streamed-body deadline.
   Bare `/api/cases` allows two 262,144-character text fields at up to 12 JSON bytes per character
-  plus the 256 KiB envelope, for a 6,553,600-byte request cap and one concurrent read. Submissions
-  are 64 KiB × 4; submission review and closure review are each 64 KiB × 2; contract revision is
-  64 KiB × 4. Other Case mutations are 256 KiB × 4. Those six separate pre-auth Case pools cap
-  simultaneous raw Case-body buffering at 8 MiB per process. `/api/manager` and `/api/instructions`
+  plus the 256 KiB envelope, for a 6,553,600-byte request cap and one concurrent read. Case spec
+  authoring allows one 262,144-character text field under the same JSON expansion/envelope bounds,
+  for a 3,407,872-byte cap and one concurrent read. Submissions are 64 KiB × 4; submission review
+  and closure review are each 64 KiB × 2; contract revision is 64 KiB × 4. Other Case mutations
+  are 256 KiB × 4. These seven separate pre-auth Case pools cap simultaneous raw Case-body buffering
+  at 11.25 MiB per process. `/api/manager` and `/api/instructions`
   each admit two bodies of at most 3,983,872 bytes each; together, Case/Manager/Instruction pools
-  cap raw bodies at 24,324,096 bytes (about 23.20 MiB). The turn-request create/edit routes are
+  cap raw bodies at 27,731,968 bytes (about 26.45 MiB). The turn-request create/edit routes are
   each 256 KiB × 4; its three 16 KiB control routes are each × 4, for another 2,293,760 bytes.
-  All listed pools together cap raw bodies at 26,617,856 bytes (about 25.38 MiB), before decoded
+  All listed pools together cap raw bodies at 30,025,728 bytes (about 28.63 MiB), before decoded
   objects and Python/ASGI overhead. The body middleware transiently holds chunk buffers and a joined
   copy; full process RSS is not measured. Tests cover stalled reads, oversize bodies and gate
   rejection. Native proxy/ASGI transport buffers and hostile-input RSS at N=100 remain unmeasured;

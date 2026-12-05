@@ -69,10 +69,12 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
         "mcp__manager__decompose_case",
         "mcp__manager__release_worker",
     ],
-    # The Worker can submit only its current assignment result; the gateway
-    # capability narrows this tool to the claimed Case and contract revision.
-    WORKER_TOOL_PROFILE: ["mcp__manager__submit_case_evidence"],
+    # Case submission is an assignment capability, not a general Worker role
+    # grant. The driver adds it only to a Worker session holding a claim token.
+    WORKER_TOOL_PROFILE: [],
 }
+
+CASE_SUBMISSION_TOOL_NAME = "mcp__manager__submit_case_evidence"
 
 
 def claude_system_prompt(role: AgentRoleDefinition) -> Dict[str, object]:
@@ -119,9 +121,5 @@ def manager_tool_names() -> List[str]:
 
 
 def worker_tool_names() -> List[str]:
-    """Static ``worker_v1`` tool names — mirrors :func:`manager_tool_names`.
-
-    A Worker gets only the protected evidence-submission tool beyond base tools.
-    Its server-side claim capability limits the tool to the current assignment.
-    """
+    """Static ``worker_v1`` tool names; assignment capabilities are granted separately."""
     return profile_tool_names(WORKER_TOOL_PROFILE)
