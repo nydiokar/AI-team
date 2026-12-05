@@ -70,7 +70,7 @@ describe("workPresentation — event type humanization", () => {
 
 describe("workPresentation — closed case status (mirrors backend authority)", () => {
   it("matches every terminal status in work_read_model._CLOSED_STATUSES", () => {
-    for (const s of ["closed", "superseded", "done", "complete", "completed"]) {
+    for (const s of ["closed", "cancelled", "superseded", "done", "complete", "completed"]) {
       expect(isClosedCaseStatus(s)).toBe(true);
     }
   });

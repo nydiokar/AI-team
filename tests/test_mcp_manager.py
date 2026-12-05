@@ -84,6 +84,69 @@ def test_clamp_float():
     assert mcp_manager._clamp_float("garbage", 5, 1, 10) == 5
 
 
+def test_submit_case_evidence_uses_stable_idempotency_key_and_bounded_body(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, payload, **kwargs):
+        calls.append((method, path, payload, kwargs))
+        return {"ok": True, "submission_id": "submission-1", "revision": 3}
+
+    monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
+    result = mcp_manager._submit_case_evidence({
+        "case_id": "case-1",
+        "submission_id": "submission-1",
+        "obligation_id": "owner-goal",
+        "task_id": "turn-1",
+        "claims": [{"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}],
+    })
+
+    assert result == "Protected Case submission submission-1 recorded for obligation owner-goal at contract revision 3."
+    assert calls == [(
+        "POST", "/api/cases/case-1/submissions",
+        {"obligation_id": "owner-goal", "task_id": "turn-1",
+         "claims": [{"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}]},
+        {"headers": {"Idempotency-Key": "submission-1"}},
+    )]
+
+
+def test_revise_case_contract_uses_deterministic_idempotency_and_is_manager_tool(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, payload, **kwargs):
+        calls.append((method, path, payload, kwargs))
+        return {"ok": True, "case_id": "case-1", "revision": 2}
+
+    monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
+    args = {
+        "case_id": "case-1",
+        "expected_revision": 1,
+        "interpretation": "Preserve the complete owner intent.",
+        "obligations": [{"obligation_id": "goal", "requirement": "Complete the requested work."}],
+        "completion_criteria": ["evidence reviewed"],
+    }
+
+    result = mcp_manager._revise_case_contract(args)
+    repeated = mcp_manager._revise_case_contract(args)
+
+    assert result == "Protected Case contract revised to revision 2."
+    assert repeated == result
+    assert calls[0] == calls[1]
+    assert calls[0][0:3] == (
+        "POST", "/api/cases/case-1/contract",
+        {"expected_revision": 1, "interpretation": "Preserve the complete owner intent.",
+         "obligations": [{"obligation_id": "goal", "requirement": "Complete the requested work.",
+                          "required": True}],
+         "completion_criteria": ["evidence reviewed"]},
+    )
+    key = calls[0][3]["headers"]["Idempotency-Key"]
+    assert key.startswith("case-revision:")
+    assert len(key) <= 128
+    tool = next(item for item in mcp_manager._TOOLS if item["name"] == "revise_case_contract")
+    assert tool["inputSchema"]["required"] == [
+        "case_id", "expected_revision", "interpretation", "obligations",
+    ]
+
+
 # --------------------------------------------------------------------------
 # dispatch_worker
 # --------------------------------------------------------------------------
@@ -247,6 +310,7 @@ def test_dispatch_worker_opens_observable_session_when_cwd_and_no_session(monkey
     assert calls[0][2] == {
         "repo_path": "/repo",
         "backend": "claude",
+        "case_id": "case_1",
         "node_id": "worker-node",
         "model": "sonnet",
     }
@@ -256,6 +320,67 @@ def test_dispatch_worker_opens_observable_session_when_cwd_and_no_session(monkey
     assert calls[1][2]["case_id"] == "case_1"
     assert "observable worker session" in out
     assert "worker_sess_9" in out
+
+
+def test_protected_case_session_creation_sends_case_scope_before_creating_worker(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, payload=None, timeout=20.0, headers=None):
+        calls.append((method, path, payload))
+        raise RuntimeError("HTTP 403 protected Manager capability required")
+
+    monkeypatch.delenv("AI_TEAM_CASE_CAPABILITY", raising=False)
+    monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
+    with pytest.raises(RuntimeError, match="403"):
+        mcp_manager._dispatch_worker({
+            "objective": "Verify a protected Case obligation",
+            "case_id": "case-protected-1",
+            "cwd": "/repo",
+            "role": "worker",
+            "model": "sonnet",
+        })
+
+    assert len(calls) == 1
+    assert calls[0][1] == "/api/sessions"
+    assert calls[0][2]["case_id"] == "case-protected-1"
+
+
+def test_case_birth_uses_claim_secret_and_exact_manager_session(monkeypatch):
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return b'{"ok":true,"case_id":"case-born"}'
+
+    def open_url(request, timeout):
+        seen["authorization"] = request.get_header("Authorization")
+        seen["session"] = request.get_header("X-ai-team-session-id")
+        seen["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setenv("AI_TEAM_CASE_BIRTH_CAPABILITY", "birth-secret")
+    monkeypatch.setenv("AI_TEAM_CASE_CAPABILITY", "birth-secret")
+    monkeypatch.setenv("AI_TEAM_SESSION_ID", "manager-session")
+    monkeypatch.setattr(mcp_manager, "_token_candidates", lambda: ["worker-token"])
+    monkeypatch.setattr(mcp_manager, "_base_url", lambda: "http://gateway")
+    monkeypatch.setattr(mcp_manager.urllib.request, "urlopen", open_url)
+
+    result = mcp_manager._api_request(
+        "POST", "/api/cases", {"objective": "new objective", "session_id": "manager-session"},
+    )
+
+    assert result["case_id"] == "case-born"
+    assert seen == {
+        "authorization": "AITeamCaseBirth birth-secret",
+        "session": "manager-session",
+        "timeout": 20.0,
+    }
 
 
 def test_dispatch_worker_reuses_given_session_without_creating(monkeypatch):

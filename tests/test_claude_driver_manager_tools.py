@@ -14,6 +14,7 @@ Run: `pytest tests/test_claude_driver_manager_tools.py -q` (plain pytest — cos
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,6 +45,7 @@ _ROLE_MANAGER_TOOLS = {
     "mcp__manager__whoami",
     "mcp__manager__check_inbox",
     "mcp__manager__open_case",
+    "mcp__manager__revise_case_contract",
     "mcp__manager__get_case",
     "mcp__manager__get_case_brief",
     "mcp__manager__resume_assignment",
@@ -58,6 +60,7 @@ _ROLE_MANAGER_TOOLS = {
     "mcp__manager__decompose_case",
     "mcp__manager__release_worker",
 }
+_ROLE_WORKER_TOOLS = {"mcp__manager__submit_case_evidence"}
 
 
 # --------------------------------------------------------------------------- #
@@ -110,11 +113,47 @@ def test_role_manager_grants_complete_manager_surface(monkeypatch):
 
 
 def test_role_manager_grant_matches_advertised_mcp_surface():
-    """A newly advertised Manager tool cannot become unreachable at role boot."""
+    """Manager receives its surface; assignment submission stays Worker-only."""
     from scripts import mcp_manager
 
     advertised = {f"mcp__manager__{tool['name']}" for tool in mcp_manager._TOOLS}
-    assert _ROLE_MANAGER_TOOLS == advertised
+    assert _ROLE_MANAGER_TOOLS == advertised - _ROLE_WORKER_TOOLS
+
+
+def test_role_worker_grants_only_scoped_case_submission(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
+    tools = set(cd._session_allowed_tools(role="worker"))
+    assert not (_ROLE_WORKER_TOOLS & tools)
+    assert not (_ROLE_MANAGER_TOOLS & tools)
+
+    scoped_tools = set(cd._session_allowed_tools(
+        role="worker", case_submission_enabled=True,
+    ))
+    assert _ROLE_WORKER_TOOLS <= scoped_tools
+    assert not (_ROLE_MANAGER_TOOLS & scoped_tools)
+
+
+def test_case_submission_tool_cannot_be_added_by_worker_profile_overlay(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
+    _set_dynamic(monkeypatch, dynamic=True, overlay=json.dumps({
+        "profiles": {"worker_v1": sorted(_ROLE_WORKER_TOOLS)},
+    }))
+
+    tools = set(cd._session_allowed_tools(role="worker"))
+    assert not (_ROLE_WORKER_TOOLS & tools)
+    scoped_tools = set(cd._session_allowed_tools(
+        role="worker", case_submission_enabled=True,
+    ))
+    assert _ROLE_WORKER_TOOLS <= scoped_tools
+
+
+def test_manager_without_server_falls_back_to_no_role_tools(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: False)
+    tools = cd._session_allowed_tools(role="manager")
+    assert tools == list(cd._DEFAULT_TOOLS)
 
 
 def test_jobs_grant_independent_of_manager(monkeypatch):
@@ -195,3 +234,46 @@ def test_gate_off_driver_grant_is_static(monkeypatch):
     tools = cd._session_allowed_tools(role="manager")
     assert "mcp__manager__should_be_ignored" not in tools
     assert _ROLE_MANAGER_TOOLS <= set(tools)
+
+
+def test_case_capability_rotation_resumes_quiescent_claude_session(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
+    driver = cd.ClaudeSDKClientDriver()
+    state: dict[str, bool] = {"closed": False}
+
+    def close() -> None:
+        state["closed"] = True
+
+    live = SimpleNamespace(is_quiescent=lambda: True, close=close)
+    driver._sessions["manager-session"] = live
+    driver._case_capabilities["manager-session"] = "old-token"
+
+    assert driver.provision_case_capability("manager-session", "new-token") is True
+    assert driver.current_case_capability("manager-session") == "new-token"
+    assert state["closed"] is True
+
+
+def test_case_capability_rotation_refuses_busy_claude_session(monkeypatch):
+    monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
+    driver = cd.ClaudeSDKClientDriver()
+    live = SimpleNamespace(is_quiescent=lambda: False, close=lambda: None)
+    driver._sessions["manager-session"] = live
+    driver._case_capabilities["manager-session"] = "old-token"
+
+    assert driver.provision_case_capability("manager-session", "new-token") is False
+    assert driver.current_case_capability("manager-session") == "old-token"
+
+
+def test_case_birth_capability_is_confined_to_manager_mcp_environment(tmp_path, monkeypatch):
+    _write_claude_json(tmp_path, monkeypatch, {
+        "manager": {"command": "python", "args": ["mcp_manager.py"], "env": {"BASE": "1"}},
+    })
+
+    server = cd._manager_mcp_server_for_case_capability(
+        "manager-session", "birth-secret", birth=True,
+    )
+
+    assert server is not None
+    assert server["env"]["AI_TEAM_CASE_CAPABILITY"] == "birth-secret"
+    assert server["env"]["AI_TEAM_CASE_BIRTH_CAPABILITY"] == "birth-secret"
+    assert server["env"]["AI_TEAM_SESSION_ID"] == "manager-session"

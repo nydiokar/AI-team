@@ -158,8 +158,8 @@ def test_review_route_idempotency_key_dedupes_retry(monkeypatch, client, db):
         verdict="accepted", reason="ok", task_id="task_abc123",
     )
 
-    first = endpoint(fid, body, idempotency_key="review-case-task-verdict")
-    second = endpoint(fid, body, idempotency_key="review-case-task-verdict")
+    first = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
+    second = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
 
     assert first.status_code == 200, first.body
     assert second.status_code == 200, second.body
@@ -186,6 +186,7 @@ def test_review_route_db_failure_is_structured_retryable(monkeypatch, db):
     r = endpoint(
         fid,
         control_api.CaseReviewBody(verdict="accepted", reason="ok"),
+        request=None,
         idempotency_key=None,
     )
 
@@ -251,6 +252,28 @@ def test_close_allowed_after_later_accept(monkeypatch, tmp_path):
     db.append_flow_event(fid, "review.rework_requested", "manager", payload={"verdict": "rework_requested"})
     db.append_flow_event(fid, "review.accepted", "manager", payload={"verdict": "accepted"})
     assert db.close_case(fid) is True
+
+
+def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    fid = db.open_case("obj", "sess-1")
+    db.append_flow_event(
+        fid, "review.rework_requested", "manager",
+        payload={"verdict": "rework_requested", "reason": "repair obligation A"},
+    )
+    # `record_review` currently permits an unassigned task id. This reproduces the
+    # cross-scope case explicitly; P2 must bind every accepted review to a current
+    # Case obligation and submission before allowing it to supersede anything.
+    assert db.assignment_for_turn("unrelated-task") is None
+    db.append_flow_event(
+        fid, "review.accepted", "manager", entity_type="task", entity_id="unrelated-task",
+        payload={"verdict": "accepted", "reason": "task B is acceptable"},
+    )
+
+    brief = db.get_case_brief(fid)
+    assert brief["latest_review"]["verdict"] == "rework_requested"
+    with pytest.raises(CaseCloseBlocked, match="unresolved rework"):
+        db.close_case(fid)
 
 
 def test_close_allowed_after_later_waive(monkeypatch, tmp_path):

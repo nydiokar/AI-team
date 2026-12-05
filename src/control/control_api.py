@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -138,6 +139,18 @@ _INSTRUCTIONS_MAX_REQUEST_BYTES = (
     _JSON_MAX_BYTES_PER_CHAR * (_MAX_INSTRUCTION_CHARS + _CONTINUE_INLINE_MAX)
     + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
 )
+# Case intake permits two independently bounded instruction-sized text fields
+# (objective and completion criteria), so its raw JSON cap must cover both.
+_CASE_INTAKE_MAX_REQUEST_BYTES = (
+    2 * _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
+    + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
+)
+# Case spec authoring reuses the bounded instruction-sized text field, so its
+# route needs the matching serialized JSON allowance before schema validation.
+_CASE_SPEC_MAX_REQUEST_BYTES = (
+    _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
+    + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
+)
 # New turn-request route (Stage 6) whole-request cap (design §8: 256 KiB).
 _TURN_REQUESTS_MAX_REQUEST_BYTES = 256 * 1024
 # Body-read deadline for the capped routes (design §8 "Time").
@@ -185,15 +198,59 @@ AUTOMATION_PRINCIPAL = "automation"
 async def _submit_managed_instruction(
     orchestrator: Any, body: Any, session: Any, idempotency_key: Optional[str],
     principal: Optional[str] = None,
+    protected_actor_identity: Optional[str] = None,
 ) -> str:
     """[A82 Stage 4a] Producer 1 (web) → managed admission. The web
     Idempotency-Key is the durable operation id (replay-safe across restarts)."""
     from src.control.turn_queue import TurnQueueError
     from src.orchestrator import HarnessAdmissionBlocked
 
+    description: str = body.description
+    if protected_actor_identity and body.case_id:
+        from src.control.db import get_db
+
+        db = get_db()
+        if db is None:
+            raise HTTPException(status_code=503, detail="Protected Case store unavailable")
+        brief = await asyncio.to_thread(db.get_case_brief, body.case_id)
+        acceptance = (brief or {}).get("acceptance")
+        if not isinstance(acceptance, dict):
+            raise HTTPException(status_code=409, detail="Protected Case contract context is unavailable")
+        obligations: list[dict[str, Any]] = list(acceptance.get("obligations") or [])
+        inherited_context: Dict[str, Any] = {
+            "case_id": body.case_id,
+            "owner_input": acceptance.get("owner_input"),
+            "owner_digest": acceptance.get("owner_digest"),
+            "contract_revision": acceptance.get("active_revision"),
+            "interpretation": acceptance.get("interpretation"),
+            "criteria": acceptance.get("criteria") or [],
+            "parent_obligations": obligations,
+            "remaining_required_obligations": [
+                item.get("obligation_id") for item in obligations
+                if item.get("required") and item.get("state") != "accepted"
+            ],
+            "subtask": {
+                "objective": body.description,
+                "expected_deliverable": body.expected_deliverable,
+            },
+            "instruction": (
+                "This subtask contributes to the parent Case; it does not replace or satisfy it. "
+                "Preserve the immutable owner input and current revision. Report material mismatch "
+                "or missing evidence instead of narrowing the parent objective."
+            ),
+        }
+        context_json: str = json.dumps(
+            inherited_context, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+        )
+        if len(context_json.encode("utf-8")) > 65536:
+            raise HTTPException(
+                status_code=413,
+                detail="Protected Case binding context exceeds 64 KiB; revise the contract or evidence references",
+            )
+        description += "\n\nController-bound protected Case dispatch context (JSON):\n" + context_json
     try:
         return await orchestrator.submit_instruction(
-            description=body.description,
+            description=description,
             session_id=session.session_id,
             cwd=session.repo_path or body.cwd,
             target_files=body.target_files,
@@ -212,6 +269,7 @@ async def _submit_managed_instruction(
             extra_metadata=_instruction_extra_metadata(body),
             operation_id=idempotency_key,
             turn_queue_enrolled=True,
+            actor_identity=protected_actor_identity,
         )
     except HarnessAdmissionBlocked as blocked:
         raise _harness_blocked_http(blocked)
@@ -309,14 +367,25 @@ def _preparse_byte_guard(app: Any) -> None:
     app.add_middleware(
         BodyCapMiddleware,
         rules=[
+            # Manager invocation persists the exact owner objective and runs a
+            # bounded first-turn admission. Refuse excess bodies before buffering
+            # or JSON parsing so concurrent large requests have a known ceiling.
+            (r"/api/manager", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
+            (r"/api/cases", _CASE_INTAKE_MAX_REQUEST_BYTES, 1),
+            (r"/api/cases/[^/]+/spec", _CASE_SPEC_MAX_REQUEST_BYTES, 1),
+            (r"/api/cases/[^/]+/submissions", 64 * 1024, 4),
+            (r"/api/cases/[^/]+/submissions/[^/]+/review", 64 * 1024, 2),
+            (r"/api/cases/[^/]+/closure-review", 64 * 1024, 2),
+            (r"/api/cases/[^/]+/contract", 64 * 1024, 4),
+            (r"/api/cases/[^/]+(?:/.*)?", 256 * 1024, 4),
             (r"/api/nodes/[^/]+/backend-auth/[^/]+/(start|poll|input|cancel)", 8192),
             (r"/api/nodes/[^/]+/claude-auth/(start|poll|input|cancel)", 8192),
-            (r"/api/turn-requests/[^/]+/resolve-recovery", 16 * 1024),
-            (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024),
-            (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES),
-            (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES),
-            (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES),
-            (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024),
+            (r"/api/turn-requests/[^/]+/resolve-recovery", 16 * 1024, 4),
+            (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4),
+            (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
+            (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
+            (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
+            (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
     )
@@ -502,6 +571,7 @@ class CreateSessionBody(BaseModel):
     repo_path: str
     model: Optional[str] = None
     node_id: Optional[str] = None
+    case_id: Optional[str] = None
     # [Worker role] Explicit opt-in role-boot signal ('worker'). Absent ⇒ tier-0
     # (byte-identical). dispatch_worker(role='worker') threads it to here so the
     # created worker session boots role-ful; nothing else sets it.
@@ -548,10 +618,6 @@ class CaseCloseBody(BaseModel):
     outcome: str = "closed"
     criteria_reconciliation: Optional[List[Dict[str, Any]]] = None
     continuation_plan: Optional[str] = Field(default=None, max_length=8000)
-    # Records why a lane is exhausted against the objective when the Case did not
-    # earn advancement evidence (a second dispatch or a rework). Satisfies the
-    # MANAGER_ADVANCEMENT_GATE close gate; ignored when the flag is OFF.
-    exhaustion_attestation: Optional[str] = Field(default=None, max_length=8000)
     # Operator escape hatch: cancel the Case's dangling pending approvals (an
     # ignored respawn/resume proposal) so an explicit close is not wedged by
     # "unresolved required approval". Default False ⇒ Manager/auto close unchanged.
@@ -656,13 +722,13 @@ class CaseResumeBody(BaseModel):
 
 
 class CaseOperatorCloseBody(BaseModel):
-    """Operator manual Case closure.
+    """Operator cancellation/abandonment of a stale Case.
 
     ``reason`` is written into the audit trail. Stored completion criteria are
-    waived by default with that reason, so stale blocked Cases can be closed
-    deliberately without weakening the Manager close contract.
+    waived by default so cleanup can terminate stale work without marking it as
+    objective success or weakening the Manager close contract.
     """
-    reason: Optional[str] = Field(default="operator_manual_close", max_length=256)
+    reason: Optional[str] = Field(default="operator_manual_cancel", max_length=256)
     waive_completion_criteria: bool = True
 
 
@@ -847,6 +913,80 @@ def _worker_token() -> str:
     except Exception:
         import os
         return os.getenv("WORKER_TOKEN", "")
+
+
+def _explicit_dashboard_token() -> str:
+    """Return the separately configured operator token, without mesh fallback."""
+    try:
+        from config import config as _cfg
+        return _cfg.mesh.dashboard_token or ""
+    except Exception:
+        import os
+        return os.getenv("DASHBOARD_TOKEN", "")
+
+
+def _is_explicit_dashboard_credential(authorization: Optional[str]) -> bool:
+    """Whether this request proves the explicit, non-mesh dashboard credential."""
+    explicit: str = _explicit_dashboard_token()
+    worker: str = _worker_token()
+    scheme, _, supplied = str(authorization or "").partition(" ")
+    return bool(
+        scheme.casefold() == "bearer"
+        and explicit
+        and explicit != worker
+        and supplied
+        and hmac.compare_digest(supplied, explicit)
+    )
+
+
+def _web_owner_actor_identity(authorization: str) -> Optional[str]:
+    """Attribute a Web owner turn only to the explicit dashboard credential."""
+    from config import config as app_config
+
+    if not app_config.mesh.protected_cases_enabled or not _is_explicit_dashboard_credential(authorization):
+        return None
+    return "operator:web:" + hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:24]
+
+
+def _protected_case_request_scope(request: Request) -> tuple[str, str, str] | None:
+    """Map protected Case request paths to the smallest capability action."""
+    if request.url.path in {"/api/instructions", "/api/sessions"} and request.method == "POST":
+        case_id: str = request.headers.get("X-AI-Team-Case-ID", "").strip()
+        return (case_id, "dispatch", "manager") if case_id else None
+    case_id: str = str(request.path_params.get("case_id") or "")
+    if not case_id or not request.url.path.startswith(f"/api/cases/{case_id}"):
+        return None
+    path: str = request.url.path
+    if "/submissions/" in path and "/evidence/" in path and request.method == "GET":
+        return case_id, "read_evidence", "reviewer"
+    if request.method == "GET":
+        return case_id, "read", ""
+    suffix: str = path.removeprefix(f"/api/cases/{case_id}").strip("/")
+    if request.method == "POST" and suffix == "close":
+        return case_id, "close", "manager"
+    if request.method == "POST" and suffix == "review":
+        return case_id, "record_review", "manager"
+    if request.method == "POST" and suffix.endswith("/review") and "/submissions/" in suffix:
+        return case_id, "review", "reviewer"
+    if request.method == "POST" and suffix == "contract":
+        return case_id, "revise", ""
+    if request.method == "POST" and suffix == "submissions":
+        return case_id, "submit", "worker"
+    if request.method == "POST" and suffix == "closure-review":
+        return case_id, "review_closure", "reviewer"
+    if request.method == "POST" and suffix == "operator-close":
+        return case_id, "cancel", "operator"
+    if request.method == "POST" and suffix in {"waits/reconcile", "wait-group"}:
+        return case_id, "wait", "manager"
+    if request.method == "POST" and suffix.startswith("job-watches/"):
+        return case_id, "watch", "manager"
+    if request.method == "POST" and suffix.startswith("assignments/") and suffix.endswith("/resume"):
+        return case_id, "resume_assignment", "manager"
+    if request.method == "POST" and suffix == "artifacts":
+        return case_id, "publish_artifact", "manager"
+    if request.method == "POST" and suffix in {"spec", "decompose"}:
+        return case_id, "plan", "manager"
+    return None
 
 
 def _control_api_bind_host() -> str:
@@ -1457,18 +1597,99 @@ def build_control_api(orchestrator) -> FastAPI:
     _bearer = HTTPBearer(auto_error=False)
 
     async def _require_auth(
+        request: Request,
         creds: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
     ) -> None:
+        # HTTPBearer rejects custom schemes before the dependency runs. Protected
+        # Case capabilities intentionally use their own scheme, so parse the raw
+        # header here while keeping the same constant-time checks for Bearer.
+        raw_authorization: str = request.headers.get("authorization", "")
+        scheme, separator, supplied = raw_authorization.partition(" ")
+        if separator and supplied.strip():
+            creds = HTTPAuthorizationCredentials(
+                scheme=scheme,
+                credentials=supplied.strip(),
+            )
+        else:
+            creds = None
         if creds is None:
             raise HTTPException(
                 status_code=401,
                 detail="Not authenticated",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        if not _dashboard_token():
-            raise HTTPException(status_code=500, detail="DASHBOARD_TOKEN not configured")
-        if not _token_accepted(creds.credentials):
-            raise HTTPException(status_code=401, detail="Invalid token")
+        if creds.scheme.casefold() == "bearer":
+            if not _dashboard_token():
+                raise HTTPException(status_code=500, detail="DASHBOARD_TOKEN not configured")
+            if not _token_accepted(creds.credentials):
+                raise HTTPException(status_code=401, detail="Invalid token")
+            case_id = str(request.path_params.get("case_id") or "")
+            if case_id and request.url.path.startswith(f"/api/cases/{case_id}"):
+                from src.control.db import get_db
+
+                db = get_db()
+                case = await asyncio.to_thread(db.get_flow_run, case_id) if db is not None else None
+                if (
+                    case is not None and case.get("protected_case")
+                    and not _is_explicit_dashboard_credential(request.headers.get("authorization"))
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Protected Case requires a scoped Case capability or explicit dashboard credential",
+                    )
+            return
+        if creds.scheme.casefold() == "aiteamcasebirth":
+            if request.url.path != "/api/cases" or request.method != "POST":
+                raise HTTPException(status_code=401, detail="Case birth capability is not valid for this endpoint")
+            from src.control.db import get_db
+
+            db = get_db()
+            if db is None:
+                raise HTTPException(status_code=503, detail="Case authority store unavailable")
+            session_id = request.headers.get("X-AI-Team-Session-ID", "").strip()
+            try:
+                request.state.case_birth_capability = await asyncio.to_thread(
+                    db.validate_case_birth_capability,
+                    creds.credentials,
+                    session_id=session_id,
+                )
+            except Exception as exc:
+                from src.control.turn_queue import ScopeForbiddenError
+                if isinstance(exc, ScopeForbiddenError):
+                    raise HTTPException(status_code=403, detail="Case birth authority denied") from exc
+                raise HTTPException(status_code=503, detail="Case authority store unavailable") from exc
+            return
+        if creds.scheme.casefold() != "aiteamcase":
+            raise HTTPException(status_code=401, detail="Invalid authorization scheme")
+        scope = _protected_case_request_scope(request)
+        if scope is None:
+            raise HTTPException(status_code=401, detail="Case capability is not valid for this endpoint")
+        case_id, action, required_role = scope
+        from src.control.db import get_db
+        db = get_db()
+        if db is None:
+            raise HTTPException(status_code=503, detail="Case authority store unavailable")
+        session_id: str = request.headers.get("X-AI-Team-Session-ID", "").strip()
+        try:
+            case = await asyncio.to_thread(db.get_flow_run, case_id)
+            if case is None or not case.get("protected_case"):
+                raise HTTPException(status_code=403, detail="Case capability is not valid for this Case")
+            capability = await asyncio.to_thread(
+                db.validate_case_capability,
+                creds.credentials,
+                case_id=case_id,
+                session_id=session_id or None,
+                action=action,
+                role=required_role or None,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            from src.control.turn_queue import ScopeForbiddenError
+            if isinstance(exc, ScopeForbiddenError):
+                raise HTTPException(status_code=403, detail="Case capability scope denied") from exc
+            raise HTTPException(status_code=503, detail="Case authority store unavailable") from exc
+        request.state.case_capability = capability
 
     # Bounded in-process idempotency cache {(<route>, <key>) -> response dict}.
     # In-process is sufficient: the gateway is a single process (the point of U1).

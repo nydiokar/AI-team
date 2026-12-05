@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 Scope = Dict[str, Any]
@@ -29,29 +30,46 @@ class BodyCapMiddleware:
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
-        rules: List[Tuple[str, int]],
+        rules: List[Tuple[str, int] | Tuple[str, int, int]],
         read_deadline_sec: Optional[float] = None,
     ) -> None:
         self.app = app
-        self.rules = [(re.compile(p), int(n)) for p, n in rules]
+        self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None]] = []
+        for rule in rules:
+            path_pattern, max_bytes = rule[:2]
+            concurrency = rule[2] if len(rule) == 3 else None
+            self.rules.append((
+                re.compile(path_pattern), int(max_bytes),
+                threading.BoundedSemaphore(int(concurrency)) if concurrency is not None else None,
+            ))
         # [A82 Stage 4a] Optional total body-read deadline for capped routes
         # (design §8 "Body-read deadline"); None keeps the prior behavior.
         self.read_deadline_sec = read_deadline_sec
 
-    def _cap_for(self, scope: Scope) -> int:
+    def _rule_for(self, scope: Scope) -> tuple[int, threading.BoundedSemaphore | None]:
         if scope.get("type") != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
-            return 0
+            return 0, None
         path = scope.get("path") or ""
-        for rx, cap in self.rules:
+        for rx, cap, gate in self.rules:
             if rx.fullmatch(path):
-                return cap
-        return 0
+                return cap, gate
+        return 0, None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        cap = self._cap_for(scope)
+        cap, gate = self._rule_for(scope)
         if not cap:
             await self.app(scope, receive, send)
             return
+        if gate is not None and not gate.acquire(blocking=False):
+            await _reject(send, status=429, reason="concurrency_limit_reached")
+            return
+        try:
+            await self._receive_and_call(scope, receive, send, cap)
+        finally:
+            if gate is not None:
+                gate.release()
+
+    async def _receive_and_call(self, scope: Scope, receive: Receive, send: Send, cap: int) -> None:
         for name, value in scope.get("headers") or []:
             if name == b"content-length":
                 try:

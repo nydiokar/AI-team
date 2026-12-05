@@ -6227,7 +6227,6 @@ class TaskOrchestrator(ITaskOrchestrator):
         actor: str = "operator",
         criteria_reconciliation: Optional[List[Dict[str, Any]]] = None,
         continuation_plan: Optional[str] = None,
-        exhaustion_attestation: Optional[str] = None,
         close_worker_sessions: bool = False,
         resolve_pending_approvals: bool = False,
         force: bool = False,
@@ -6249,12 +6248,13 @@ class TaskOrchestrator(ITaskOrchestrator):
         ``close_worker_sessions=True`` opts back into the legacy PR #22 auto-close for
         callers that genuinely want it; it stays OFF by default.
         """
-        from src.control.db import get_db, CaseCloseBlocked, manager_advancement_gate_enabled
+        from src.control.db import get_db, CaseCloseBlocked
         db = get_db()
         if db is None:
             return {"ok": False, "closed": False, "reason": "db_unavailable"}
+        is_manager_actor = actor == "manager" or actor.startswith("manager:")
         plan = (continuation_plan or "").strip()
-        if actor == "manager" and not plan:
+        if is_manager_actor and not plan:
             return {
                 "ok": False,
                 "closed": False,
@@ -6263,51 +6263,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "research forks, or named existing jobs that remain the priority"
                 ),
             }
-        # [Advancement gate] flag-gated ⇒ OFF is byte-identical. A manager close must
-        # be EARNED by evidence in the ledger that the Case was actually advanced —
-        # never rubber-stamped on a single accepted worker. Close is refused unless the
-        # Case shows a second dispatch OR a rework verdict (ledger facts, not prose) OR
-        # the manager records an explicit exhaustion_attestation tying the stop to the
-        # objective. This makes "keep the goal in mind + continue the work" an enforced
-        # gate, not advisory doctrine.
-        attestation = (exhaustion_attestation or "").strip()
-        _MIN_ATTESTATION_CHARS = 40
-        if actor == "manager" and manager_advancement_gate_enabled():
-            try:
-                events = db.list_flow_events_of_types(
-                    flow_run_id,
-                    ["task.dispatch_voided", "task.dispatched", "review.rework_requested"],
-                )
-            except Exception:
-                events = []
-            # [A82 Stage 4b] A dispatch whose child Case was voided because its
-            # turn was withdrawn before it ever ran is not an advancement.
-            voided = {
-                e.get("entity_id") for e in events
-                if e.get("event_type") == "task.dispatch_voided"
-            }
-            dispatch_count = sum(
-                1 for e in events
-                if e.get("event_type") == "task.dispatched"
-                and not (voided and e.get("entity_id") in voided)
-            )
-            had_rework = any(
-                e.get("event_type") == "review.rework_requested" for e in events
-            )
-            advanced = dispatch_count >= 2 or had_rework
-            if not advanced and len(attestation) < _MIN_ATTESTATION_CHARS:
-                return {
-                    "ok": False,
-                    "closed": False,
-                    "reason": (
-                        "advancement gate: this Case shows no interrogation of the result "
-                        "(a single dispatch, no rework). Before closing, either advance the "
-                        "work — re-dispatch/derive the next loop or send the worker back with "
-                        "rework — or record an `exhaustion_attestation` (>=40 chars) stating "
-                        "mechanistically why this lane is exhausted against the objective and "
-                        "what the next priority is."
-                    ),
-                }
         try:
             closed = db.close_case(
                 flow_run_id, outcome=outcome, actor=actor,
@@ -6337,20 +6292,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "event=case_affiliation_clear_failed flow_run_id=%s err=%s",
                     flow_run_id, e,
                 )
-            if attestation:
-                try:
-                    db.append_flow_event(
-                        flow_run_id,
-                        "case.exhaustion_attested",
-                        actor,
-                        payload={"exhaustion_attestation": attestation},
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "event=case_exhaustion_attest_append_failed flow_run_id=%s err=%s",
-                        flow_run_id,
-                        e,
-                    )
             if plan:
                 try:
                     db.append_flow_event(
@@ -6681,6 +6622,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         continued_from: Optional[str] = None,
         continue_inline: Optional[str] = None,
         continues: Optional[str] = None,
+        protected_owner: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """[A38] Boot a Manager session bound to one new Case (M3.1 vertical slice).
 
@@ -6708,36 +6650,94 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         from src.core.interfaces import SessionOrigin
         from src.core.roles import ManagerInvocation, render_first_assignment
+        from src.control.db import get_db
+        from src.control.turn_admission import session_enrollment
+        from src.control.turn_queue import TurnQueueError
 
-        resolved_node_id = node_id
-        if not resolved_node_id or resolved_node_id == "__local__":
+        protected_db = get_db() if protected_owner is not None else None
+        protected_criteria: List[str] = [completion_criteria] if completion_criteria else []
+        protected_obligations: List[Dict[str, Any]] = [{
+            "obligation_id": "owner-objective",
+            "requirement": objective,
+            "required": True,
+        }]
+        existing_invocation: Optional[Dict[str, str | None]] = None
+        if protected_owner is not None:
+            if protected_db is None:
+                return {"ok": False, "reason": "db_unavailable"}
+            required_owner_fields: tuple[str, ...] = (
+                "actor_identity", "source_kind", "source_ref", "invocation_id",
+            )
+            if any(
+                not str(protected_owner.get(field) or "").strip()
+                or len(str(protected_owner[field]).strip()) > 256
+                for field in required_owner_fields
+            ):
+                return {"ok": False, "reason": "protected_owner_identity_invalid"}
+            if backend.casefold() == "opencode":
+                return {"ok": False, "reason": "protected_backend_identity_unavailable"}
             try:
-                from src.control.session_node_resolver import resolve_unpinned_session_node
+                existing_invocation = protected_db.get_protected_case_invocation(
+                    protected_owner["invocation_id"],
+                    objective=objective,
+                    owner_input=objective,
+                    source_kind=protected_owner["source_kind"],
+                    source_ref=protected_owner["source_ref"],
+                    actor_identity=protected_owner["actor_identity"],
+                    obligations=protected_obligations,
+                    completion_criteria=protected_criteria,
+                )
+            except Exception as exc:
+                from src.control.turn_queue import OwnershipConflictError
+                if isinstance(exc, OwnershipConflictError):
+                    return {"ok": False, "reason": "protected_invocation_conflict"}
+                raise
 
-                resolved_node_id = resolve_unpinned_session_node(
-                    backend=backend,
-                    repo_path=repo_path,
-                ) or node_id
-            except (AttributeError, ImportError, TypeError, ValueError) as exc:
-                logger.warning("event=manager_node_autopin_failed repo_path=%s err=%s", repo_path, exc)
+        session = None
+        case_id: Optional[str] = None
+        if existing_invocation is not None:
+            case_id = str(existing_invocation["case_id"])
+            session_id = str(existing_invocation.get("manager_session_id") or "")
+            session = self.session_service.store.get(session_id) if session_id else None
+            if session is None:
+                return {"ok": False, "reason": "protected_manager_session_unavailable"}
+            if getattr(session, "current_case_id", None) != case_id or getattr(session, "case_role", None) != "manager":
+                return {"ok": False, "reason": "protected_manager_case_affiliation_mismatch"}
+            if existing_invocation.get("source_task_id"):
+                return {
+                    "ok": True,
+                    "session_id": session_id,
+                    "case_id": case_id,
+                    "task_id": str(existing_invocation["source_task_id"]),
+                    "protected": True,
+                }
 
-        result = self.session_service.create_session(
-            backend=backend, repo_path=repo_path, model=model, node_id=resolved_node_id,
-            origin=SessionOrigin(channel="web", kind="user"), bind_chat=False,
-            continued_from=continued_from,
-        )
-        if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
-            return {"ok": False, "reason": getattr(result, "reason", "create_session_failed")}
-        session = result.session
+        if session is None:
+            resolved_node_id = node_id
+            if not resolved_node_id or resolved_node_id == "__local__":
+                try:
+                    from src.control.session_node_resolver import resolve_unpinned_session_node
+
+                    resolved_node_id = resolve_unpinned_session_node(
+                        backend=backend,
+                        repo_path=repo_path,
+                    ) or node_id
+                except (AttributeError, ImportError, TypeError, ValueError) as exc:
+                    logger.warning("event=manager_node_autopin_failed repo_path=%s err=%s", repo_path, exc)
+
+            result = self.session_service.create_session(
+                backend=backend, repo_path=repo_path, model=model, node_id=resolved_node_id,
+                origin=SessionOrigin(channel="web", kind="user"), bind_chat=False,
+                continued_from=continued_from,
+            )
+            if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
+                return {"ok": False, "reason": getattr(result, "reason", "create_session_failed")}
+            session = result.session
 
         # [A82 pre-cutover rework, F2] An enrolled Manager session's first turn
         # needs a managed carrier: resolve it (per the offline-carrier policy)
         # BEFORE the Case exists, so a refusal opens nothing; the created
         # session is closed, never left orphaned.
-        from src.control.db import get_db
-        from src.control.turn_admission import session_enrollment
-        from src.control.turn_queue import TurnQueueError
-
         try:
             if await session_enrollment(get_db(), session.session_id):
                 self._managed_admission_carrier(session, str(session.backend or backend))
@@ -6745,12 +6745,33 @@ class TaskOrchestrator(ITaskOrchestrator):
             self._abandon_manager_boot(session.session_id, None)
             raise
 
-        case_id = self.open_case(
-            objective, session.session_id, role="manager",
-            completion_criteria=completion_criteria,
-        )
-        if not case_id:
-            return {"ok": False, "reason": "open_case_failed"}
+        if existing_invocation is None:
+            if protected_owner is not None:
+                try:
+                    case_id = protected_db.open_protected_case(
+                        objective,
+                        session.session_id,
+                        owner_input=objective,
+                        source_kind=protected_owner["source_kind"],
+                        source_ref=protected_owner["source_ref"],
+                        actor_identity=protected_owner["actor_identity"],
+                        invocation_id=protected_owner["invocation_id"],
+                        obligations=protected_obligations,
+                        completion_criteria=protected_criteria,
+                    )
+                    self._set_session_case_affiliation(session.session_id, case_id, role="manager")
+                except Exception as exc:
+                    self._abandon_manager_boot(session.session_id, None)
+                    logger.warning("event=protected_case_open_failed session_id=%s err=%s", session.session_id, exc)
+                    return {"ok": False, "reason": "protected_case_open_failed"}
+            else:
+                case_id = self.open_case(
+                    objective, session.session_id, role="manager",
+                    completion_criteria=completion_criteria,
+                )
+                if not case_id:
+                    return {"ok": False, "reason": "open_case_failed"}
+        assert case_id is not None
 
         inv = ManagerInvocation(
             case_id=case_id, objective=objective, session_id=session.session_id,
@@ -6767,6 +6788,29 @@ class TaskOrchestrator(ITaskOrchestrator):
         elif isinstance(continues, str) and continues.strip():
             fork_meta = {"continues": continues.strip()}
         assignment = render_first_assignment(inv)
+        if protected_owner is not None:
+            intake = protected_db.get_case_intake(case_id)
+            if intake is None:
+                self._abandon_manager_boot(session.session_id, case_id)
+                return {"ok": False, "reason": "protected_case_intake_unavailable"}
+            protected_context: Dict[str, Any] = {
+                "case_id": case_id,
+                "owner_input": intake.owner_input,
+                "owner_digest": intake.owner_digest,
+                "contract_revision": 1,
+                "interpretation": objective,
+                "criteria": protected_criteria,
+                "obligations": protected_obligations,
+                "instruction": (
+                    "Treat owner_input as the immutable request. Preserve its goal and scope. "
+                    "Do not claim the Case is satisfied from a narrower subtask or proxy. "
+                    "Material changes require an authorized contract revision."
+                ),
+            }
+            assignment += (
+                "\n\nController-issued protected Case context (JSON):\n"
+                + json.dumps(protected_context, ensure_ascii=False, separators=(",", ":"))
+            )
         # [Manager-fork] Point the Manager at the source session so it can pull the FULL
         # prior conversation on demand (read_session_history) — the boot excerpt is a
         # bounded snapshot, not the whole thing. Only when we actually forked one.
@@ -6788,6 +6832,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # Case ⇒ at most one first turn per Case (managed path only; the
                 # legacy path strips it).
                 operation_id=f"manager_invoke:{case_id}",
+                actor_identity=(
+                    str(protected_owner["actor_identity"])
+                    if protected_owner is not None else None
+                ),
             )
         except (TurnQueueError, HarnessAdmissionBlocked):
             # [A82 pre-cutover rework, F2] The first turn was refused: cancel
@@ -6795,11 +6843,23 @@ class TaskOrchestrator(ITaskOrchestrator):
             # A Level-3 admission block is the same refusal.
             self._abandon_manager_boot(session.session_id, case_id)
             raise
+        if protected_owner is not None:
+            try:
+                protected_db.attach_case_source_task(case_id, str(task_id))
+            except Exception:
+                # The durable first-turn idempotency key lets a retry converge on
+                # this task and complete the source-task CAS without creating a
+                # second intent or Case.
+                logger.exception(
+                    "event=protected_case_source_task_attach_failed case_id=%s task_id=%s",
+                    case_id, task_id,
+                )
         return {
             "ok": True,
             "session_id": session.session_id,
             "case_id": case_id,
             "task_id": task_id,
+            **({"protected": True} if protected_owner is not None else {}),
         }
 
     # ===========================================================================
@@ -7162,6 +7222,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         sender_case_id: Optional[str] = None,
         sender_capability_hash: Optional[str] = None,
         requester_session_id: Optional[str] = None,
+        actor_identity: Optional[str] = None,
     ) -> str:
         """Direct runtime entrypoint for Telegram/CLI instructions.
 
@@ -7216,6 +7277,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             # [A104 I2] The agent that REQUESTED this work (dispatch_worker); its
             # completion is addressed to that agent's inbox.
             self._stash_task_meta(task, self._TURN_REQUESTER_META_KEY, requester_session_id)
+        if actor_identity:
+            self._stash_task_meta(task, self._CASE_ACTOR_META_KEY, actor_identity)
         if turn_queue_enrolled is not None:
             self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, bool(turn_queue_enrolled))
         return await self._enqueue_task(task)
@@ -9360,6 +9423,7 @@ Generated from user description: {description}
     # admitted by its own branch; anything else FAILS CLOSED for an enrolled
     # session instead of bypassing the managed queue.
     _TURN_REQUESTER_META_KEY = "__turn_requester_session_id"
+    _CASE_ACTOR_META_KEY = "__case_actor_identity"
     _MANAGED_PRODUCER1_SOURCES = frozenset(
         {"web_session", "telegram_session", "runtime", "telegram", "automation_session", "agent_session",
          "manager_invoke"}
@@ -9483,6 +9547,7 @@ Generated from user description: {description}
         sender_session_id = str(meta.pop("__turn_sender_session_id", "") or "") if source == "agent_session" else ""
         sender_case_id = str(meta.get(self._ATTACH_CASE_META_KEY) or "") if sender_session_id else ""
         sender_cap_hash = str(meta.pop("__turn_sender_capability_hash", "") or "") if sender_session_id else ""
+        actor_identity = str(meta.pop(self._CASE_ACTOR_META_KEY, "") or "").strip() or None
         explicit = str(meta.pop(self._TURN_REQUESTER_META_KEY, "") or "").strip()
         requester = ""
         requester_unresolved: Optional[Dict[str, Any]] = None
@@ -9519,6 +9584,7 @@ Generated from user description: {description}
             "prompt": task.prompt,
             "target_files": list(task.target_files or []),
             "type": getattr(task.type, "value", str(task.type)),
+            "actor_identity": actor_identity,
             "metadata": {k: v for k, v in meta.items() if k != "session_id"},
         })
         if not operation_id:
@@ -9552,6 +9618,7 @@ Generated from user description: {description}
             sender_session_id=sender_session_id or None,
             sender_capability_hash=sender_cap_hash or None,
             requester_session_id=requester or None,
+            actor_identity=actor_identity,
             expected_deliverable=expected,
             flow_run_id=sender_case_id or (join_case if expected else None),
             lineage_token=token,
@@ -10194,7 +10261,7 @@ Generated from user description: {description}
            (admission and activation refuse a closed session in their own txn);
         2. void the Case lineage of each withdrawn turn (a child Case born for
            a turn that will never run is closed ``cancelled``, its parent gets a
-           ``task.dispatch_voided`` so the advancement gate does not count it,
+           ``task.dispatch_voided`` so the audit trail records that it never ran,
            and the session's affiliation to it is cleared). The scheduler sweep
            re-runs anything left ``void`` (e.g. a writer lease still live);
         3. the ACTIVE turn is cancelled through the fenced path (its result /
@@ -10374,10 +10441,18 @@ Generated from user description: {description}
             self._compact_injected_ids.discard(task.id)
         if row.get("assignment_id"):
             from src.control.db import get_db
-            from src.control.delegated_assignment import worker_context
+            from src.control.delegated_assignment import (
+                protected_case_assignment_context,
+                worker_context,
+            )
 
             assignment = await asyncio.to_thread(get_db().assignment_for_turn, task.id)
-            context = worker_context(task.id, assignment["expected_deliverable"])
+            context = worker_context(
+                task.id, assignment["expected_deliverable"],
+                protected_case=bool(assignment.get("protected_case")),
+            )
+            if assignment.get("protected_case"):
+                context += "\n\n" + protected_case_assignment_context(assignment)
             if task.id != assignment["assignment_id"]:
                 context += f"\nOriginating assignment {assignment['assignment_id']}: {assignment['objective']}"
             if assignment["checkpoint"]:

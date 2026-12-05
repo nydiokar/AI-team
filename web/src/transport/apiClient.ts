@@ -956,7 +956,7 @@ export const api = {
     );
   },
 
-  /** POST /api/cases/{id}/operator-close — manual operator close for stale Cases. */
+  /** POST /api/cases/{id}/operator-close — explicit non-success cancellation of a stale Case. */
   async closeCaseManually(
     token: string,
     flowRunId: string,
@@ -966,7 +966,7 @@ export const api = {
       `/api/cases/${encodeURIComponent(flowRunId)}/operator-close`,
       token,
       {
-        reason: opts.reason ?? "operator_manual_close",
+        reason: opts.reason ?? "operator_manual_cancel",
         waive_completion_criteria: true,
       },
     );

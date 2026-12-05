@@ -473,8 +473,7 @@ def _birth(o, op, parent):
 def test_L02_close_voids_a_withdrawn_birth_child_case(tmp_path, monkeypatch):
     """Stage-6 precondition (4a carry) implemented for close: a withdrawn turn's
     born child Case is closed cancelled, its affiliation cleared, the parent is
-    closable, and the voided dispatch is not counted by the advancement gate."""
-    monkeypatch.setenv("MANAGER_ADVANCEMENT_GATE", "1")
+    closable after the child resolves; dispatch counts do not gate acceptance."""
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
     parent = db.open_case(objective="p", session_id="mgr-x", role="manager")
@@ -496,11 +495,9 @@ def test_L02_close_voids_a_withdrawn_birth_child_case(tmp_path, monkeypatch):
     assert db.get_task(tb)["lineage_state"] == "voided"
     voided = [e for e in db.list_flow_events(parent) if e["event_type"] == "task.dispatch_voided"]
     assert [e["entity_id"] for e in voided] == [child_b]
-    # Two dispatches in the ledger, one voided ⇒ not advanced.
-    gate = o.close_case(parent, outcome="closed", actor="manager",
-                        continuation_plan="next: A99")
-    assert not gate["ok"] and "advancement gate" in gate["reason"]
-    assert o.close_case(parent, outcome="closed", actor="operator")["ok"]
+    closed = o.close_case(parent, outcome="closed", actor="manager",
+                          continuation_plan="next: A99")
+    assert closed == {"ok": True, "closed": True, "reason": None}
 
 
 def test_L03_pending_lineage_with_live_writer_is_voided_after_its_lease(tmp_path, monkeypatch):

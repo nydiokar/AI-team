@@ -54,6 +54,7 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
         "mcp__manager__whoami",
         "mcp__manager__check_inbox",
         "mcp__manager__open_case",
+        "mcp__manager__revise_case_contract",
         "mcp__manager__get_case",
         "mcp__manager__read_session_history",
         "mcp__manager__close_case",
@@ -68,8 +69,12 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
         "mcp__manager__decompose_case",
         "mcp__manager__release_worker",
     ],
+    # Case submission is an assignment capability, not a general Worker role
+    # grant. The driver adds it only to a Worker session holding a claim token.
     WORKER_TOOL_PROFILE: [],
 }
+
+CASE_SUBMISSION_TOOL_NAME = "mcp__manager__submit_case_evidence"
 
 
 def claude_system_prompt(role: AgentRoleDefinition) -> Dict[str, object]:
@@ -116,10 +121,5 @@ def manager_tool_names() -> List[str]:
 
 
 def worker_tool_names() -> List[str]:
-    """Static ``worker_v1`` tool names — mirrors :func:`manager_tool_names`.
-
-    Honestly EMPTY: a Worker gets base + the driver defaults, nothing more. Kept as
-    an explicit resolver (not an inline ``[]``) so the worker grant has the same
-    seam as the manager grant and can grow if a real need appears.
-    """
+    """Static ``worker_v1`` tool names; assignment capabilities are granted separately."""
     return profile_tool_names(WORKER_TOOL_PROFILE)

@@ -49,7 +49,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 # A82 Stage 2 — managed turn-queue typed outcomes. Import at module load (no
 # cycle: turn_queue.py imports only pydantic/stdlib). The Pydantic result MODELS
@@ -78,6 +78,12 @@ logger = logging.getLogger(__name__)
 
 _mesh_health_sample_lock = threading.Lock()
 _mesh_health_last_sample: Dict[str, float] = {}
+_CASE_EVIDENCE_MAX_BYTES = 256 * 1024
+_PROTECTED_CASE_MAX_SUBMISSIONS = 128
+_PROTECTED_CASE_MAX_REVISIONS = 32
+_PROTECTED_CASE_MAX_CLOSURE_REVIEWS = 16
+_PROTECTED_CASE_MAX_EVIDENCE_READERS = 18
+_CASE_CAPABILITY_PRUNE_BATCH = 256
 
 
 class CaseReasonEvidence(BaseModel):
@@ -87,6 +93,70 @@ class CaseReasonEvidence(BaseModel):
     status: str | None
     quota_paused: bool
     retry_paused: bool
+
+
+class CaseEvidenceReference(BaseModel):
+    """One controller-resolved, Case-scoped evidence source."""
+    model_config = ConfigDict(frozen=True)
+
+    case_id: str
+    reference_id: str
+    kind: str
+    source_id: str
+    content: str
+    digest: str
+
+
+class CaseObligationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    obligation_id: str = Field(min_length=1, max_length=128)
+    requirement: str = Field(min_length=1, max_length=4096)
+    required: bool = True
+
+
+class CaseClaimInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    claim: str = Field(min_length=1, max_length=4096)
+    evidence_refs: list[str] = Field(min_length=1, max_length=64)
+
+
+class CaseIntakeRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    case_id: str
+    source_kind: str
+    source_ref: str
+    owner_input: str
+    owner_digest: str
+    request_digest: str
+    actor_identity: str
+    invocation_id: str
+    source_task_id: str | None = None
+
+
+class CaseCapabilityRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    capability_id: str
+    case_id: str | None
+    session_id: str | None
+    principal_id: str
+    role: str
+    actions: list[str]
+    assignment_id: str | None
+    submission_id: str | None
+    revision: int | None
+    expires_at: str
+
+
+class CaseCapabilityGrant(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    capability_id: str
+    token: str | None = None
+    birth: bool = False
 
 # ---------------------------------------------------------------------------
 # Schema version — DERIVED from the migration list (see _get_migrations()).
@@ -292,12 +362,6 @@ RUNTIME_FLAG_DEFINITIONS: Dict[str, Dict[str, str]] = {
         "effect_scope": "live",
         "registry_writable": "1",
         "description": "Send paid session-cache heartbeat turns for eligible observed controllers. Default OFF; switch ON to move from observe-only to acting.",
-    },
-    "MANAGER_ADVANCEMENT_GATE": {
-        "default": "0",
-        "effect_scope": "live",
-        "registry_writable": "1",
-        "description": "Refuse a Manager close_case unless the Case ledger proves the work was advanced (a second dispatch or a rework verdict) OR an explicit exhaustion_attestation is recorded. Turns 'judge contribution + continue the work' from prose into an enforced close gate.",
     },
     "CONTROL_API_DOCS": {
         "default": "0",
@@ -650,22 +714,6 @@ def sdk_governor_ceilings() -> Dict[str, Any]:
         out[attr] = parsed
     return out
 
-
-
-def manager_advancement_gate_enabled() -> bool:
-    """Whether the Manager advancement close-gate is active.
-
-    Canonical read of ``MANAGER_ADVANCEMENT_GATE`` (truthy: 1/true/yes/on);
-    default OFF. When OFF: ``close_case``
-    applies no advancement check ⇒ byte-identical to the prior behaviour (a
-    manager close still needs only a non-empty ``continuation_plan``). When ON:
-    a ``actor='manager'`` close is refused unless the Case ledger shows the work
-    was actually advanced (≥2 ``task.dispatched`` events, or any
-    ``review.rework_requested``) OR the caller records an explicit
-    ``exhaustion_attestation`` — making 'stop here' a deliberate, recorded
-    decision rather than a momentum default on a single accepted worker.
-    """
-    return runtime_flag_enabled("MANAGER_ADVANCEMENT_GATE")
 
 
 def case_respawn_requires_approval() -> bool:
@@ -3108,6 +3156,7 @@ class MeshDB:
         sender_session_id: Optional[str] = None,
         sender_capability_hash: Optional[str] = None,
         requester_session_id: Optional[str] = None,
+        actor_identity: Optional[str] = None,
         expected_deliverable: Optional[str] = None,
         idempotency_scope: Optional[str] = None,
         idempotency_key: Optional[str] = None,
@@ -3174,6 +3223,8 @@ class MeshDB:
         sid = (session_id or "").strip()
         if not sid:
             raise MalformedTurnError("managed turn requires a session_id")
+        if actor_identity is not None and (not actor_identity.strip() or len(actor_identity) > 256):
+            raise MalformedTurnError("invalid human actor identity", session_id=sid)
         if payload is None:
             if body is None:
                 raise MalformedTurnError("managed turn requires a body or payload", session_id=sid)
@@ -3458,17 +3509,17 @@ class MeshDB:
                         INSERT INTO mesh_tasks (
                             id, session_id, machine_id, backend, action, payload, prompt,
                             status, parent_task_id, created_at, updated_at,
-                            queue_protocol, queue_sequence, turn_source, sender_session_id,
+                            queue_protocol, queue_sequence, turn_source, actor_identity, sender_session_id,
                             turn_kind, idempotency_scope, idempotency_key, admission_hash,
                             revision, not_before, expires_at, coalesce_key, flow_run_id,
                             intent_bytes, lineage_state, lineage_token, lineage_lease_until, assignment_id
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?,
-                                  1, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             new_id, sid, machine_id, row_backend, action,
                             payload_json, prompt, parent_task_id, now, now,
-                            sequence, turn_source, sender_session_id, turn_kind,
+                            sequence, turn_source, actor_identity, sender_session_id, turn_kind,
                             idempotency_scope, idempotency_key, admission_hash,
                             not_before, expires_at, coalesce_key, flow_run_id,
                             intent_bytes,
@@ -4100,7 +4151,7 @@ class MeshDB:
         [A82 Stage 6] ``void_lineage`` (operator withdrawal): a WRITTEN Case
         lineage (``done``) is also marked ``void`` — same rule as session close —
         so the caller / scheduler sweep voids the Case link of a turn that will
-        never run (the advancement gate must not wait on it)."""
+        never run, preserving an accurate dispatch history for the parent Case."""
         now = _now()
         try:
             with self._managed_write("withdraw_turn") as conn:
@@ -6743,6 +6794,18 @@ class MeshDB:
         assignments = ", ".join(f"{c} = ?" for c in set_cols) + ", updated_at = ?"
         params = [fields[c] for c in set_cols] + [_now(), flow_run_id]
         with self._write() as conn:
+            if fields.get("status") in self._CLOSED_STATUSES:
+                protected = conn.execute(
+                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?", (flow_run_id,),
+                ).fetchone()
+                if protected is not None and protected["protected_case"]:
+                    raise ValueError("protected Case terminal status changes require close_case")
+            if "objective_lock" in fields:
+                protected = conn.execute(
+                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?", (flow_run_id,),
+                ).fetchone()
+                if protected is not None and protected["protected_case"]:
+                    raise ValueError("protected Case intent changes require an authorized contract revision")
             conn.execute(
                 f"UPDATE flow_runs SET {assignments} WHERE flow_run_id = ?",
                 params,
@@ -7146,6 +7209,1487 @@ class MeshDB:
         )
         return flow_run_id
 
+    def open_protected_case_from_birth_capability(
+        self,
+        objective: str,
+        session_id: str,
+        *,
+        capability_id: str,
+        completion_criteria: str | None = None,
+    ) -> str:
+        """Birth a protected Case from the active, claim-bound owner turn."""
+        row = self._conn().execute(
+            "SELECT b.source_task_id, b.actor_identity, t.prompt "
+            "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
+            "WHERE b.capability_id=? AND b.session_id=? AND b.revoked_at IS NULL",
+            (capability_id, session_id),
+        ).fetchone()
+        if row is None:
+            raise ScopeForbiddenError("current owner-turn Case birth capability required")
+        actor: str = str(row["actor_identity"])
+        source_kind: str = "telegram" if actor.startswith("telegram:") else "web"
+        task_id: str = str(row["source_task_id"])
+        criteria: list[str] = [completion_criteria] if completion_criteria else []
+        return self.open_protected_case(
+            objective=objective,
+            session_id=session_id,
+            owner_input=str(row["prompt"] or ""),
+            source_kind=source_kind,
+            source_ref=task_id,
+            actor_identity=actor,
+            invocation_id=f"case-birth:{task_id}",
+            obligations=[{
+                "obligation_id": "owner-objective",
+                "requirement": objective,
+                "required": True,
+            }],
+            completion_criteria=criteria,
+            birth_capability_id=capability_id,
+            source_task_id=task_id,
+        )
+
+    def open_protected_case(
+        self,
+        objective: str,
+        session_id: str,
+        *,
+        owner_input: str,
+        source_kind: str,
+        source_ref: str,
+        actor_identity: str,
+        invocation_id: str,
+        obligations: list[CaseObligationInput | dict[str, Any]],
+        completion_criteria: list[str] | None = None,
+        birth_capability_id: str | None = None,
+        source_task_id: str | None = None,
+    ) -> str:
+        """Atomically create an enrolled Case with immutable owner provenance.
+
+        Caller authentication and source-turn resolution belong to the controller
+        boundary. This internal DB method validates bounded shape, creates the
+        Case/intake/revision/obligations in one transaction, and replays an exact
+        invocation retry without creating another Case.
+        """
+        objective_text: str = str(objective or "")
+        original_input: str = str(owner_input or "")
+        session: str = str(session_id or "").strip()
+        source: str = str(source_kind or "").strip()
+        source_reference: str = str(source_ref or "").strip()
+        actor: str = str(actor_identity or "").strip()
+        invocation: str = str(invocation_id or "").strip()
+        if not objective_text.strip() or len(objective_text.encode("utf-8")) > 8192:
+            raise ValueError("objective must be nonempty and at most 8 KiB")
+        if not original_input.strip() or len(original_input.encode("utf-8")) > 65536:
+            raise ValueError("owner input must be nonempty and at most 64 KiB")
+        if not session or len(session) > 256:
+            raise ValueError("invalid manager session id")
+        if source not in {"web", "telegram", "api"} or not source_reference or len(source_reference) > 256:
+            raise ValueError("invalid owner input source")
+        if not actor or len(actor) > 256 or not invocation or len(invocation) > 256:
+            raise ValueError("invalid owner identity or invocation id")
+        parsed_obligations: list[CaseObligationInput] = [
+            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            for item in obligations
+        ]
+        if not parsed_obligations or len(parsed_obligations) > 32:
+            raise ValueError("protected Case requires 1 to 32 obligations")
+        obligation_ids: list[str] = []
+        for item in parsed_obligations:
+            if (
+                not item.obligation_id
+                or len(item.obligation_id) > 128
+                or not item.requirement.strip()
+                or len(item.requirement.encode("utf-8")) > 4096
+            ):
+                raise ValueError("invalid Case obligation")
+            obligation_ids.append(item.obligation_id)
+        if len(set(obligation_ids)) != len(obligation_ids):
+            raise ValueError("duplicate Case obligation id")
+        criteria: list[str] = [str(x) for x in (completion_criteria or [])]
+        serialized_contract: str = json.dumps(
+            {"objective": objective_text, "criteria": criteria,
+             "obligations": [item.model_dump() for item in parsed_obligations]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        if (
+            len(serialized_contract.encode("utf-8")) + len(original_input.encode("utf-8")) > 65536
+            or len(criteria) > 32
+        ):
+            raise ValueError("protected contract exceeds 64 KiB or 32 criteria")
+        owner_digest: str = hashlib.sha256(original_input.encode("utf-8")).hexdigest()
+        obligations_json: str = json.dumps(
+            [item.model_dump() for item in parsed_obligations],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        request_payload: str = json.dumps(
+            {"objective": objective_text, "owner_digest": owner_digest, "source_kind": source,
+             "source_ref": source_reference, "actor_identity": actor, "invocation_id": invocation,
+             "criteria": criteria, "obligations": json.loads(obligations_json)},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        request_digest: str = hashlib.sha256(request_payload.encode("utf-8")).hexdigest()
+        now: str = _now()
+        with self._managed_write("open_protected_case") as conn:
+            birth_authority = None
+            if birth_capability_id:
+                birth_authority = conn.execute(
+                    "SELECT b.token_hash, b.session_id, b.source_task_id, b.actor_identity, b.case_id, "
+                    "b.expires_at, b.revoked_at, t.prompt, t.status AS task_status, t.turn_source, "
+                    "t.actor_identity AS task_actor, s.case_role, s.status AS session_status "
+                    "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
+                    "JOIN sessions s ON s.session_id=b.session_id WHERE b.capability_id=?",
+                    (birth_capability_id,),
+                ).fetchone()
+                if (
+                    birth_authority is None
+                    or birth_authority["session_id"] != session
+                    or birth_authority["source_task_id"] != source_task_id
+                    or birth_authority["actor_identity"] != actor
+                    or birth_authority["task_actor"] != actor
+                    or birth_authority["prompt"] != original_input
+                    or birth_authority["task_status"] not in ("claimed", "running")
+                    or birth_authority["turn_source"] not in ("human", "operator")
+                    or birth_authority["case_role"] != "manager"
+                    or birth_authority["session_status"] in ("closed", "cancelled")
+                    or birth_authority["revoked_at"] is not None
+                    or str(birth_authority["expires_at"]) <= now
+                ):
+                    raise ScopeForbiddenError("Case birth capability no longer matches the active owner turn")
+                expected_source: str = "telegram" if actor.startswith("telegram:") else "web"
+                if (
+                    source != expected_source or source_reference != str(source_task_id)
+                    or invocation != f"case-birth:{source_task_id}"
+                ):
+                    raise ScopeForbiddenError("Case birth request does not match the trusted owner turn")
+                if birth_authority["case_id"] is None:
+                    active_case = conn.execute(
+                        "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
+                        "WHERE l.entity_type='session' AND l.entity_id=? AND l.role='manager' "
+                        "AND (f.status IS NULL OR f.status NOT IN ('closed','cancelled')) LIMIT 1",
+                        (session,),
+                    ).fetchone()
+                    if active_case is not None:
+                        raise ScopeForbiddenError("Manager already owns an open Case")
+            prior = conn.execute(
+                "SELECT i.case_id, i.request_digest FROM case_intakes i "
+                "WHERE i.invocation_id=?",
+                (invocation,),
+            ).fetchone()
+            if prior is not None:
+                if prior["request_digest"] != request_digest:
+                    raise OwnershipConflictError("protected Case invocation was replayed with different input")
+                if birth_authority is not None and birth_authority["case_id"] != prior["case_id"]:
+                    raise ScopeForbiddenError("Case birth capability is not bound to the existing invocation")
+                return str(prior["case_id"])
+
+            case_id: str = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO flow_runs (flow_run_id, current_stage, objective_lock, completion_criteria, "
+                "status, created_at, protected_case, active_revision) "
+                "VALUES (?, 'objective_lock', ?, ?, NULL, ?, 1, 1)",
+                (case_id, objective_text, json.dumps(criteria, ensure_ascii=False), now),
+            )
+            conn.execute(
+                "INSERT INTO flow_links (flow_run_id, entity_type, entity_id, role, created_by, created_at) "
+                "VALUES (?, 'session', ?, 'manager', 'controller', ?)",
+                (case_id, session, now),
+            )
+            conn.execute(
+                "UPDATE sessions SET current_case_id=?, case_role='manager' WHERE session_id=?",
+                (case_id, session),
+            )
+            conn.execute(
+                "INSERT INTO case_intakes (case_id, source_kind, source_ref, owner_input, owner_digest, "
+                "request_digest, actor_identity, invocation_id, source_task_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (case_id, source, source_reference, original_input, owner_digest, request_digest,
+                 actor, invocation, source_task_id, now),
+            )
+            conn.execute(
+                "INSERT INTO case_contract_revisions (case_id, revision, interpretation, criteria_json, obligations_json, "
+                "creator_identity, authorization_ref, base_revision, created_at) "
+                "VALUES (?, 1, ?, ?, ?, ?, ?, NULL, ?)",
+                (case_id, objective_text, json.dumps(criteria, ensure_ascii=False), obligations_json,
+                 actor, invocation, now),
+            )
+            conn.executemany(
+                "INSERT INTO case_obligations (case_id, obligation_id, current_revision, requirement, required) "
+                "VALUES (?, ?, 1, ?, ?)",
+                [
+                    (case_id, item.obligation_id, item.requirement, int(item.required))
+                    for item in parsed_obligations
+                ],
+            )
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, entity_type, entity_id, "
+                "payload_json, created_at) VALUES (?, 'flow.created', ?, 'objective_lock', 'session', ?, ?, ?)",
+                (case_id, actor, session, json.dumps({"protected": True, "owner_digest": owner_digest}), now),
+            )
+            if birth_authority is not None:
+                manager_actions: list[str] = [
+                    "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
+                    "resume_assignment", "publish_artifact", "plan",
+                ]
+                conn.execute(
+                    "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
+                    "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, 'manager', ?, NULL, NULL, 1, ?, ?)",
+                    (birth_capability_id, birth_authority["token_hash"], case_id, session,
+                     f"manager:{session}", json.dumps(manager_actions, separators=(",", ":")),
+                     birth_authority["expires_at"], now),
+                )
+                conn.execute(
+                    "UPDATE case_birth_authorities SET case_id=? WHERE capability_id=? AND case_id IS NULL",
+                    (case_id, birth_capability_id),
+                )
+            return case_id
+
+    def get_protected_case_invocation(
+        self,
+        invocation_id: str,
+        *,
+        objective: str,
+        owner_input: str,
+        source_kind: str,
+        source_ref: str,
+        actor_identity: str,
+        obligations: list[CaseObligationInput | dict[str, Any]],
+        completion_criteria: list[str] | None = None,
+    ) -> dict[str, str | None] | None:
+        """Find an exact protected invocation replay before a caller creates a session."""
+        parsed: list[CaseObligationInput] = [
+            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            for item in obligations
+        ]
+        criteria: list[str] = [str(item) for item in (completion_criteria or [])]
+        if not parsed or len(parsed) > 32 or len(criteria) > 32:
+            raise ValueError("protected contract exceeds its configured item bounds")
+        owner_digest: str = hashlib.sha256(owner_input.encode("utf-8")).hexdigest()
+        payload: str = json.dumps(
+            {"objective": objective, "owner_digest": owner_digest, "source_kind": source_kind,
+             "source_ref": source_ref, "actor_identity": actor_identity,
+             "invocation_id": invocation_id, "criteria": criteria,
+             "obligations": [item.model_dump() for item in parsed]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        request_digest: str = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        row = self._conn().execute(
+            "SELECT i.case_id, i.request_digest, i.source_task_id, "
+            "(SELECT entity_id FROM flow_links WHERE flow_run_id=i.case_id AND entity_type='session' "
+            "AND role='manager' ORDER BY id LIMIT 1) AS manager_session_id "
+            "FROM case_intakes i WHERE i.invocation_id=?",
+            (invocation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["request_digest"] != request_digest:
+            raise OwnershipConflictError("protected Case invocation was replayed with different input")
+        return {
+            "case_id": str(row["case_id"]),
+            "manager_session_id": str(row["manager_session_id"] or "") or None,
+            "source_task_id": str(row["source_task_id"] or "") or None,
+        }
+
+    def get_case_intake(self, case_id: str) -> CaseIntakeRecord | None:
+        row = self._conn().execute(
+            "SELECT case_id, source_kind, source_ref, source_task_id, owner_input, owner_digest, request_digest, "
+            "actor_identity, invocation_id FROM case_intakes WHERE case_id=?",
+            (case_id,),
+        ).fetchone()
+        return CaseIntakeRecord(**dict(row)) if row is not None else None
+
+    def attach_case_source_task(self, case_id: str, task_id: str) -> None:
+        """Attach the one canonical ingress task to a protected Case, once."""
+        normalized_task: str = str(task_id or "").strip()
+        if not normalized_task or len(normalized_task) > 256:
+            raise ValueError("invalid source task id")
+        with self._managed_write("attach_case_source_task") as conn:
+            row = conn.execute(
+                "SELECT source_task_id FROM case_intakes WHERE case_id=?", (case_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("protected Case intake not found")
+            if row["source_task_id"] == normalized_task:
+                return
+            if row["source_task_id"] is not None:
+                raise OwnershipConflictError("protected Case already has a different source task")
+            conn.execute(
+                "UPDATE case_intakes SET source_task_id=? WHERE case_id=? AND source_task_id IS NULL",
+                (normalized_task, case_id),
+            )
+
+    def submit_case_evidence(
+        self,
+        *,
+        case_id: str,
+        submission_id: str,
+        obligation_id: str,
+        revision: int,
+        assignment_id: str,
+        task_id: str,
+        submitter_id: str,
+        claims: list[CaseClaimInput | dict[str, Any]],
+    ) -> str:
+        """Record one immutable, idempotent submission against the active contract."""
+        normalized: dict[str, str] = {
+            "case_id": str(case_id or "").strip(),
+            "submission_id": str(submission_id or "").strip(),
+            "obligation_id": str(obligation_id or "").strip(),
+            "assignment_id": str(assignment_id or "").strip(),
+            "task_id": str(task_id or "").strip(),
+            "submitter_id": str(submitter_id or "").strip(),
+        }
+        if any(not value or len(value) > 256 for value in normalized.values()):
+            raise ValueError("invalid protected submission identity")
+        if revision <= 0:
+            raise ValueError("invalid contract revision")
+        parsed_claims: list[CaseClaimInput] = [
+            item if isinstance(item, CaseClaimInput) else CaseClaimInput.model_validate(item)
+            for item in claims
+        ]
+        if not parsed_claims or len(parsed_claims) > 32:
+            raise ValueError("submission requires 1 to 32 claims")
+        refs: list[str] = []
+        for claim in parsed_claims:
+            refs.extend(claim.evidence_refs)
+        if len(refs) > 64 or len(set(refs)) != len(refs):
+            raise ValueError("submission evidence references must be unique and bounded")
+        claims_json: str = json.dumps(
+            [claim.model_dump() for claim in parsed_claims],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        refs_json: str = json.dumps(refs, ensure_ascii=False, separators=(",", ":"))
+        if len(claims_json.encode("utf-8")) + len(refs_json.encode("utf-8")) > 65536:
+            raise ValueError("protected submission exceeds 64 KiB")
+        request_payload: str = json.dumps(
+            {**normalized, "revision": revision, "claims": json.loads(claims_json), "refs": refs},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        request_hash: str = hashlib.sha256(request_payload.encode("utf-8")).hexdigest()
+        now: str = _now()
+        with self._managed_write("submit_case_evidence") as conn:
+            prior = conn.execute(
+                "SELECT submission_id, request_hash FROM case_submissions "
+                "WHERE case_id=? AND idempotency_key=?",
+                (normalized["case_id"], normalized["submission_id"]),
+            ).fetchone()
+            if prior is not None:
+                if prior["request_hash"] != request_hash:
+                    raise OwnershipConflictError("submission retry changed its request body")
+                return str(prior["submission_id"])
+            current = conn.execute(
+                "SELECT f.protected_case, f.active_revision, f.status, o.required, o.state "
+                "FROM flow_runs f JOIN case_obligations o ON o.case_id=f.flow_run_id "
+                "WHERE f.flow_run_id=? AND o.obligation_id=? AND o.current_revision=f.active_revision",
+                (normalized["case_id"], normalized["obligation_id"]),
+            ).fetchone()
+            if current is None or not current["protected_case"]:
+                raise ValueError("protected Case obligation not found")
+            if int(current["active_revision"] or 0) != revision:
+                raise ValueError("stale contract revision")
+            if current["status"] in self._CLOSED_STATUSES:
+                raise ValueError("terminal Case cannot accept a submission")
+            if not current["required"] or current["state"] == "waived":
+                raise ValueError("submission targets a non-required obligation")
+            assignment = conn.execute(
+                "SELECT case_id, worker_session_id, active_turn_id, state, report FROM delegated_assignments "
+                "WHERE assignment_id=?",
+                (normalized["assignment_id"],),
+            ).fetchone()
+            if (
+                assignment is None
+                or assignment["case_id"] != normalized["case_id"]
+                or assignment["worker_session_id"] != normalized["submitter_id"]
+                or assignment["active_turn_id"] != normalized["task_id"]
+                or assignment["state"] != "completed"
+            ):
+                raise ScopeForbiddenError("submission requires the current completed worker assignment")
+            disposition = conn.execute(
+                "SELECT payload FROM assignment_dispositions WHERE turn_id=?",
+                (normalized["task_id"],),
+            ).fetchone()
+            if disposition is None:
+                raise ScopeForbiddenError("submission requires the worker's final assignment disposition")
+            try:
+                disposition_evidence = set(json.loads(str(disposition["payload"])).get("evidence") or [])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raise ScopeForbiddenError("assignment disposition is malformed") from None
+            if not set(refs) <= disposition_evidence:
+                raise ScopeForbiddenError("submission evidence must be declared in the assignment disposition")
+            if current["state"] not in ("pending", "rework_requested"):
+                raise OwnershipConflictError("obligation is not accepting a new submission")
+            submission_count = conn.execute(
+                "SELECT COUNT(*) FROM case_submissions WHERE case_id=?",
+                (normalized["case_id"],),
+            ).fetchone()[0]
+            if int(submission_count) >= _PROTECTED_CASE_MAX_SUBMISSIONS:
+                raise ValueError("protected Case submission limit reached")
+            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(
+                normalized["case_id"], refs,
+            )
+            if any(source.digest == "" for source in sources):
+                raise ValueError("evidence source has no durable digest")
+            conn.execute(
+                "INSERT INTO case_submissions (submission_id, case_id, obligation_id, revision, "
+                "assignment_id, task_id, submitter_id, claims_json, evidence_refs_json, request_hash, "
+                "idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (normalized["submission_id"], normalized["case_id"], normalized["obligation_id"],
+                 revision, normalized["assignment_id"], normalized["task_id"], normalized["submitter_id"],
+                 claims_json, refs_json, request_hash, normalized["submission_id"], now),
+            )
+            conn.execute(
+                "UPDATE case_obligations SET state='awaiting_review', current_submission_id=?, "
+                "current_receipt_id=NULL WHERE case_id=? AND obligation_id=? AND current_revision=?",
+                (normalized["submission_id"], normalized["case_id"], normalized["obligation_id"], revision),
+            )
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
+                "payload_json, created_at) VALUES (?, 'case.submitted', ?, 'submission', ?, ?, ?)",
+                (normalized["case_id"], normalized["submitter_id"], normalized["submission_id"],
+                 json.dumps({"obligation_id": normalized["obligation_id"], "revision": revision,
+                             "evidence_count": len(refs)}, separators=(",", ":")), now),
+            )
+            return normalized["submission_id"]
+
+    def issue_case_capability_for_claim(
+        self,
+        task_id: str,
+        claim_token: str,
+        node_id: str,
+        incarnation_id: str,
+        presented_capability_id: str | None = None,
+    ) -> CaseCapabilityGrant | None:
+        """Issue or renew the exact Case authority needed by a claimed turn.
+
+        The task/session/Case/role/assignment bindings are derived from the
+        current managed claim inside one write transaction. Carriers can present
+        a capability id they already hold to renew it without sending the raw
+        token back through the gateway. A new raw token is returned only when a
+        new binding must be provisioned.
+        """
+        from .turn_queue import InvalidCredentialError
+
+        now: str = _now()
+        presented_id: str = str(presented_capability_id or "").strip()
+        if len(presented_id) > 64:
+            presented_id = ""
+        with self._managed_write("issue_case_capability_for_claim") as conn:
+            row = conn.execute(
+                "SELECT t.session_id, t.claim_token, t.claimed_by, t.claim_incarnation, t.status, "
+                "t.assignment_id, t.flow_run_id, s.status AS session_status, s.current_case_id, "
+                "s.case_role, s.turn_queue_enrolled, f.protected_case, f.active_revision, f.status AS case_status, "
+                "t.turn_source, t.actor_identity, t.prompt, "
+                "n.incarnation_id AS node_incarnation "
+                "FROM mesh_tasks t JOIN sessions s ON s.session_id=t.session_id "
+                "JOIN nodes n ON n.node_id=t.claimed_by "
+                "LEFT JOIN flow_runs f ON f.flow_run_id=s.current_case_id "
+                "WHERE t.id=? AND t.queue_protocol=1",
+                (task_id,),
+            ).fetchone()
+            if (
+                row is None or row["status"] not in ("claimed", "running")
+                or not secrets.compare_digest(str(row["claim_token"] or ""), str(claim_token or ""))
+                or row["claimed_by"] != node_id or not incarnation_id
+                or row["claim_incarnation"] != incarnation_id
+                or row["node_incarnation"] != incarnation_id
+            ):
+                raise InvalidCredentialError("current carrier ownership required", task_id=task_id)
+            case_id: str = str(row["current_case_id"] or "")
+            case_is_active_protected: bool = bool(
+                case_id and row["protected_case"] and row["case_status"] not in self._CLOSED_STATUSES
+            )
+            if not case_is_active_protected:
+                return self._issue_case_birth_capability_for_claim(
+                    conn, row, task_id=task_id, session_id=str(row["session_id"]),
+                    presented_capability_id=presented_id, now=now,
+                )
+            if (
+                row["session_status"] in ("closed", "cancelled")
+                or not row["turn_queue_enrolled"]
+            ):
+                raise ScopeForbiddenError("protected managed turn is outside its active Case membership")
+            if row["flow_run_id"] != case_id:
+                birth_source = conn.execute(
+                    "SELECT 1 FROM case_intakes WHERE case_id=? AND source_task_id=?",
+                    (case_id, task_id),
+                ).fetchone()
+                if birth_source is None:
+                    raise ScopeForbiddenError("protected managed turn is outside its active Case membership")
+
+            session_id: str = str(row["session_id"])
+            role: str = str(row["case_role"] or "")
+            revision: int = int(row["active_revision"] or 0)
+            assignment_id: str | None = None
+            if role == "manager":
+                if _case_latest_manager(conn, case_id) != session_id:
+                    raise ScopeForbiddenError("only the current Case Manager can execute protected work")
+                actions: list[str] = [
+                    "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
+                    "resume_assignment", "publish_artifact", "plan",
+                ]
+                principal_id: str = f"manager:{session_id}"
+            elif role == "worker":
+                assignment_id = str(row["assignment_id"] or "")
+                assignment = conn.execute(
+                    "SELECT case_id, worker_session_id, active_turn_id, state FROM delegated_assignments "
+                    "WHERE assignment_id=?",
+                    (assignment_id,),
+                ).fetchone() if assignment_id else None
+                if (
+                    assignment is None or assignment["case_id"] != case_id
+                    or assignment["worker_session_id"] != session_id
+                    or assignment["active_turn_id"] != task_id or assignment["state"] != "active"
+                ):
+                    raise ScopeForbiddenError("protected worker turn lacks its active assignment")
+                actions = ["submit"]
+                principal_id = f"worker:{session_id}"
+            else:
+                raise ScopeForbiddenError("protected managed turn has no supported Case role")
+
+            if presented_id:
+                live = conn.execute(
+                    "SELECT capability_id, role, actions_json, assignment_id, revision "
+                    "FROM case_capabilities WHERE capability_id=? AND session_id=? AND case_id=? "
+                    "AND revoked_at IS NULL",
+                    (presented_id, session_id, case_id),
+                ).fetchone()
+                if (
+                    live is not None and live["role"] == role
+                    and json.loads(str(live["actions_json"])) == actions
+                    and live["assignment_id"] == assignment_id
+                    and live["revision"] == revision
+                ):
+                    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+                    conn.execute(
+                        "UPDATE case_capabilities SET expires_at=? WHERE capability_id=?",
+                        (expires_at, presented_id),
+                    )
+                    return CaseCapabilityGrant(capability_id=presented_id)
+
+            # One live authority per session keeps old assignment/revision
+            # capabilities from surviving a rebinding or contract revision.
+            conn.execute(
+                "UPDATE case_capabilities SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL",
+                (now, session_id),
+            )
+            _prune_case_capabilities(conn, now)
+            token: str = secrets.token_urlsafe(32)
+            capability_id: str = uuid.uuid4().hex
+            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+            conn.execute(
+                "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
+                "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+                (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), case_id, session_id,
+                 principal_id, role, json.dumps(actions, separators=(",", ":")), assignment_id,
+                 revision, expires_at, now),
+            )
+            return CaseCapabilityGrant(capability_id=capability_id, token=token)
+
+    def _issue_case_birth_capability_for_claim(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        task_id: str,
+        session_id: str,
+        presented_capability_id: str,
+        now: str,
+    ) -> CaseCapabilityGrant | None:
+        """Grant Case birth only to a Manager executing one trusted owner turn."""
+        actor: str = str(row["actor_identity"] or "")
+        if (
+            row["case_role"] != "manager"
+            or row["session_status"] in ("closed", "cancelled")
+            or not row["turn_queue_enrolled"]
+            or row["status"] not in ("claimed", "running")
+            or row["turn_source"] not in ("human", "operator")
+            or not (actor.startswith("operator:web:") or actor.startswith("telegram:"))
+            or not str(row["prompt"] or "").strip()
+        ):
+            return None
+        active_turns = conn.execute(
+            "SELECT id FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
+            "AND status IN ('claimed','running') ORDER BY queue_sequence DESC LIMIT 2",
+            (session_id,),
+        ).fetchall()
+        if len(active_turns) != 1 or str(active_turns[0]["id"]) != task_id:
+            return None
+        active_case = conn.execute(
+            "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
+            "WHERE l.entity_type='session' AND l.entity_id=? AND l.role='manager' "
+            "AND (f.status IS NULL OR f.status NOT IN ('closed','cancelled')) LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if active_case is not None:
+            return None
+        if presented_capability_id:
+            prior = conn.execute(
+                "SELECT capability_id, source_task_id, actor_identity FROM case_birth_authorities "
+                "WHERE capability_id=? AND session_id=? AND revoked_at IS NULL",
+                (presented_capability_id, session_id),
+            ).fetchone()
+            if (
+                prior is not None and prior["source_task_id"] == task_id
+                and prior["actor_identity"] == actor
+            ):
+                expires_at = (datetime.now(timezone.utc) + timedelta(seconds=900)).isoformat()
+                conn.execute(
+                    "UPDATE case_birth_authorities SET expires_at=? WHERE capability_id=?",
+                    (expires_at, presented_capability_id),
+                )
+                return CaseCapabilityGrant(capability_id=presented_capability_id, birth=True)
+        conn.execute(
+            "UPDATE case_birth_authorities SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL",
+            (now, session_id),
+        )
+        conn.execute(
+            "DELETE FROM case_birth_authorities WHERE capability_id IN ("
+            "SELECT capability_id FROM case_birth_authorities WHERE expires_at<=? "
+            "ORDER BY expires_at LIMIT 256)",
+            (now,),
+        )
+        token: str = secrets.token_urlsafe(32)
+        capability_id: str = uuid.uuid4().hex
+        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=900)).isoformat()
+        conn.execute(
+            "INSERT INTO case_birth_authorities (capability_id, token_hash, session_id, source_task_id, "
+            "actor_identity, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), session_id,
+             task_id, actor, expires_at, now),
+        )
+        return CaseCapabilityGrant(capability_id=capability_id, token=token, birth=True)
+
+    def get_case_submission(self, case_id: str, submission_id: str) -> dict[str, Any] | None:
+        """Return a bounded claim/reference packet without resolving artifact bytes."""
+        row = self._conn().execute(
+            "SELECT s.submission_id, s.case_id, s.obligation_id, s.revision, s.assignment_id, "
+            "s.task_id, s.submitter_id, s.claims_json, s.evidence_refs_json, f.active_revision, "
+            "o.current_submission_id, o.requirement, o.required, o.state "
+            "FROM case_submissions s JOIN flow_runs f ON f.flow_run_id=s.case_id "
+            "JOIN case_obligations o ON o.case_id=s.case_id AND o.obligation_id=s.obligation_id "
+            "WHERE s.case_id=? AND s.submission_id=?",
+            (case_id, submission_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "submission_id": str(row["submission_id"]),
+            "case_id": str(row["case_id"]),
+            "obligation_id": str(row["obligation_id"]),
+            "requirement": str(row["requirement"]),
+            "required": bool(row["required"]),
+            "state": str(row["state"]),
+            "revision": int(row["revision"]),
+            "active_revision": int(row["active_revision"] or 0),
+            "current": row["current_submission_id"] == row["submission_id"],
+            "assignment_id": row["assignment_id"],
+            "task_id": row["task_id"],
+            "submitter_id": str(row["submitter_id"]),
+            "claims": json.loads(str(row["claims_json"])),
+            "evidence_refs": json.loads(str(row["evidence_refs_json"])),
+        }
+
+    def record_case_evidence_read(
+        self,
+        *,
+        case_id: str,
+        submission_id: str,
+        revision: int,
+        session_id: str,
+        ref_id: str,
+    ) -> str:
+        """Append a reviewer read receipt for the current bytes of one submitted source."""
+        source, read_id = self.read_case_submission_evidence(
+            case_id=case_id,
+            submission_id=submission_id,
+            revision=revision,
+            session_id=session_id,
+            ref_id=ref_id,
+        )
+        return read_id
+
+    def read_case_submission_evidence(
+        self,
+        *,
+        case_id: str,
+        submission_id: str,
+        revision: int,
+        session_id: str,
+        ref_id: str,
+    ) -> tuple[CaseEvidenceReference, str]:
+        """Resolve bytes and commit their reviewer receipt in one bounded transaction."""
+        now: str = _now()
+        read_id: str = uuid.uuid4().hex
+        with self._managed_write("read_case_submission_evidence") as conn:
+            submission = conn.execute(
+                "SELECT s.evidence_refs_json, s.revision, f.active_revision, s.submitter_id, "
+                "o.current_submission_id "
+                "FROM case_submissions s JOIN flow_runs f ON f.flow_run_id=s.case_id "
+                "JOIN case_obligations o ON o.case_id=s.case_id AND o.obligation_id=s.obligation_id "
+                "WHERE s.case_id=? AND s.submission_id=?",
+                (case_id, submission_id),
+            ).fetchone()
+            if submission is None or int(submission["revision"]) != revision:
+                raise ValueError("submission not found at requested revision")
+            if (
+                int(submission["active_revision"] or 0) != revision
+                or submission["current_submission_id"] != submission_id
+            ):
+                raise ValueError("submission is stale")
+            if str(submission["submitter_id"]) == str(session_id):
+                raise ScopeForbiddenError("submission author cannot produce independent review evidence")
+            refs: list[str] = json.loads(str(submission["evidence_refs_json"]))
+            if ref_id not in refs:
+                raise ScopeForbiddenError("evidence reference is not part of this submission")
+            prior_reader = conn.execute(
+                "SELECT 1 FROM case_evidence_reads WHERE case_id=? AND submission_id=? "
+                "AND revision=? AND session_id=? LIMIT 1",
+                (case_id, submission_id, revision, session_id),
+            ).fetchone()
+            reader_count = conn.execute(
+                "SELECT COUNT(DISTINCT session_id) FROM case_evidence_reads "
+                "WHERE case_id=? AND submission_id=? AND revision=?",
+                (case_id, submission_id, revision),
+            ).fetchone()[0]
+            if prior_reader is None and int(reader_count) >= _PROTECTED_CASE_MAX_EVIDENCE_READERS:
+                raise ValueError("protected evidence reader limit reached for this submission")
+            source: CaseEvidenceReference = self._resolve_case_evidence_refs_snapshot(case_id, [ref_id])[0]
+            conn.execute(
+                "INSERT OR IGNORE INTO case_evidence_reads "
+                "(read_id, case_id, submission_id, revision, session_id, ref_id, digest, read_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (read_id, case_id, submission_id, revision, session_id, ref_id, source.digest, now),
+            )
+            row = conn.execute(
+                "SELECT read_id FROM case_evidence_reads WHERE case_id=? AND submission_id=? "
+                "AND revision=? AND session_id=? AND ref_id=? AND digest=?",
+                (case_id, submission_id, revision, session_id, ref_id, source.digest),
+            ).fetchone()
+            return source, str(row["read_id"])
+
+    def record_case_review_receipt(
+        self,
+        *,
+        case_id: str,
+        receipt_id: str,
+        submission_id: str,
+        revision: int,
+        reviewer_id: str,
+        verdict: str,
+        inspected_digests: dict[str, str],
+        challenge: dict[str, Any] | None = None,
+    ) -> str:
+        """Record one immutable independent review bound to every current source digest."""
+        allowed_verdicts: set[str] = {"accept", "accept_with_qualifications", "rework_requested", "reject", "waived"}
+        if verdict not in allowed_verdicts:
+            raise ValueError("invalid protected review verdict")
+        if not case_id or not receipt_id or not submission_id or not reviewer_id:
+            raise ValueError("protected review identity is required")
+        challenge_json: str = json.dumps(challenge or {}, ensure_ascii=False, separators=(",", ":"))
+        now: str = _now()
+        with self._managed_write("record_case_review_receipt") as conn:
+            submission = conn.execute(
+                "SELECT s.obligation_id, s.revision, s.submitter_id, s.assignment_id, s.evidence_refs_json, "
+                "f.active_revision, o.current_submission_id, o.required FROM case_submissions s "
+                "JOIN flow_runs f ON f.flow_run_id=s.case_id JOIN case_obligations o "
+                "ON o.case_id=s.case_id AND o.obligation_id=s.obligation_id "
+                "WHERE s.case_id=? AND s.submission_id=?",
+                (case_id, submission_id),
+            ).fetchone()
+            if submission is None or int(submission["revision"]) != revision:
+                raise ValueError("submission not found at requested revision")
+            if int(submission["active_revision"] or 0) != revision:
+                raise ValueError("review targets a stale contract revision")
+            if not submission["required"] or submission["current_submission_id"] != submission_id:
+                raise ValueError("review targets a non-current obligation submission")
+            if str(submission["submitter_id"]) == str(reviewer_id):
+                raise ValueError("submission author cannot review their own work")
+            refs: list[str] = json.loads(str(submission["evidence_refs_json"]))
+            if set(inspected_digests) != set(refs):
+                raise ValueError("review must inspect every submitted evidence reference")
+            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(case_id, refs)
+            current_digests: dict[str, str] = {source.reference_id: source.digest for source in sources}
+            if inspected_digests != current_digests:
+                raise ValueError("review evidence changed since inspection")
+            read_rows = conn.execute(
+                "SELECT ref_id, digest FROM case_evidence_reads WHERE case_id=? AND submission_id=? "
+                "AND revision=? AND session_id=?",
+                (case_id, submission_id, revision, reviewer_id),
+            ).fetchall()
+            read_digests: dict[str, str] = {str(row["ref_id"]): str(row["digest"]) for row in read_rows}
+            if any(read_digests.get(ref) != digest for ref, digest in current_digests.items()):
+                raise ScopeForbiddenError("reviewer must read every current evidence reference first")
+            inspected_json: str = json.dumps(inspected_digests, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            if len(inspected_json.encode("utf-8")) + len(challenge_json.encode("utf-8")) > 65536:
+                raise ValueError("review receipt exceeds 64 KiB")
+            prior_receipt = conn.execute(
+                "SELECT case_id, submission_id, revision, reviewer_id, verdict, "
+                "inspected_digests_json, challenge_json FROM case_review_receipts WHERE receipt_id=?",
+                (receipt_id,),
+            ).fetchone()
+            if prior_receipt is not None:
+                if (
+                    prior_receipt["case_id"] != case_id
+                    or prior_receipt["submission_id"] != submission_id
+                    or int(prior_receipt["revision"]) != revision
+                    or prior_receipt["reviewer_id"] != reviewer_id
+                    or prior_receipt["verdict"] != verdict
+                    or prior_receipt["inspected_digests_json"] != inspected_json
+                    or prior_receipt["challenge_json"] != challenge_json
+                ):
+                    raise OwnershipConflictError("review retry changed its request body")
+                return receipt_id
+            conn.execute(
+                "INSERT INTO case_review_receipts (receipt_id, case_id, submission_id, revision, "
+                "reviewer_id, verdict, inspected_digests_json, challenge_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (receipt_id, case_id, submission_id, revision, reviewer_id, verdict,
+                 inspected_json, challenge_json, now),
+            )
+            next_state: str = "accepted" if verdict in {"accept", "accept_with_qualifications"} else "rework_requested"
+            conn.execute(
+                "UPDATE case_obligations SET state=?, current_receipt_id=? "
+                "WHERE case_id=? AND obligation_id=? AND current_submission_id=? AND current_revision=?",
+                (next_state, receipt_id, case_id, submission["obligation_id"], submission_id, revision),
+            )
+            if next_state == "rework_requested" and submission["assignment_id"]:
+                conn.execute(
+                    "UPDATE case_capabilities SET revoked_at=? WHERE case_id=? AND role='worker' "
+                    "AND assignment_id=? AND revoked_at IS NULL",
+                    (now, case_id, submission["assignment_id"]),
+                )
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
+                "payload_json, created_at) VALUES (?, ?, ?, 'submission', ?, ?, ?)",
+                (case_id, "case.reviewed", reviewer_id, submission_id,
+                 json.dumps({"receipt_id": receipt_id, "verdict": verdict, "revision": revision,
+                             "evidence_digests": current_digests}, separators=(",", ":")), now),
+            )
+            return receipt_id
+
+    def _case_acceptance_snapshot(
+        self, conn: sqlite3.Connection, case_id: str, revision: int,
+    ) -> tuple[str, list[dict[str, Any]], set[str]]:
+        """Return the canonical digest and refs for a ready, current Case outcome."""
+        case = conn.execute(
+            "SELECT i.owner_digest, f.objective_lock, f.active_revision, r.interpretation, r.criteria_json "
+            "FROM flow_runs f JOIN case_intakes i ON i.case_id=f.flow_run_id "
+            "JOIN case_contract_revisions r ON r.case_id=f.flow_run_id AND r.revision=? "
+            "WHERE f.flow_run_id=? AND f.protected_case=1",
+            (revision, case_id),
+        ).fetchone()
+        if case is None or int(case["active_revision"] or 0) != revision:
+            raise CaseCloseBlocked("protected Case revision is missing or stale")
+        rows = conn.execute(
+            "SELECT o.obligation_id, o.requirement, o.state, o.required, o.current_submission_id, "
+            "o.current_receipt_id, s.submitter_id, s.revision AS submission_revision, "
+            "s.claims_json, s.evidence_refs_json, r.reviewer_id, r.verdict, "
+            "r.revision AS receipt_revision, r.inspected_digests_json "
+            "FROM case_obligations o LEFT JOIN case_submissions s "
+            "ON s.submission_id=o.current_submission_id AND s.case_id=o.case_id "
+            "LEFT JOIN case_review_receipts r ON r.receipt_id=o.current_receipt_id AND r.case_id=o.case_id "
+            "WHERE o.case_id=? AND o.current_revision=? AND o.required=1 ORDER BY o.obligation_id",
+            (case_id, revision),
+        ).fetchall()
+        if not rows:
+            raise CaseCloseBlocked("protected Case has no current required obligations")
+        obligations: list[dict[str, Any]] = []
+        all_refs: set[str] = set()
+        authors: set[str] = set()
+        for row in rows:
+            if (
+                row["state"] != "accepted" or not row["current_submission_id"]
+                or not row["current_receipt_id"] or row["submission_revision"] != revision
+                or row["receipt_revision"] != revision
+                or row["verdict"] not in ("accept", "accept_with_qualifications")
+                or row["reviewer_id"] == row["submitter_id"]
+            ):
+                raise CaseCloseBlocked(
+                    f"obligation {row['obligation_id']} lacks a current independent acceptance"
+                )
+            refs: list[str] = json.loads(str(row["evidence_refs_json"]))
+            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(case_id, refs)
+            current_digests: dict[str, str] = {source.reference_id: source.digest for source in sources}
+            try:
+                receipt_digests: dict[str, str] = json.loads(str(row["inspected_digests_json"]))
+            except (TypeError, ValueError):
+                receipt_digests = {}
+            if receipt_digests != current_digests:
+                raise CaseCloseBlocked(f"obligation {row['obligation_id']} evidence changed after review")
+            read_rows = conn.execute(
+                "SELECT ref_id, digest FROM case_evidence_reads WHERE case_id=? AND submission_id=? "
+                "AND revision=? AND session_id=?",
+                (case_id, row["current_submission_id"], revision, row["reviewer_id"]),
+            ).fetchall()
+            read_digests: dict[str, str] = {str(item["ref_id"]): str(item["digest"]) for item in read_rows}
+            if any(read_digests.get(ref) != digest for ref, digest in current_digests.items()):
+                raise CaseCloseBlocked(
+                    f"obligation {row['obligation_id']} reviewer did not inspect current evidence"
+                )
+            authors.add(str(row["submitter_id"]))
+            all_refs.update(refs)
+            obligations.append({
+                "obligation_id": str(row["obligation_id"]),
+                "requirement": str(row["requirement"]),
+                "submission_id": str(row["current_submission_id"]),
+                "submission_author": str(row["submitter_id"]),
+                "claims": json.loads(str(row["claims_json"])),
+                "review_receipt_id": str(row["current_receipt_id"]),
+                "evidence_digests": current_digests,
+            })
+        payload: dict[str, Any] = {
+            "case_id": case_id,
+            "revision": revision,
+            "owner_digest": str(case["owner_digest"]),
+            "owner_objective": str(case["objective_lock"] or ""),
+            "interpretation": str(case["interpretation"]),
+            "criteria": json.loads(str(case["criteria_json"])),
+            "obligations": obligations,
+        }
+        digest: str = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+        ).hexdigest()
+        return digest, obligations, authors
+
+    def record_case_closure_receipt(
+        self,
+        *,
+        case_id: str,
+        receipt_id: str,
+        revision: int,
+        reviewer_id: str,
+        verdict: str,
+        challenge: dict[str, Any],
+    ) -> str:
+        """Bind independent whole-Case review to the assembled current outcome."""
+        if verdict not in {"accept", "accept_with_qualifications", "rework_requested", "insufficient"}:
+            raise ValueError("invalid Case closure verdict")
+        required_challenge_fields: set[str] = {
+            "expected_outcome", "strongest_mismatch", "check_ref", "check_operation", "check_result",
+        }
+        if not required_challenge_fields <= set(challenge):
+            raise ValueError("Case closure review requires an explicit discriminating check")
+        if any(not str(challenge.get(field) or "").strip() for field in required_challenge_fields):
+            raise ValueError("Case closure review challenge fields must be nonempty")
+        challenge_json: str = json.dumps(challenge, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        if len(challenge_json.encode("utf-8")) > 65536:
+            raise ValueError("Case closure review exceeds 64 KiB")
+        now: str = _now()
+        with self._managed_write("record_case_closure_receipt") as conn:
+            case = conn.execute(
+                "SELECT i.actor_identity, f.active_revision, f.status, "
+                "(SELECT entity_id FROM flow_links WHERE flow_run_id=f.flow_run_id "
+                "AND entity_type='session' AND role='manager' ORDER BY id LIMIT 1) AS manager_session "
+                "FROM flow_runs f JOIN case_intakes i ON i.case_id=f.flow_run_id "
+                "WHERE f.flow_run_id=? AND f.protected_case=1",
+                (case_id,),
+            ).fetchone()
+            if case is None or int(case["active_revision"] or 0) != revision:
+                raise ValueError("Case closure review targets an unknown or stale revision")
+            if case["status"] in self._CLOSED_STATUSES:
+                raise ValueError("terminal Case cannot be reviewed")
+            if reviewer_id in {str(case["actor_identity"]), str(case["manager_session"])}:
+                raise ScopeForbiddenError("Case owner or Manager cannot independently review closure")
+            acceptance_digest, obligations, authors = self._case_acceptance_snapshot(conn, case_id, revision)
+            if reviewer_id in authors:
+                raise ScopeForbiddenError("submission author cannot independently review Case closure")
+            check_ref: str = str(challenge["check_ref"])
+            if not any(check_ref in obligation["evidence_digests"] for obligation in obligations):
+                raise ValueError("discriminating check must reference inspected current Case evidence")
+            read_rows = conn.execute(
+                "SELECT submission_id, ref_id, digest FROM case_evidence_reads "
+                "WHERE case_id=? AND revision=? AND session_id=?",
+                (case_id, revision, reviewer_id),
+            ).fetchall()
+            read_digests: dict[tuple[str, str], str] = {
+                (str(item["submission_id"]), str(item["ref_id"])): str(item["digest"])
+                for item in read_rows
+            }
+            for obligation in obligations:
+                for ref_id, digest in obligation["evidence_digests"].items():
+                    if read_digests.get((obligation["submission_id"], ref_id)) != digest:
+                        raise ScopeForbiddenError(
+                            "closure reviewer must read every current evidence reference"
+                        )
+            prior_receipt = conn.execute(
+                "SELECT reviewer_id, verdict, acceptance_digest, challenge_json "
+                "FROM case_closure_receipts WHERE receipt_id=?",
+                (receipt_id,),
+            ).fetchone()
+            if prior_receipt is not None:
+                if (
+                    prior_receipt["reviewer_id"] != reviewer_id
+                    or prior_receipt["verdict"] != verdict
+                    or prior_receipt["acceptance_digest"] != acceptance_digest
+                    or prior_receipt["challenge_json"] != challenge_json
+                ):
+                    raise OwnershipConflictError("closure review retry changed its request body")
+                return receipt_id
+            closure_review_count = conn.execute(
+                "SELECT COUNT(*) FROM case_closure_receipts WHERE case_id=? AND revision=?",
+                (case_id, revision),
+            ).fetchone()[0]
+            if int(closure_review_count) >= _PROTECTED_CASE_MAX_CLOSURE_REVIEWS:
+                raise ValueError("protected Case closure review limit reached for this revision")
+            conn.execute(
+                "INSERT INTO case_closure_receipts (receipt_id, case_id, revision, reviewer_id, verdict, "
+                "acceptance_digest, challenge_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (receipt_id, case_id, revision, reviewer_id, verdict, acceptance_digest, challenge_json, now),
+            )
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
+                "payload_json, created_at) VALUES (?, 'case.closure_reviewed', ?, 'closure_receipt', ?, ?, ?)",
+                (case_id, reviewer_id, receipt_id,
+                 json.dumps({"verdict": verdict, "revision": revision, "acceptance_digest": acceptance_digest},
+                            separators=(",", ":")), now),
+            )
+            return receipt_id
+
+    def issue_case_capability(
+        self,
+        *,
+        case_id: str | None,
+        session_id: str | None,
+        role: str,
+        actions: list[str],
+        principal_id: str | None = None,
+        assignment_id: str | None = None,
+        submission_id: str | None = None,
+        revision: int | None = None,
+        ttl_sec: int = 300,
+    ) -> str:
+        """Mint a short-lived, hashed controller capability for one canonical principal."""
+        allowed_roles: set[str] = {"operator", "manager", "worker", "reviewer"}
+        allowed_actions: set[str] = {
+            "open", "read", "read_evidence", "submit", "review", "review_closure",
+            "record_review", "revise", "close", "cancel", "dispatch", "wait",
+            "watch", "resume_assignment", "publish_artifact", "plan",
+        }
+        action_set: list[str] = sorted(set(actions))
+        if role not in allowed_roles or not action_set or not set(action_set) <= allowed_actions:
+            raise ValueError("invalid protected capability role or actions")
+        if not case_id or len(case_id) > 256:
+            raise ValueError("case-scoped capability requires a Case id")
+        if ttl_sec < 1 or ttl_sec > 3600:
+            raise ValueError("capability TTL must be 1 to 3600 seconds")
+        principal: str = str(principal_id or session_id or "").strip()
+        if not principal or len(principal) > 256:
+            raise ValueError("capability principal is required")
+        if role in {"worker", "reviewer", "manager"} and not session_id:
+            raise ValueError("session-scoped capability requires a session")
+        if role == "worker" and set(action_set) != {"submit"}:
+            raise ValueError("worker capability may only submit its assigned result")
+        if role == "operator" and not set(action_set) <= {"read", "revise", "cancel"}:
+            raise ValueError("operator capability action is outside the operator scope")
+        if role == "worker":
+            if not assignment_id or not {"submit"} <= set(action_set):
+                raise ValueError("worker capability must bind a submission assignment")
+            membership = self._conn().execute(
+                "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
+                "AND worker_session_id=?",
+                (assignment_id, case_id, session_id),
+            ).fetchone()
+            if membership is None:
+                raise ScopeForbiddenError("worker session is not assigned to this Case")
+        elif role == "manager":
+            if not set(action_set) <= {
+                "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
+                "resume_assignment", "publish_artifact", "plan",
+            }:
+                raise ValueError("Manager capability action is outside the Manager scope")
+            membership = self._conn().execute(
+                "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
+                "AND entity_id=? AND role='manager' LIMIT 1",
+                (case_id, session_id),
+            ).fetchone()
+            if membership is None:
+                raise ScopeForbiddenError("manager session is not linked to this Case")
+        elif role == "reviewer":
+            if revision is None:
+                raise ValueError("reviewer capability must bind a contract revision")
+            membership = self._conn().execute(
+                "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
+                "AND entity_id=? AND role='reviewer' LIMIT 1",
+                (case_id, session_id),
+            ).fetchone()
+            if membership is None:
+                raise ScopeForbiddenError("reviewer session is not linked to this Case")
+            if "review_closure" in action_set:
+                if not {"read", "read_evidence", "review_closure"} <= set(action_set) or submission_id is not None:
+                    raise ValueError("Case reviewer capability must bind closure and evidence-read actions")
+            else:
+                if not submission_id or not {"read_evidence", "review"} <= set(action_set):
+                    raise ValueError("submission reviewer capability must bind a submission")
+                author = self._conn().execute(
+                    "SELECT submitter_id, revision FROM case_submissions WHERE case_id=? AND submission_id=?",
+                    (case_id, submission_id),
+                ).fetchone()
+                if author is None or int(author["revision"]) != revision or author["submitter_id"] == session_id:
+                    raise ScopeForbiddenError("reviewer must be independent from the current submission author")
+        token: str = secrets.token_urlsafe(32)
+        capability_id: str = uuid.uuid4().hex
+        expires_at: str = (datetime.now(timezone.utc) + timedelta(seconds=ttl_sec)).isoformat()
+        now: str = _now()
+        with self._managed_write("issue_case_capability") as conn:
+            _prune_case_capabilities(conn, now)
+            conn.execute(
+                "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
+                "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), case_id, session_id,
+                 principal, role, json.dumps(action_set, separators=(",", ":")), assignment_id,
+                 submission_id, revision, expires_at, now),
+            )
+        return token
+
+    def validate_case_capability(
+        self,
+        token: str,
+        *,
+        case_id: str,
+        session_id: str | None,
+        action: str,
+        assignment_id: str | None = None,
+        submission_id: str | None = None,
+        revision: int | None = None,
+        role: str | None = None,
+    ) -> CaseCapabilityRecord:
+        """Validate token, expiry, principal and every supplied capability scope."""
+        if not token or len(token) > 256:
+            raise ScopeForbiddenError("invalid protected capability")
+        token_hash: str = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        row = self._conn().execute(
+            "SELECT capability_id, case_id, session_id, principal_id, role, actions_json, assignment_id, "
+            "submission_id, revision, expires_at, revoked_at FROM case_capabilities WHERE token_hash=?",
+            (token_hash,),
+        ).fetchone()
+        if row is None or row["revoked_at"] is not None or str(row["expires_at"]) <= _now():
+            raise ScopeForbiddenError("protected capability is invalid or expired")
+        actions: list[str] = json.loads(str(row["actions_json"]))
+        checks: list[bool] = [
+            row["case_id"] == case_id,
+            row["session_id"] == session_id,
+            action in actions,
+            assignment_id is None or row["assignment_id"] == assignment_id,
+            submission_id is None or row["submission_id"] == submission_id,
+            revision is None or row["revision"] == revision,
+            role is None or row["role"] == role,
+        ]
+        if not all(checks):
+            raise ScopeForbiddenError("protected capability scope does not match request")
+        case = self._conn().execute(
+            "SELECT protected_case, active_revision, status FROM flow_runs WHERE flow_run_id=?",
+            (case_id,),
+        ).fetchone()
+        if (
+            case is None or not case["protected_case"]
+            or case["status"] in self._CLOSED_STATUSES
+            or (row["revision"] is not None and int(row["revision"]) != int(case["active_revision"] or 0))
+        ):
+            raise ScopeForbiddenError("protected capability is stale for the current Case state")
+        if role == "manager" and _case_latest_manager(self._conn(), case_id) != session_id:
+            raise ScopeForbiddenError("protected capability no longer belongs to the current Manager")
+        if role == "worker":
+            membership = self._conn().execute(
+                "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
+                "AND worker_session_id=?",
+                (row["assignment_id"], case_id, session_id),
+            ).fetchone()
+            if membership is None:
+                raise ScopeForbiddenError("protected capability assignment membership is no longer active")
+        return CaseCapabilityRecord(
+            capability_id=str(row["capability_id"]), case_id=row["case_id"],
+            session_id=row["session_id"], principal_id=str(row["principal_id"]),
+            role=str(row["role"]), actions=actions, assignment_id=row["assignment_id"],
+            submission_id=row["submission_id"], revision=row["revision"], expires_at=str(row["expires_at"]),
+        )
+
+    def validate_case_birth_capability(
+        self, token: str, *, session_id: str,
+    ) -> CaseCapabilityRecord:
+        """Validate the one-turn authority to open a Case on this Manager session."""
+        if not token or len(token) > 256 or not session_id:
+            raise ScopeForbiddenError("invalid Case birth capability")
+        token_hash: str = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        row = self._conn().execute(
+            "SELECT b.capability_id, b.session_id, b.source_task_id, b.actor_identity, b.case_id, "
+            "b.expires_at, b.revoked_at, t.status AS task_status, t.turn_source, "
+            "t.actor_identity AS task_actor, t.prompt, s.case_role, s.status AS session_status "
+            "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
+            "JOIN sessions s ON s.session_id=b.session_id WHERE b.token_hash=?",
+            (token_hash,),
+        ).fetchone()
+        if (
+            row is None or row["session_id"] != session_id or row["revoked_at"] is not None
+            or str(row["expires_at"]) <= _now()
+            or row["task_status"] not in ("claimed", "running")
+            or row["turn_source"] not in ("human", "operator")
+            or row["task_actor"] != row["actor_identity"]
+            or not str(row["prompt"] or "").strip()
+            or row["case_role"] != "manager"
+            or row["session_status"] in ("closed", "cancelled")
+            or not (
+                str(row["actor_identity"]).startswith("operator:web:")
+                or str(row["actor_identity"]).startswith("telegram:")
+            )
+        ):
+            raise ScopeForbiddenError("Case birth authority is invalid for this Manager turn")
+        active_turns = self._conn().execute(
+            "SELECT id FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
+            "AND status IN ('claimed','running') ORDER BY queue_sequence DESC LIMIT 2",
+            (session_id,),
+        ).fetchall()
+        if len(active_turns) != 1 or str(active_turns[0]["id"]) != str(row["source_task_id"]):
+            raise ScopeForbiddenError("Case birth authority is not the active owner turn")
+        if row["case_id"] is None:
+            active_case = self._conn().execute(
+                "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
+                "WHERE l.entity_type='session' AND l.entity_id=? AND l.role='manager' "
+                "AND (f.status IS NULL OR f.status NOT IN ('closed','cancelled')) LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if active_case is not None:
+                raise ScopeForbiddenError("Manager already owns an open Case")
+        else:
+            case = self._conn().execute(
+                "SELECT 1 FROM case_intakes i JOIN flow_runs f ON f.flow_run_id=i.case_id "
+                "WHERE i.case_id=? AND i.source_task_id=? AND f.protected_case=1 "
+                "AND f.status IS NULL",
+                (row["case_id"], row["source_task_id"]),
+            ).fetchone()
+            if case is None:
+                raise ScopeForbiddenError("Case birth replay no longer matches an open Case")
+        return CaseCapabilityRecord(
+            capability_id=str(row["capability_id"]), case_id=None,
+            session_id=str(row["session_id"]), principal_id=f"manager:{session_id}",
+            role="manager", actions=["open"], assignment_id=None, submission_id=None,
+            revision=None, expires_at=str(row["expires_at"]),
+        )
+
+    def revise_case_contract(
+        self,
+        case_id: str,
+        *,
+        expected_revision: int,
+        interpretation: str,
+        obligations: list[CaseObligationInput | dict[str, Any]],
+        actor_identity: str,
+        authorization_ref: str,
+        completion_criteria: list[str] | None = None,
+        owner_turn_session_id: str | None = None,
+        owner_capability_id: str | None = None,
+    ) -> int:
+        """Create and activate one immutable contract revision with a DB CAS."""
+        actor: str = str(actor_identity or "").strip()
+        authorization: str = str(authorization_ref or "").strip()
+        interpretation_text: str = str(interpretation or "")
+        if not actor or len(actor) > 256 or not authorization or len(authorization) > 256:
+            raise ValueError("contract revision requires an authorized principal reference")
+        if not interpretation_text.strip() or len(interpretation_text.encode("utf-8")) > 65536:
+            raise ValueError("interpretation must be nonempty and at most 64 KiB")
+        parsed_obligations: list[CaseObligationInput] = [
+            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            for item in obligations
+        ]
+        if not parsed_obligations or len(parsed_obligations) > 32:
+            raise ValueError("protected Case requires 1 to 32 obligations")
+        ids: list[str] = [item.obligation_id for item in parsed_obligations]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate Case obligation id")
+        criteria: list[str] = [str(x) for x in (completion_criteria or [])]
+        criteria_json: str = json.dumps(criteria, ensure_ascii=False)
+        if len(criteria) > 32 or len(criteria_json.encode("utf-8")) > 65536:
+            raise ValueError("contract criteria exceed the configured bounds")
+        obligations_json: str = json.dumps(
+            [item.model_dump() for item in parsed_obligations],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        new_revision: int = expected_revision + 1
+        now: str = _now()
+        with self._managed_write("revise_case_contract") as conn:
+            if owner_turn_session_id is not None:
+                owner = conn.execute(
+                    "SELECT i.actor_identity, f.status AS case_status, s.current_case_id, s.case_role, "
+                    "s.status AS session_status, s.turn_queue_enrolled "
+                    "FROM case_intakes i JOIN flow_runs f ON f.flow_run_id=i.case_id "
+                    "JOIN sessions s ON s.session_id=? AND s.current_case_id=i.case_id "
+                    "WHERE i.case_id=?",
+                    (owner_turn_session_id, case_id),
+                ).fetchone()
+                active_turns = conn.execute(
+                    "SELECT id, actor_identity, turn_source, prompt FROM mesh_tasks "
+                    "WHERE session_id=? AND queue_protocol=1 AND status IN ('claimed','running') "
+                    "ORDER BY queue_sequence DESC LIMIT 2",
+                    (owner_turn_session_id,),
+                ).fetchall()
+                owner_actor: str = str(owner["actor_identity"] or "") if owner is not None else ""
+                if (
+                    owner is None or owner["case_role"] != "manager"
+                    or owner["session_status"] in ("closed", "cancelled")
+                    or not owner["turn_queue_enrolled"]
+                    or owner["case_status"] in self._CLOSED_STATUSES
+                    or _case_latest_manager(conn, case_id) != owner_turn_session_id
+                    or len(active_turns) != 1
+                    or active_turns[0]["turn_source"] not in ("human", "operator")
+                    or active_turns[0]["actor_identity"] != owner_actor
+                    or not str(active_turns[0]["prompt"] or "").strip()
+                    or not (
+                        owner_actor.startswith("operator:web:")
+                        or owner_actor.startswith("telegram:")
+                    )
+                ):
+                    raise ScopeForbiddenError(
+                        "contract revision requires the original owner’s active Manager turn",
+                    )
+                actor = owner_actor
+                authorization = "owner-turn:" + hashlib.sha256(
+                    f"{active_turns[0]['id']}\0{authorization}".encode("utf-8"),
+                ).hexdigest()
+            current = conn.execute(
+                "SELECT protected_case, active_revision, status, i.owner_input "
+                "FROM flow_runs f LEFT JOIN case_intakes i ON i.case_id=f.flow_run_id "
+                "WHERE f.flow_run_id=?",
+                (case_id,),
+            ).fetchone()
+            if current is None or not current["protected_case"]:
+                raise ValueError("protected Case not found")
+            if owner_turn_session_id is not None:
+                manager_capability = conn.execute(
+                    "SELECT session_id, role, actions_json, revision, expires_at, revoked_at "
+                    "FROM case_capabilities WHERE capability_id=? AND case_id=?",
+                    (owner_capability_id or "", case_id),
+                ).fetchone()
+                if (
+                    manager_capability is None
+                    or manager_capability["session_id"] != owner_turn_session_id
+                    or manager_capability["role"] != "manager"
+                    or manager_capability["revoked_at"] is not None
+                    or str(manager_capability["expires_at"]) <= now
+                    or "revise" not in json.loads(str(manager_capability["actions_json"]))
+                    or int(manager_capability["revision"] or 0) != int(current["active_revision"] or 0)
+                ):
+                    raise ScopeForbiddenError("Manager revision capability is stale or out of scope")
+            if int(current["active_revision"] or 0) != expected_revision:
+                replay = conn.execute(
+                    "SELECT interpretation, criteria_json, obligations_json, creator_identity, "
+                    "authorization_ref, base_revision FROM case_contract_revisions "
+                    "WHERE case_id=? AND revision=?",
+                    (case_id, new_revision),
+                ).fetchone()
+                if replay is not None and (
+                    replay["interpretation"] == interpretation_text
+                    and replay["criteria_json"] == criteria_json
+                    and replay["obligations_json"] == obligations_json
+                    and replay["creator_identity"] == actor
+                    and replay["authorization_ref"] == authorization
+                    and replay["base_revision"] == expected_revision
+                ):
+                    return new_revision
+                raise ValueError("stale contract revision")
+            if current["status"] in self._CLOSED_STATUSES:
+                raise ValueError("terminal Case cannot be revised")
+            pending_assignment = conn.execute(
+                "SELECT a.assignment_id, a.state, t.status AS turn_status "
+                "FROM delegated_assignments a LEFT JOIN mesh_tasks t ON t.id=a.active_turn_id "
+                "WHERE a.case_id=? AND (a.state IN ('active','waiting','continuing','unresolved') "
+                "OR t.status IN ('queued','pending','claimed','running','recovery_required')) "
+                "ORDER BY a.updated_at LIMIT 1",
+                (case_id,),
+            ).fetchone()
+            if pending_assignment is not None:
+                turn_state: str = (
+                    f" with a {pending_assignment['turn_status']} worker turn"
+                    if pending_assignment["turn_status"] in (
+                        "queued", "pending", "claimed", "running", "recovery_required",
+                    ) else ""
+                )
+                raise ValueError(
+                    "protected Case revision is blocked while assignment "
+                    f"{pending_assignment['assignment_id']} is {pending_assignment['state']}"
+                    f"{turn_state}; "
+                    "resolve it before revising the contract",
+                )
+            revision_count = conn.execute(
+                "SELECT COUNT(*) FROM case_contract_revisions WHERE case_id=?",
+                (case_id,),
+            ).fetchone()[0]
+            if int(revision_count) >= _PROTECTED_CASE_MAX_REVISIONS:
+                raise ValueError("protected Case contract revision limit reached")
+            contract_size: int = (
+                len(str(current["owner_input"] or "").encode("utf-8"))
+                + len(interpretation_text.encode("utf-8"))
+                + len(criteria_json.encode("utf-8"))
+                + len(obligations_json.encode("utf-8"))
+            )
+            if contract_size > 65536:
+                raise ValueError("protected contract exceeds 64 KiB")
+            conn.execute(
+                "INSERT INTO case_contract_revisions (case_id, revision, interpretation, criteria_json, obligations_json, "
+                "creator_identity, authorization_ref, base_revision, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (case_id, new_revision, interpretation_text, criteria_json, obligations_json,
+                 actor, authorization,
+                 expected_revision, now),
+            )
+            next_ids: set[str] = set(ids)
+            prior_ids = {
+                str(row[0]) for row in conn.execute(
+                    "SELECT obligation_id FROM case_obligations WHERE case_id=?", (case_id,),
+                ).fetchall()
+            }
+            for item in parsed_obligations:
+                conn.execute(
+                    "INSERT INTO case_obligations (case_id, obligation_id, current_revision, requirement, required) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(case_id, obligation_id) DO UPDATE SET "
+                    "current_revision=excluded.current_revision, requirement=excluded.requirement, "
+                    "required=excluded.required, state='pending', current_submission_id=NULL, current_receipt_id=NULL",
+                    (case_id, item.obligation_id, new_revision, item.requirement, int(item.required)),
+                )
+            for retired_id in prior_ids - next_ids:
+                conn.execute(
+                    "UPDATE case_obligations SET current_revision=?, required=0, state='waived', "
+                    "requirement='Retired by authorized contract revision', current_submission_id=NULL, "
+                    "current_receipt_id=NULL WHERE case_id=? AND obligation_id=?",
+                    (new_revision, case_id, retired_id),
+                )
+            changed = conn.execute(
+                "UPDATE flow_runs SET active_revision=?, completion_criteria=?, updated_at=? "
+                "WHERE flow_run_id=? AND protected_case=1 AND active_revision=? "
+                "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+                (new_revision, criteria_json, now, case_id, expected_revision),
+            ).rowcount
+            if not changed:
+                raise ValueError("contract revision compare-and-swap failed")
+            if owner_capability_id:
+                capability_changed = conn.execute(
+                    "UPDATE case_capabilities SET revision=? WHERE capability_id=? AND case_id=? "
+                    "AND session_id=? AND role='manager' AND revision=? AND revoked_at IS NULL",
+                    (new_revision, owner_capability_id, case_id, owner_turn_session_id, expected_revision),
+                ).rowcount
+                if not capability_changed:
+                    raise ScopeForbiddenError("Manager revision capability changed during contract update")
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, from_state, to_state, payload_json, created_at) "
+                "VALUES (?, 'case.contract_revised', ?, ?, ?, ?, ?)",
+                (case_id, actor, str(expected_revision), str(new_revision),
+                 json.dumps({"authorization_ref": authorization}), now),
+            )
+            return new_revision
+
     def _case_has_unresolved_approval(self, flow_run_id: str) -> bool:
         """[A37] Whether the Case has an approval linked to it still 'pending'.
 
@@ -7295,6 +8839,14 @@ class MeshDB:
             raise ValueError(f"unknown case: {flow_run_id}")
         if (row.get("status") or "") in self._CLOSED_STATUSES:
             return False  # already terminal — idempotent no-op
+        if row.get("protected_case"):
+            return self._close_protected_case(
+                flow_run_id,
+                outcome=outcome,
+                actor=actor,
+                resolve_pending_approvals=resolve_pending_approvals,
+                force=force,
+            )
 
         open_children = [
             c for c in self.list_child_flow_runs(flow_run_id)
@@ -7326,18 +8878,33 @@ class MeshDB:
                     f"completion_criteria not reconciled: {unresolved}"
                 )
 
-        # [M3.2] Unresolved-rework gate. The
-        # LATEST review.* event is authoritative: if it is 'review.rework_requested'
-        # it has NOT been superseded by a later accept/waive (else that later event
-        # would be the latest), so the Case cannot honestly close.
+        # [M3.2] Unresolved Case-level rework gate. A task-scoped accept/waive
+        # only resolves its own task; it cannot supersede a Case-level request.
         if not force:
             review_events = self.list_flow_events_of_types(
                 flow_run_id, sorted(_REVIEW_EVENT_TYPES), newest_first=True, limit=1,
+                case_level_only=True,
             )
             if review_events and review_events[0].get("event_type") == "review.rework_requested":
                 raise CaseCloseBlocked(
                     "case has an unresolved rework request (latest review verdict is "
                     "rework_requested)"
+                )
+
+        # A task-scoped rework is a separate legacy review obligation. Keep it
+        # blocking until a later task-scoped accept/waive resolves that review
+        # cycle; a Case-level verdict cannot silently clear it (or vice versa).
+        if not force:
+            scoped_review = self._conn().execute(
+                "SELECT event_type FROM flow_events WHERE flow_run_id=? "
+                "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
+                f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
+                "ORDER BY id DESC LIMIT 1",
+                (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
+            ).fetchone()
+            if scoped_review is not None and scoped_review["event_type"] == "review.rework_requested":
+                raise CaseCloseBlocked(
+                    "case has an unresolved task review rework request"
                 )
 
         now = _now()
@@ -7391,6 +8958,129 @@ class MeshDB:
         # pending tokens are swept here. The age ceiling is the backstop for any
         # stuck claimed token.
         self._cancel_case_pending_dispatch_tokens(flow_run_id)
+        return True
+
+    def _close_protected_case(
+        self,
+        case_id: str,
+        *,
+        outcome: str,
+        actor: str,
+        resolve_pending_approvals: bool,
+        force: bool,
+    ) -> bool:
+        """Atomically close an enrolled Case only on fresh independent receipts."""
+        if outcome not in {"closed", "cancelled"}:
+            raise ValueError("protected Case outcome must be closed or cancelled")
+        now: str = _now()
+        with self._managed_write("close_protected_case") as conn:
+            case = conn.execute(
+                "SELECT status, active_revision FROM flow_runs WHERE flow_run_id=? AND protected_case=1",
+                (case_id,),
+            ).fetchone()
+            if case is None:
+                raise ValueError("protected Case not found")
+            if case["status"] in self._CLOSED_STATUSES:
+                return False
+            child = conn.execute(
+                "SELECT 1 FROM flow_runs WHERE parent_flow_run_id=? "
+                "AND COALESCE(status,'') NOT IN ('closed','cancelled') LIMIT 1",
+                (case_id,),
+            ).fetchone()
+            if child is not None:
+                raise CaseCloseBlocked("case has open child flow(s)")
+            if resolve_pending_approvals or force:
+                pending_ids = [
+                    str(item["entity_id"]) for item in conn.execute(
+                        "SELECT fl.entity_id FROM flow_links fl JOIN approvals a ON a.id=fl.entity_id "
+                        "WHERE fl.flow_run_id=? AND fl.entity_type='approval' AND a.status='pending'",
+                        (case_id,),
+                    ).fetchall()
+                ]
+                if pending_ids:
+                    marks: str = ",".join("?" * len(pending_ids))
+                    conn.execute(
+                        f"UPDATE approvals SET status='cancelled', resolved_by=?, resolved_at=? "
+                        f"WHERE id IN ({marks}) AND status='pending'",
+                        (actor, now, *pending_ids),
+                    )
+                    conn.execute(
+                        "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, "
+                        "payload_json, created_at) VALUES (?, 'approval.cancelled', ?, 'approval', ?, ?)",
+                        (case_id, actor, json.dumps({"cancelled_ids": pending_ids,
+                                                    "reason": "case_terminal"}), now),
+                    )
+            unresolved_approval = conn.execute(
+                "SELECT 1 FROM flow_links fl JOIN approvals a ON a.id=fl.entity_id "
+                "WHERE fl.flow_run_id=? AND fl.entity_type='approval' AND a.status='pending' "
+                "AND a.action!='case_resume' AND (a.expires_at IS NULL OR a.expires_at>?) LIMIT 1",
+                (case_id, now),
+            ).fetchone()
+            if unresolved_approval is not None:
+                raise CaseCloseBlocked("case has an unresolved required approval")
+
+            if outcome == "closed":
+                revision: int = int(case["active_revision"] or 0)
+                acceptance_digest, obligations, authors = self._case_acceptance_snapshot(conn, case_id, revision)
+                closure_receipt = conn.execute(
+                    "SELECT receipt_id, reviewer_id, verdict, acceptance_digest FROM case_closure_receipts "
+                    "WHERE case_id=? AND revision=? ORDER BY created_at DESC, receipt_id DESC LIMIT 1",
+                    (case_id, revision),
+                ).fetchone()
+                principals = conn.execute(
+                    "SELECT i.actor_identity, (SELECT entity_id FROM flow_links WHERE flow_run_id=f.flow_run_id "
+                    "AND entity_type='session' AND role='manager' ORDER BY id LIMIT 1) AS manager_session "
+                    "FROM flow_runs f JOIN case_intakes i ON i.case_id=f.flow_run_id WHERE f.flow_run_id=?",
+                    (case_id,),
+                ).fetchone()
+                if (
+                    closure_receipt is None
+                    or closure_receipt["verdict"] not in ("accept", "accept_with_qualifications")
+                    or closure_receipt["acceptance_digest"] != acceptance_digest
+                    or closure_receipt["reviewer_id"] in authors
+                    or closure_receipt["reviewer_id"] in {
+                        str(principals["actor_identity"]), str(principals["manager_session"]),
+                    }
+                ):
+                    raise CaseCloseBlocked("Case lacks a fresh independent whole-outcome review")
+                active_assignment = conn.execute(
+                    "SELECT assignment_id FROM delegated_assignments WHERE case_id=? "
+                    "AND state IN ('active','waiting','continuing','unresolved') LIMIT 1",
+                    (case_id,),
+                ).fetchone()
+                if active_assignment is not None:
+                    raise CaseCloseBlocked(f"assignment {active_assignment['assignment_id']} is still active")
+
+            status_changed = conn.execute(
+                "UPDATE flow_runs SET status=?, disposition=?, updated_at=? WHERE flow_run_id=? "
+                "AND protected_case=1 AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+                (outcome, "objective_satisfied" if outcome == "closed" else "cancelled", now, case_id),
+            ).rowcount
+            if not status_changed:
+                return False
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, payload_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (case_id, "flow.closed" if outcome == "closed" else "flow.status_changed", actor, outcome,
+                 json.dumps({"outcome": outcome,
+                             "disposition": "objective_satisfied" if outcome == "closed" else "cancelled",
+                             "protected": True, "revision": int(case["active_revision"] or 0)},
+                            separators=(",", ":")), now),
+            )
+            conn.execute(
+                "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
+                "AND state IN ('active','waiting','continuing','unresolved')", (now, case_id),
+            )
+            conn.execute(
+                "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, "
+                "effects_state='telemetry', error='assignment Case closed' WHERE assignment_id IN "
+                "(SELECT assignment_id FROM delegated_assignments WHERE case_id=?) "
+                "AND status IN ('queued','pending','claimed') AND started_at IS NULL",
+                (now, now, case_id),
+            )
+            _agent_inbox.cancel_assignment_wakes(conn, case_id, now)
+            _agent_inbox.kill_case(conn, case_id, "case_closed", now)
+        self._cancel_case_pending_dispatch_tokens(case_id)
         return True
 
     def _cancel_case_pending_dispatch_tokens(self, flow_run_id: str) -> int:
@@ -7503,13 +9193,19 @@ class MeshDB:
 
     def list_flow_events_of_types(
         self, flow_run_id: str, event_types: List[str], *, newest_first: bool = False,
-        limit: int = 5000,
+        limit: int = 5000, case_level_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """[A104 I7] A Case's events of the given types only (filtered in SQL
-        BEFORE the bound, so unrelated history can never push them out)."""
+        BEFORE the bound, so unrelated history can never push them out).
+
+        ``case_level_only`` excludes task/job-scoped verdicts; they cannot
+        supersede a Case-level review obligation.
+        """
         types = [str(t) for t in event_types] or [""]
+        scope_filter: str = " AND entity_type IS NULL AND entity_id IS NULL" if case_level_only else ""
         rows = self._conn().execute(
-            f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))}) "
+            f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))})"
+            f"{scope_filter} "
             f"ORDER BY id {'DESC' if newest_first else 'ASC'} LIMIT ?",
             (flow_run_id, *types, int(limit)),
         ).fetchall()
@@ -8978,19 +10674,31 @@ class MeshDB:
         ).fetchall()
         review_by_task: Dict[str, Dict[str, Any]] = {}
         latest_case_review: Optional[Dict[str, Any]] = None
+        review_types: List[str] = sorted(_REVIEW_EVENT_TYPES)
+        review_placeholders: str = ",".join("?" * len(review_types))
+        case_review = conn.execute(
+            "SELECT event_type, payload_json FROM flow_events "
+            f"WHERE flow_run_id=? AND event_type IN ({review_placeholders}) "
+            "AND entity_type IS NULL AND entity_id IS NULL ORDER BY id DESC LIMIT 1",
+            (case_id, *review_types),
+        ).fetchone()
+        if case_review is not None:
+            pl = _event_payload(dict(case_review)) or {}
+            latest_case_review = {
+                "verdict": pl.get("verdict"),
+                "reason": pl.get("reason"),
+                "event_type": case_review["event_type"],
+            }
         for e in conn.execute(
             "SELECT event_type, entity_type, entity_id, payload_json FROM flow_events "
-            "WHERE flow_run_id = ? AND event_type LIKE 'review.%' ORDER BY id DESC LIMIT 500",
-            (case_id,),
+            f"WHERE flow_run_id=? AND event_type IN ({review_placeholders}) "
+            "AND entity_type='task' AND entity_id IS NOT NULL ORDER BY id DESC LIMIT 500",
+            (case_id, *review_types),
         ).fetchall():
-            if e["event_type"] not in _REVIEW_EVENT_TYPES:
-                continue
             pl = _event_payload(dict(e)) or {}
             rec = {"verdict": pl.get("verdict"), "reason": pl.get("reason"),
                    "event_type": e["event_type"]}
-            if latest_case_review is None:
-                latest_case_review = rec  # newest first
-            if e["entity_type"] == "task" and e["entity_id"] and e["entity_id"] not in review_by_task:
+            if e["entity_id"] not in review_by_task:
                 review_by_task[str(e["entity_id"])] = rec
         live = ("queued", "pending", "claimed", "running", "recovery_required")
         workers: List[Dict[str, Any]] = []
@@ -9024,7 +10732,7 @@ class MeshDB:
             g.pop("created_at", None)
         round_cap = self.case_round_cap(case_id)
         rounds_used = _agent_inbox.rounds_used(conn, case_id)
-        return {
+        case_brief: Dict[str, Any] = {
             "case_id": case_id,
             "objective": row.get("objective_lock") or row.get("objective"),
             "status": row.get("status"),
@@ -9043,6 +10751,215 @@ class MeshDB:
             "ready_waits": ready,
             "wait_groups": wait_groups,
         }
+        if row.get("protected_case"):
+            protected_rows = conn.execute(
+                "SELECT i.owner_input, i.owner_digest, i.source_kind, i.source_ref, i.source_task_id, "
+                "i.actor_identity, i.invocation_id, f.active_revision, r.interpretation, r.criteria_json, "
+                "o.obligation_id, o.requirement, o.required, o.state, o.current_submission_id, "
+                "s.task_id AS submission_task_id, s.evidence_refs_json, s.claims_json, "
+                "o.current_receipt_id, receipt.verdict, receipt.reviewer_id "
+                "FROM case_intakes i JOIN flow_runs f ON f.flow_run_id=i.case_id "
+                "JOIN case_contract_revisions r ON r.case_id=f.flow_run_id AND r.revision=f.active_revision "
+                "JOIN case_obligations o ON o.case_id=f.flow_run_id AND o.current_revision=f.active_revision "
+                "LEFT JOIN case_submissions s ON s.case_id=o.case_id AND s.submission_id=o.current_submission_id "
+                "LEFT JOIN case_review_receipts receipt ON receipt.receipt_id=o.current_receipt_id "
+                "WHERE i.case_id=? ORDER BY o.obligation_id LIMIT 32",
+                (case_id,),
+            ).fetchall()
+            if protected_rows:
+                first = protected_rows[0]
+                obligations = [
+                    {
+                        "obligation_id": str(item["obligation_id"]),
+                        "requirement": str(item["requirement"]),
+                        "required": bool(item["required"]),
+                        "state": str(item["state"]),
+                        "submission_id": item["current_submission_id"],
+                        "submission_task_id": item["submission_task_id"],
+                        "evidence_refs": json.loads(str(item["evidence_refs_json"] or "[]")),
+                        "claims": json.loads(str(item["claims_json"] or "[]")),
+                        "receipt_id": item["current_receipt_id"],
+                        "verdict": item["verdict"],
+                        "reviewer_id": item["reviewer_id"],
+                    }
+                    for item in protected_rows
+                ]
+                try:
+                    criteria: list[str] = json.loads(str(first["criteria_json"]))
+                except (TypeError, ValueError):
+                    criteria = []
+                closure_row = conn.execute(
+                    "SELECT receipt_id, reviewer_id, verdict, acceptance_digest, created_at "
+                    "FROM case_closure_receipts WHERE case_id=? AND revision=? "
+                    "ORDER BY created_at DESC, receipt_id DESC LIMIT 1",
+                    (case_id, int(first["active_revision"])),
+                ).fetchone()
+                case_brief["acceptance"] = {
+                    "protected": True,
+                    "owner_input": str(first["owner_input"]),
+                    "owner_digest": str(first["owner_digest"]),
+                    "source_kind": str(first["source_kind"]),
+                    "source_ref": str(first["source_ref"]),
+                    "source_task_id": first["source_task_id"],
+                    "actor_identity": str(first["actor_identity"]),
+                    "invocation_id": str(first["invocation_id"]),
+                    "active_revision": int(first["active_revision"]),
+                    "interpretation": str(first["interpretation"]),
+                    "criteria": criteria,
+                    "obligations": obligations,
+                    "closure_receipt": dict(closure_row) if closure_row is not None else None,
+                }
+        return case_brief
+
+    def resolve_case_evidence_ref(self, case_id: str, ref_id: str) -> CaseEvidenceReference:
+        """Resolve one bounded, Case-linked task or terminal job result."""
+        return self.resolve_case_evidence_refs(case_id, [ref_id])[0]
+
+    def resolve_case_evidence_refs(
+        self, case_id: str, ref_ids: list[str],
+    ) -> list[CaseEvidenceReference]:
+        """Resolve a bounded evidence bundle with batched ownership and size checks."""
+        with self.read_snapshot():
+            return self._resolve_case_evidence_refs_snapshot(case_id, ref_ids)
+
+    def _resolve_case_evidence_refs_snapshot(
+        self, case_id: str, ref_ids: list[str],
+    ) -> list[CaseEvidenceReference]:
+        normalized_case_id: str = str(case_id or "").strip()
+        if not normalized_case_id or len(normalized_case_id) > 256:
+            raise ValueError("invalid case id")
+        normalized_refs: list[str] = [str(ref or "").strip() for ref in ref_ids]
+        if not normalized_refs or len(normalized_refs) > 64 or len(set(normalized_refs)) != len(normalized_refs):
+            raise ValueError("evidence bundle requires 1 to 64 unique references")
+        parsed: dict[str, tuple[str, str]] = {}
+        for ref in normalized_refs:
+            if len(ref) > 512 or ":" not in ref:
+                raise ValueError("invalid evidence reference")
+            kind, source_id = ref.split(":", 1)
+            if kind not in {"job", "task"} or not source_id or len(source_id) > 256:
+                raise ValueError("unsupported evidence reference")
+            if not source_id.isascii() or not all(char.isalnum() or char in "._-" for char in source_id):
+                raise ValueError("invalid evidence reference")
+            parsed[ref] = (kind, source_id)
+        if self.get_flow_run(normalized_case_id) is None:
+            raise ValueError("unknown case")
+        conn = self._conn()
+        job_ids: list[str] = [source for kind, source in parsed.values() if kind == "job"]
+        task_ids: list[str] = [source for kind, source in parsed.values() if kind == "task"]
+        job_info: dict[str, Any] = {}
+        task_info: dict[str, Any] = {}
+        job_contents: dict[str, str] = {}
+        task_contents: dict[str, str] = {}
+        total_bytes: int = 0
+
+        if job_ids:
+            marks = ",".join("?" * len(job_ids))
+            rows = conn.execute(
+                f"SELECT j.id, j.status, j.finished_at, j.exit_code, "
+                "length(CAST(COALESCE(j.tail, '') AS BLOB)) AS content_bytes "
+                f"FROM jobs j WHERE j.id IN ({marks}) AND (j.launch_case_id=? OR EXISTS ("
+                "SELECT 1 FROM delegated_assignments a WHERE a.assignment_id=j.assignment_id "
+                "AND a.case_id=?))",
+                (*job_ids, normalized_case_id, normalized_case_id),
+            ).fetchall()
+            job_info = {str(row["id"]): dict(row) for row in rows}
+            if len(job_info) != len(job_ids):
+                raise ValueError("job evidence is not linked to this case")
+            for job_id in job_ids:
+                info = job_info[job_id]
+                if info["status"] not in ("done", "failed", "lost") or not info["finished_at"]:
+                    raise ValueError("job evidence has no durable terminal result")
+                size = int(info["content_bytes"] or 0)
+                if size > _CASE_EVIDENCE_MAX_BYTES:
+                    raise ValueError("job evidence exceeds 256 KiB")
+                total_bytes += size + 128
+
+        if task_ids:
+            marks = ",".join("?" * len(task_ids))
+            task_content_sql: str = (
+                "COALESCE(NULLIF(t.reply_text,''), NULLIF(t.result,''), "
+                "NULLIF(t.parsed_output_json,''), NULLIF(t.file_changes_json,''), "
+                "NULLIF(t.files_modified_json,''))"
+            )
+            rows = conn.execute(
+                f"SELECT t.id, t.status, length(CAST({task_content_sql} AS BLOB)) AS content_bytes "
+                f"FROM mesh_tasks t WHERE t.id IN ({marks}) AND (t.flow_run_id=? OR EXISTS ("
+                "SELECT 1 FROM delegated_assignments a WHERE a.case_id=? "
+                "AND (a.assignment_id=t.assignment_id OR a.active_turn_id=t.id)) OR EXISTS ("
+                "SELECT 1 FROM flow_links l WHERE l.flow_run_id=? AND l.entity_type='task' "
+                "AND l.entity_id=t.id))",
+                (*task_ids, normalized_case_id, normalized_case_id, normalized_case_id),
+            ).fetchall()
+            task_info = {str(row["id"]): dict(row) for row in rows}
+            if len(task_info) != len(task_ids):
+                raise ValueError("task evidence is not linked to this case")
+            for task_id in task_ids:
+                info = task_info[task_id]
+                if info["status"] != "completed":
+                    raise ValueError("task evidence has no terminal result")
+                size = int(info["content_bytes"] or 0)
+                if size <= 0:
+                    raise ValueError("task evidence has no canonical result")
+                if size > _CASE_EVIDENCE_MAX_BYTES:
+                    raise ValueError("task evidence exceeds 256 KiB")
+                total_bytes += size
+
+        if total_bytes > 1024 * 1024:
+            raise ValueError("evidence bundle exceeds 1 MiB")
+
+        if job_ids:
+            marks = ",".join("?" * len(job_ids))
+            rows = conn.execute(
+                "SELECT j.id, j.status, j.exit_code, "
+                f"CASE WHEN length(CAST(COALESCE(j.tail, '') AS BLOB)) <= {_CASE_EVIDENCE_MAX_BYTES} "
+                "THEN COALESCE(j.tail, '') ELSE NULL END AS tail "
+                f"FROM jobs j WHERE j.id IN ({marks})",
+                job_ids,
+            ).fetchall()
+            job_contents = {
+                str(row["id"]): json.dumps(
+                    {
+                        "job_id": str(row["id"]),
+                        "status": str(row["status"]),
+                        "exit_code": row["exit_code"],
+                        "tail": str(row["tail"] or ""),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+                for row in rows
+            }
+        if task_ids:
+            marks = ",".join("?" * len(task_ids))
+            task_content_sql = (
+                "COALESCE(NULLIF(t.reply_text,''), NULLIF(t.result,''), "
+                "NULLIF(t.parsed_output_json,''), NULLIF(t.file_changes_json,''), "
+                "NULLIF(t.files_modified_json,''))"
+            )
+            rows = conn.execute(
+                f"SELECT t.id, CASE WHEN length(CAST({task_content_sql} AS BLOB)) <= "
+                f"{_CASE_EVIDENCE_MAX_BYTES} THEN {task_content_sql} ELSE NULL END AS content "
+                f"FROM mesh_tasks t WHERE t.id IN ({marks})",
+                task_ids,
+            ).fetchall()
+            task_contents = {str(row["id"]): str(row["content"] or "") for row in rows}
+
+        references: list[CaseEvidenceReference] = []
+        for ref in normalized_refs:
+            kind, source_id = parsed[ref]
+            content: str = job_contents[source_id] if kind == "job" else task_contents[source_id]
+            if len(content.encode("utf-8")) > _CASE_EVIDENCE_MAX_BYTES:
+                raise ValueError("evidence reference exceeds 256 KiB")
+            references.append(CaseEvidenceReference(
+                case_id=normalized_case_id,
+                reference_id=ref,
+                kind=kind,
+                source_id=source_id,
+                content=content,
+                digest=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            ))
+        return references
 
     def create_approval(
         self,
@@ -9362,9 +11279,15 @@ class MeshDB:
 
     def assignment_for_turn(self, task_id: str) -> dict[str, Any] | None:
         row = self._conn().execute(
-            "SELECT a.*, origin.prompt AS objective FROM mesh_tasks t "
+            "SELECT a.*, origin.prompt AS objective, f.protected_case, f.active_revision, "
+            "i.owner_input, i.owner_digest, r.interpretation, r.criteria_json, r.obligations_json "
+            "FROM mesh_tasks t "
             "JOIN delegated_assignments a USING(assignment_id) "
-            "JOIN mesh_tasks origin ON origin.id=a.assignment_id WHERE t.id=?",
+            "JOIN mesh_tasks origin ON origin.id=a.assignment_id "
+            "JOIN flow_runs f ON f.flow_run_id=a.case_id "
+            "LEFT JOIN case_intakes i ON i.case_id=a.case_id "
+            "LEFT JOIN case_contract_revisions r ON r.case_id=a.case_id AND r.revision=f.active_revision "
+            "WHERE t.id=?",
             (task_id,),
         ).fetchone()
         return dict(row) if row is not None else None
@@ -12063,6 +13986,183 @@ def _get_migrations() -> List[tuple]:
                 payload TEXT NOT NULL
             );
         """),
+        (52, """
+            ALTER TABLE flow_runs ADD COLUMN protected_case INTEGER NOT NULL DEFAULT 0
+                CHECK(protected_case IN (0, 1));
+            ALTER TABLE flow_runs ADD COLUMN active_revision INTEGER;
+            ALTER TABLE flow_runs ADD COLUMN disposition TEXT;
+            ALTER TABLE mesh_tasks ADD COLUMN actor_identity TEXT;
+
+            CREATE TABLE case_intakes (
+                case_id TEXT PRIMARY KEY,
+                source_kind TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                source_task_id TEXT,
+                owner_input TEXT NOT NULL CHECK(length(CAST(owner_input AS BLOB)) <= 65536),
+                owner_digest TEXT NOT NULL,
+                request_digest TEXT NOT NULL,
+                actor_identity TEXT NOT NULL,
+                invocation_id TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE case_contract_revisions (
+                case_id TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                interpretation TEXT NOT NULL CHECK(length(CAST(interpretation AS BLOB)) <= 65536),
+                criteria_json TEXT NOT NULL CHECK(length(CAST(criteria_json AS BLOB)) <= 65536),
+                obligations_json TEXT NOT NULL DEFAULT '[]'
+                    CHECK(length(CAST(obligations_json AS BLOB)) <= 65536),
+                creator_identity TEXT NOT NULL,
+                authorization_ref TEXT,
+                base_revision INTEGER,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(case_id, revision)
+            );
+            CREATE TABLE case_obligations (
+                case_id TEXT NOT NULL,
+                obligation_id TEXT NOT NULL,
+                current_revision INTEGER NOT NULL,
+                requirement TEXT NOT NULL CHECK(length(CAST(requirement AS BLOB)) <= 4096),
+                required INTEGER NOT NULL CHECK(required IN (0, 1)),
+                state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN (
+                    'pending','awaiting_review','rework_requested','accepted','waived'
+                )),
+                current_submission_id TEXT,
+                current_receipt_id TEXT,
+                PRIMARY KEY(case_id, obligation_id)
+            );
+            CREATE INDEX idx_case_obligations_current
+                ON case_obligations(case_id, current_revision, required, state);
+            CREATE TABLE case_submissions (
+                submission_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                obligation_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                assignment_id TEXT,
+                task_id TEXT,
+                submitter_id TEXT NOT NULL,
+                claims_json TEXT NOT NULL CHECK(length(CAST(claims_json AS BLOB)) <= 65536),
+                evidence_refs_json TEXT NOT NULL CHECK(length(CAST(evidence_refs_json AS BLOB)) <= 65536),
+                request_hash TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(case_id, idempotency_key)
+            );
+            CREATE INDEX idx_case_submissions_obligation
+                ON case_submissions(case_id, obligation_id, revision, created_at);
+            CREATE TABLE case_review_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                submission_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                reviewer_id TEXT NOT NULL,
+                verdict TEXT NOT NULL CHECK(verdict IN (
+                    'accept','accept_with_qualifications','rework_requested','reject','waived'
+                )),
+                inspected_digests_json TEXT NOT NULL
+                    CHECK(length(CAST(inspected_digests_json AS BLOB)) <= 65536),
+                challenge_json TEXT NOT NULL DEFAULT '{}'
+                    CHECK(length(CAST(challenge_json AS BLOB)) <= 65536),
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_case_receipts_submission
+                ON case_review_receipts(case_id, submission_id, revision, created_at);
+            CREATE UNIQUE INDEX idx_case_receipt_once
+                ON case_review_receipts(submission_id, revision);
+            CREATE TABLE case_evidence_reads (
+                read_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                submission_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                session_id TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                read_at TEXT NOT NULL,
+                UNIQUE(case_id, submission_id, revision, session_id, ref_id, digest)
+            );
+            CREATE INDEX idx_case_evidence_reads_review
+                ON case_evidence_reads(case_id, submission_id, revision, session_id);
+            CREATE TABLE case_closure_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                reviewer_id TEXT NOT NULL,
+                verdict TEXT NOT NULL CHECK(verdict IN (
+                    'accept','accept_with_qualifications','rework_requested','insufficient'
+                )),
+                acceptance_digest TEXT NOT NULL,
+                challenge_json TEXT NOT NULL CHECK(length(CAST(challenge_json AS BLOB)) <= 65536),
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_case_closure_receipts_current
+                ON case_closure_receipts(case_id, revision, created_at DESC);
+            CREATE TABLE case_capabilities (
+                capability_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                case_id TEXT,
+                session_id TEXT,
+                principal_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('operator','manager','worker','reviewer')),
+                actions_json TEXT NOT NULL CHECK(length(CAST(actions_json AS BLOB)) <= 4096),
+                assignment_id TEXT,
+                submission_id TEXT,
+                revision INTEGER,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                revoked_at TEXT
+            );
+            CREATE INDEX idx_case_capabilities_session
+                ON case_capabilities(session_id, case_id, expires_at);
+
+            CREATE TRIGGER case_intakes_no_update BEFORE UPDATE ON case_intakes
+                WHEN NOT (
+                    OLD.source_task_id IS NULL AND NEW.source_task_id IS NOT NULL
+                    AND OLD.case_id=NEW.case_id AND OLD.source_kind=NEW.source_kind
+                    AND OLD.source_ref=NEW.source_ref AND OLD.owner_input=NEW.owner_input
+                    AND OLD.owner_digest=NEW.owner_digest AND OLD.request_digest=NEW.request_digest
+                    AND OLD.actor_identity=NEW.actor_identity
+                    AND OLD.invocation_id=NEW.invocation_id AND OLD.created_at=NEW.created_at
+                )
+                BEGIN SELECT RAISE(ABORT, 'case intake is immutable except source-task attachment'); END;
+            CREATE TRIGGER case_intakes_no_delete BEFORE DELETE ON case_intakes
+                BEGIN SELECT RAISE(ABORT, 'case intake is immutable'); END;
+            CREATE TRIGGER case_contract_revisions_no_update BEFORE UPDATE ON case_contract_revisions
+                BEGIN SELECT RAISE(ABORT, 'case contract revision is immutable'); END;
+            CREATE TRIGGER case_contract_revisions_no_delete BEFORE DELETE ON case_contract_revisions
+                BEGIN SELECT RAISE(ABORT, 'case contract revision is immutable'); END;
+            CREATE TRIGGER case_submissions_no_update BEFORE UPDATE ON case_submissions
+                BEGIN SELECT RAISE(ABORT, 'case submission is immutable'); END;
+            CREATE TRIGGER case_submissions_no_delete BEFORE DELETE ON case_submissions
+                BEGIN SELECT RAISE(ABORT, 'case submission is immutable'); END;
+            CREATE TRIGGER case_review_receipts_no_update BEFORE UPDATE ON case_review_receipts
+                BEGIN SELECT RAISE(ABORT, 'case review receipt is immutable'); END;
+            CREATE TRIGGER case_review_receipts_no_delete BEFORE DELETE ON case_review_receipts
+                BEGIN SELECT RAISE(ABORT, 'case review receipt is immutable'); END;
+            CREATE TRIGGER case_evidence_reads_no_update BEFORE UPDATE ON case_evidence_reads
+                BEGIN SELECT RAISE(ABORT, 'case evidence read is immutable'); END;
+            CREATE TRIGGER case_evidence_reads_no_delete BEFORE DELETE ON case_evidence_reads
+                BEGIN SELECT RAISE(ABORT, 'case evidence read is immutable'); END;
+            CREATE TRIGGER case_closure_receipts_no_update BEFORE UPDATE ON case_closure_receipts
+                BEGIN SELECT RAISE(ABORT, 'case closure receipt is immutable'); END;
+            CREATE TRIGGER case_closure_receipts_no_delete BEFORE DELETE ON case_closure_receipts
+                BEGIN SELECT RAISE(ABORT, 'case closure receipt is immutable'); END;
+        """),  # A111 P1: additive protected intent/evidence/authority substrate.
+        (53, """
+            CREATE TABLE case_birth_authorities (
+                capability_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                session_id TEXT NOT NULL,
+                source_task_id TEXT NOT NULL,
+                actor_identity TEXT NOT NULL,
+                case_id TEXT,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                revoked_at TEXT,
+                UNIQUE(session_id, source_task_id)
+            );
+            CREATE INDEX idx_case_birth_authorities_session
+                ON case_birth_authorities(session_id, expires_at);
+        """),  # A111 P1: claim-bound authority to birth a Case from a trusted owner turn.
     ]
 
 
@@ -12692,6 +14792,17 @@ def _now() -> str:
     # treated as local time, causing a 3-hour clock skew vs telemetry timestamps
     # (which are always UTC-aware).
     return datetime.now(tz=timezone.utc).isoformat()
+
+
+def _prune_case_capabilities(conn: sqlite3.Connection, now: str) -> None:
+    """Bound expired/revoked capability retention without touching live grants."""
+    conn.execute(
+        "DELETE FROM case_capabilities WHERE capability_id IN ("
+        "SELECT capability_id FROM case_capabilities "
+        "WHERE revoked_at IS NOT NULL OR expires_at<=? "
+        "ORDER BY COALESCE(revoked_at, expires_at) LIMIT ?)",
+        (now, _CASE_CAPABILITY_PRUNE_BATCH),
+    )
 
 
 def _origin_json(origin: Any) -> str:

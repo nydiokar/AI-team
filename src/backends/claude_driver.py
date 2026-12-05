@@ -54,11 +54,13 @@ from src.core.roles import (
     MANAGER_ROLE_ID,
     MANAGER_TOOL_PROFILE,
     WORKER_ROLE_ID,
-    WORKER_TOOL_PROFILE,
     load_manager_role,
     load_worker_role,
 )
-from src.backends.claude_role_adapter import claude_system_prompt
+from src.backends.claude_role_adapter import (
+    CASE_SUBMISSION_TOOL_NAME,
+    claude_system_prompt,
+)
 # [A108] Tool names resolve through the overlay-aware source (controller-authoritative
 # when TOOL_PROFILES_DYNAMIC is ON, else the static seed) — same signatures as the
 # adapter's static helpers, so the grant logic below is unchanged.
@@ -553,7 +555,42 @@ def _mcp_manager_configured() -> bool:
         return False
 
 
-def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
+def _manager_mcp_server_for_case_capability(
+    session_id: str,
+    token: str,
+    *,
+    birth: bool = False,
+) -> Optional[Dict[str, object]]:
+    """Build this session's Manager MCP config with its scoped Case token."""
+    try:
+        cfg = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+        raw = cfg.get("mcpServers", {}).get("manager")
+        if not isinstance(raw, dict) or not raw.get("command"):
+            return None
+        server: Dict[str, object] = dict(raw)
+        env: Dict[str, str] = {
+            str(key): str(value) for key, value in (raw.get("env") or {}).items()
+        }
+        env.update({
+            "AI_TEAM_CASE_CAPABILITY": token,
+            "AI_TEAM_SESSION_ID": session_id,
+            "SESSION_ID": session_id,
+        })
+        if birth:
+            env["AI_TEAM_CASE_BIRTH_CAPABILITY"] = token
+        else:
+            env.pop("AI_TEAM_CASE_BIRTH_CAPABILITY", None)
+        server["env"] = env
+        return server
+    except Exception:
+        return None
+
+
+def _session_allowed_tools(
+    role: Optional[str] = None,
+    *,
+    case_submission_enabled: bool = False,
+) -> List[str]:
     """Assemble a Claude session's allowed-tool list: the built-in defaults, the
     UNIVERSAL base profile, and the role's own profile. Pure + gated so the grant
     logic is unit-testable without booting the SDK.
@@ -565,7 +602,9 @@ def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
       3. The role's own profile, resolved via ``tool_profile_for_role`` — the ONE
          role→profile map. A new role/subtype is a registry entry, not a branch
          here. ``manager_v1`` tools additionally require the 'manager' server
-         configured; without it the role falls back to least-privilege (base only).
+         configured; without it the role gets no role-profile tools. The protected
+         assignment-submission tool is granted only to a Worker holding a Case
+         claim capability, independently of the general role profile.
 
     The Manager grant is scoped per session via the role→profile registry.
     """
@@ -575,11 +614,21 @@ def _session_allowed_tools(role: Optional[str] = None) -> List[str]:
     if role:
         profile = tool_profile_for_role(role)
         # manager_v1 tools live on the 'manager' MCP server; if it is not
-        # configured on this node, drop to least-privilege (base only) rather
-        # than naming tools no server will answer.
+        # configured on this node, drop all role-profile tools rather than
+        # falling back to another profile or naming tools no server will answer.
         if profile == MANAGER_TOOL_PROFILE and not _mcp_manager_configured():
-            profile = WORKER_TOOL_PROFILE
-        tools.extend(profile_tool_names(profile))
+            profile = ""
+        role_tools = [
+            name for name in profile_tool_names(profile)
+            if name != CASE_SUBMISSION_TOOL_NAME
+        ]
+        if (
+            role == WORKER_ROLE_ID
+            and case_submission_enabled
+            and _mcp_manager_configured()
+        ):
+            role_tools.append(CASE_SUBMISSION_TOOL_NAME)
+        tools.extend(role_tools)
     return tools
 
 
@@ -808,6 +857,8 @@ class _SDKSession:
         max_budget_usd: Optional[float] = None,
         cli_path: Optional[str] = None,
         sender_slot: Optional[Any] = None,
+        case_capability: Optional[str] = None,
+        case_capability_birth: bool = False,
     ):
         self.session_key = session_key
         self.cwd = cwd
@@ -846,6 +897,8 @@ class _SDKSession:
         # shared by reference with the driver so a rotation/revocation reaches
         # the live process. None ⇒ no sender tool (byte-identical options).
         self.sender_slot = sender_slot
+        self.case_capability = case_capability
+        self.case_capability_birth = case_capability_birth
         self.backend_session_id: str = ""
         self._lock = threading.Lock()  # serialises concurrent send_turn calls
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -958,7 +1011,7 @@ class _SDKSession:
         from claude_agent_sdk import ClaudeAgentOptions
 
         tools = self.allowed_tools if self.allowed_tools is not None else _session_allowed_tools()
-        sender: Dict[str, Any] = {}
+        mcp_servers: Dict[str, Any] = {}
         slot = getattr(self, "sender_slot", None)
         if slot is not None:
             from src.control.agent_sender import (
@@ -966,7 +1019,14 @@ class _SDKSession:
             )
 
             tools = [*tools, SENDER_TOOL_FQN]
-            sender = {"mcp_servers": {SENDER_SERVER_NAME: build_claude_sender_server(slot)}}
+            mcp_servers[SENDER_SERVER_NAME] = build_claude_sender_server(slot)
+        if self.case_capability:
+            manager_server = _manager_mcp_server_for_case_capability(
+                self.session_key, self.case_capability,
+                birth=self.case_capability_birth,
+            )
+            if manager_server is not None:
+                mcp_servers["manager"] = manager_server
         return ClaudeAgentOptions(
             cwd=self.cwd,
             allowed_tools=tools,
@@ -995,7 +1055,7 @@ class _SDKSession:
             **_governor_option_kwargs(self.max_turns, self.max_budget_usd),
             # [A82 Stage 3 rework 4] Echo correlation for managed turns.
             **({"extra_args": {"replay-user-messages": None}} if self._replay_user_messages else {}),
-            **sender,
+            **({"mcp_servers": mcp_servers} if mcp_servers else {}),
         )
 
     async def _async_run(self) -> None:
@@ -1903,6 +1963,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         self._on_proactive: Optional[Any] = None
         # [A82 Stage 5] session_id → agent_sender.SenderSlot (carrier memory).
         self._sender_slots: Dict[str, Any] = {}
+        self._case_capabilities: Dict[str, str] = {}
+        self._case_capability_births: set[str] = set()
 
     def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
         """[A82 Stage 5] Set (or withdraw) THIS session's sender capability. The
@@ -1924,6 +1986,37 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             slot.base_url = sender_base_url(os.environ)
             slot.token = token
         return True
+
+    def provision_case_capability(
+        self, session_id: str, token: Optional[str], *, birth: bool = False,
+    ) -> bool:
+        """Update this session's Case authority, resuming a quiet CLI if needed."""
+        if not session_id:
+            return False
+        if token and not _mcp_manager_configured():
+            return False
+        with self._lock:
+            live = self._sessions.get(session_id)
+            prior = self._case_capabilities.get(session_id)
+            prior_birth = session_id in self._case_capability_births
+            if live is not None and (prior != token or prior_birth != birth):
+                if not live.is_quiescent():
+                    return False
+                live.close()
+            if token:
+                self._case_capabilities[session_id] = token
+            else:
+                self._case_capabilities.pop(session_id, None)
+            if token and birth:
+                self._case_capability_births.add(session_id)
+            else:
+                self._case_capability_births.discard(session_id)
+        return True
+
+    def current_case_capability(self, session_id: str) -> Optional[str]:
+        """Return this process's existing per-session token for idempotent recovery."""
+        with self._lock:
+            return self._case_capabilities.get(session_id)
 
     def set_proactive_sink(self, sink: Any) -> None:
         """Register the callback that delivers autonomous turns. Applies to
@@ -1957,7 +2050,16 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             # default path below.
             if getattr(session, "role_boot", None) == WORKER_ROLE_ID:
                 role = load_worker_role()
-                return claude_system_prompt(role), _session_allowed_tools(role=WORKER_ROLE_ID)
+                # The assignment tool is a capability: only a claim token already
+                # provisioned for this canonical session can add it to the grant.
+                # _get_or_create calls _role_boot while holding the driver lock.
+                case_capability = getattr(self, "_case_capabilities", {}).get(
+                    getattr(session, "session_id", ""),
+                )
+                return claude_system_prompt(role), _session_allowed_tools(
+                    role=WORKER_ROLE_ID,
+                    case_submission_enabled=bool(case_capability),
+                )
             return None, None
         except Exception as e:
             logger.warning(
@@ -2070,6 +2172,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                     max_budget_usd=gov_max_budget,
                     cli_path=cli_path,
                     sender_slot=getattr(self, "_sender_slots", {}).get(key),
+                    case_capability=getattr(self, "_case_capabilities", {}).get(key),
+                    case_capability_birth=key in self._case_capability_births,
                 )
                 sdk_sess._on_proactive = self._on_proactive
                 sdk_sess.start()
@@ -2307,6 +2411,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         sdk_sess = self._remove(session.session_id)
         with self._lock:
             slot = getattr(self, "_sender_slots", {}).pop(session.session_id, None)
+            self._case_capabilities.pop(session.session_id, None)
+            self._case_capability_births.discard(session.session_id)
         if slot is not None:
             slot.token = None  # [A82 Stage 5] closed session: no sender capability
         if sdk_sess is not None:

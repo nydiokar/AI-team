@@ -1390,6 +1390,9 @@
               }
             }
           },
+          "429": {
+            "description": "Concurrent backend-usage reads are at capacity."
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
@@ -3197,6 +3200,9 @@
               }
             }
           },
+          "503": {
+            "description": "Transcript read at capacity or retained history unavailable."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3219,7 +3225,7 @@
     "/api/sessions/{session_id}/timeline": {
       "get": {
         "summary": "Session Timeline",
-        "description": "Durable, bounded session activity timeline.\n\nService boundary checklist:\n- concurrency: read-only bounded DB queries; no scarce resource held\n  beyond the request.\n- memory: per-source reads are capped, endpoint limit is 1..200.\n- request size: path id plus bounded query params only.\n- timeout/degraded: no filesystem scans or SSE log parsing; DB/telemetry\n  failures degrade through coverage fields, not fabricated states.\n- malformed input: bad cursors normalize to the first page.\n- backing resources: unavailable DB returns empty durable response with\n  unavailable coverage.",
+        "description": "Durable, bounded session activity timeline.\n\nService boundary checklist:\n- concurrency: four shared usage/timeline slots through serialization;\n  at N=100 four execute, the rest receive 429.\n- memory: per-source reads are capped, endpoint limit is 1..200.\n- request size: path id plus bounded query params only.\n- timeout/degraded: shared ten-second cooperative SQLite budget;\n  native IO/socket deadline deferral remains in CONTEXT.md. DB/telemetry\n  failures degrade through coverage fields, not fabricated states.\n- malformed input: bad cursors normalize to the first page.\n- backing resources: unavailable DB returns empty durable response with\n  unavailable coverage.",
         "operationId": "api_session_timeline_api_sessions__session_id__timeline_get",
         "security": [
           {
@@ -3233,6 +3239,8 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
               "title": "Session Id"
             }
           },
@@ -3255,7 +3263,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 64
                 },
                 {
                   "type": "null"
@@ -4242,7 +4251,7 @@
     "/api/work/{flow_run_id}": {
       "get": {
         "summary": "Work Detail",
-        "description": "One case: summary + full record + grouped ledger + parent/children.\n\n404 (``case_not_found``) on an unknown flow_run_id. Linked entities come\nfrom flow_links only; absent sections render empty, not inferred.",
+        "description": "Case summary, authoritative link count and an oldest-first ledger page.",
         "operationId": "api_work_detail_api_work__flow_run_id__get",
         "security": [
           {
@@ -4256,7 +4265,20 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 128,
               "title": "Flow Run Id"
+            }
+          },
+          {
+            "name": "link_after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 0,
+              "title": "Link After"
             }
           }
         ],
@@ -4293,7 +4315,7 @@
     "/api/work/{flow_run_id}/timeline": {
       "get": {
         "summary": "Work Timeline",
-        "description": "The case audit trail: the NEWEST ``limit`` flow_events, in order, +\nlinked evidence pointers (A104 I7: a long Case shows its latest events \u2014\nincl. a worker's ``task.finished`` for an un-redeployed wait_for_worker).\n404 on unknown case.",
+        "description": "Newest audit events and an independently paged linked evidence list.",
         "operationId": "api_work_timeline_api_work__flow_run_id__timeline_get",
         "security": [
           {
@@ -4307,6 +4329,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 128,
               "title": "Flow Run Id"
             }
           },
@@ -4320,6 +4343,18 @@
               "minimum": 1,
               "default": 500,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "link_after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 0,
+              "title": "Link After"
             }
           }
         ],
@@ -4407,7 +4442,7 @@
     "/api/work/{flow_run_id}/roster": {
       "get": {
         "summary": "Work Roster",
-        "description": "[Cockpit] The live operational roster for a Case \u2014 the \"who is doing what\nright now\" head of the Case, complementing the flow_events timeline (spine).\n\nPer Case: its sessions (manager + workers) with role, model, status, token\ntotals, and turn count; and the running/finished SCRIPTS (watch_job rows)\nowned by those sessions, with orphaned/failed/agent-spawn flags. The join is\ncase \u2192 flow_links(session) \u2192 those sessions' jobs. All reads are batched\n(no N+1); job liveness comes from worker-maintained status, never a probe.\n404 on unknown case.",
+        "description": "Page sessions and jobs independently, with complete Case-wide totals.",
         "operationId": "api_work_roster_api_work__flow_run_id__roster_get",
         "security": [
           {
@@ -4421,7 +4456,37 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 128,
               "title": "Flow Run Id"
+            }
+          },
+          {
+            "name": "session_after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 0,
+              "title": "Session After"
+            }
+          },
+          {
+            "name": "job_before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Before"
             }
           }
         ],
@@ -4711,6 +4776,425 @@
         ]
       }
     },
+    "/api/cases/{case_id}/submissions": {
+      "post": {
+        "summary": "Submit Case Evidence",
+        "description": "Record one immutable worker result against its assigned obligation.",
+        "operationId": "api_submit_case_evidence_api_cases__case_id__submissions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedSubmissionBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedSubmissionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/submissions/{submission_id}": {
+      "get": {
+        "summary": "Get Case Submission",
+        "operationId": "api_get_case_submission_api_cases__case_id__submissions__submission_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Submission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedSubmissionDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/submissions/{submission_id}/evidence/{ref_id}": {
+      "get": {
+        "summary": "Read Case Evidence",
+        "operationId": "api_read_case_evidence_api_cases__case_id__submissions__submission_id__evidence__ref_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Submission Id"
+            }
+          },
+          {
+            "name": "ref_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedEvidenceOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/submissions/{submission_id}/review": {
+      "post": {
+        "summary": "Review Case Submission",
+        "operationId": "api_review_case_submission_api_cases__case_id__submissions__submission_id__review_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Submission Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedSubmissionReviewBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedReceiptOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/closure-review": {
+      "post": {
+        "summary": "Review Case Closure",
+        "operationId": "api_review_case_closure_api_cases__case_id__closure_review_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedClosureReviewBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedReceiptOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/contract": {
+      "post": {
+        "summary": "Revise Case Contract",
+        "operationId": "api_revise_case_contract_api_cases__case_id__contract_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedContractRevisionBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedContractRevisionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
     "/api/cases/{case_id}/waits/reconcile": {
       "post": {
         "summary": "Reconcile Worker Waits",
@@ -4853,6 +5337,78 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ArmWaitGroupOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/job-watches/{job_id}": {
+      "post": {
+        "summary": "Watch Case Job",
+        "description": "Subscribe the current Manager to a watched job in its own Case.",
+        "operationId": "api_watch_case_job_api_cases__case_id__job_watches__job_id__post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobWatchOut"
                 }
               }
             }
@@ -5097,6 +5653,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DecomposeCaseOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Cases"
+        ]
+      }
+    },
+    "/api/cases/{case_id}/assignments/{assignment_id}/resume": {
+      "post": {
+        "summary": "Resume Assignment",
+        "operationId": "api_resume_assignment_api_cases__case_id__assignments__assignment_id__resume_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Assignment Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentResumeOut"
                 }
               }
             }
@@ -5655,6 +6282,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 128,
               "title": "Case Id"
             }
           }
@@ -6055,6 +6683,219 @@
         ]
       }
     },
+    "/api/quota-config": {
+      "get": {
+        "summary": "Quota Config",
+        "operationId": "api_quota_config_api_quota_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaConfigOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/quota-config/{provider}": {
+      "put": {
+        "summary": "Set Quota Config",
+        "operationId": "api_set_quota_config_api_quota_config__provider__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaPolicyOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$defs": {
+                  "QuotaPolicy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "observation_enabled": {
+                        "default": false,
+                        "title": "Observation Enabled",
+                        "type": "boolean"
+                      },
+                      "prewarm_enabled": {
+                        "default": false,
+                        "title": "Prewarm Enabled",
+                        "type": "boolean"
+                      },
+                      "node_id": {
+                        "default": "",
+                        "pattern": "^[a-zA-Z0-9._:-]{0,128}$",
+                        "title": "Node Id",
+                        "type": "string"
+                      },
+                      "principal_hash": {
+                        "default": "",
+                        "pattern": "^([0-9a-f]{64})?$",
+                        "title": "Principal Hash",
+                        "type": "string"
+                      },
+                      "observe_interval_sec": {
+                        "default": 300,
+                        "maximum": 21600,
+                        "minimum": 60,
+                        "title": "Observe Interval Sec",
+                        "type": "integer"
+                      },
+                      "min_interval_sec": {
+                        "default": 3600,
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "title": "Min Interval Sec",
+                        "type": "integer"
+                      },
+                      "max_per_day": {
+                        "default": 8,
+                        "maximum": 24,
+                        "minimum": 1,
+                        "title": "Max Per Day",
+                        "type": "integer"
+                      },
+                      "delay_after_reset_sec": {
+                        "default": 120,
+                        "maximum": 3600,
+                        "minimum": 0,
+                        "title": "Delay After Reset Sec",
+                        "type": "integer"
+                      },
+                      "verify_delay_sec": {
+                        "default": 90,
+                        "maximum": 600,
+                        "minimum": 0,
+                        "title": "Verify Delay Sec",
+                        "type": "integer"
+                      },
+                      "max_consecutive_failures": {
+                        "default": 3,
+                        "maximum": 10,
+                        "minimum": 1,
+                        "title": "Max Consecutive Failures",
+                        "type": "integer"
+                      },
+                      "max_activation_percent": {
+                        "default": 2,
+                        "exclusiveMinimum": 0,
+                        "maximum": 100,
+                        "title": "Max Activation Percent",
+                        "type": "number"
+                      },
+                      "circuit_cooldown_sec": {
+                        "default": 3600,
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "title": "Circuit Cooldown Sec",
+                        "type": "integer"
+                      },
+                      "circuit_cooldown_max_sec": {
+                        "default": 21600,
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "title": "Circuit Cooldown Max Sec",
+                        "type": "integer"
+                      },
+                      "model": {
+                        "default": "",
+                        "maxLength": 80,
+                        "pattern": "^[a-zA-Z0-9._:-]*$",
+                        "title": "Model",
+                        "type": "string"
+                      },
+                      "timeout_sec": {
+                        "default": 90,
+                        "maximum": 180,
+                        "minimum": 5,
+                        "title": "Timeout Sec",
+                        "type": "integer"
+                      }
+                    },
+                    "title": "QuotaPolicy",
+                    "type": "object"
+                  }
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "policy": {
+                    "$ref": "#/$defs/QuotaPolicy"
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "policy"
+                ],
+                "title": "QuotaPolicyUpdate",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
     "/api/quota-windows": {
       "get": {
         "summary": "Quota Windows",
@@ -6121,6 +6962,13 @@
             },
             "type": "array",
             "title": "Pending"
+          },
+          "watched_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/WatchedJobWait"
+            },
+            "type": "array",
+            "title": "Watched Jobs"
           }
         },
         "type": "object",
@@ -6527,6 +7375,24 @@
         ],
         "title": "ArtifactsOut"
       },
+      "AssignmentResumeOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "assignment_id": {
+            "type": "string",
+            "title": "Assignment Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "assignment_id"
+        ],
+        "title": "AssignmentResumeOut"
+      },
       "BackendsUsageOut": {
         "properties": {
           "telemetry_available": {
@@ -6863,6 +7729,32 @@
         ],
         "title": "CaseBriefOut"
       },
+      "CaseClaimInput": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Claim"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claim",
+          "evidence_refs"
+        ],
+        "title": "CaseClaimInput"
+      },
       "CaseCloseBody": {
         "properties": {
           "outcome": {
@@ -6896,18 +7788,6 @@
               }
             ],
             "title": "Continuation Plan"
-          },
-          "exhaustion_attestation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 8000
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exhaustion Attestation"
           },
           "resolve_pending_approvals": {
             "type": "boolean",
@@ -6995,6 +7875,17 @@
       },
       "CaseDetailOut": {
         "properties": {
+          "next_link_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Link Cursor"
+          },
           "case": {
             "$ref": "#/components/schemas/CaseSummary"
           },
@@ -7188,6 +8079,34 @@
         ],
         "title": "CaseMeta"
       },
+      "CaseObligationInput": {
+        "properties": {
+          "obligation_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Obligation Id"
+          },
+          "requirement": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Requirement"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "obligation_id",
+          "requirement"
+        ],
+        "title": "CaseObligationInput"
+      },
       "CaseOpenBody": {
         "properties": {
           "objective": {
@@ -7250,7 +8169,7 @@
               }
             ],
             "title": "Reason",
-            "default": "operator_manual_close"
+            "default": "operator_manual_cancel"
           },
           "waive_completion_criteria": {
             "type": "boolean",
@@ -7260,7 +8179,7 @@
         },
         "type": "object",
         "title": "CaseOperatorCloseBody",
-        "description": "Operator manual Case closure.\n\n``reason`` is written into the audit trail. Stored completion criteria are\nwaived by default with that reason, so stale blocked Cases can be closed\ndeliberately without weakening the Manager close contract."
+        "description": "Operator cancellation/abandonment of a stale Case.\n\n``reason`` is written into the audit trail. Stored completion criteria are\nwaived by default so cleanup can terminate stale work without marking it as\nobjective success or weakening the Manager close contract."
       },
       "CaseOrphanSweepBody": {
         "properties": {
@@ -7558,6 +8477,28 @@
       },
       "CaseRosterOut": {
         "properties": {
+          "next_session_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Session Cursor"
+          },
+          "next_job_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Job Cursor"
+          },
           "flow_run_id": {
             "type": "string",
             "title": "Flow Run Id"
@@ -7818,6 +8759,21 @@
       },
       "CaseTimelineOut": {
         "properties": {
+          "next_link_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Link Cursor"
+          },
+          "total_event_count": {
+            "type": "integer",
+            "title": "Total Event Count"
+          },
           "flow_run_id": {
             "type": "string",
             "title": "Flow Run Id"
@@ -7843,6 +8799,7 @@
         },
         "type": "object",
         "required": [
+          "total_event_count",
           "flow_run_id",
           "events",
           "evidence",
@@ -8571,6 +9528,17 @@
               }
             ],
             "title": "Node Id"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
           },
           "role_boot": {
             "anyOf": [
@@ -9573,6 +10541,19 @@
             ],
             "title": "Requester Session Id"
           },
+          "expected_deliverable": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Deliverable"
+          },
           "continue_inline": {
             "anyOf": [
               {
@@ -9601,6 +10582,17 @@
           "task_id": {
             "type": "string",
             "title": "Task Id"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Id"
           },
           "session": {
             "anyOf": [
@@ -9661,6 +10653,41 @@
           "status"
         ],
         "title": "InterruptCaseOut"
+      },
+      "JobWatchOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "JobWatchOut"
       },
       "JobsOut": {
         "properties": {
@@ -10480,6 +11507,285 @@
         ],
         "title": "ProjectsOut"
       },
+      "ProtectedClosureReviewBody": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Receipt Id"
+          },
+          "verdict": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Verdict"
+          },
+          "challenge": {
+            "additionalProperties": true,
+            "type": "object",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "title": "Challenge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "verdict",
+          "challenge"
+        ],
+        "title": "ProtectedClosureReviewBody"
+      },
+      "ProtectedContractRevisionBody": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "interpretation": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Interpretation"
+          },
+          "obligations": {
+            "items": {
+              "$ref": "#/components/schemas/CaseObligationInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Obligations"
+          },
+          "completion_criteria": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Completion Criteria"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "interpretation",
+          "obligations"
+        ],
+        "title": "ProtectedContractRevisionBody"
+      },
+      "ProtectedContractRevisionOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "case_id",
+          "revision"
+        ],
+        "title": "ProtectedContractRevisionOut"
+      },
+      "ProtectedEvidenceOut": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "reference_id": {
+            "type": "string",
+            "title": "Reference Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "digest": {
+            "type": "string",
+            "title": "Digest"
+          },
+          "read_id": {
+            "type": "string",
+            "title": "Read Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "submission_id",
+          "revision",
+          "reference_id",
+          "kind",
+          "source_id",
+          "content",
+          "digest",
+          "read_id"
+        ],
+        "title": "ProtectedEvidenceOut"
+      },
+      "ProtectedReceiptOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "receipt_id": {
+            "type": "string",
+            "title": "Receipt Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "receipt_id",
+          "revision"
+        ],
+        "title": "ProtectedReceiptOut"
+      },
+      "ProtectedSubmissionBody": {
+        "properties": {
+          "obligation_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Obligation Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/CaseClaimInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Claims"
+          }
+        },
+        "type": "object",
+        "required": [
+          "obligation_id",
+          "task_id",
+          "claims"
+        ],
+        "title": "ProtectedSubmissionBody"
+      },
+      "ProtectedSubmissionDetailOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "submission": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Submission"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "submission"
+        ],
+        "title": "ProtectedSubmissionDetailOut"
+      },
+      "ProtectedSubmissionOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "submission_id",
+          "revision"
+        ],
+        "title": "ProtectedSubmissionOut"
+      },
+      "ProtectedSubmissionReviewBody": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Receipt Id"
+          },
+          "verdict": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Verdict"
+          },
+          "inspected_digests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "minProperties": 1,
+            "title": "Inspected Digests"
+          },
+          "challenge": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Challenge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "verdict",
+          "inspected_digests"
+        ],
+        "title": "ProtectedSubmissionReviewBody"
+      },
       "PublishArtifactOut": {
         "properties": {
           "ok": {
@@ -10613,6 +11919,251 @@
         ],
         "title": "PushUnsubscribeBody"
       },
+      "QuotaConfigOut": {
+        "properties": {
+          "providers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/QuotaProviderStatusOut"
+            },
+            "type": "object",
+            "title": "Providers"
+          },
+          "migration": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Migration"
+          },
+          "acceptance": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Acceptance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "providers",
+          "migration",
+          "acceptance"
+        ],
+        "title": "QuotaConfigOut"
+      },
+      "QuotaPolicy": {
+        "properties": {
+          "observation_enabled": {
+            "type": "boolean",
+            "title": "Observation Enabled",
+            "default": false
+          },
+          "prewarm_enabled": {
+            "type": "boolean",
+            "title": "Prewarm Enabled",
+            "default": false
+          },
+          "node_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._:-]{0,128}$",
+            "title": "Node Id",
+            "default": ""
+          },
+          "principal_hash": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64})?$",
+            "title": "Principal Hash",
+            "default": ""
+          },
+          "observe_interval_sec": {
+            "type": "integer",
+            "maximum": 21600.0,
+            "minimum": 60.0,
+            "title": "Observe Interval Sec",
+            "default": 300
+          },
+          "min_interval_sec": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Min Interval Sec",
+            "default": 3600
+          },
+          "max_per_day": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 1.0,
+            "title": "Max Per Day",
+            "default": 8
+          },
+          "delay_after_reset_sec": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Delay After Reset Sec",
+            "default": 120
+          },
+          "verify_delay_sec": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Verify Delay Sec",
+            "default": 90
+          },
+          "max_consecutive_failures": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Consecutive Failures",
+            "default": 3
+          },
+          "max_activation_percent": {
+            "type": "number",
+            "maximum": 100.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Activation Percent",
+            "default": 2
+          },
+          "circuit_cooldown_sec": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Circuit Cooldown Sec",
+            "default": 3600
+          },
+          "circuit_cooldown_max_sec": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Circuit Cooldown Max Sec",
+            "default": 21600
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^[a-zA-Z0-9._:-]*$",
+            "title": "Model",
+            "default": ""
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "maximum": 180.0,
+            "minimum": 5.0,
+            "title": "Timeout Sec",
+            "default": 90
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "QuotaPolicy"
+      },
+      "QuotaPolicyOut": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/QuotaPolicy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "revision",
+          "policy"
+        ],
+        "title": "QuotaPolicyOut"
+      },
+      "QuotaProviderStatusOut": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/QuotaPolicy"
+          },
+          "capabilities": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Capabilities"
+          },
+          "state": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "State"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "next_observe": {
+            "type": "number",
+            "title": "Next Observe"
+          },
+          "next_prewarm": {
+            "type": "number",
+            "title": "Next Prewarm"
+          },
+          "pending_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Operation"
+          },
+          "unsettled_attempt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled Attempt"
+          },
+          "available_runtimes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Available Runtimes"
+          },
+          "legacy_prewarm_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Prewarm Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "policy",
+          "capabilities",
+          "state",
+          "reason",
+          "next_observe",
+          "next_prewarm",
+          "pending_operation",
+          "unsettled_attempt"
+        ],
+        "title": "QuotaProviderStatusOut"
+      },
       "QuotaWindowsOut": {
         "properties": {
           "enabled": {
@@ -10711,6 +12262,13 @@
             },
             "type": "array",
             "title": "Pending"
+          },
+          "watched_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/WatchedJobWait"
+            },
+            "type": "array",
+            "title": "Watched Jobs"
           }
         },
         "type": "object",
@@ -12038,6 +13596,11 @@
             "type": "object",
             "title": "Context Fill"
           },
+          "context_economics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Context Economics"
+          },
           "reason": {
             "anyOf": [
               {
@@ -12056,7 +13619,8 @@
           "items",
           "generated_at",
           "coverage",
-          "context_fill"
+          "context_fill",
+          "context_economics"
         ],
         "title": "TimelineOut"
       },
@@ -13181,6 +14745,11 @@
           "cost": {
             "$ref": "#/components/schemas/CostEstimate"
           },
+          "provider_cost": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Provider Cost"
+          },
           "usage_state": {
             "type": "string",
             "enum": [
@@ -13190,6 +14759,22 @@
               "unavailable"
             ],
             "title": "Usage State"
+          },
+          "usage_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "in_flight",
+                  "incomplete_coverage",
+                  "no_counters"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Reason"
           }
         },
         "type": "object",
@@ -13197,6 +14782,7 @@
           "session_id",
           "tokens",
           "cost",
+          "provider_cost",
           "usage_state"
         ],
         "title": "UsageOut"
@@ -13326,6 +14912,40 @@
           "outcome"
         ],
         "title": "WaitOutcome"
+      },
+      "WatchedJobWait": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "case_id",
+          "state"
+        ],
+        "title": "WatchedJobWait"
       },
       "WorkBucketCounts": {
         "properties": {

@@ -1626,6 +1626,68 @@ class WorkerAgent:
         held = self._sender_caps().get(session_id) if session_id else None
         return held[0] if held else None
 
+    def _case_caps(self) -> Dict[str, Tuple[str, str, bool]]:
+        """session_id → (capability id, raw token, birth-only flag), in memory."""
+        caps = self.__dict__.get("_case_cap_cache")
+        if caps is None:
+            caps = {}
+            self.__dict__["_case_cap_cache"] = caps
+        return caps
+
+    def _held_case_capability_id(self, session_id: str) -> Optional[str]:
+        held = self._case_caps().get(session_id) if session_id else None
+        return held[0] if held else None
+
+    def _provision_case_capability(
+        self, session_id: str, backend_name: str, grant: Any,
+    ) -> bool:
+        """Provision claim authority into the backend session without persisting it."""
+        if not session_id:
+            return False
+        caps = self._case_caps()
+        held = caps.get(session_id)
+        token: Optional[str] = None
+        birth: bool = False
+        update_cache: Optional[tuple[str, str, bool]] = None
+        if isinstance(grant, dict):
+            capability_id = grant.get("capability_id")
+            raw = grant.get("token")
+            birth = bool(grant.get("birth"))
+            if isinstance(capability_id, str) and capability_id:
+                if isinstance(raw, str) and raw:
+                    token = raw
+                    update_cache = (capability_id, raw, birth)
+                elif held is not None and held[0] == capability_id:
+                    token = held[1]
+                    if len(held) > 2:
+                        birth = bool(held[2])
+                else:
+                    return False
+            else:
+                return False
+        else:
+            # A non-Case task does not prove that the backend MCP child has been
+            # replaced. Keep its now-stale token so the next protected claim can
+            # present the same capability id and rotate it safely if needed.
+            if held is not None:
+                token = held[1]
+                birth = bool(held[2]) if len(held) > 2 else False
+        backend = (getattr(self, "_backends", None) or {}).get(backend_name or "claude")
+        provision = getattr(backend, "provision_case_capability", None)
+        if callable(provision):
+            try:
+                provisioned: bool = bool(provision(session_id, token, birth=birth))
+                if provisioned and update_cache is not None:
+                    caps[session_id] = update_cache
+                return provisioned
+            except Exception as e:  # noqa: BLE001 — claim authority must fail closed
+                logger.warning("event=case_provision_failed session_id=%s err=%s",
+                               session_id, type(e).__name__)
+                return False
+        if update_cache is not None:
+            return False
+        return token is None
+
     def _provision_sender_capability(
         self, session_id: str, backend_name: str, grant: Any,
     ) -> None:
@@ -1688,6 +1750,7 @@ class WorkerAgent:
                     # [A82 Stage 5] The sender-capability generation held for
                     # this session (None ⇒ none held ⇒ the gateway mints).
                     "sender_capability_generation": self._held_sender_generation(session_hint),
+                    "case_capability_id": self._held_case_capability_id(session_hint),
                 },
             )
         except urllib.error.HTTPError as e:
@@ -1712,6 +1775,13 @@ class WorkerAgent:
             str(task_row.get("session_id") or ""), str(task_row.get("backend") or ""),
             claim_response.get("sender_capability"),
         )
+        if not self._provision_case_capability(
+            str(task_row.get("session_id") or ""), str(task_row.get("backend") or ""),
+            claim_response.get("case_capability"),
+        ):
+            logger.error("event=case_capability_provision_failed task_id=%s — not starting", task_id)
+            await self._release_managed_claim(task_id, claim_token)
+            return None
         try:
             self._claim_record(
                 task_id, claim_token=claim_token, status="claimed", invoked=False,

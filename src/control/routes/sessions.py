@@ -478,6 +478,7 @@ def build_router(
     )
     async def api_instructions(
         body: InstructionBody,
+        request: Request,
         idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
         principal: Optional[str] = Header(default=None, alias=PRINCIPAL_HEADER),
     ) -> JSONResponse:
@@ -507,6 +508,47 @@ def build_router(
             if config.mesh.jobs_read_mode != "controller" or not config.mesh.enabled or interval <= 0:
                 raise HTTPException(status_code=503, detail="assignment_requires_shared_controller_and_wake_dispatcher")
 
+        protected_actor_identity: Optional[str] = None
+        if body.case_id:
+            from src.control.db import get_db
+
+            db = get_db()
+            if db is None:
+                raise HTTPException(status_code=503, detail="Case authority store unavailable")
+            case = db.get_flow_run(body.case_id)
+            if case is not None and case.get("protected_case"):
+                capability = getattr(request.state, "case_capability", None)
+                if (
+                    capability is None
+                    or capability.case_id != body.case_id
+                    or capability.role != "manager"
+                    or "dispatch" not in capability.actions
+                    or not body.session_id
+                    or not body.requester_session_id
+                    or capability.session_id != body.requester_session_id
+                    or not body.expected_deliverable
+                    or body.parent_flow_run_id
+                    or (principal or "").strip().lower() != core.AUTOMATION_PRINCIPAL
+                    or not idempotency_key
+                    or len(idempotency_key) > 256
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Protected Case dispatch requires a scoped Manager assignment and idempotency key",
+                    )
+                protected_actor_identity = capability.principal_id
+        elif body.session_id:
+            session = orchestrator.session_service.store.get(body.session_id)
+            authorization = request.headers.get("authorization", "")
+            owner_actor = core._web_owner_actor_identity(authorization)
+            if (
+                owner_actor is not None
+                and session is not None
+                and session.case_role == "manager"
+                and (principal or "").strip().lower() != core.AUTOMATION_PRINCIPAL
+            ):
+                protected_actor_identity = owner_actor
+
         # Durable assignments replay from the admission ledger, including
         # validation of the original payload and the surviving assignment id.
         cached_key = None if body.expected_deliverable is not None else idempotency_key
@@ -525,6 +567,7 @@ def build_router(
                     # last_user_message / last_task_id (queued is not busy).
                     task_id = await core._submit_managed_instruction(
                         orchestrator, body, session, idempotency_key, principal,
+                        protected_actor_identity=protected_actor_identity,
                     )
                     session = orchestrator.session_service.store.get(session.session_id)
                     resp = {"ok": True, "task_id": str(task_id),
@@ -570,8 +613,26 @@ def build_router(
     )
     def api_create_session(
         body: CreateSessionBody,
+        request: Request,
         idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
+        if body.case_id:
+            from src.control.db import get_db
+
+            db = get_db()
+            if db is None:
+                raise HTTPException(status_code=503, detail="Case authority store unavailable")
+            case = db.get_flow_run(body.case_id)
+            if case is not None and case.get("protected_case"):
+                capability = getattr(request.state, "case_capability", None)
+                if (
+                    capability is None or capability.case_id != body.case_id
+                    or capability.role != "manager" or "dispatch" not in capability.actions
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Protected worker session creation requires Manager dispatch authority",
+                    )
         with idem_guard("create_session", idempotency_key) as cached:
             if cached is not None:
                 return JSONResponse(cached)

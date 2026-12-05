@@ -6,7 +6,7 @@ owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A111             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-04T16:39:41.086028+00:00"
+updated_at: "2026-12-05T13:21:12.007669+00:00"
 ```
 
 # DISPATCH — A111 · One bounded objective, intent preserved, independently verified closure
@@ -14,7 +14,8 @@ updated_at: "2026-12-04T16:39:41.086028+00:00"
 **Level:** 3 (agent authority, DB invariants, distributed recovery, service boundaries).
 **Type:** staged engineering + empirical review calibration + production acceptance.
 **Authored:** 2026-11-10, Europe/Vilnius. **Revised:** 2026-11-17.
-**Packet:** ready for staged execution; implementation not started.
+**Packet:** P0 plan review accepted 2026-12-04; P1/P2 implementation underway on `feat/a111-p1`.
+The implementation remains unmerged and the protected-Case feature flag remains default-off.
 **Issue:** [#292](https://github.com/nydiokar/AI-team/issues/292) — execution entry point; this packet owns scope/state/evidence.
 **Authorization:** operator-requested autonomous implementation, verification and shipping
 within this packet and the repository workflow. Make routine engineering decisions and
@@ -408,30 +409,51 @@ genuine blocker produces a safe, useful outcome but does not count as successful
 
 ## Service boundaries — mandatory implementation checks
 
-Before closing P1–P4, fill actual measured limits beside each touched receiver/consumer here.
-Initial ceilings for the new submission/review work are four active DB mutations and two
-concurrent independent reviews globally, one per Case; admission must reject/backpressure
-excess rather than accumulate an unbounded in-memory waiter list. Preserve permits until the
-underlying DB/tool work ends, even if the HTTP waiter is cancelled.
+Code-configured limits below are per FastAPI/gateway process; they are not fleet-wide guarantees.
+They describe bounds in the working tree, not production load measurements. Preserve permits until
+the underlying DB/tool work ends, even if the HTTP waiter is cancelled.
 
-- **Memory at N=100:** only admitted work runs; no inline artifact contents. Start with a 64 KiB
-  serialized submission, <=32 criteria and <=64 evidence refs; oversized contracts require
-  explicit decomposition or owner-visible limit change, never silent truncation. Reference
-  fetches stream with byte/decompression limits. Measure peak overhead with hostile inputs.
-- **Input:** strict typed schema, bounded identifiers/strings/ref counts, allowlisted URI/path
-  resolution and no arbitrary command execution. Corrupt/missing evidence gets structured errors.
-- **Timeout:** five-second ingress body deadline, bounded DB lock/cooperative query budget,
-  asynchronous review with a persisted deadline <=120 seconds excluding authorized queued jobs.
-  Timeout leaves a recoverable pending/insufficient obligation; never PASS or unlimited retry.
-  Document native IO/provider termination limits, clean process groups, and test lost responses.
-- **Backing resources:** unavailable canonical DB means refuse mutation; missing artifact,
-  node, model or evaluator means explicit recoverable failure/insufficient evidence. S1 alone
-  fails open because it is advisory. No fallback to an unverified success or a second store.
-- **Data efficiency:** indexed, bounded batched reads over obligations/revisions; no N+1 per
-  artifact/task and no oldest-N event scan as state. Size retention/indexes using measured data.
+- **Ingress/body memory:** capped mutating Case requests have a five-second streamed-body deadline.
+  Bare `/api/cases` allows two 262,144-character text fields at up to 12 JSON bytes per character
+  plus the 256 KiB envelope, for a 6,553,600-byte request cap and one concurrent read. Case spec
+  authoring allows one 262,144-character text field under the same JSON expansion/envelope bounds,
+  for a 3,407,872-byte cap and one concurrent read. Submissions are 64 KiB × 4; submission review
+  and closure review are each 64 KiB × 2; contract revision is 64 KiB × 4. Other Case mutations
+  are 256 KiB × 4. These seven separate pre-auth Case pools cap simultaneous raw Case-body buffering
+  at 11.25 MiB per process. `/api/manager` and `/api/instructions`
+  each admit two bodies of at most 3,983,872 bytes each; together, Case/Manager/Instruction pools
+  cap raw bodies at 27,731,968 bytes (about 26.45 MiB). The turn-request create/edit routes are
+  each 256 KiB × 4; its three 16 KiB control routes are each × 4, for another 2,293,760 bytes.
+  All listed pools together cap raw bodies at 30,025,728 bytes (about 28.63 MiB), before decoded
+  objects and Python/ASGI overhead. The body middleware transiently holds chunk buffers and a joined
+  copy; full process RSS is not measured. Tests cover stalled reads, oversize bodies and gate
+  rejection. Native proxy/ASGI transport buffers and hostile-input RSS at N=100 remain unmeasured;
+  measure before a broader rollout.
+- **Request/data size:** contract interpretation is bounded to 64 KiB and protected intake
+  objectives to 8 KiB; each obligation
+  and criterion has bounded strings, <=32 obligations/criteria; submissions accept <=32 claims
+  with <=64 evidence refs per claim. Each canonical evidence ref is <=256 KiB and one evidence
+  bundle <=1 MiB. Total Case
+  submissions, revisions, closure reviews and evidence readers also have durable DB caps. Malformed,
+  missing, cross-Case and nonterminal evidence returns a structured refusal. A prepared protected
+  Worker context is one validated snapshot capped at 256 KiB; missing or oversized context blocks
+  activation instead of dispatching a narrowed task.
+- **Concurrency:** Case write handlers admit four requests, evidence reads admit four, and review
+  receipt handlers admit two per process; all reject excess instead of queueing in memory. The DB
+  managed-write lock serializes mutations. A one-reviewer-per-Case reservation and fleet-wide
+  review cap are not implemented; P3 must integrate/provision the existing reviewer before any
+  protected admission, and this per-process cap must not be described as global.
+- **Timeout:** `_managed_write` gives its process lock plus SQLite busy wait one five-second
+  deadline. Existing read snapshots have a ten-second cooperative SQLite VM budget where used; this
+  is not a hard native-I/O, Python, response-serialization or socket deadline. The actual model
+  reviewer path and persisted <=120-second review deadline are not implemented yet; they remain P3.
+  Provider subprocess termination and ASGI/proxy slow-reader behavior need measurement and an
+  explicit operational policy before pilots. A timeout/backing-store failure never records PASS.
+- **Backing resources/data efficiency:** an unavailable canonical DB refuses mutation; evidence is
+  resolved in indexed/batched DB reads, not an N+1 artifact loop. Reviewer/model absence remains an
+  explicit P3 integration gate. No fallback store or unverified success is introduced.
 
-No new limit is claimed as implemented by this packet. Any deferred boundary requires a concrete
-reason and scope note in CONTEXT before its implementation stage can close.
+Any limit not implemented or measured is a written P3/P4 deferral above, not an implicit guarantee.
 
 ## P0 findings — 2026-12-04
 
@@ -649,7 +671,7 @@ labels were available; P0 records that remaining preparation explicitly instead 
    rejected; cancellation/abandonment remains explicit and cannot satisfy success. Manual Web
    cleanup uses the non-success disposition, and `/api/work`/UI project success vs cleanup.
    Retire the count gate and its public hint when this policy cuts over.
-7. After an independent reviewer accepts the corrected P0 plan, stage the additive P1 schema/API
+7. With the corrected P0 plan independently accepted on 2026-12-04, stage the additive P1 schema/API
    work on `feat/a111-p1`, with focused tests and measured boundary behavior. Keep the existing
    four DB-mutation and two concurrent-review ceilings, 64 KiB contract/submission payload,
    <=32 criteria, <=64 evidence refs, bounded reads, and explicit timeout/resource failures from
@@ -682,8 +704,8 @@ reader exists) and defines Web operator authority as an explicit dashboard crede
 the worker token, with Telegram authority rooted in its authorized/owning user ID recorded at task
 ingress. Missing either authority path fails closed. The reviewer also requested evidence-less
 `met` and missing-review-receipt tests before source edits; these are now explicit in the TDD order.
-A third independent review is required before production code. No production implementation has
-started.
+A third independent plan review was still required at this point in the history; the later
+source-grounding follow-up below records its acceptance before implementation began.
 
 ## Implementation map and verification targets
 
@@ -820,6 +842,87 @@ open. A commit or test count alone cannot close the dispatch.
   no remaining P0/P1 plan blocker. The reviewer did not rerun the focused suite. Before P1 closes,
   implementation verification must exercise the protections through the actual Telegram ingress
   and evidence API, including persistence of the trusted Telegram actor identity.
+
+### P1/P2 implementation update — 2026-12-04
+
+- Began the authorized runtime implementation on `feat/a111-p1`; the flag remains false by default.
+  The first independent code audit rejected the patch with six actionable findings: stale closure
+  reads, capability rotation not reaching live Claude/Codex sessions, missing protected Case birth
+  for existing Managers, cached `/api/manager` results before credential checks, a generic DB close
+  bypass, and pre-auth body reads without a deadline. A later trace also found missing full owner
+  context in prepared Worker turns and a contract-revision race with active assignments. Added
+  regressions and fixes for these paths. The fresh no-edit adversarial review is pending; P1/P2 are
+  not marked closed yet.
+- Claim-time Manager/Worker authority now follows the canonical task and exact current Case,
+  assignment and revision into the backend session. Trusted existing Web/Telegram owner turns can
+  birth a Case using a one-turn hashed authority. A later owner-turn contract revision requires the
+  same original actor identity, one active human/operator turn and current Manager membership in
+  the DB transaction; Manager MCP exposes a deterministic-idempotency revision tool. Shared worker
+  bearer does not establish that authority. Worker submission still records bounded claims/evidence;
+  closure receipts bind current reads for every required evidence ref. Contract revision returns a
+  conflict while any delegated assignment is active, waiting, continuing or unresolved, or its
+  active turn is queued, pending, claimed, running or `recovery_required`. This includes the short interval
+  after a final disposition but before the task settles; the owner can retry after it resolves, so
+  a prepared old-revision task cannot gain new-revision submission authority.
+- At managed-turn preparation, the controller now loads the immutable owner input and latest
+  interpretation, criteria and obligations with one assignment/contract query, validates the
+  structure, and injects a JSON snapshot into each protected Worker turn. The serialized context
+  is capped at 256 KiB and fails closed if malformed or oversized; task objective and expected
+  deliverable remain visible as the bounded assignment slice.
+- Rework/revision rotates the Case capability and rebinds the next safe Claude/Codex managed turn.
+  Protected terminal state is writable only through the typed close path. `/api/manager` checks
+  explicit dashboard credentials before cache lookup and binds replay to request content.
+- The targeted touched-module suite reports 310 passed; this is offline mechanism
+  verification, not reviewer quality, held-out accuracy or useful-work evidence. A task-server
+  claim payload serialization error found in that run was fixed and regression-tested. No paid
+  model call, protected production enrollment, pilot, worker restart or feature activation occurred.
+- This implementation stage still needs fresh adversarial acceptance, the final targeted rerun,
+  required CI, PR merge and authorized gateway deployment. P3 reviewer provisioning, P5 held-out
+  judgment, and P6 pilots/24-hour observation remain open gates; whole-dispatch closure is not
+  claimed.
+
+### P1/P2 adversarial follow-up — 2026-12-05
+
+- The cross-layer review found that `TaskOrchestrator.close_case` still applied the legacy
+  dispatch-count gate before reaching the protected DB closer. That could reject an evidence-complete
+  one-dispatch result. Removed the gate, runtime flag, attestation input/event and MCP guidance; the
+  canonical protected DB acceptance checks remain authoritative, and a stale env value is inert.
+  The Manager continuation plan remains a handoff record and does not substitute for evidence.
+- The API contract coverage test found five protected Case routes without documented success
+  envelopes. Added response models matching their existing JSON bodies and regenerated
+  `docs/api/openapi.json` and `docs/api/ERRORS.md` from the application.
+- The alternate `/api/sessions/{id}/turn-requests` path had two cross-layer defects: its auth
+  adapter passed credentials where the auth dependency expected the request, and it omitted the
+  trusted explicit-dashboard owner identity used by `/api/instructions`. Fixed the dependency call,
+  shared the credential-gated actor derivation, and propagated it only for operator-authenticated
+-  Manager turns. Added four pre-body read slots to turn-request create/edit and small mutation
+  routes. The original 64 KiB bare-case cap also conflicted with the existing two 262,144-character
+  intake fields. It is now 6,553,600 bytes with one admitted read; this preserves declared field
+  limits even for JSON-escaped Unicode while keeping concurrent raw intake buffering bounded.
+- The four failures in the first selector-direct run were resolved: valid oversized-field test input
+  now reaches schema validation and returns 422; wait-group tests seed a canonical legacy Case
+  because the runtime route correctly returns 404 for a Case absent from the DB.
+- Final A111 cross-layer command: `.venv/bin/pytest -n 4 tests/test_body_cap.py
+  tests/test_turn_queue_api.py tests/test_control_api_wait_group.py tests/test_control_api_write.py
+  tests/test_protected_case_claim.py tests/test_protected_case_contract.py
+  tests/test_protected_case_api.py tests/test_case_evidence.py tests/test_case_closure.py
+  tests/test_review_emitter.py tests/test_control_api_work.py tests/test_control_api_auth_coverage.py
+  tests/test_telegram_session_flow.py tests/test_turn_queue_producer1.py tests/test_turn_queue_4b.py
+  tests/test_mcp_manager.py tests/test_claude_driver_manager_tools.py tests/test_delegated_assignment.py
+  tests/test_build_info.py tests/test_manager_role.py tests/test_response_model_coverage.py
+  tests/test_runtime_flag_names_registered.py --tb=short` → **463 passed, 126 existing
+  `datetime.utcnow()` deprecation warnings** in 48.58s.
+- Selector-direct set: `.venv/bin/pytest -n 4` on the 32 files listed by
+  `python3 .claude/skills/running-targeted-tests/scripts/select_tests.py` → **719 passed, 268
+  existing deprecation warnings** in 75.27s. The selector has no file-name match for
+  `src/control/routes/cases.py` or `turn_requests.py`; mounted-router coverage is in
+  `test_protected_case_api.py` and `test_turn_queue_api.py`. No full/e2e suite was run.
+- `py_compile`, `git diff --check` pass. Dispatch audit: 121 packets, 0 missing/orphan state blocks;
+  strict mode still flags unrelated stale A105/A117/A118 packets. A fresh independent no-edit
+  code-review verdict is still pending. Offline checks do not prove model judgment, held-out
+  accuracy, protected production behavior or useful pilots.
+- A fresh independent no-edit code-review verdict is still pending. These offline checks do not
+  demonstrate model judgment, held-out accuracy, protected production behavior or useful pilots.
 
 ## Milestone (burndown)
 

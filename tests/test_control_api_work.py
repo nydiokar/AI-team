@@ -80,6 +80,7 @@ def test_operator_close_waives_completion_criteria(client, db, orch):
             fid,
             {
                 "actor": "operator",
+                "outcome": "cancelled",
                 "criteria_reconciliation": [
                     {
                         "criterion": "tests green",
@@ -95,6 +96,30 @@ def test_operator_close_waives_completion_criteria(client, db, orch):
             },
         )
     ]
+
+
+def test_operator_cleanup_has_non_success_outcome(client, db, orch, monkeypatch):
+    import src.control.db as db_mod
+    from src.orchestrator import TaskOrchestrator
+
+    monkeypatch.setattr(db_mod, "get_db", lambda: db)
+    orch._clear_session_case_affiliation = lambda _session_id, _case_id: None
+    orch.close_case = TaskOrchestrator.close_case.__get__(orch, TaskOrchestrator)
+    fid = db.open_case("obj", "sess-operator-cleanup", completion_criteria="ship it")
+
+    response = client.post(
+        f"/api/cases/{fid}/operator-close",
+        headers=_auth(),
+        json={"reason": "abandoned stale work"},
+    )
+
+    assert response.status_code == 200
+    work = client.get("/api/work", headers=_auth())
+    assert work.status_code == 200
+    case = next(row for row in work.json()["cases"] if row["flow_run_id"] == fid)
+    assert case["status"] == "cancelled"
+    events = db.list_flow_events(fid, limit=20)
+    assert any(event["event_type"] == "case.operator_cancelled" for event in events)
 
 
 # --- list ------------------------------------------------------------------
