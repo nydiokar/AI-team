@@ -235,6 +235,67 @@ async def test_persisted_budget_uncertainty_and_delayed_verification(quota):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "behavior, expected",
+    [("opened", "opened"), ("opened_zero", "opened"), ("stays_idle", "uncertain"),
+     ("weekly_exhausted", "codex_weekly_quota_exhausted"),
+     ("monthly", "codex_window_duration_mismatch:43200")],
+)
+async def test_codex_rolling_idle_reset_through_carrier(quota, monkeypatch, behavior, expected):
+    clock = utc_now()
+    opened_at = None
+    opens_window = behavior in ("opened", "opened_zero")
+
+    def limits(_timeout):
+        reset = opened_at + timedelta(hours=5) if opens_window and opened_at else clock + timedelta(hours=5)
+        return {"primary": {
+            "used_percent": int(behavior == "opened" and opened_at is not None),
+            "window_minutes": 43200 if behavior == "monthly" else 300,
+            "resets_at": int(reset.timestamp()),
+        }, "secondary": {
+            "used_percent": 100 if behavior == "weekly_exhausted" else 30, "window_minutes": 10080,
+            "resets_at": int((clock + timedelta(days=4)).timestamp()),
+        }}
+
+    def activate(*args):
+        nonlocal opened_at
+        opened_at = clock
+        return activate_fixture(*args)
+
+    activate_fixture = quota.fake.prewarm_quota
+    monkeypatch.setattr(quota.fake, "read_account_rate_limits", limits)
+    monkeypatch.setattr(quota.fake, "prewarm_quota", activate)
+    monkeypatch.setattr("src.services.quota_window_coordinator.utc_now", lambda: clock)
+    # The adapter's default clock is bound at definition time.
+    from src.services.quota_operations import CodexRateLimitsQuotaAdapter
+
+    monkeypatch.setattr("src.services.quota_operations.CodexRateLimitsQuotaAdapter",
+                        lambda **kwargs: CodexRateLimitsQuotaAdapter(**kwargs, now=lambda: clock))
+    clock += timedelta(seconds=1)
+    assert configure(quota, "codex", False, True, observe_interval_sec=60, verify_delay_sec=90).status_code == 200
+    for _ in range(3):
+        await tick(quota, now=clock)
+    status = quota.scheduler.read_status()["providers"]["codex"]
+    assert status["reason"] == (expected if behavior == "monthly" else "codex_idle_unconfirmed")
+    assert quota.fake.turns["codex"] == 0
+
+    clock += timedelta(seconds=61)
+    for _ in range(9):
+        await tick(quota, now=clock)
+    if behavior in ("monthly", "weekly_exhausted"):
+        assert quota.fake.turns["codex"] == 0
+        assert quota.scheduler.read_status()["providers"]["codex"]["reason"] == expected
+        return
+    assert quota.fake.turns["codex"] == 1
+    clock += timedelta(seconds=95)
+    for _ in range(6):
+        await tick(quota, now=clock)
+    status = quota.scheduler.read_status()["providers"]["codex"]
+    assert status["state"]["last_outcome"] == expected
+    assert quota.fake.turns["codex"] == 1
+
+
+@pytest.mark.asyncio
 async def test_mismatch_and_simultaneous_ticks_never_submit(quota):
     assert configure(quota, "claude", False, True, principal_hash="a" * 64).status_code == 200
     await asyncio.gather(*(quota.scheduler.tick() for _ in range(10)))

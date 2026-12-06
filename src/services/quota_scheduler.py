@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -18,8 +19,14 @@ from src.services.quota_operations import (
 )
 from src.services.quota_policy_store import PolicyConflict, QuotaPolicy, QuotaPolicyStore, QuotaPolicyUpdate
 from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
-from src.services.quota_window_coordinator import QuotaWindowCoordinator, normalize_utc, utc_now
-from src.services.quota_window_prewarmer import usable_window
+from src.services.quota_window_coordinator import QuotaWindowCoordinator, normalize_utc, utc_iso, utc_now
+from src.services.quota_window_prewarmer import (
+    CODEX_RESET_TOLERANCE,
+    CODEX_WINDOW_LENGTH,
+    PrewarmDecision,
+    codex_projected_reset,
+    usable_window,
+)
 
 logger = logging.getLogger(__name__)
 LOCAL_NODE = "local"
@@ -338,10 +345,24 @@ class QuotaScheduler:
                 if spec.anchored and usable_window(sample, now):
                     warm.note_anchor_drift(sample)
                 if op.kind == "observe":
+                    prewarm_due = None
+                    if op.provider == "codex" and policy.prewarm_enabled and codex_projected_reset(sample):
+                        schedule = ps.schedule(op.provider, policy)
+                        if schedule["reason"] == "window_already_open":
+                            prewarm_due = min(at, schedule["next_prewarm"])
                     ps.save_schedule(conn, op.provider, op.principal_hash, warm,
-                                     observe_due=at + policy.observe_interval_sec)
+                                     observe_due=at + policy.observe_interval_sec, prewarm_due=prewarm_due)
                 else:
-                    decision = warm.decide(sample)
+                    blocked = ""
+                    if op.provider == "codex":
+                        sample, blocked = self._codex_precheck(conn, op, policy, now, sample, receipt)
+                    if blocked:
+                        decision = PrewarmDecision(
+                            action="skip_no_telemetry", reason=blocked,
+                            next_check_at=now + timedelta(seconds=policy.observe_interval_sec),
+                        )
+                    else:
+                        decision = warm.decide(sample)
                     wake = warm._delay_until(decision.next_check_at)
                     ps.save_schedule(conn, op.provider, op.principal_hash, warm,
                                      prewarm_due=at + wake, reason=decision.reason)
@@ -353,6 +374,51 @@ class QuotaScheduler:
             else:
                 self._verify(conn, op, policy, now, warm, sample, receipt)
         return context
+
+    def _codex_precheck(
+        self, conn: sqlite3.Connection, op: QuotaOperation, policy: QuotaPolicy, now: datetime,
+        sample: dict[str, Any] | None, receipt: QuotaReceipt | None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        if sample is None or not usable_window(sample, now):
+            return None, (sample or {}).get("unavailable_reason") or (receipt.error if receipt else "")
+        if not codex_projected_reset(sample):
+            if sample["reset_at"] is None and sample["used_percent"] != 0:
+                return None, "codex_reset_missing_with_usage"
+            return sample, ""
+
+        observed_at = normalize_utc(sample["observed_at"])
+        reset_at = normalize_utc(sample["reset_at"])
+        assert observed_at is not None and reset_at is not None
+        previous_rows = conn.execute(
+            """SELECT * FROM snapshots
+               WHERE provider='codex' AND principal_hash=? AND bucket_id=? AND observed_at<?
+               ORDER BY observed_at DESC LIMIT 4""",
+            (op.principal_hash, sample["bucket_id"], utc_iso(observed_at)),
+        )
+        for previous in previous_rows:
+            if not codex_projected_reset(dict(previous)):
+                return None, "codex_idle_unconfirmed"
+            previous_at = normalize_utc(previous["observed_at"])
+            previous_reset = normalize_utc(previous["reset_at"])
+            assert previous_at is not None and previous_reset is not None
+            spacing = observed_at - previous_at
+            if spacing < timedelta(seconds=45):
+                # Observe and precheck may both run just seconds apart.
+                continue
+            if (spacing <= timedelta(seconds=policy.observe_interval_sec + 180)
+                    and abs(reset_at - previous_reset - spacing) <= CODEX_RESET_TOLERANCE):
+                break
+            return None, "codex_idle_unconfirmed"
+        else:
+            return None, "codex_idle_unconfirmed"
+        weekly = receipt.evidence.snapshot("codex_seven_day") if receipt and receipt.evidence else None
+        if weekly is None or not usable_window(weekly, now) or weekly["reset_at"] is None:
+            return None, (weekly or {}).get("unavailable_reason") or "codex_weekly_quota_unavailable"
+        if weekly["limit_reached"] or weekly["used_percent"] >= 100:
+            return None, "codex_weekly_quota_exhausted"
+        # Feed the idle interpretation into the existing gates, including the
+        # claim-time check. Keep provider observations intact in the quota store.
+        return {**sample, "reset_at": None}, ""
 
     def _verify(
         self, conn: Any, op: QuotaOperation, policy: QuotaPolicy, now: datetime,
@@ -371,6 +437,14 @@ class QuotaScheduler:
                          (at + policy.observe_interval_sec, op.prior_run))
             return
         reset_at = normalize_utc((sample or {}).get("reset_at"))
+        finished_at = datetime.fromtimestamp(original["finished"] or attempt["started"], tz=now.tzinfo)
+        if op.provider == "codex" and reset_at is not None:
+            started_at = datetime.fromtimestamp(attempt["started"], tz=now.tzinfo)
+            anchor = reset_at - CODEX_WINDOW_LENGTH
+            if (codex_projected_reset(sample) or not started_at - CODEX_RESET_TOLERANCE
+                    <= anchor <= finished_at + CODEX_RESET_TOLERANCE):
+                sample = None
+                reset_at = None
         if result and result.ok and (not usable_window(sample, now) or not reset_at or reset_at <= now):
             if not data.get("verification_delayed"):
                 data["verification_delayed"] = True
@@ -381,7 +455,7 @@ class QuotaScheduler:
         spec = QUOTA_PROVIDER_SPECS[op.provider]
         decision = warm.finish_attempt(
             data["before"], sample, result_data,
-            verified_since=datetime.fromtimestamp(original["finished"] or attempt["started"], tz=now.tzinfo),
+            verified_since=finished_at,
             half_open=data["half_open"], uncertain_if_unverified=not spec.anchored,
         )
         conn.execute(
