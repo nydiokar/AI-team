@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 import src.control.task_server as ts
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
+from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 from tests.test_codex_managed_turns import h, managed_rows, owners  # noqa: F401  (fixture)
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (db fixture)
     NODE, NOW, _ClientHTTP, _row, _sess, _worker, db,
@@ -79,6 +81,51 @@ def test_codex_managed_turn_end_to_end_commits_native_thread(db, h):
     assert h.requests("thread/resume") == [] or all(
         r["params"]["threadId"] == thread_id for r in h.requests("thread/resume"))
     assert len(h.requests("thread/start")) == 1
+
+
+@pytest.mark.parametrize("unarchive_fails", [False, True])
+def test_codex_reopen_resumes_the_archived_thread(db, h, unarchive_fails: bool) -> None:  # noqa: F811
+    w = _codex_carrier(h.tmp_path, _ClientHTTP(TestClient(ts.app)), h.backend)
+    _seed(db, h, "t-before-close")
+    _run(w, "t-before-close")
+    thread_id = _sess(db, "sess-c")["backend_session_id"]
+    assert thread_id
+
+    def dispatch_close(session: Session) -> None:
+        db.enqueue_task("t-close", session.session_id, NODE, "codex", "close_session", {
+            "session": {"session_id": session.session_id, "backend": "codex",
+                        "backend_session_id": session.backend_session_id},
+        })
+
+    service = SessionService(SessionStore(), remote_close_dispatcher=dispatch_close)
+    assert service.close_session("sess-c").ok
+    _run(w, "t-close")
+    assert _row(db, "t-close")["status"] == "completed"
+    restored = service.restore_session("sess-c")
+    assert restored.ok and restored.session is not None
+    assert restored.session.backend_session_id == ""
+    assert restored.session.previous_backend_session_ids == [thread_id]
+
+    if unarchive_fails:
+        h.ctl(unarchive_error={"code": -32603, "message": "Could not move rollout: token=test-secret"})
+    before_reopen = len(h.requests())
+    _seed(db, h, "t-reopened", prompt="continue")
+    _run(w, "t-reopened")
+
+    row = _row(db, "t-reopened")
+    calls = h.requests()[before_reopen:]
+    if unarchive_fails:
+        assert row["status"] == "failed"
+        assert json.loads(row["result"])["errors"] == ["Could not move rollout: token=[redacted]"]
+        assert [call["method"] for call in calls] == ["thread/resume", "thread/unarchive"]
+    else:
+        assert row["status"] == "completed", row
+        assert [call["method"] for call in calls] == [
+            "thread/resume", "thread/unarchive", "thread/resume", "turn/start",
+        ]
+    assert all(call["params"]["threadId"] == thread_id for call in calls)
+    assert _sess(db, "sess-c")["backend_session_id"] == thread_id
+    assert owners(h.home) == []
 
 
 def test_codex_unattributable_turn_held_then_resolved_by_native_quiescence(db, h):

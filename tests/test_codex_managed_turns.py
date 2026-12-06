@@ -48,6 +48,7 @@ SPY = os.environ.get("FAKE_CODEX_SPY", "")
 STATE = os.path.join(HOME, "fake_rollouts.json")
 lock = threading.RLock()
 threads = {}
+archived = set()
 
 def ctl():
     try:
@@ -157,6 +158,10 @@ for line in sys.stdin:
         emit({"id": rid, "result": {"userAgent": "codex/fake"}})
     elif method in ("thread/start", "thread/resume"):
         tid = p.get("threadId") or ("thr-" + uuid.uuid4().hex[:10])
+        if tid in archived:
+            emit({"id": rid, "error": {"code": -32600, "message":
+                f"session {tid} is archived. Run `codex unarchive {tid}` to unarchive it first."}})
+            continue
         if c.get("attach_delay"):
             time.sleep(c["attach_delay"])
         with lock:
@@ -214,6 +219,18 @@ for line in sys.stdin:
         threading.Thread(target=run_turn, args=(tid, turn_id, c, None), daemon=True).start()
     elif method == "thread/unsubscribe":
         emit({"id": rid, "result": {"status": "unsubscribed"}})
+    elif method == "thread/archive":
+        tid = p["threadId"]
+        threads.pop(tid)
+        archived.add(tid)
+        emit({"id": rid, "result": {}})
+    elif method == "thread/unarchive":
+        tid = p["threadId"]
+        if c.get("unarchive_error"):
+            emit({"id": rid, "error": c["unarchive_error"]})
+            continue
+        archived.remove(tid)
+        emit({"id": rid, "result": {"thread": {"id": tid}}})
     else:
         emit({"id": rid, "error": {"code": -32601, "message": "unsupported " + method}})
 '''

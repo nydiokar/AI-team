@@ -1014,10 +1014,8 @@ class CodexBackend(CodingBackend):
                 # [#236] KNOWN LEAK (deferred): ``unload`` here unsubscribes but
                 # keeps the thread loaded, so the previous sender/jobs MCP pair
                 # is orphaned while ``attach_thread`` below spawns a fresh pair.
-                # ``archive`` would stop them, but resume-after-archive and the
-                # thread/unarchive history side-effects are unverified against a
-                # live codex app-server (see issue #236 open questions) — do NOT
-                # swap it blindly on this active-session hot path.
+                # Archiving here would also affect persisted history and can
+                # archive descendant threads. This is a capability refresh.
                 client.unload(native_id)
                 self._loaded.pop(native_id, None)
                 self._sender_attached.pop(native_id, None)
@@ -1206,8 +1204,10 @@ class CodexBackend(CodingBackend):
                         file_changes=list(file_changes.values()))
                     return result
         except Exception as exc:
+            failure: tuple[str, str] | None = None
             if isinstance(exc, CodexRPCError):
                 diagnostic = {"error": exc.error}
+                failure = codex_failure(exc.error)
             else:
                 diagnostic = {"error": str(exc)}
             outcome, hold = self._managed_failure(exc, call, ownership, client, active, native_id,
@@ -1238,8 +1238,11 @@ class CodexBackend(CodingBackend):
                                             late_reply=awaiting_reply, late_id=awaiting_id)
             elif isinstance(exc, CodexRPCError):
                 release_safe = True
+            error_class, reason = failure or (
+                "", str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed",
+            )
             return ExecutionResult(False, "\n".join(output.values()), native_id,
-                errors=[str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed"],
+                errors=[reason], error_class=error_class,
                 parsed_output=diagnostic, execution_time=time.monotonic() - started, return_code=1)
         finally:
             if client and native_id:
