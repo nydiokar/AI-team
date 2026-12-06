@@ -605,6 +605,8 @@ class QuotaWindowPrewarmer:
         """Read-only status for the operator (Control API / diagnostics)."""
         snapshot = sample if sample is not None else self._latest_five_hour()
         reset_at = normalize_utc((snapshot or {}).get("reset_at"))
+        if self.provider == "codex" and codex_projected_reset(snapshot):
+            reset_at = None
         now = self._now()
         return {
             "enabled": self.enabled,
@@ -646,6 +648,22 @@ def usable_window(snapshot: Optional[Dict[str, Any]], now: datetime) -> bool:
         ))
         and (reset is None or normalize_utc(reset) is not None)
     )
+
+
+CODEX_WINDOW_LENGTH = timedelta(hours=5)
+CODEX_RESET_TOLERANCE = timedelta(seconds=10)
+
+
+def codex_projected_reset(sample: Optional[Dict[str, Any]]) -> bool:
+    """Detect Codex's zero-use countdown forecast, which can move on each idle read."""
+    row = sample or {}
+    if (row.get("telemetry_quality") != "authoritative" or row.get("used_percent") != 0
+            or row.get("limit_reached") or row.get("window_duration_seconds") != 18000):
+        return False
+    observed_at = normalize_utc(row.get("observed_at"))
+    reset_at = normalize_utc(row.get("reset_at"))
+    return bool(observed_at and reset_at
+                and abs(reset_at - observed_at - CODEX_WINDOW_LENGTH) <= CODEX_RESET_TOLERANCE)
 
 
 def _percent(snapshot: Optional[Dict[str, Any]]) -> Optional[float]:
