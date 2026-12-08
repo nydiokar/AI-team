@@ -2,7 +2,7 @@
 
 Owns exactly one ``codex app-server`` process per ``CodexBackend`` carrier:
 process-tree lifetime, JSON-RPC framing, request correlation, bounded buffers,
-and event routing. It has no Session, Task, database, retry, or business-policy
+and event routing. It has no Session, Task, database, or admission-policy
 knowledge. Unknown backend notifications are intentionally ignored here.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 MAX_LATE = 256
 REQUEST_METHODS = frozenset({
     "initialize", "thread/start", "thread/resume", "thread/unsubscribe",
-    "thread/archive", "thread/compact/start", "turn/start", "turn/interrupt",
+    "thread/archive", "thread/unarchive", "thread/compact/start", "turn/start", "turn/interrupt",
     "model/list", "thread/read", "account/rateLimits/read", "config/read",
 })
 CONSUMED_NOTIFICATIONS = frozenset({
@@ -106,6 +106,13 @@ class CodexRPCError(CodexProtocolError):
     def __init__(self, error: dict[str, JsonValue]) -> None:
         super().__init__("codex_rpc_rejected")
         self.error = error
+
+    def is_archived_thread(self, thread_id: str) -> bool:
+        # Codex reports archived resume under the generic invalid-request code,
+        # with no dedicated error data. Match the native message for this ID.
+        message = self.error.get("message")
+        return (self.error.get("code") == -32600 and isinstance(message, str)
+                and message.startswith(f"session {thread_id} is archived."))
 
 
 class EventChannel:
@@ -227,15 +234,34 @@ class CodexAppServerClient:
     def attach_thread(self, thread_id: str, cwd: str, model: str | None,
                       config: dict[str, JsonValue], *,
                       isolated: bool = False) -> dict[str, JsonValue]:
+        """Attach the exact thread under the caller's ownership, restoring it if archived."""
         params: dict[str, JsonValue] = {"cwd": cwd, "model": model,
             "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
         if isolated:
             params.update({"sandbox": "read-only", "ephemeral": True, "environments": [],
                            "baseInstructions": "Answer directly in one short reply.",
                            "developerInstructions": "Do not call tools."})
-        if thread_id:
-            params.update({"threadId": thread_id, "excludeTurns": True})
-        return self.request("thread/resume" if thread_id else "thread/start", params, timeout=RPC_TIMEOUT)
+        if not thread_id:
+            return self.request("thread/start", params, timeout=RPC_TIMEOUT)
+        params.update({"threadId": thread_id, "excludeTurns": True})
+        deadline = time.monotonic() + RPC_TIMEOUT
+
+        def attach_request(method: str, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CodexRPCTimeout(f"codex_rpc_deadline_exceeded:{method}")
+            return self.request(method, payload, timeout=remaining)
+
+        try:
+            return attach_request("thread/resume", params)
+        except CodexRPCError as exc:
+            if not exc.is_archived_thread(thread_id):
+                raise
+
+        restored = attach_request("thread/unarchive", {"threadId": thread_id}).get("thread")
+        if not isinstance(restored, dict) or restored.get("id") != thread_id:
+            raise CodexProtocolError("codex_thread_identity_mismatch")
+        return attach_request("thread/resume", params)
 
     def start_turn(self, thread_id: str, message: str, cwd: str,
                    model: str | None, effort: str | None,
@@ -268,11 +294,10 @@ class CodexAppServerClient:
         self.request("thread/unsubscribe", {"threadId": thread_id})
 
     def archive(self, thread_id: str) -> None:
-        """Tear the thread down natively. Unlike :meth:`unload`'s
-        ``thread/unsubscribe`` (which only drops our subscription and leaves
-        the thread — and its per-thread MCP stdio children — running under the
-        shared app-server), ``thread/archive`` unloads the thread so those MCP
-        servers are stopped. Caller ensures the turn is quiet first."""
+        """Stop the quiet thread and its MCP servers, and archive its rollout.
+
+        A later :meth:`attach_thread` can restore the archived rollout.
+        """
         self.request("thread/archive", {"threadId": thread_id})
 
     def list_models(self) -> dict[str, JsonValue]:

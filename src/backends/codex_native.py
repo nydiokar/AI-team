@@ -399,7 +399,8 @@ class CodexBackend(CodingBackend):
         """Run an ephemeral, read-only turn on the already owned app-server."""
         with tempfile.TemporaryDirectory(prefix="ai-team-codex-quota-") as cwd:
             session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path=cwd,
-                              status=SessionStatus.IDLE, created_at="", updated_at="")
+                              status=SessionStatus.IDLE, created_at="", updated_at="",
+                              model="gpt-6-luna", effort="low")
             turn = TurnControl(turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout))
             result = self._run_turn(session, message, turn, None, None, compact=False, isolated=True)
             uncertain = result.error_class == "recovery_required"
@@ -887,7 +888,7 @@ class CodexBackend(CodingBackend):
             "web_search": "disabled", "project_doc_max_bytes": 0,
             "orchestrator.skills.enabled": False, "orchestrator.mcp.enabled": False,
             "skills.include_instructions": False, "skills.bundled.enabled": False,
-            "model_reasoning_effort": "low", "thread_unload_delay_secs": 0,
+            "service_tier": "default", "thread_unload_delay_secs": 0,
             "tools.experimental_request_user_input.enabled": False,
             "tools.update_plan.enabled": False,
             **{f"features.{name}": False for name in (
@@ -1014,10 +1015,8 @@ class CodexBackend(CodingBackend):
                 # [#236] KNOWN LEAK (deferred): ``unload`` here unsubscribes but
                 # keeps the thread loaded, so the previous sender/jobs MCP pair
                 # is orphaned while ``attach_thread`` below spawns a fresh pair.
-                # ``archive`` would stop them, but resume-after-archive and the
-                # thread/unarchive history side-effects are unverified against a
-                # live codex app-server (see issue #236 open questions) — do NOT
-                # swap it blindly on this active-session hot path.
+                # Archiving here would also affect persisted history and can
+                # archive descendant threads. This is a capability refresh.
                 client.unload(native_id)
                 self._loaded.pop(native_id, None)
                 self._sender_attached.pop(native_id, None)
@@ -1036,6 +1035,8 @@ class CodexBackend(CodingBackend):
                 ownership.record_thread(native_id)
                 if call.isolated and (thread.get("ephemeral") is not True or thread.get("environments") != []):
                     raise _NotSubmitted("codex_quota_isolation_unavailable")
+                if call.isolated and (response.get("model") != model or response.get("serviceTier") != "default"):
+                    raise _NotSubmitted("codex_quota_model_or_speed_mismatch")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
@@ -1206,8 +1207,10 @@ class CodexBackend(CodingBackend):
                         file_changes=list(file_changes.values()))
                     return result
         except Exception as exc:
+            failure: tuple[str, str] | None = None
             if isinstance(exc, CodexRPCError):
                 diagnostic = {"error": exc.error}
+                failure = codex_failure(exc.error)
             else:
                 diagnostic = {"error": str(exc)}
             outcome, hold = self._managed_failure(exc, call, ownership, client, active, native_id,
@@ -1238,8 +1241,11 @@ class CodexBackend(CodingBackend):
                                             late_reply=awaiting_reply, late_id=awaiting_id)
             elif isinstance(exc, CodexRPCError):
                 release_safe = True
+            error_class, reason = failure or (
+                "", str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed",
+            )
             return ExecutionResult(False, "\n".join(output.values()), native_id,
-                errors=[str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed"],
+                errors=[reason], error_class=error_class,
                 parsed_output=diagnostic, execution_time=time.monotonic() - started, return_code=1)
         finally:
             if client and native_id:

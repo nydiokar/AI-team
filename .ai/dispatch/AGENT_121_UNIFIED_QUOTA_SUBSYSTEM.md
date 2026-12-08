@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_121_UNIFIED_QUOTA_SUBSYSTEM
 created_at: "2026-12-01T11:44:38.659658+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: active              # ready | active | blocked | done | dead
+status: done              # ready | active | blocked | done | dead
 owner: Codex
 depends_on: []
-results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
-evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-04T08:37:48.315248+00:00"
+results_ref: "DISPATCH_LOG.md#A121"             # -> DISPATCH_LOG.md section with the verdict prose
+evidence: [".ai/dispatch/evidence/A121_PRODUCTION_ACCEPTANCE.json"]                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-12-08T00:20:14.831344+00:00"
 ```
 
 # A121 — Unified quota subsystem
@@ -84,3 +84,8 @@ retired:
 - Production recorded zero Codex attempts before the fix. During the 2026-12-04 alert, all 16 prechecks received a 43,200-minute primary window and no weekly window. The receipt format did not retain the plan or keyed response, so the cause of the earlier provider bucket change remains unverified. A metadata-only read through Kanebra's installed Codex 0.172.0 and configured account on 2026-12-06 returned Plus and identical 300-minute and 10,080-minute buckets in both native response views.
 - With valid five-hour telemetry, the 01:08 and 06:11 UTC prechecks each saw 0% and a reset five hours from the read. The existing decision kept postponing activation. Codex precheck now corroborates the moving reset with recent observations for the bound account and checks weekly headroom before admitting activation. It preserves the provider's raw resets, keeps fixed resets open and rejects a moving projection as verification. The scheduler reports specific adapter failures. The history check uses one indexed query returning at most four rows inside the existing scheduler transaction. Carrier request limits, payloads and protocol remain unchanged.
 - Controller and carrier tests cover the observed failure, successful and uncertain activation receipts, an initially zero meter after successful activation, weekly exhaustion and the 30-day mismatch. The durable five-cycle verdict remains the production acceptance criterion.
+
+## Closure
+
+- 2026-12-07 UTC. A121 production acceptance — PASS. The controller verified and settled five Codex windows on Kanebra and recorded Telegram receipt `sent:8782`. Two further verified openings followed. Claude subscription quota was unavailable and outside this campaign. Kanebra was the sole configured quota carrier for the bound Codex account. Horse did not advertise a comparable binding and was outside the acceptance scope.
+- 2026-12-08 (Europe/Vilnius). At the operator’s direction, live Codex policy revision 2 keeps account observation enabled and disables automatic activation indefinitely. Kanebra continues metadata-only observations of the five-hour and weekly windows. Native logs for prior activations showed GPT-6.2 Sol at 5,999 tokens per run. Opening an idle window through the existing adapter requires model usage, so observation-only mode meets the zero inference cost requirement. [Production evidence](evidence/A121_PRODUCTION_ACCEPTANCE.json).

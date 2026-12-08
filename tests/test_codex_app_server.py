@@ -101,6 +101,56 @@ def test_rpc_error_retains_structured_payload(server):
     assert not client.failure
 
 
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (-32600, "session other-thread is archived."),
+        (-32600, "session exact was not found."),
+        (-32603, "session exact is archived."),
+    ],
+)
+def test_attach_does_not_unarchive_after_unrelated_rejection(
+    server, monkeypatch, code: int, message: str,
+) -> None:
+    client = server()
+    methods: list[str] = []
+
+    def reject(method: str, params: dict, timeout: float) -> dict:
+        methods.append(method)
+        raise CodexRPCError({"code": code, "message": message})
+
+    monkeypatch.setattr(client, "request", reject)
+    with pytest.raises(CodexRPCError):
+        client.attach_thread("exact", "/repo", None, {})
+    assert methods == ["thread/resume"]
+
+
+@pytest.mark.parametrize("restored_id", ["exact", "different"])
+def test_archive_recovery_is_bounded_and_checks_identity(
+    server, monkeypatch, restored_id: str,
+) -> None:
+    client = server()
+    calls: list[tuple[str, float]] = []
+
+    def reject_resume(method: str, params: dict, timeout: float) -> dict:
+        calls.append((method, timeout))
+        if method == "thread/unarchive":
+            return {"thread": {"id": restored_id}}
+        raise CodexRPCError({"code": -32600, "message": "session exact is archived."})
+
+    monkeypatch.setattr(client, "request", reject_resume)
+    expected_error = CodexRPCError if restored_id == "exact" else CodexProtocolError
+    with pytest.raises(expected_error):
+        client.attach_thread("exact", "/repo", None, {})
+    expected = ["thread/resume", "thread/unarchive"]
+    if restored_id == "exact":
+        expected.append("thread/resume")
+    assert [method for method, _ in calls] == expected
+    timeouts = [timeout for _, timeout in calls]
+    assert all(timeout > 0 for timeout in timeouts)
+    assert timeouts == sorted(timeouts, reverse=True)
+
+
 def test_unknown_notification_does_not_poison_runtime(server):
     client = server()
     client.start()
