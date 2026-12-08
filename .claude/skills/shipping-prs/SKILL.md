@@ -24,10 +24,12 @@ sign-off" or a local branch dangling is an unfinished task here, not caution.
 **1. Branch.** Docs-only (`.ai/**`, `docs/**`, `*.md`) commits straight to `main`. Anything
 touching `src/`, `scripts/`, `web/`, config, `compose.yaml`, `Dockerfile`, `.claude/`, or a
 migration gets one `feat/<slug>` (or `fix/<slug>`) branch off fresh `origin/main`. The live PM2
-`ai-team-worker` runs from the main checkout, so do code work in a worktree rather than switching
-branches under it:
+`ai-team-worker-kanebra` executes `worker_main.py` from the `AI-team-worker-4f5741d` checkout
+(while its cwd is the main checkout), so do code work in a separate worktree rather than switching
+branches under either:
 `git fetch -q && git worktree add .worktrees/<slug> -b feat/<slug> origin/main`
-(remove it after merge: `git worktree remove .worktrees/<slug>`).
+(remove it after merge: `git worktree remove .worktrees/<slug>`, then
+`.venv/bin/python scripts/repo_lifecycle.py --apply`).
 
 **2. Stage by path.** `git status --short` first. Other loops and agents work in this tree; their
 edits are not yours to ship. `git add <paths>` explicitly — never `git add -A` / `git add .`
@@ -56,6 +58,9 @@ do not rebase a pushed branch, and `--force` is never used here), re-test, push.
 
 **7. Merge.** `gh pr merge <n> --merge --delete-branch`, then in the main checkout
 `git pull --ff-only`. Confirm: `git log --oneline -1` shows the merge commit.
+Then reconcile resources: `.venv/bin/python scripts/repo_lifecycle.py` reports proven-redundant
+branches/worktrees; `--apply` removes only merged/retired resources and never the primary or
+PM2-loaded checkout. Register any resource that must outlive its task in `.ai/repo_lifecycle.yaml`.
 
 **8. Hand-off.**
 - Code that runs in the gateway/task-server changed → `deploying-the-gateway` (merged ≠ live).

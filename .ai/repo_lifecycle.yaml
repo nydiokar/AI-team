@@ -1,0 +1,54 @@
+# Repository lifecycle registry — owner, purpose and retention for long-lived resources.
+# Audit:  .venv/bin/python scripts/repo_lifecycle.py
+# Clean:  .venv/bin/python scripts/repo_lifecycle.py --apply   (provably redundant only)
+# Gate:   .venv/bin/python scripts/repo_lifecycle.py --check   (fails if cleanup is pending)
+#
+# Unregistered resources are classified from git state. Unique ones are reported as
+# `unique` / `review` and never removed automatically. Add an entry only for resources
+# that outlive their task.
+version: 1
+branches:
+  main:
+    owner: integration
+    purpose: "Primary integration branch; docs-only commits land here directly."
+    status: active
+  feat/security-per-node-credentials:
+    owner: AGENT_71_MESH_PER_NODE_CREDENTIALS
+    purpose: "A71 per-node mesh credentials (open PR #77)."
+    status: retained
+    retention: >-
+      Enforcement, migration, tests and enrollment tooling are absent from main.
+      The branch is a 2025-10 lineage fork and conflicts wholesale; keep it for
+      reference and re-port the narrow A71 delta on current main (see the A71
+      packet) instead of merging. Preserved by PR #77 and by bundle backup.
+worktrees:
+  /home/cifran/dev/AI-team:
+    owner: integration
+    purpose: "Primary checkout; Docker Compose build context; PM2 worker cwd."
+    status: active
+  /home/cifran/dev/AI-team-worker-4f5741d:
+    owner: kanebra-worker
+    purpose: "Checkout PM2 ai-team-worker-kanebra executes worker_main.py from."
+    status: retained
+    retention: >-
+      Loaded PM2 script path (build 4f154f4). Remove only after a surfaced worker
+      restart from another checkout, which is operator-gated.
+stashes:
+  "stash@{0}":
+    owner: A113
+    status: retired
+    retention: "A113 bookkeeping already upstream; tag archive/stash-0-a113-inputs."
+  "stash@{1}":
+    owner: unassigned
+    status: retained
+    retention: >-
+      Only unlanded WIP: multi-attachment upload; the CLAUDE.md hunk is obsolete.
+      Tag archive/stash-1-spillover. Revive as a scoped task only if prioritized.
+  "stash@{2}":
+    owner: quota-resume
+    status: retired
+    retention: "Whole-session MAX cache-write fix already on main; tag archive/stash-2-quota-resume."
+  "stash@{3}":
+    owner: A78
+    status: retired
+    retention: "Pre-A78 telemetry WIP, superseded and would delete a current spec; tag archive/stash-3-telemetry."

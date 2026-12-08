@@ -82,7 +82,12 @@ Only on evidence (see `reviewing-worker-deliveries`) — a closure without proof
 3. Ledger row Status cell → `done — PR #<n> \`<sha>\`` (still one line); add the key caveat to
    the one-liner if there is one.
 4. CONTEXT.md: **remove** the job's Active Work row and any shift note it supersedes — no ✅ rows.
-5. `DS --audit --strict` must exit 0 (or every remaining gap is explained), then commit to `main`.
+5. Reconcile repository resources: `.venv/bin/python scripts/repo_lifecycle.py`. `--apply` deletes
+   only branches merged into `origin/main` (or registry-`retired`) and clean worktrees whose HEAD is
+   already contained in `origin/main`/a tag; it never touches the primary checkout or a PM2-loaded
+   checkout. Anything unique or worth keeping gets an entry with owner/purpose/retention in
+   `.ai/repo_lifecycle.yaml` (the `--set … status done` command prints the same hint).
+6. `DS --audit --strict` must exit 0 (or every remaining gap is explained), then commit to `main`.
 
 ## Audit
 
