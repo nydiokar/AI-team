@@ -128,6 +128,7 @@ def native(tmp_path, monkeypatch):
     runtime = Runtime()
     backend = CodexBackend()
     monkeypatch.setattr(backend, "_runtime", lambda: runtime)
+    monkeypatch.setattr("src.backends.codex_native.runtime_available", lambda: True)
     return backend, runtime, str(tmp_path)
 
 
