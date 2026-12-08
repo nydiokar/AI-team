@@ -125,7 +125,8 @@ args = ["-c", "touch {root}/mcp-started"]
                 assert len(requests) == 1, len(requests)
                 provider, request = requests[0]
                 assert provider == "codex", provider
-                assert request.get("tools") == [], request.get("tools")
+                assert request["model"] == "gpt-6-luna", request["model"]
+                assert request.get("tools") in (None, []), request.get("tools")
                 assert QUOTA_ACTIVATION_PROMPT in json.dumps(request["input"])
                 assert not (smoke_home / "mcp-started").exists()
                 assert backend.quota_prewarm_quiet(run_id)

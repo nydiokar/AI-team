@@ -79,10 +79,15 @@ class Runtime(CodexAppServerClient):
         self.calls.append((method, params))
         if method == self.reject:
             raise CodexRPCError({"code": -32000, "message": "native rejected", "data": {"reason": "test"}})
+        if method == "config/read":
+            return {"config": {}}
         if method in ("thread/start", "thread/resume"):
             tid = params.get("threadId", "native-" + str(len(self.threads)))
             self.threads[tid] = params["cwd"]
-            return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"}}}
+            return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"},
+                               "ephemeral": params.get("ephemeral"),
+                               "environments": params.get("environments")},
+                    "model": params["model"], "serviceTier": params["config"].get("service_tier")}
         tid = params["threadId"]
         if method == "thread/read":
             # [A102] A loaded thread's native status probe before a submit.
@@ -91,10 +96,11 @@ class Runtime(CodexAppServerClient):
             turn_id = f"turn-{len(self.calls)}"
             self.active[tid] = turn_id
             self.emit(tid, "turn/started", turn={"id": turn_id, "status": "inProgress"})
-            self.emit(tid, "item/started", turnId=turn_id,
-                      item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
-            self.emit(tid, "item/completed", turnId=turn_id,
-                      item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
+            if "environments" not in params:
+                self.emit(tid, "item/started", turnId=turn_id,
+                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
+                self.emit(tid, "item/completed", turnId=turn_id,
+                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
             self.emit(tid, "item/completed", turnId=turn_id,
                       item={"id": "message", "type": "agentMessage", "text": "native answer"})
             self.started.set()
@@ -122,6 +128,7 @@ def native(tmp_path, monkeypatch):
     runtime = Runtime()
     backend = CodexBackend()
     monkeypatch.setattr(backend, "_runtime", lambda: runtime)
+    monkeypatch.setattr("src.backends.codex_native.runtime_available", lambda: True)
     return backend, runtime, str(tmp_path)
 
 
@@ -135,6 +142,42 @@ def run(backend, cwd, key="gateway", native_id=None, task="task"):
     return backend._run(cwd, "hello", native_id, key, call=_call(key),
                         telemetry_context=TelemetryContext(turn_id=task, invocation_id="inv-" + task,
                                                            node_id="node", session_id=key, backend="codex"))
+
+
+def test_quota_prewarm_pins_luna_low_at_standard_speed(native, monkeypatch) -> None:
+    from config import config
+
+    backend, runtime, _ = native
+    monkeypatch.setattr(config.codex, "default_model", "gpt-6.2-sol")
+    monkeypatch.setenv("CODEX_DEFAULT_EFFORT", "medium")
+
+    result = backend.prewarm_quota(uuid.uuid4().hex, "Return only: 0.")
+
+    assert result["ok"] is True
+    thread_start = next(params for method, params in runtime.calls if method == "thread/start")
+    assert thread_start["model"] == "gpt-6-luna"
+    assert thread_start["config"]["service_tier"] == "default"
+    turn_start = next(params for method, params in runtime.calls if method == "turn/start")
+    assert turn_start["model"] == "gpt-6-luna"
+    assert turn_start["effort"] == "low"
+
+
+@pytest.mark.parametrize(("field", "fallback"), [("model", "gpt-6.2-sol"), ("serviceTier", "priority")])
+def test_quota_prewarm_refuses_native_fallback(native, monkeypatch, field, fallback) -> None:
+    backend, runtime, _ = native
+    request = runtime.request
+
+    def request_with_fallback(method, params, timeout=30, on_late=None) -> dict:
+        reply = request(method, params, timeout=timeout, on_late=on_late)
+        if method == "thread/start":
+            return {**reply, field: fallback}
+        return reply
+
+    monkeypatch.setattr(runtime, "request", request_with_fallback)
+    result = backend.prewarm_quota(uuid.uuid4().hex, "Return only: 0.")
+
+    assert result["ok"] is False
+    assert all(method != "turn/start" for method, _ in runtime.calls)
 
 
 def test_generic_contract_and_exact_continuation(native):
