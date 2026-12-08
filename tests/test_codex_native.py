@@ -79,10 +79,14 @@ class Runtime(CodexAppServerClient):
         self.calls.append((method, params))
         if method == self.reject:
             raise CodexRPCError({"code": -32000, "message": "native rejected", "data": {"reason": "test"}})
+        if method == "config/read":
+            return {"config": {}}
         if method in ("thread/start", "thread/resume"):
             tid = params.get("threadId", "native-" + str(len(self.threads)))
             self.threads[tid] = params["cwd"]
-            return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"}}}
+            return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"},
+                               "ephemeral": params.get("ephemeral"),
+                               "environments": params.get("environments")}}
         tid = params["threadId"]
         if method == "thread/read":
             # [A102] A loaded thread's native status probe before a submit.
@@ -91,10 +95,11 @@ class Runtime(CodexAppServerClient):
             turn_id = f"turn-{len(self.calls)}"
             self.active[tid] = turn_id
             self.emit(tid, "turn/started", turn={"id": turn_id, "status": "inProgress"})
-            self.emit(tid, "item/started", turnId=turn_id,
-                      item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
-            self.emit(tid, "item/completed", turnId=turn_id,
-                      item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
+            if "environments" not in params:
+                self.emit(tid, "item/started", turnId=turn_id,
+                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
+                self.emit(tid, "item/completed", turnId=turn_id,
+                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
             self.emit(tid, "item/completed", turnId=turn_id,
                       item={"id": "message", "type": "agentMessage", "text": "native answer"})
             self.started.set()
@@ -135,6 +140,24 @@ def run(backend, cwd, key="gateway", native_id=None, task="task"):
     return backend._run(cwd, "hello", native_id, key, call=_call(key),
                         telemetry_context=TelemetryContext(turn_id=task, invocation_id="inv-" + task,
                                                            node_id="node", session_id=key, backend="codex"))
+
+
+def test_quota_prewarm_pins_luna_low_at_standard_speed(native, monkeypatch) -> None:
+    from config import config
+
+    backend, runtime, _ = native
+    monkeypatch.setattr(config.codex, "default_model", "gpt-6.2-sol")
+    monkeypatch.setenv("CODEX_DEFAULT_EFFORT", "medium")
+
+    result = backend.prewarm_quota(uuid.uuid4().hex, "Return only: 0.")
+
+    assert result["ok"] is True
+    thread_start = next(params for method, params in runtime.calls if method == "thread/start")
+    assert thread_start["model"] == "gpt-6-luna"
+    assert thread_start["config"]["service_tier"] == "default"
+    turn_start = next(params for method, params in runtime.calls if method == "turn/start")
+    assert turn_start["model"] == "gpt-6-luna"
+    assert turn_start["effort"] == "low"
 
 
 def test_generic_contract_and_exact_continuation(native):

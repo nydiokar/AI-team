@@ -399,7 +399,8 @@ class CodexBackend(CodingBackend):
         """Run an ephemeral, read-only turn on the already owned app-server."""
         with tempfile.TemporaryDirectory(prefix="ai-team-codex-quota-") as cwd:
             session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path=cwd,
-                              status=SessionStatus.IDLE, created_at="", updated_at="")
+                              status=SessionStatus.IDLE, created_at="", updated_at="",
+                              model="gpt-6-luna", effort="low")
             turn = TurnControl(turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout))
             result = self._run_turn(session, message, turn, None, None, compact=False, isolated=True)
             uncertain = result.error_class == "recovery_required"
@@ -887,7 +888,7 @@ class CodexBackend(CodingBackend):
             "web_search": "disabled", "project_doc_max_bytes": 0,
             "orchestrator.skills.enabled": False, "orchestrator.mcp.enabled": False,
             "skills.include_instructions": False, "skills.bundled.enabled": False,
-            "model_reasoning_effort": "low", "thread_unload_delay_secs": 0,
+            "service_tier": "default", "thread_unload_delay_secs": 0,
             "tools.experimental_request_user_input.enabled": False,
             "tools.update_plan.enabled": False,
             **{f"features.{name}": False for name in (
