@@ -33,22 +33,14 @@ worktrees:
     retention: >-
       Loaded PM2 script path (build 4f154f4). Remove only after a surfaced worker
       restart from another checkout, which is operator-gated.
-stashes:
-  "stash@{0}":
-    owner: A113
-    status: retired
-    retention: "A113 bookkeeping already upstream; tag archive/stash-0-a113-inputs."
-  "stash@{1}":
-    owner: unassigned
-    status: retained
-    retention: >-
-      Only unlanded WIP: multi-attachment upload; the CLAUDE.md hunk is obsolete.
-      Tag archive/stash-1-spillover. Revive as a scoped task only if prioritized.
-  "stash@{2}":
-    owner: quota-resume
-    status: retired
-    retention: "Whole-session MAX cache-write fix already on main; tag archive/stash-2-quota-resume."
-  "stash@{3}":
-    owner: A78
-    status: retired
-    retention: "Pre-A78 telemetry WIP, superseded and would delete a current spec; tag archive/stash-3-telemetry."
+stashes: {}
+# The four pre-existing stashes were archived and dropped on 2026-12-08. Their content is
+# preserved by these pushed tags (and by the external bundle), each pointing at the exact
+# former stash commit:
+#   archive/stash-0-a113-inputs  5c79061  A113 bookkeeping — already upstream in main.
+#   archive/stash-1-spillover    301c504  Only unlanded WIP: multi-attachment upload (the
+#                                         CLAUDE.md hunk is obsolete). Revive as a scoped task
+#                                         only if prioritized.
+#   archive/stash-2-quota-resume 048e8af  Whole-session MAX cache-write fix — already on main.
+#   archive/stash-3-telemetry    d1bd75b  Pre-A78 telemetry WIP — superseded; would delete a
+#                                         current spec.
