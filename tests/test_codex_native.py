@@ -86,7 +86,8 @@ class Runtime(CodexAppServerClient):
             self.threads[tid] = params["cwd"]
             return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"},
                                "ephemeral": params.get("ephemeral"),
-                               "environments": params.get("environments")}}
+                               "environments": params.get("environments")},
+                    "model": params["model"], "serviceTier": params["config"].get("service_tier")}
         tid = params["threadId"]
         if method == "thread/read":
             # [A102] A loaded thread's native status probe before a submit.
@@ -158,6 +159,24 @@ def test_quota_prewarm_pins_luna_low_at_standard_speed(native, monkeypatch) -> N
     turn_start = next(params for method, params in runtime.calls if method == "turn/start")
     assert turn_start["model"] == "gpt-6-luna"
     assert turn_start["effort"] == "low"
+
+
+@pytest.mark.parametrize(("field", "fallback"), [("model", "gpt-6.2-sol"), ("serviceTier", "priority")])
+def test_quota_prewarm_refuses_native_fallback(native, monkeypatch, field, fallback) -> None:
+    backend, runtime, _ = native
+    request = runtime.request
+
+    def request_with_fallback(method, params, timeout=30, on_late=None) -> dict:
+        reply = request(method, params, timeout=timeout, on_late=on_late)
+        if method == "thread/start":
+            return {**reply, field: fallback}
+        return reply
+
+    monkeypatch.setattr(runtime, "request", request_with_fallback)
+    result = backend.prewarm_quota(uuid.uuid4().hex, "Return only: 0.")
+
+    assert result["ok"] is False
+    assert all(method != "turn/start" for method, _ in runtime.calls)
 
 
 def test_generic_contract_and_exact_continuation(native):

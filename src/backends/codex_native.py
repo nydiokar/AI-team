@@ -1035,6 +1035,8 @@ class CodexBackend(CodingBackend):
                 ownership.record_thread(native_id)
                 if call.isolated and (thread.get("ephemeral") is not True or thread.get("environments") != []):
                     raise _NotSubmitted("codex_quota_isolation_unavailable")
+                if call.isolated and (response.get("model") != model or response.get("serviceTier") != "default"):
+                    raise _NotSubmitted("codex_quota_model_or_speed_mismatch")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
