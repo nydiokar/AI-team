@@ -44,6 +44,8 @@ repeatedly been made inert by another layer:
 - a test whose fake session defaulted to `IDLE` hid a gate that was never true live
   (`AWAITING_INPUT`) — fakes that pick the convenient state prove nothing about the real one.
 State which seams you verified and which you could not.
+For code changes, use [engineering-code-review](../engineering-code-review/SKILL.md)
+for implementation-quality findings before recording the delivery verdict.
 
 **5. Re-run.** Run the worker's tests yourself via `running-targeted-tests` (from the delivery's
 tree: `git worktree add <scratch> <ref>`) — `.venv/bin/pytest <files>`, no extra `-q` (addopts

@@ -163,7 +163,7 @@ HTML payloads scale with the loaded repository and can still allocate during
 serialization. Native IO and slow progress lack a cumulative hard deadline. Keep
 the explorer on loopback for trusted local scopes. The archived measurements
 include a 100-call test and full-source payload sample. Current gateway
-`4f5741d` passes #302 read-back. [certification manifest](https://github.com/nydiokar/AI-team/blob/main/.claude/skills/architecture-pathway-audit/benchmark/measurements/2026-11-28.certification.json)
+`4f5741d` passes #302 read-back. [certification manifest](https://github.com/nydiokar/AI-team/blob/main/agents/skills/architecture-pathway-audit/benchmark/measurements/2026-11-28.certification.json)
 
 **2026-11-30 — OpenCode V2 foundation verified (A119).** The shell PATH resolves
 V1.18.32, and an explicit V2.4.2 binary and managed service pass authenticated GETs.

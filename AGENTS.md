@@ -21,6 +21,13 @@ separate on purpose — do not expect your role prompt to name files or repo rul
 Then verify against **git** (`git log`, `git status`, `git show`, `gh pr list`) — never trust
 prose over what the repository actually contains. If they conflict, surface it.
 
+## Shared engineering skills
+
+Edit skill packages in `agents/skills/`. The `.claude/skills/` and `.agents/skills/` entries point to
+those packages for native discovery. For implementation review or self-review, use
+[`engineering-code-review`](agents/skills/engineering-code-review/SKILL.md). For acceptance of a
+worker delivery, use [`reviewing-worker-deliveries`](agents/skills/reviewing-worker-deliveries/SKILL.md).
+
 ## Orient cheaply — resolve symbols before reading whole files
 Reading a whole module just to find where something is defined is the biggest avoidable token
 sink. A prebuilt **ctags symbol index** resolves `symbol → file:line` in <1 ms; then read only
