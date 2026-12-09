@@ -997,6 +997,10 @@ logs/session_events/<id>.log          per-session NDJSON
 logs/events.ndjson                    system-wide event log
 ```
 
+**Database:** The controller's `mesh.db` is canonical and shared by the gateway and task-server
+through the controller state volume. Workers use the controller APIs for shared state and must not
+open a checkout-local `state/mesh.db`; see [Database authority](../docs/backend/DATABASE_AUTHORITY.md).
+
 **Config flags:** `MESH_ENABLED` (default `false`), `MESH_SHADOW_WRITE` (default `true`),
 `WORKER_TOKEN`, `MESH_TAILSCALE_IP`, `MESH_TASK_SERVER_PORT`. Feature flags →
 `docs/backend/ENV_FEATURE_FLAGS.md`.
