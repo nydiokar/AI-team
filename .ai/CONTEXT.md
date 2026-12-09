@@ -147,10 +147,13 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 `origin/main` (`76ab8b1`); 12 merged/superseded branches deleted after content was preserved
 by tags/bundle; 12 redundant or stale worktrees removed, keeping the primary checkout and the
 `AI-team-worker-4f5741d` checkout that PM2 executes. All unique content is preserved by
-`rescue/*`/`archive/*` tags and an external `git bundle`; nothing was force-deleted. New
-`scripts/repo_lifecycle.py` + `.ai/repo_lifecycle.yaml` audit cleanly (see
-`docs/RUNBOOKS/REPO_LIFECYCLE.md`). Open decision: A71 (PR #77) is not on `main` and must be
-re-ported, not merged.
+`rescue/*`/`archive/*` tags (all pushed to `origin`) and a verified full `git bundle` at
+`~/ai-team-backups/repo-consolidation-20261208/AI-team-all-20261208.bundle` (2026-12-09);
+nothing was force-deleted. The `scripts/repo_lifecycle.py` + `.ai/repo_lifecycle.yaml` guard
+merged as PR #343 (`cbf4b13`) and audits the remaining two branches cleanly (see
+`docs/RUNBOOKS/REPO_LIFECYCLE.md`). Remaining unique-but-unlanded: A71 (PR #77) is not on
+`main` and must be re-ported, not merged; `rescue/opencode-310-fence` (`fc88e8d`) is a
+superseded investigation walled off from `main` (PRs #337/#338 took a different path).
 
 **2026-11-28 — A116 audit certified (`bd651cd`, PR #321).** Explorer requests share four
 loopback admission slots through socket writes, a 2-second graph-lock wait and a
