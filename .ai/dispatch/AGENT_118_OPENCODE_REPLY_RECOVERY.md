@@ -153,6 +153,31 @@ continuations, window loss, provider errors and durable visible projection. Do n
 change timeout or quota policy absent causal evidence. No tests, paid turns, worker
 restarts or deployment were performed during this investigation.
 
+### 2026-12-09 evidence and ownership contract with #347
+
+Read-only controller `mesh_tasks.result` for `task_f0cd17ef` identifies native
+session `ses_e20e43c8fffeWL4d0VX2xjCkaG`, execution time 2016.55 seconds and
+empty output with the generic missing-reply and empty finish-reason errors.
+The deployed Kanebra V2 store retains the original V1 `message` and `part`
+rows. They show a direct tool step, two compaction turns, two synthetic user
+continuations, and a 13:07:36 UTC assistant with `finish=stop`, no error,
+and 674 characters of text parented to the second continuation. That terminal
+is outside the V1 direct-parent predicate. The controller failure at 13:07:57
+and observed successful native terminal support the attribution explanation.
+The inspected interval has fewer than 100 messages. No provider error appears
+in the terminal. The historical worker build and complete transport trace remain
+unverified.
+
+#347 owns the V2 message classifier, bounded recovery and operator projection.
+A118 owns proof and acceptance for compaction continuation attribution,
+including the V1 incident above. The shared regression contract is exact
+input and checkpoint identity, attributable terminal output only, refusal of
+independent ingress, and original-attempt late delivery. V2 can use its committed
+idle delimiter inside the existing authenticated private writer boundary. A V1
+synthetic part and a neighboring assistant still lack independent causal proof.
+Keep #298 and A118 open until the continuation ownership and downstream proof
+are complete.
+
 ## Milestone
 
 - [ ] P0 original evidence recovered or explicitly unavailable; current runtime/source reconciled; root cause and reviewed plan recorded before code changes.
