@@ -79,6 +79,71 @@ def test_competing_input_delivered_before_ours_invalidates_checkpoint() -> None:
         native_outcome({"data": data, "cursor": {}}, "msg_owner", "turn",
                        compaction=False, predecessor="msg_checkpoint")
 
+def test_benign_unknown_message_kind_inside_owned_interval_is_ignored() -> None:
+    # Regression for issue #345: additive protocol kinds must not abort a turn
+    # when ownership is already proven.
+    unknown = {"id": "msg_step", "type": "step-finish", "role": "assistant"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    result = native_outcome({"data": [idle, answer, unknown, user()], "cursor": {}},
+                            "msg_owner", "turn", compaction=False, predecessor="")
+    assert result.state == "completed"
+    assert result.assistants == (answer,)
+
+
+def test_benign_unknown_kind_after_checkpoint_still_requires_ownership() -> None:
+    unknown = {"id": "msg_reason", "type": "reasoning", "role": "assistant"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    result = native_outcome({"data": [idle, unknown, answer, user(), user("msg_old")], "cursor": {}},
+                            "msg_owner", "turn", compaction=False, predecessor="msg_old")
+    assert result.state == "completed"
+    assert result.assistants == (answer,)
+
+
+def test_benign_auto_compaction_reason_variant_is_ignored() -> None:
+    # Non-manual compaction reasons are benign context during a normal turn;
+    # only manual compaction is an ownership-relevant foreign admission.
+    auto = {"id": "msg_compact", "type": "compaction", "reason": "overflow"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    result = native_outcome({"data": [idle, answer, auto, user()], "cursor": {}},
+                            "msg_owner", "turn", compaction=False, predecessor="")
+    assert result.state == "completed"
+    assert result.assistants == (answer,)
+
+
+def test_unknown_kind_with_owner_metadata_still_fails_closed() -> None:
+    foreign = {"id": "msg_foreign", "type": "future-kind", "metadata": {OWNER_KEY: "other"}}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    with pytest.raises(InvalidTranscript, match="ownership metadata"):
+        native_outcome({"data": [idle, answer, foreign, user()], "cursor": {}},
+                       "msg_owner", "turn", compaction=False, predecessor="")
+
+
+def test_foreign_manual_compaction_still_fails_closed() -> None:
+    foreign = {"id": "msg_compact", "type": "compaction", "reason": "manual", "status": "completed"}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    with pytest.raises(InvalidTranscript, match="foreign manual compaction"):
+        native_outcome({"data": [idle, answer, foreign, user()], "cursor": {}},
+                       "msg_owner", "turn", compaction=False, predecessor="")
+
+
+def test_invalid_transcript_includes_bounded_diagnostics() -> None:
+    foreign = {"id": "msg_foreign", "type": "synthetic", "text": "continue"}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    with pytest.raises(InvalidTranscript) as exc:
+        native_outcome({"data": [idle, answer, foreign, user()], "cursor": {}},
+                       "msg_owner", "turn", compaction=False, predecessor="")
+    msg = str(exc.value)
+    assert "synthetic" in msg
+    assert "msg_foreign" in msg
+    assert "continue" not in msg  # no message content/text leaked
+
+
 
 def test_recovery_reads_committed_history_after_idle_observation(tmp_path, monkeypatch) -> None:
     from src.backends.opencode import OpenCodeServerBackend, _ManagedTurn
