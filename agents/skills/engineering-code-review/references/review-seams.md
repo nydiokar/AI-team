@@ -1,14 +1,63 @@
 # AI-Team review seams
 
-Open the row matching the change. Follow the cited seam in the reviewed revision and confirm its contract in the caller and consumer. For changed external input handlers, apply the repository's [service-boundary checklist](../../../../docs/backend/DATABASE_AUTHORITY.md#7-service-boundary-checklist-new-routes) to the affected path.
+Verify these rules at the changed call site and authority. Treat the named files as starting points
+at the reviewed revision.
 
-| When the change touches | Check the AI-Team contract | Start here |
-|---|---|---|
-| Shared state, persistence or degraded reads | Identify the canonical writer, transaction and reader. Controller SQLite owns shared state. Workers use the controller seam. Preserve supported Session JSON fallback and expose stale, partial or unavailable reads distinctly from genuine absence. Check partial commits, stale snapshot overwrite, old rows and batched access. | [Database authority](../../../../docs/backend/DATABASE_AUTHORITY.md), [DB](../../../../src/control/db.py), [Session store](../../../../src/services/session_store.py), [task state truth](../../../../src/core/task_state_truth.py) |
-| Session, worker, Case or authorization boundaries | Trace the authenticated principal and effective Session, node, task and Case through routing and mutation. A pinned Session belongs on its host and its native ID is host-local. Bind claim/lease capabilities to the intended worker and assignment. Task completion and Case acceptance/closure have different owners and transitions. Check stale claims and wrong-owner denials without exposing secrets or sensitive payloads. | [Control contract](../../../../docs/backend/CONTROL_CONTRACT.md), [mesh trust](../../../../docs/backend/MESH_SECURITY.md), [Case routes](../../../../src/control/routes/cases.py), [worker client](../../../../src/worker/controller_state_client.py) |
-| Queue, wake, completion or retry | Trace the durable queue or single inbox entry through claim, execution, receipt and reconciliation. Test repeated delivery, stale owner, timeout after commit and process death between effect and acknowledgement where relevant. Check the idempotency key and atomic boundary before allowing retry. Avoid introducing a second source of pending work. | [Turn admission](../../../../src/control/turn_admission.py), [turn queue](../../../../src/control/turn_queue.py), [agent inbox](../../../../src/control/agent_inbox.py), [single-source tests](../../../../tests/test_a104_single_pending_source.py) |
-| Native backend control or recovery | Follow the carrier-owned turn identity through attach/resume, startup, progress, interrupt, terminal result and cleanup. Verify backend-specific meaning of unsubscribe, archive, cancel and retry. A wrapper timeout is insufficient evidence of stopped native work. Scope cleanup to the correct process/thread/turn and preserve structured failure reasons through dispatch and presentation. | [Turn liveness](../../../../src/core/turn_liveness.py), [backend compatibility call](../../../../src/core/backend_call.py), [Codex RPC](../../../../src/backends/codex_app_server.py), [Codex native tests](../../../../tests/test_codex_managed_turns.py) |
-| Request handling, async workloads or costly operations | Locate where the actual bytes, threads, DB locks, native processes or turn slots are consumed. Check limits before allocation, deadline scope, ownership of permits through cancellation, malformed input, dependency failure and aggregate occupancy. Look for blocking loop work, per-item DB queries and starvation on bounded scans. Follow quota claim, provider identity and receipt before any paid action. | [Body cap](../../../../src/control/body_cap.py), [mutation admission](../../../../src/control/turn_admission.py), [quota scheduler](../../../../src/services/quota_scheduler.py), [live-call guard](../../../../src/core/test_guard.py) |
-| Public interfaces, configuration, dependencies or deployment | Trace changed values at real API, MCP, event or UI boundaries. Check serialization, omitted/unknown values, historical data, flag defaults and precedence, mixed worker/controller versions and rollback. Validate declared Python extras and constraints, web manifest and lock, and image/runtime versions for touched environments. For CI, inspect trigger context, trust, permissions, failure propagation and whether required checks still run. | [Control contract](../../../../docs/backend/CONTROL_CONTRACT.md), [environment flags](../../../../docs/backend/ENV_FEATURE_FLAGS.md), [Python manifest](../../../../pyproject.toml), [constraints](../../../../constraints.txt), [web lock](../../../../web/pnpm-lock.yaml), [CI](../../../../.github/workflows/ci.yml), [Compose](../../../../compose.yaml), [worker Compose](../../../../deploy/compose.worker.yaml) |
+## Shared state and Cases
 
-For a changed failure path, follow the reason from its origin through any normalization to the caller, event, UI or operator action. Preserve actionable bounded diagnostics. Check that the proof uses real production wiring at the changed seam. A mock that invents a missing attribute or always supplies a convenient state can hide a regression.
+- Controller `mesh.db` owns shared state. Workers use controller APIs and never open a
+  checkout-local copy. Worker claim/result spools and host-local backend stores own recovery
+  only. Use `MeshDB` transaction scopes and preserve DB-first reads, fallback provenance, and
+  Session JSON records. File-only reads never reactivate retired local Session execution.
+- Reuse `SessionService`, `submit_instruction` and managed admission, or `WorkflowService` for
+  their operations. Transports use stable reason codes and own display wording. Task completion
+  proves execution only. Case closure uses the authoritative transition, with required approvals,
+  open child work, and criteria checked there.
+- A shared worker bearer does not independently authenticate a submitted node ID. Preserve
+  separate Control API and task-server auth and protected Case credential checks. Bind scoped
+  authority to action, Case, Session, worker claim, and lifetime. Inspect
+  `src/control/routes/cases.py` and the API's actual auth dependency.
+
+## Durable and native work
+
+- Machine-pinned Sessions are host-or-nothing. Wait, requeue, or use explicit operator re-pinning.
+  Keep carrier-owned `TurnControl` and native thread/turn identity through resume and recovery.
+  Unsubscribe, archive, cancel, and terminal settlement have different native semantics. Preserve
+  partial reply, file changes, usage, and structured reasons through dispatch and presentation.
+- Reuse managed turn admission and the single `agent_inbox` pending source. Never prune the
+  result spool before a matching task/claim receipt. Keep paid actions behind admission, account,
+  model and quota policy. An ambiguous native result cannot justify fresh-thread or model
+  fallback. Start at `src/control/turn_admission.py` and the affected carrier.
+
+## External service boundaries
+
+- For HTTP, socket, IPC, or queue input, verify execution limits and saturation, memory at 100
+  concurrent calls, pre-parse bytes, deadlines, malformed input, and backing failure. Record
+  concrete deferrals in `.ai/CONTEXT.md` where project instructions require them. Reuse
+  `BodyCapMiddleware` and `run_turn_mutation_async` for the resources they protect. A SQLite VM
+  budget bounds cooperative SQL only. Preserve API wire fields, Pydantic schemas, reason codes,
+  and mixed-version worker capability negotiation. For API changes use the response coverage
+  test and `scripts/api_docs/generate_api_docs.py` when the schema or errors change.
+
+## Frontend state
+
+- Frontend state owners are TanStack Query for server data, the SSE display feed, and Zustand for
+  client-only state. Normalize in transport adapters before rendering.
+
+## Build and rollout
+
+- Use `pyproject.toml`, `.pre-commit-config.yaml`, and `constraints.txt` for Python checks and
+  dependency resolution. Verify Compose/worker image pins and flag precedence at the consuming
+  process. Preserve capability gates when either side may still run an older image. When an
+  admission flag changes, verify its default and that disabling it blocks new admission
+  while allowing previously admitted work to settle. Preserve credential-free,
+  network-disabled CI runs, including the native loopback fixtures.
+
+## AI-Team verification
+
+- Keep test guards intact. Use `--tb=short` with pytest. For web changes, check
+  `web/tsconfig.app.json` and use `pnpm --dir web typecheck` and
+  `pnpm --dir web exec vitest related --run <source>` as applicable. The Docker type check
+  does not run Vitest. Use the existing `arch-contract` checker at the reviewed revision for
+  declared retirement, layering, or store invariants. Never probe with `python main.py status`
+  because it takes the live lock.
