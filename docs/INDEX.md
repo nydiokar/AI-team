@@ -128,6 +128,7 @@ v0.6 automation; the file said the operator may delete it). Both existed only in
 | [`RUNBOOKS/OPERATIONS_PM2.md`](RUNBOOKS/OPERATIONS_PM2.md) | 🟢 | PM2 supervision: the canonical native worker ("Native Worker" section) and the PM2 controller mode. |
 | [`RUNBOOKS/OPERATIONS_DOCKER.md`](RUNBOOKS/OPERATIONS_DOCKER.md) | 🟢 | Docker Compose control plane (gateway + task-server). Its containerized-worker sections are non-canonical (see its scope note). |
 | [`RUNBOOKS/CONTROL_SURFACE_DEPLOY_RUNBOOK.md`](RUNBOOKS/CONTROL_SURFACE_DEPLOY_RUNBOOK.md) | 🟢 | Deploying the unified gateway (Telegram + Web on one process). |
+| [`RUNBOOKS/REPO_LIFECYCLE.md`](RUNBOOKS/REPO_LIFECYCLE.md) | 🟢 | Branch/worktree/stash lifecycle: the audit/cleanup tool, the registry, and the preservation rules. |
 | [`RUNBOOKS/PHASE_4_RUNBOOK.md`](RUNBOOKS/PHASE_4_RUNBOOK.md) | 🔵 | VPS cutover runbook — migrate control plane off this PC. Not executed yet. |
 | [`RUNBOOK_db_self_sufficient.md`](RUNBOOK_db_self_sufficient.md) | 🟢 | Procedure to migrate conversation/artifact data into `mesh.db` and drop fat `results/*.json`. Migration itself is done; kept as the reversibility procedure. |
 | [`MESH_NODE_CREDENTIALS_ROLLOUT.md`](MESH_NODE_CREDENTIALS_ROLLOUT.md) | 🔵 | Step-by-step rollout + rollback for per-node mesh credentials. Runs only after A71 merges; A71 is not built yet. |

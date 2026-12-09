@@ -52,6 +52,23 @@ first — PRIVATE, do not copy its contents into this file or any commit).
 5. **Docs**: update `docs/backend/MESH_SECURITY.md` "What the tokens mean" + "Limits by design" to the
    new model once landed. No exploit detail, consistent with A67 Part B rules.
 
+## State re-review 2026-12-08 (repo consolidation)
+
+`feat/security-per-node-credentials` (`aa180d3`) still holds the only implementation: config flags
+`MESH_NODE_CREDENTIALS_ENABLED` / `MESH_NODE_CREDENTIALS_ALLOW_SHARED_FALLBACK`, the
+`node_credentials` migration + DB methods, `_authorize_node` binding on register/heartbeat/deregister/
+nudge/pending/claim/release/result, `NODE_CRED` worker preference, `scripts/enroll_node.py`,
+`tests/test_node_credentials.py`, and `docs/MESH_SECURITY.md`. None of that code is on `main`; only
+the rollout/design references are (`docs/MESH_NODE_CREDENTIALS_ROLLOUT.md`, `docs/backend/MESH_SECURITY.md`).
+
+The branch forked at 2025-10-09 and is now 1624 behind / 655 ahead, and `git merge-tree` conflicts
+across many unrelated files (add/add), so PR #77 must not be merged or rebased wholesale. The
+A71 delta is narrow (one implementation commit `21bb40a` + handler-signature fix `aa180d3`).
+Recommended route: close/supersede PR #77 and re-port those two commits onto current `main` as a
+fresh flag-gated PR, re-checking the current migration number and task-server handler shapes. Branch
+content is preserved by PR #77 and by the external bundle backup; kept locally as `retained` in
+`.ai/repo_lifecycle.yaml`. Starting the security-sensitive re-port is an operator decision.
+
 ## Constraints / hard rules
 
 - **Never restart a worker/node-carrier reflexively** — worker redeploy (e.g. Horse) is surfaced

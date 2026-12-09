@@ -130,7 +130,7 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 | **A94** | `AGENT_94_SYSTEM_ONE_CORE_DELIVERY_SCORECARD.md` | — | ready (Level 3) | S1 core + decision log + replay baseline + advisory wake scorecard. Operator inputs: read-only controller DB copy, `TYPESAFE_API_KEY`. |
 | **A95** | `AGENT_95_SYSTEM_ONE_DISPATCH_PREFLIGHT.md` | A94 | ready after A94 (Level 3) | Soft pre-flight on `dispatch_worker` (Manager can override). |
 | **A96** | `AGENT_96_SYSTEM_ONE_DELIVERY_BOUNCE.md` | A94 + measured precision | blocked | Bounce a clearly-not-ready delivery instead of waking the Manager. |
-| **A71** | `AGENT_71_MESH_PER_NODE_CREDENTIALS.md` | — | ready — PR #77 open/unmerged; worker redeploy operator-gated | Replace the single shared `WORKER_TOKEN` with gateway-issued per-node credentials bound to `node_id` on register/heartbeat/claim/result; refuse cross-node claims; stop spoofed incarnation-bump DoS. Flag-gated default OFF. Worker-side lands on surfaced redeploy (Horse). |
+| **A71** | `AGENT_71_MESH_PER_NODE_CREDENTIALS.md` | — | ready — PR #77 open/unmerged but unmergeable as-is (2025-10 lineage); implementation absent from `main`; re-port `21bb40a`+`aa180d3` recommended; worker redeploy operator-gated | Replace the single shared `WORKER_TOKEN` with gateway-issued per-node credentials bound to `node_id` on register/heartbeat/claim/result; refuse cross-node claims; stop spoofed incarnation-bump DoS. Flag-gated default OFF. Worker-side lands on surfaced redeploy (Horse). Branch preserved and registered `retained`; see the packet's 2026-12-08 re-review. |
 | **A58** | `AGENT_58_QUOTA_COORDINATOR_ACTIVATION.md` | A61 | **blocked** | Activating the quota coordinator — blocked until A61's real Claude adapter is independently reviewed (A63). |
 | **A63** | `AGENT_63_QUOTA_COORDINATOR_INDEPENDENT_AUDIT.md` | — | ready — no written independent verdict exists; needs owner decision | Independent audit of A61's commit — re-derive every gap claim from the tree, not from the packet. |
 
@@ -142,6 +142,15 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 ---
 
 ## Recent shift notes
+
+**2026-12-08 — repo consolidation + lifecycle guardrail.** Local `main` reconciled with
+`origin/main` (`76ab8b1`); 12 merged/superseded branches deleted after content was preserved
+by tags/bundle; 12 redundant or stale worktrees removed, keeping the primary checkout and the
+`AI-team-worker-4f5741d` checkout that PM2 executes. All unique content is preserved by
+`rescue/*`/`archive/*` tags and an external `git bundle`; nothing was force-deleted. New
+`scripts/repo_lifecycle.py` + `.ai/repo_lifecycle.yaml` audit cleanly (see
+`docs/RUNBOOKS/REPO_LIFECYCLE.md`). Open decision: A71 (PR #77) is not on `main` and must be
+re-ported, not merged.
 
 **2026-11-28 — A116 audit certified (`bd651cd`, PR #321).** Explorer requests share four
 loopback admission slots through socket writes, a 2-second graph-lock wait and a

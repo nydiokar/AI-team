@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import re
 import subprocess
 import sys
@@ -504,6 +505,30 @@ def install_git_hook() -> int:
     return 0
 
 
+def repo_lifecycle_hint() -> None:
+    """Closure hint (fail-open): surface provably redundant branches/worktrees.
+
+    Runs the deterministic audit only; never deletes. The owner decides whether
+    to mark a unique resource retired or clean the safe ones.
+    """
+    script = REPO_ROOT / "scripts" / "repo_lifecycle.py"
+    try:
+        proc = subprocess.run([sys.executable, str(script), "--json"], cwd=REPO_ROOT,
+                              capture_output=True, text=True, timeout=90)
+        if proc.returncode != 0:
+            return
+        entries = json.loads(proc.stdout).get("entries", [])
+    except Exception:  # noqa: BLE001 — a lifecycle hint must never block closure
+        return
+    clean = [e["name"] for e in entries if e.get("safe")]
+    unique = [e["name"] for e in entries if e.get("status") in {"unique", "review"}]
+    if clean:
+        print("repo lifecycle: safe to clean: " + ", ".join(clean)
+              + " → .venv/bin/python scripts/repo_lifecycle.py --apply")
+    if unique:
+        print("repo lifecycle: classify (owner/retention): " + ", ".join(unique))
+
+
 def stop_hook() -> int:
     """Session-end hook: keep the views fresh + surface gaps, but NEVER block the
     session. Fail-open on any error (a broken hook must not trap a handoff)."""
@@ -690,6 +715,8 @@ def main() -> int:
     if args.set:
         set_field(*args.set)
         render(scan())
+        if args.set[1] == "status" and args.set[2] == "done":
+            repo_lifecycle_hint()
         return 0
     if args.migrate:
         migrate()
