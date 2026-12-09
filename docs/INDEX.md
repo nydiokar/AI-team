@@ -81,6 +81,7 @@ others are kept as trace, not duplicated history.
 
 | Doc | Status | What it's for |
 |---|---|---|
+| [`harness/ENGINEERING_CODE_REVIEW.md`](harness/ENGINEERING_CODE_REVIEW.md) | 🟢 | Engineering review skill, coverage decision, traceability, and validation evidence. |
 | [`harness/README.md`](harness/README.md) | 🟢 | What the harness is (prompt-and-artifact loop, zero new gateway state) and how the pieces fit. |
 | [`harness/dispatch_pipeline.md`](harness/dispatch_pipeline.md) | 🟢 | The end-to-end runbook — how a task moves from idea to executed change. Start here to run a loop. |
 | [`harness/level_rubric.md`](harness/level_rubric.md) | 🟢 | Deterministic checklist for picking harness level 0–3. |
