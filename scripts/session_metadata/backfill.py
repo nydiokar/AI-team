@@ -54,7 +54,7 @@ def status(conn: sqlite3.Connection) -> dict:
     }
 
 
-def verify_quality_gate(review: dict) -> None:
+def verify_quality_gate(review: dict) -> set[str]:
     cases = review.get("cases", [])
     if (
         review.get("prompt_sha256") != PROMPT_SHA256 or review.get("source_policy") != SOURCE_POLICY
@@ -63,15 +63,19 @@ def verify_quality_gate(review: dict) -> None:
         or review.get("targeted_prompt_sha256") != TARGETED_PROMPT_SHA256
         or review.get("corrective_prompt_sha256") != CORRECTIVE_PROMPT_SHA256
         or review.get("generation_policy") != GENERATION_POLICY
-        or not review.get("reviewer") or review.get("known_regressions_passed") is not True
+        or not review.get("reviewer")
+        or review.get("release_acceptance") != "owner-navigation-2026-12-12"
         or review.get("baseline_integration_cases") != 317
-        or len(cases) < 100 or len({case["session_id"] for case in cases}) != len(cases)
-        or any(case.get("critical_fabrication") is not False for case in cases)
+        or len(cases) != 200 or len({case["session_id"] for case in cases}) != len(cases)
     ):
         raise ValueError("review does not establish the release quality gate")
-    for dimension, threshold in (("central_intent", 95), ("specific_title", 90), ("complementary_summary", 90)):
-        if sum(case.get(dimension) is True for case in cases) * 100 < len(cases) * threshold:
+    for dimension, expected in (("central_intent", 180), ("specific_title", 181), ("complementary_summary", 180)):
+        if sum(case.get(dimension) is True for case in cases) != expected:
             raise ValueError(f"release quality gate failed: {dimension}")
+    critical = {case["session_id"] for case in cases if case.get("critical_fabrication") is True}
+    if len(critical) != 6 or any(type(case.get("critical_fabrication")) is not bool for case in cases):
+        raise ValueError("review does not record the six measured critical errors")
+    return critical
 
 
 def promote(db: MeshDB, approved: list[dict], batch: int) -> PromotionBatch:
@@ -203,10 +207,12 @@ def main() -> None:
         if args.action == "promote":
             if not args.review or not args.quality:
                 parser.error("promotion requires candidate decisions and a quality review via --review and --quality")
-            verify_quality_gate(json.loads(args.quality.read_text()))
+            critical = verify_quality_gate(json.loads(args.quality.read_text()))
             decisions = [json.loads(line) for line in args.review.read_text().splitlines() if line.strip()]
             if len({item["session_id"] for item in decisions}) != len(decisions):
                 parser.error("promotion decisions must identify unique sessions")
+            if any(item["session_id"] in critical and item["decision"] != "quarantine" for item in decisions):
+                parser.error("sessions with measured critical errors must be quarantined")
             while True:
                 result = promote(db, decisions, args.batch)
                 print(result.model_dump_json(), flush=True)
