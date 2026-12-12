@@ -14405,6 +14405,42 @@ def _get_migrations() -> List[tuple]:
             CREATE INDEX idx_mesh_tasks_recovery_attention ON mesh_tasks(id)
                 WHERE queue_protocol=1 AND status='recovery_required';
         """),
+        (55, """
+            CREATE TABLE session_metadata (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                session_created TEXT NOT NULL,
+                parent_id TEXT,
+                historical INTEGER NOT NULL,
+                queued_at REAL NOT NULL,
+                due_at REAL NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'pending',
+                generation INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                failure TEXT,
+                source_id TEXT,
+                source_revision INTEGER,
+                source_hash TEXT,
+                source_policy TEXT,
+                model TEXT,
+                prompt_sha256 TEXT,
+                finished_at TEXT,
+                manual_title TEXT,
+                generated_title TEXT,
+                generated_summary TEXT,
+                candidate_title TEXT,
+                candidate_summary TEXT,
+                promoted_by_backfill INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE session_metadata_backfill (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO session_metadata_backfill(id) VALUES (1);
+            CREATE INDEX idx_session_metadata_queue
+                ON session_metadata(historical, due_at, queued_at, session_id)
+                WHERE state IN ('pending', 'running');
+            CREATE INDEX idx_sessions_metadata_created ON sessions(created_at, session_id);
+        """),
     ]
 
 

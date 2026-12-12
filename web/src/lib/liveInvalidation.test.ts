@@ -32,6 +32,18 @@ describe("liveInvalidation", () => {
     expect(target.approvals).toBe(true);
   });
 
+  it("refreshes only session navigation for a post-commit metadata event", () => {
+    const invalidateQueries = vi.fn();
+    const client = { invalidateQueries } as unknown as QueryClient;
+    const target = collectLiveInvalidationTargets([{
+      event: "session_metadata_changed",
+      timestamp: "2026-12-12T00:00:00Z",
+      session_id: "s1",
+    }]);
+    invalidateLiveTargets(client, target);
+    expect(invalidateQueries.mock.calls).toEqual([[{ queryKey: ["sessions"] }]]);
+  });
+
   it("scopes a task_activity progress ping to activity-only (no transcript churn)", () => {
     const target = collectLiveInvalidationTargets([
       {

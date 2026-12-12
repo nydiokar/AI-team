@@ -36,6 +36,8 @@ export function matchesSessionQuery(session: Session, query: string): boolean {
     session.workspace.path,
     session.workspace.targetId,
     session.lastSummary,
+    session.navigation?.title ?? "",
+    session.navigation?.summary ?? "",
     session.keepNote,
     session.model ?? "",
     session.defaultModel ?? "",

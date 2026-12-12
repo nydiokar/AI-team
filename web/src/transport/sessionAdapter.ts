@@ -106,6 +106,7 @@ export function toSession(raw: RawSessionView): Session {
     defaultModel: raw.default_model ?? null,
     lastTaskId: raw.last_task_id || null,
     lastSummary: raw.last_summary ?? "",
+    navigation: raw.navigation_metadata,
     lastFilesModified: raw.last_files_modified ?? [],
     originChannel: raw.origin_channel,
     originKind: raw.origin_kind,
