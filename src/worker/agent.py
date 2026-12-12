@@ -1574,7 +1574,9 @@ class WorkerAgent:
 
     def _claim_forget(self, task_id: str) -> None:
         self._managed_claims.pop(task_id, None)
-        self._held_probe_at.pop(task_id, None)
+        held_probe_at = getattr(self, "_held_probe_at", None)
+        if held_probe_at is not None:
+            held_probe_at.pop(task_id, None)
         if self._claim_store is not None:
             self._claim_store.remove(task_id)
 
@@ -2213,7 +2215,7 @@ class WorkerAgent:
         ):
             return
         native_id = str(recovery.get("backend_session_id") or "")
-        route = f"/tasks/{tid}/enter-recovery"
+        route = f"/tasks/{tid}/native-recovery"
         identity = {"node_id": self.cfg.node_id, "claim_token": tok, "incarnation_id": self._incarnation_id,
                     "native_id": native_id}
         self._held_probe_at[tid] = now + 5

@@ -888,6 +888,15 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
         "quiescent": True, "terminal": True, "terminal_status": "failed",
         "stop_evidence": "backend_quiescent",
     }, headers={"Authorization": f"Bearer {TOKEN}"})
+    observation_path = f"/tasks/{task_id}/native-recovery"
+    carrier_headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert worker_api.post(observation_path, json={}).status_code == 401
+    assert worker_api.post(observation_path, headers=carrier_headers,
+                           json={"partial": "x" * (64 * 1024)}).status_code == 413
+    assert worker_api.post(observation_path, headers=carrier_headers, json={
+        "node_id": NODE, "claim_token": token, "incarnation_id": "i", "native_id": native_id,
+        "observation": "ambiguity", "revision": False,
+    }).status_code == 422
     assert legacy.status_code == 428
     assert worker._claim_store.get(task_id)["native_recovery"]["backend_session_id"] == native_id
     assert db.get_task(task_id)["status"] == "recovery_required"

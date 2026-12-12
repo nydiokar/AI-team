@@ -377,7 +377,10 @@ app.add_middleware(
     ],
 )
 app.add_middleware(
-    BodyCapMiddleware, rules=[(r"/tasks/[^/]+/enter-recovery", 64 * 1024, 4)], read_deadline_sec=5,
+    BodyCapMiddleware,
+    rules=[(r"/tasks/[^/]+/enter-recovery", 16 * 1024, 4),
+           (r"/tasks/[^/]+/native-recovery", 64 * 1024, 4)],
+    read_deadline_sec=5,
 )
 app.add_middleware(
     BodyCapMiddleware,
@@ -1416,8 +1419,12 @@ def release_managed(task_id: str, payload: ManagedAttemptPayload) -> Dict[str, A
 class ManagedRecoveryPayload(ManagedAttemptPayload):
     reason: str = Field(default="", max_length=500)
     verify_incarnation: bool = False
+
+
+class NativeRecoveryObservationPayload(ManagedAttemptPayload):
+    reason: str = Field(default="", max_length=500)
     native_id: str = Field(default="", max_length=256)
-    observation: Literal["reserve", "transient", "ambiguity"] | None = None
+    observation: Literal["reserve", "transient", "ambiguity"]
     native_state: Literal["unknown", "active", "quiescent"] = "unknown"
     revision: int = Field(default=0, ge=0, strict=True)
     observe_only: bool = False
@@ -1450,7 +1457,7 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
     if not task or int(task.get("queue_protocol") or 0) != 1:
         raise HTTPException(status_code=404, detail="no managed turn")
     verified: dict[str, str] = {}
-    if payload.verify_incarnation or payload.observation is not None:
+    if payload.verify_incarnation:
         current = _registered_incarnation(db, payload.node_id)
         if not current or payload.incarnation_id != current:
             # This claim may still be recoverable by the successor sharing the
@@ -1461,31 +1468,6 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
         task.get("claimed_by") or ""
     ) != payload.node_id:
         raise HTTPException(status_code=409, detail="recovery request from a superseded or foreign attempt")
-    if payload.observation is not None:
-        try:
-            if payload.observation == "reserve":
-                decision = db.reserve_native_recovery(
-                    task_id, payload.claim_token, payload.node_id, current, payload.native_id,
-                    reason=payload.reason, observe_only=payload.observe_only, partial=payload.partial,
-                )
-                if decision.pop("changed", False):
-                    _emit_managed_change(decision.pop("session_id"), task_id, "recovery_required", "recovery_required")
-                return {**decision, **verified}
-            observation = db.record_native_recovery(
-                task_id, payload.claim_token, payload.node_id, current, payload.native_id, payload.revision,
-                kind=payload.observation, native_state=payload.native_state,
-                reason=payload.reason, partial=payload.partial,
-            )
-        except TurnQueueError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
-        except sqlite3.Error as exc:
-            raise HTTPException(status_code=503, detail="native recovery backing store unavailable") from exc
-        if observation:
-            session_id, status = observation
-            _emit_managed_change(session_id, task_id, "recovery_required" if status == "recovery_required" else "resolved", status)
-            if status != "recovery_required":
-                _hint_turn_scheduler()
-        return {"recorded": bool(observation), **verified}
     if str(task.get("status")) == "recovery_required":
         return {"status": "recovery_required", "task_id": task_id, **verified}  # idempotent
     try:
@@ -1496,6 +1478,44 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
         raise HTTPException(status_code=409, detail="turn not in a recoverable state")
     _emit_managed_change(task.get("session_id"), task_id, "recovery_required", "recovery_required")
     return {"status": "recovery_required", "task_id": task_id, **verified}
+
+
+@app.post("/tasks/{task_id}/native-recovery", dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)])
+def update_native_recovery(task_id: str, payload: NativeRecoveryObservationPayload) -> Dict[str, Any]:
+    """Reserve or report one OpenCode observation on an existing recovery hold."""
+    from .turn_queue import TurnQueueError
+
+    db = get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    current = _registered_incarnation(db, payload.node_id)
+    if not current or payload.incarnation_id != current:
+        raise HTTPException(status_code=403, detail="native recovery requires the registered worker incarnation")
+    verified = {"verified_incarnation": current}
+    try:
+        if payload.observation == "reserve":
+            decision = db.reserve_native_recovery(
+                task_id, payload.claim_token, payload.node_id, current, payload.native_id,
+                reason=payload.reason, observe_only=payload.observe_only, partial=payload.partial,
+            )
+            if decision.pop("changed", False):
+                _emit_managed_change(decision.pop("session_id"), task_id, "recovery_required", "recovery_required")
+            return {**decision, **verified}
+        observation = db.record_native_recovery(
+            task_id, payload.claim_token, payload.node_id, current, payload.native_id, payload.revision,
+            kind=payload.observation, native_state=payload.native_state,
+            reason=payload.reason, partial=payload.partial,
+        )
+    except TurnQueueError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="native recovery backing store unavailable") from exc
+    if observation:
+        session_id, status = observation
+        _emit_managed_change(session_id, task_id, "recovery_required" if status == "recovery_required" else "resolved", status)
+        if status != "recovery_required":
+            _hint_turn_scheduler()
+    return {"recorded": bool(observation), **verified}
 
 
 class _ManagedResultFields(BaseModel):

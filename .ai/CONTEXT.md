@@ -147,8 +147,9 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 requests per process through serialization. Each page has at most 25 unresolved
 rows and the first page includes 10 recent outcomes, with indexed queries and a
 five-second cooperative SQLite read budget. Operator actions cap bodies at 16 KiB
-with four permits per route. Carrier recovery reports cap bodies at 64 KiB with
-four permits through response and a five-second body read deadline. At 100
+with four permits per route. Carrier native observations cap bodies at 64 KiB. Recovery entry retains its
+16 KiB cap. Each has four body permits through response and a five-second body
+read deadline, and both share the four-handler carrier recovery pool. At 100
 callers, each pool admits up to four instead of materializing 100 bodies or
 projections. Managed writes share the five-second lock budget. Malformed input
 fails before mutation and unavailable backing stores return retryable errors.
