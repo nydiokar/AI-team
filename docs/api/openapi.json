@@ -3090,6 +3090,103 @@
         ]
       }
     },
+    "/api/sessions/{session_id}/navigation-metadata": {
+      "post": {
+        "summary": "Update Navigation Metadata",
+        "operationId": "api_update_navigation_metadata_api_sessions__session_id__navigation_metadata_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Navigation metadata change committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResult"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request exceeds 1024 bytes."
+          },
+          "429": {
+            "description": "Concurrent navigation metadata write limit reached."
+          },
+          "503": {
+            "description": "Controller metadata store unavailable."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "rename",
+                      "regenerate"
+                    ],
+                    "title": "Action",
+                    "type": "string"
+                  },
+                  "title": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Title"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "title": "NavigationMetadataChange",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
     "/api/cache-heartbeats": {
       "get": {
         "summary": "Cache Heartbeats",
@@ -11346,6 +11443,44 @@
         ],
         "title": "NativeRecoveryApprovalBody"
       },
+      "NavigationMetadataOut": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "manual": {
+            "type": "boolean",
+            "title": "Manual",
+            "default": false
+          },
+          "editable": {
+            "type": "boolean",
+            "title": "Editable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "NavigationMetadataOut"
+      },
       "NodesOut": {
         "properties": {
           "nodes": {
@@ -13434,6 +13569,16 @@
           "last_summary": {
             "type": "string",
             "title": "Last Summary"
+          },
+          "navigation_metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NavigationMetadataOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "last_files_modified": {
             "items": {

@@ -112,6 +112,17 @@ optional and not justified by present measurements. No worker restarted.
 
 ---
 
+
+### Session navigation metadata validation
+
+The metadata mutation admits four requests through transaction settlement, each with a
+1 KiB raw body cap and three-second body deadline. The managed SQLite write budget bounds
+lock acquisition to five seconds. Native I/O, commit and ASGI transport buffering retain
+the existing limits. Malformed input is rejected before mutation and unavailable storage
+returns 503. Real inference, workload measurements and production activation remain
+gated by authenticated provider access and independent review. The operating procedure
+is in [Session navigation metadata](../docs/backend/SESSION_NAVIGATION_METADATA.md).
+
 ## Active Work (current priorities; registry reconciled 2026-11-26)
 
 Only jobs that are genuinely open. Everything merged/done is in git and the dispatch packets.

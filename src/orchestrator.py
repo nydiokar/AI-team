@@ -813,6 +813,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._managed_effects_task: Optional[asyncio.Task] = None
         # [A82 Stage 8a] carrier-coverage monitor (see check_managed_carrier_coverage)
         self._carrier_coverage_task: Optional[asyncio.Task] = None
+        self._session_metadata_task: asyncio.Task[None] | None = None
         self._managed_carrier_missing: Optional[List[Dict[str, Any]]] = None
         self._retired_backend_sessions: Optional[int] = None
         
@@ -5325,6 +5326,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._start_turn_scheduler()
         self._start_managed_effects_consumer()
         self._start_carrier_coverage_monitor()
+        if os.getenv("SESSION_METADATA_ENABLED") == "1":
+            from src.control.db import get_db
+            from src.services.session_metadata import MetadataRuntime, run_metadata_worker
+
+            metadata_db = get_db()
+            if metadata_db is not None:
+                self.session_metadata_runtime = MetadataRuntime()
+                self._session_metadata_task = asyncio.create_task(
+                    run_metadata_worker(metadata_db, self.session_metadata_runtime),
+                )
 
         # Start the job completion poller (T3 — Watched Jobs)
         asyncio.create_task(self._job_completion_poller())
@@ -5345,6 +5356,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         logger.info("Stopping Telegram Coding Gateway...")
         
         self.running = False
+
+        if self._session_metadata_task is not None:
+            self._session_metadata_task.cancel()
+            await asyncio.gather(self._session_metadata_task, return_exceptions=True)
+            self._session_metadata_task = None
 
         interrupted_ids = list(self.active_tasks.keys())
         for task_id in interrupted_ids:

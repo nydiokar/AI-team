@@ -49,6 +49,7 @@ export interface LiveInvalidationTarget {
   /** [A82 Stage 6] sessions needing ONLY the queue cards + session list refresh */
   queueSessions?: Set<string>;
   recovery?: boolean;
+  navigationMetadata?: boolean;
   cases: Set<string>;
   tasks: boolean;
   approvals: boolean;
@@ -70,6 +71,11 @@ export function collectLiveInvalidationTargets(
     const sessionId = textField(raw.session_id);
     const eventName = String(raw.event ?? "");
     const progressOnly = PROGRESS_ONLY_EVENTS.has(eventName);
+
+    if (eventName === "session_metadata_changed") {
+      target.navigationMetadata = true;
+      continue;
+    }
 
     if (progressOnly) {
       // A progress ping churns nothing but the ticker — never the transcript,
@@ -115,7 +121,7 @@ export function invalidateLiveTargets(
   target: LiveInvalidationTarget,
 ): void {
   const queueOnly = target.queueSessions ?? new Set<string>();
-  if (target.sessions.size > 0 || target.tasks || queueOnly.size > 0) {
+  if (target.navigationMetadata || target.sessions.size > 0 || target.tasks || queueOnly.size > 0) {
     queryClient.invalidateQueries({ queryKey: ["sessions"] });
   }
   for (const sessionId of queueOnly) {

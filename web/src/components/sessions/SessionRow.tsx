@@ -108,7 +108,7 @@ export function SessionRow({
       {/* Project and operational state are the primary scan targets. */}
       <div className="flex items-center gap-2 pr-6">
         <h3 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-ink">
-          {proj}
+          {session.navigation?.title ?? proj}
         </h3>
         <SessionStatusChip state={session.opState} closed={closed} reason={session.reason} />
       </div>
@@ -120,6 +120,7 @@ export function SessionRow({
         </span>
         {model && <span className="shrink-0 truncate font-mono text-ink-soft">{model}</span>}
         <span className="min-w-0 truncate text-ink-muted">·</span>
+        {session.navigation?.title && <span className="min-w-0 truncate">{proj}</span>}
         <GitBranch className="size-3 shrink-0 opacity-50" />
         <span className="min-w-0 truncate font-mono">{session.workspace.targetId}</span>
         {age && (
@@ -131,13 +132,18 @@ export function SessionRow({
       </div>
 
       {/* The useful human context gets the remaining visual weight. */}
+      {session.navigation && (
+        <p className="mt-2 h-10 overflow-hidden text-[14px] leading-5 text-ink line-clamp-2">
+          {session.navigation.summary ?? "Summary unavailable"}
+        </p>
+      )}
       {draft ? (
         <p className="mt-2 flex min-w-0 items-center gap-1 text-[13px] leading-snug text-ink-soft">
           <Pencil className="size-3 shrink-0 text-accent" />
           <span className="shrink-0 font-medium text-accent">Draft:</span>
           <span className="truncate">{draft}</span>
         </p>
-      ) : session.lastSummary ? (
+      ) : session.navigation ? null : session.lastSummary ? (
         <p className="mt-2 overflow-hidden text-[14px] leading-5 text-ink [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:3]">
           {session.lastSummary}
         </p>

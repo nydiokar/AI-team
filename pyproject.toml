@@ -20,6 +20,7 @@ dependencies = [
   "python-multipart>=0.0.33",
   "claude-agent-sdk>=0.2.182",
   "anyio>=4.16.0",
+  "httpx>=0.28.1",
   # [A82] backend-process liveness proof for managed-turn recovery; also makes
   # reap_stale_worker_children real (it was a silent no-op without psutil).
   "psutil>=7.2.2",

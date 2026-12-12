@@ -8,6 +8,7 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import threading
 from contextlib import nullcontext
@@ -27,6 +28,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.requests import ClientDisconnect
 
 from src.control import control_api as core
 from src.control.control_api import (
@@ -45,7 +47,11 @@ from src.control.control_api import (
     logger,
 )
 from src.control.routes._responses import CommandResult, TokenTotals
+from src.control.turn_queue import BackingStoreError
+from src.services.session_metadata import display_metadata, update_metadata
+from src.services.session_metadata_provider import valid_display_text
 
+_METADATA_WRITE_SLOTS = threading.BoundedSemaphore(4)
 _SESSIONS_READ_SLOTS = threading.BoundedSemaphore(4)
 _USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
 _TRANSCRIPT_READ_SLOTS = threading.BoundedSemaphore(4)
@@ -70,6 +76,19 @@ class TurnQueueOut(BaseModel):
     hold: Optional[str] = None
 
 
+class NavigationMetadataOut(BaseModel):
+    title: str | None = None
+    summary: str | None = None
+    manual: bool = False
+    editable: bool = False
+
+
+class NavigationMetadataChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["rename", "regenerate"]
+    title: str | None = None
+
+
 class SessionOut(BaseModel):
     session_id: str
     backend: str
@@ -83,6 +102,7 @@ class SessionOut(BaseModel):
     default_model: Optional[str] = None
     last_task_id: str
     last_summary: str
+    navigation_metadata: NavigationMetadataOut | None = None
     last_files_modified: list[str]
     needs_input: bool
     is_active: bool
@@ -224,6 +244,7 @@ def build_router(
                    503: {"description": "Session read unavailable (sessions_unavailable)."}},
     )
     def api_sessions(
+        request: Request,
         limit: int = Query(200, ge=1, le=1000),
         keep_pinned: Optional[bool] = Query(default=None),
     ) -> JSONResponse:
@@ -239,6 +260,19 @@ def build_router(
                         limit=limit, keep_pinned=keep_pinned, db=db, read_result=read
                     )
                     sessions = [v.to_dict() for v in views]
+                    if (
+                        db is not None and read.source == "database"
+                        and core._is_explicit_dashboard_credential(request.headers.get("authorization"))
+                    ):
+                        editable = os.getenv("SESSION_METADATA_ENABLED") == "1"
+                        metadata = display_metadata(db, [v.session_id for v in views])
+                        for entry in sessions:
+                            navigation = metadata.get(entry["session_id"])
+                            if editable or navigation:
+                                entry["navigation_metadata"] = {
+                                    **(navigation or {"title": None, "summary": None, "manual": False}),
+                                    "editable": editable,
+                                }
             except Exception as e:
                 logger.warning("control_api_sessions_failed err=%s", e)
                 raise HTTPException(status_code=503, detail="sessions_unavailable") from None
@@ -252,6 +286,71 @@ def build_router(
             return JSONResponse({"sessions": sessions})
         finally:
             _SESSIONS_READ_SLOTS.release()
+
+    @router.post(
+        "/api/sessions/{session_id}/navigation-metadata",
+        responses={
+            200: {"model": CommandResult, "description": "Navigation metadata change committed."},
+            413: {"description": "Request exceeds 1024 bytes."},
+            429: {"description": "Concurrent navigation metadata write limit reached."},
+            503: {"description": "Controller metadata store unavailable."},
+        },
+        openapi_extra={"requestBody": {"required": True, "content": {
+            "application/json": {"schema": NavigationMetadataChange.model_json_schema()},
+        }}},
+    )
+    async def api_update_navigation_metadata(
+        request: Request,
+        session_id: str = Path(min_length=1, max_length=_ID_STR_MAX),
+    ) -> JSONResponse:
+        if not core._is_explicit_dashboard_credential(request.headers.get("authorization")):
+            raise HTTPException(status_code=403, detail="dashboard_credential_required")
+        if os.getenv("SESSION_METADATA_ENABLED") != "1":
+            raise HTTPException(status_code=404, detail="navigation_metadata_disabled")
+        if not _METADATA_WRITE_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="navigation_metadata_busy")
+
+        def mutate(command: NavigationMetadataChange) -> bool:
+            try:
+                db = core._db()
+                if db is None:
+                    raise HTTPException(status_code=503, detail="navigation_metadata_unavailable")
+                return update_metadata(
+                    db, session_id, title=command.title, regenerate=command.action == "regenerate",
+                )
+            except (BackingStoreError, sqlite3.Error):
+                raise HTTPException(status_code=503, detail="navigation_metadata_unavailable") from None
+            finally:
+                _METADATA_WRITE_SLOTS.release()
+
+        dispatched = False
+        try:
+            raw = bytearray()
+            async with asyncio.timeout(3):
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > 1024:
+                        raise HTTPException(status_code=413, detail="payload_too_large")
+                    raw.extend(chunk)
+            try:
+                command = NavigationMetadataChange.model_validate_json(raw)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="invalid_navigation_metadata") from None
+            if command.title is not None and (
+                command.action != "rename" or not valid_display_text(command.title, 60)
+            ):
+                raise HTTPException(status_code=422, detail="invalid_navigation_title")
+            work = asyncio.get_running_loop().run_in_executor(None, mutate, command)
+            dispatched = True
+            if not await asyncio.shield(work):
+                raise HTTPException(status_code=404, detail="session_not_found")
+            return JSONResponse({"ok": True})
+        except TimeoutError:
+            raise HTTPException(status_code=408, detail="navigation_metadata_body_timeout") from None
+        except ClientDisconnect:
+            raise HTTPException(status_code=400, detail="navigation_metadata_body_incomplete") from None
+        finally:
+            if not dispatched:
+                _METADATA_WRITE_SLOTS.release()
 
     @router.get(
         "/api/cache-heartbeats",

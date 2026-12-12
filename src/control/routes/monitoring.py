@@ -817,7 +817,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             _JOBS_READ_SLOTS.release()
 
     @router.get("/api/mesh/health", dependencies=[Depends(require_auth)], responses={200: {"model": MeshHealthOut, "description": "Mesh health trend + reconcile backlog."}})
-    def api_mesh_health(limit: int = Query(24, ge=1, le=200)) -> JSONResponse:
+    def api_mesh_health(request: Request, limit: int = Query(24, ge=1, le=200)) -> JSONResponse:
         """Read-only mesh health trend and reconcile backlog for the Web UI."""
         db = core._db()
         current: Dict[str, Any] = {}
@@ -828,6 +828,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 recent = db.list_mesh_health_samples(limit=limit)
             except Exception as e:
                 logger.warning("control_api_mesh_health_failed err=%s", e)
+        from src.services.session_metadata import MetadataRuntime, queue_health
+
+        runtime = getattr(orchestrator, "session_metadata_runtime", None)
+        if db is not None and isinstance(runtime, MetadataRuntime) and core._is_explicit_dashboard_credential(
+            request.headers.get("authorization"),
+        ):
+            try:
+                current["session_metadata"] = {**runtime.model_dump(), **queue_health(db)}
+            except sqlite3.Error:
+                current["session_metadata"] = {"queue": "unavailable", **runtime.model_dump()}
         reconcile_status = getattr(orchestrator, "mesh_reconcile_status", None)
         reconcile = (
             reconcile_status()

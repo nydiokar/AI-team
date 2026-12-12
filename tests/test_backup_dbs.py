@@ -50,9 +50,11 @@ def src(tmp_path: Path) -> Path:
 
 def test_snapshot_round_trips_and_is_checksummed(src: Path, tmp_path: Path) -> None:
     dest: Path = tmp_path / "backups"
+    dest.mkdir(mode=0o755)
     res = _run(src, dest)
     assert res.returncode == 0, res.stderr
 
+    assert dest.stat().st_mode & 0o777 == 0o700
     latest: str = (dest / "LATEST").read_text().strip()
     snap: Path = dest / "snapshots" / latest
     assert sorted(p.name for p in snap.iterdir()) == ["SHA256SUMS", "mesh.db.zst", "quota_windows.db.zst"]

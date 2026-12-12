@@ -93,6 +93,7 @@ export interface Session {
   lastTaskId: string | null;
   /** Short human summary of the last turn (last_result_summary || last_summary). */
   lastSummary: string;
+  navigation?: { title: string | null; summary: string | null; manual: boolean; editable: boolean };
   lastFilesModified: string[];
   originChannel: string;
   originKind: string;

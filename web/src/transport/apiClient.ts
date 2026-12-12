@@ -622,6 +622,14 @@ export const api = {
     );
   },
 
+  async updateNavigationMetadata(
+    token: string,
+    sessionId: string,
+    change: { action: "rename"; title: string | null } | { action: "regenerate" },
+  ): Promise<{ ok: boolean }> {
+    return post(`/api/sessions/${encodeURIComponent(sessionId)}/navigation-metadata`, token, change);
+  },
+
   /** Mark/unmark a session as intentionally kept, with a searchable note. */
   async keepSession(
     token: string,
