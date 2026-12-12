@@ -381,6 +381,7 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/nodes/[^/]+/backend-auth/[^/]+/(start|poll|input|cancel)", 8192),
             (r"/api/nodes/[^/]+/claude-auth/(start|poll|input|cancel)", 8192),
             (r"/api/turn-requests/[^/]+/resolve-recovery", 16 * 1024, 4),
+            (r"/api/turn-requests/[^/]+/approve-recovery", 16 * 1024, 4),
             (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4),
             (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
@@ -764,6 +765,7 @@ class TurnRecoveryResolveBody(BaseModel):
     # The operator explicitly accepts that the backend outcome is unproven
     # (required for a started/held turn; not needed to requeue an unstarted one).
     acknowledge_uncertain: bool = False
+    native_revision: Optional[int] = Field(default=None, ge=0, strict=True)
 
 
 class RuntimeFlagBody(BaseModel):

@@ -385,12 +385,22 @@ The worker records the server identity, store scope, workspace and native
 session ID on the existing claim before sending input. It also records the
 exact native history head observed on both sides of the idle/inbox admission
 checks. The deterministic message ID and private native admission bind one
-claim to one input. Canonical completion requires that the owned item directly
-follows the recorded head, the documented input-to-idle interval, and no
-foreign user or synthetic message in that interval. Both earlier and later
-competing writes therefore fail closed. Assistant content and tool results remain
-in the native store. The canonical reply and available usage go through the
-ordinary result spool and receipt exchange. SSE supplies activity and
+claim to one input. Canonical completion requires the exact input and
+predecessor, a valid bounded page and the first committed native idle
+after that input. It rejects competing admissions within the interval.
+Pinned V2.4.2 can project an internal instruction, shell, or child-result
+notice as a synthetic message. The same shape can come from the native
+synthetic HTTP endpoint. Attribution depends on the private, authenticated
+writer boundary. Trusted processes under the worker's UID, including local
+native tools, must keep other API clients and writers off that store.
+Native background executions after the first idle cannot contribute to the
+original result. A new gateway input still requires an active check and an
+empty inbox under the existing lock.
+
+Assistant content and tool results remain in the native store. The original
+attributable result and available usage go through the ordinary result spool
+and receipt exchange. Recovery reports carry bounded diagnostics and an
+excerpt of available partial output for Home. SSE supplies activity and
 telemetry. The installed V2.4.2 log returned a watermark without the durable
 event rows, so it supplies no correctness evidence for this path.
 

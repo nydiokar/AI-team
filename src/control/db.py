@@ -2939,6 +2939,9 @@ class MeshDB:
         forever — so the reaper synthesizes its terminal through the atomic outbox
         seam (:func:`synthesize_managed_terminal`).
 
+        Started OpenCode attempts enter recovery with their session slot held.
+        Missing carrier telemetry is not a native stop observation.
+
         Bounded by ``limit`` (§7 request-size: the coalesce fan-in and the per-tick
         synthesis batch are capped; the count of concurrently-claimed managed
         children is already small, bounded by live workers). Scopes to
@@ -2953,18 +2956,23 @@ class MeshDB:
             conn.row_factory = _sqlite3.Row
             rows = conn.execute(
                 f"""
-                SELECT t.id, t.flow_run_id, t.claimed_at, t.claimer_incarnation,
+                SELECT t.id, t.flow_run_id, t.session_id, t.claimed_at, t.claimer_incarnation,
                        n.status AS node_status, n.incarnation_id AS node_incarnation_id,
                        n.live_state, n.live_state_updated_at
                 FROM mesh_tasks t
-                JOIN flow_runs f ON f.flow_run_id = t.flow_run_id
+                LEFT JOIN flow_runs f ON f.flow_run_id = t.flow_run_id
                 LEFT JOIN nodes n ON t.claimed_by = n.node_id
                 WHERE t.queue_protocol = 1
                   AND t.status IN ('claimed', 'running', 'recovery_required')
                   AND t.claimed_at IS NOT NULL
-                  AND t.flow_run_id IS NOT NULL
-                  AND t.sender_session_id IS NOT NULL
-                  AND COALESCE(f.status, '') NOT IN ({placeholders})
+                  AND (
+                    (t.backend='opencode-server' AND t.status='running')
+                    OR (
+                      (t.backend!='opencode-server' OR t.status='claimed')
+                      AND f.flow_run_id IS NOT NULL AND t.sender_session_id IS NOT NULL
+                      AND COALESCE(f.status, '') NOT IN ({placeholders})
+                    )
+                  )
                 ORDER BY t.claimed_at ASC
                 LIMIT ?
                 """,
@@ -2982,6 +2990,7 @@ class MeshDB:
                     result.append({
                         "id": r["id"],
                         "flow_run_id": r["flow_run_id"],
+                        "session_id": r["session_id"],
                         "_stale_reason": reason,
                     })
             return result
@@ -3027,7 +3036,7 @@ class MeshDB:
         try:
             with self._write() as conn:
                 row = conn.execute(
-                    "SELECT id, status, queue_protocol, flow_run_id, session_id "
+                    "SELECT id, status, queue_protocol, flow_run_id, session_id, backend "
                     "FROM mesh_tasks WHERE id = ?",
                     (task_id,),
                 ).fetchone()
@@ -3040,6 +3049,15 @@ class MeshDB:
                     return "already_terminal"
                 if cur_status not in ("claimed", "running", "recovery_required"):
                     return "skipped"
+                if row["backend"] == "opencode-server" and cur_status != "claimed":
+                    if cur_status == "recovery_required":
+                        return "skipped"
+                    conn.execute(
+                        """UPDATE mesh_tasks SET status='recovery_required', blocked_reason=?, updated_at=?
+                           WHERE id=? AND status='running'""",
+                        ("OpenCode carrier unavailable or overdue. Awaiting native observation.", now, task_id),
+                    )
+                    return "held"
                 conn.execute(
                     """
                     UPDATE mesh_tasks
@@ -5796,6 +5814,11 @@ class MeshDB:
                     )
                 cur_status = row["status"]
                 if cur_status in TERMINAL_STATUSES:
+                    conn.execute(
+                        """UPDATE native_turn_recoveries SET late_result=?, late_preview=?
+                           WHERE task_id=? AND resolved_by='dashboard_operator' AND late_result IS NULL""",
+                        (json.dumps(result), _recovery_result_preview(result, error), task_id),
+                    )
                     # Already terminal for the SAME token ⇒ idempotent replay
                     # (OWN06). No re-write, no duplicated session side effects.
                     return CompletionResult(
@@ -5853,6 +5876,11 @@ class MeshDB:
                     raise OwnershipConflictError(
                         "completion lost the state race", task_id=task_id,
                     )
+                conn.execute(
+                    """UPDATE native_turn_recoveries SET decision=?, resolved_at=?, resolved_by='carrier',
+                       result_preview=? WHERE task_id=?""",
+                    (status, now, _recovery_result_preview(result, error), task_id),
+                )
                 if enrichment:
                     _apply_turn_enrichment(conn, task_id, enrichment, now)
                 if status == "completed" and row["turn_kind"] == "watched_job" and (
@@ -5995,6 +6023,154 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("enter_recovery", task_id=task_id, err=e)
 
+    def reserve_native_recovery(
+        self, task_id: str, token: str, node: str, incarnation: str,
+        native_id: str, *, reason: str, observe_only: bool, partial: str,
+    ) -> dict:
+        """Reserve one bounded observation before the worker touches native work."""
+        now = time.time()
+        with self._managed_write("reserve_native_recovery") as conn:
+            task = self._native_recovery_claim(conn, task_id, token, node, incarnation)
+            conn.execute(
+                """INSERT OR IGNORE INTO native_turn_recoveries
+                   (task_id, native_id, reason, mode, partial)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (task_id, native_id, reason, "observe" if observe_only else "retrieve", partial),
+            )
+            state = conn.execute(
+                "SELECT * FROM native_turn_recoveries WHERE task_id=?", (task_id,),
+            ).fetchone()
+            if state["native_id"] != native_id:
+                raise OwnershipConflictError("native recovery identity changed", task_id=task_id)
+            waiting_on_current_observer = state["state"] == "observing" and state["observer_incarnation"] == incarnation
+            if (state["state"] == "attention"
+                    or state["next_at"] > now and (state["state"] == "waiting" or waiting_on_current_observer)):
+                return {"run": False, "delay": min(60, max(5, state["next_at"] - now))}
+            if state["attempts"] >= 4:
+                conn.execute(
+                    """UPDATE native_turn_recoveries SET state='attention', revision=revision+1,
+                       reason=substr('Native observation budget exhausted. ' || reason, 1, 500),
+                       native_state='unknown', observed_at=?, requested_decision=NULL
+                       WHERE task_id=?""", (_now(), task_id),
+                )
+                return {"run": False, "delay": 30, "changed": True, "session_id": task["session_id"]}
+            revision = state["revision"] + 1
+            conn.execute(
+                """UPDATE native_turn_recoveries SET state='observing', attempts=attempts+1,
+                   revision=?, next_at=?, native_state='unknown', observer_incarnation=? WHERE task_id=?""",
+                (revision, now + 120, incarnation, task_id),
+            )
+            return {"run": True, "revision": revision, "observe_only": state["mode"] == "observe"}
+
+    def _native_recovery_claim(
+        self, conn: sqlite3.Connection, task_id: str, token: str, node: str, incarnation: str,
+    ) -> sqlite3.Row:
+        task = conn.execute(
+            """SELECT status, claim_token, claimed_by, session_id FROM mesh_tasks
+               WHERE id=? AND queue_protocol=1 AND backend='opencode-server'""", (task_id,),
+        ).fetchone()
+        if task is None:
+            raise TurnNotFoundError("no managed OpenCode recovery", task_id=task_id)
+        if task["status"] != "recovery_required" or task["claim_token"] != token or task["claimed_by"] != node:
+            raise OwnershipConflictError("native recovery claim changed", task_id=task_id)
+        _require_registered_incarnation(conn, node, incarnation, task_id)
+        return task
+
+    def record_native_recovery(
+        self, task_id: str, token: str, node: str, incarnation: str, native_id: str, revision: int,
+        *, kind: str, native_state: str, reason: str, partial: str,
+    ) -> tuple[str | None, str] | None:
+        with self._managed_write("record_native_recovery") as conn:
+            task = self._native_recovery_claim(conn, task_id, token, node, incarnation)
+            row = conn.execute(
+                """SELECT attempts, mode, reason, requested_decision FROM native_turn_recoveries
+                   WHERE task_id=? AND native_id=? AND revision=? AND state='observing'
+                     AND next_at >= ? AND observer_incarnation=?""", (task_id, native_id, revision, time.time(), incarnation),
+            ).fetchone()
+            if row is None:
+                return None
+            # A deterministic attribution failure can still require a bounded
+            # quiescence check. This mode never repeats the history parser.
+            mode = "observe" if kind == "ambiguity" else row["mode"]
+            needs_attention = (kind == "ambiguity" and (native_state == "quiescent" or not native_id)) or row["attempts"] >= 4
+            if row["mode"] == "observe" and row["reason"]:
+                reason = row["reason"]
+            if row["attempts"] >= 4 and kind == "transient":
+                reason = "Native observation budget exhausted. " + reason
+            conn.execute(
+                """UPDATE native_turn_recoveries
+                   SET state=?, mode=?, observation_kind=?, native_state=?, observed_at=?, revision=revision+1,
+                       next_at=?, reason=?,
+                       partial=CASE WHEN ?='' THEN partial ELSE ? END WHERE task_id=?""",
+                ("attention" if needs_attention else "waiting", mode, kind, native_state, _now(),
+                 time.time() + 5 * 2 ** (row["attempts"] - 1), reason[:500], partial, partial, task_id),
+            )
+            if row["requested_decision"] and native_state == "quiescent" and needs_attention:
+                result = self._resolve_recovery_locked(
+                    conn, task_id, token, None, row["requested_decision"], native_revision=revision + 1,
+                )
+                return task["session_id"], result.resolved_status
+            if row["requested_decision"] and needs_attention:
+                conn.execute(
+                    "UPDATE native_turn_recoveries SET requested_decision=NULL WHERE task_id=?", (task_id,),
+                )
+            return task["session_id"], "recovery_required"
+
+    def approve_native_recovery(self, task_id: str, revision: int) -> str:
+        with self._managed_write("approve_native_recovery") as conn:
+            row = conn.execute(
+                """UPDATE native_turn_recoveries
+                   SET state='waiting', mode='retrieve', attempts=0, next_at=0,
+                       revision=revision+1, native_state='unknown', approved_at=?, requested_decision=NULL
+                   WHERE task_id=? AND state='attention' AND revision=?
+                     AND EXISTS (SELECT 1 FROM mesh_tasks WHERE id=? AND status='recovery_required')
+                   RETURNING (SELECT session_id FROM mesh_tasks WHERE id=?)""",
+                (_now(), task_id, revision, task_id, task_id),
+            ).fetchone()
+            if row is None:
+                raise OwnershipConflictError("native recovery approval is stale", task_id=task_id)
+            return str(row[0])
+
+    def request_native_resolution(self, task_id: str, revision: int, decision: str, note: str) -> str:
+        if decision not in ("failed", "cancelled"):
+            raise MalformedTurnError("invalid native recovery decision", task_id=task_id)
+        with self._managed_write("request_native_resolution") as conn:
+            row = conn.execute(
+                """UPDATE native_turn_recoveries SET state='waiting', mode='observe', attempts=0,
+                      next_at=0, revision=revision+1, native_state='unknown', requested_decision=?, requested_note=?
+                   WHERE task_id=? AND revision=? AND state='attention' AND native_state='quiescent'
+                     AND EXISTS (SELECT 1 FROM mesh_tasks WHERE id=? AND status='recovery_required')
+                   RETURNING (SELECT session_id FROM mesh_tasks WHERE id=?)""",
+                (decision, note, task_id, revision, task_id, task_id),
+            ).fetchone()
+            if row is None:
+                raise OwnershipConflictError("native recovery resolution is stale", task_id=task_id)
+            return str(row[0])
+
+    def list_native_recoveries(self, after: str, limit: int) -> list[dict]:
+        with self.read_snapshot(budget_sec=5):
+            return [dict(row) for row in self._conn().execute(
+                """SELECT t.id AS task_id, t.session_id, t.backend, t.status,
+                          coalesce(t.started_at,t.created_at) AS started_at,
+                          coalesce(r.state,'waiting') AS state,
+                          coalesce(r.native_state,'unknown') AS native_state,
+                          coalesce(r.reason,t.blocked_reason,'Awaiting carrier observation') AS reason,
+                          r.partial, r.observed_at, r.revision, r.approved_at, r.requested_decision
+                   FROM mesh_tasks t LEFT JOIN native_turn_recoveries r ON r.task_id=t.id
+                   WHERE t.id>? AND t.queue_protocol=1 AND t.status='recovery_required'
+                   ORDER BY t.id LIMIT ?""",
+                (after, limit),
+            )]
+
+    def list_recent_native_resolutions(self) -> list[dict]:
+        with self.read_snapshot(budget_sec=5):
+            return [dict(row) for row in self._conn().execute(
+                """SELECT r.task_id, t.session_id, t.status, r.reason, r.partial, r.resolved_at,
+                          r.resolved_by, r.result_preview, r.late_preview
+                   FROM native_turn_recoveries r JOIN mesh_tasks t ON t.id=r.task_id
+                   WHERE r.resolved_at IS NOT NULL ORDER BY r.resolved_at DESC LIMIT 10""",
+            )]
+
     def resolve_recovery(
         self,
         task_id: str,
@@ -6011,7 +6187,7 @@ class MeshDB:
         missing evidence — OWN10). Resolves conditionally to the observed terminal
         outcome; it NEVER implicitly replays the prompt (an explicit retry is a
         separate linked request, handled by Stage 4)."""
-        from .turn_queue import RecoveryResolution, TERMINAL_STATUSES
+        from .turn_queue import TERMINAL_STATUSES
 
         if not _is_quiescence_evidence(quiescence_evidence):
             raise OwnershipConflictError(
@@ -6025,64 +6201,100 @@ class MeshDB:
                 "resolve_recovery given a non-terminal status",
                 status=resolved_status,
             )
-        now = _now()
         try:
-            with self._write() as conn:
-                row = conn.execute(
-                    "SELECT id, status, queue_protocol, claim_token, cancel_token, "
-                    "flow_run_id FROM mesh_tasks WHERE id = ?",
-                    (task_id,),
-                ).fetchone()
-                if row is None or row["queue_protocol"] != 1:
-                    raise TurnNotFoundError("no managed turn for recovery", task_id=task_id)
-                if row["claim_token"] != claim_token:
-                    raise OwnershipConflictError(
-                        "recovery presented a foreign/superseded token",
-                        task_id=task_id,
-                    )
-                if row["status"] != "recovery_required":
-                    raise OwnershipConflictError(
-                        "turn is not in recovery_required",
-                        task_id=task_id, status=row["status"],
-                    )
-                # [A82 Stage 4b] An operator cancel recorded against THIS
-                # attempt makes a result-less failed resolution truthful as
-                # `cancelled`.
-                if resolved_status == "failed" and _cancel_requested_for(row, claim_token):
-                    resolved_status = "cancelled"
-                # [A82 Stage 3 rework] Record the evidence/decision that
-                # resolved the hold (bounded) on the row itself.
-                evidence_note = "recovery_resolved: " + json.dumps(
-                    {k: v for k, v in (quiescence_evidence or {}).items()
-                     if k not in ("claim_token", "result")},
-                    default=str, sort_keys=True,
-                )[:1800]
-                conn.execute(
-                    """
-                    UPDATE mesh_tasks
-                    SET status = ?, completed_at = ?, updated_at = ?,
-                        blocked_reason = NULL, error = ?,
-                        effects_state = 'pending'  -- [A84] a started turn's outcome
-                    WHERE id = ? AND queue_protocol = 1 AND claim_token = ?
-                      AND status = 'recovery_required'
-                    """,
-                    (resolved_status, now, now, evidence_note, task_id, claim_token),
-                )
-                if conn.execute("SELECT changes()").fetchone()[0] == 0:
-                    raise OwnershipConflictError(
-                        "recovery resolution lost the state race", task_id=task_id,
-                    )
-                # [A84 carry (o)] Same-txn durable Case completion outbox row.
-                self._record_case_child_outbox(
-                    conn, task_id, row["flow_run_id"], resolved_status, now,
-                )
-                return RecoveryResolution(
-                    task_id=task_id, resolved_status=resolved_status,
+            with self._managed_write("resolve_recovery") as conn:
+                return self._resolve_recovery_locked(
+                    conn, task_id, claim_token, quiescence_evidence, resolved_status,
                 )
         except TurnQueueError:
             raise
         except Exception as e:
             raise _turn_backing_error("resolve_recovery", task_id=task_id, err=e)
+
+    def _resolve_recovery_locked(
+        self, conn: sqlite3.Connection, task_id: str, claim_token: str,
+        quiescence_evidence: dict | None, resolved_status: str,
+        *, native_revision: int | None = None,
+    ) -> "RecoveryResolution":
+        from .turn_queue import RecoveryResolution
+
+        now = _now()
+        row = conn.execute(
+            "SELECT id, status, queue_protocol, claim_token, cancel_token, "
+            "flow_run_id, backend, session_id FROM mesh_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None or row["queue_protocol"] != 1:
+            raise TurnNotFoundError("no managed turn for recovery", task_id=task_id)
+        if row["claim_token"] != claim_token:
+            raise OwnershipConflictError(
+                "recovery presented a foreign/superseded token",
+                task_id=task_id,
+            )
+        if row["status"] != "recovery_required":
+            raise OwnershipConflictError(
+                "turn is not in recovery_required",
+                task_id=task_id, status=row["status"],
+            )
+        # [A82 Stage 4b] An operator cancel recorded against THIS
+        # attempt makes a result-less failed resolution truthful as
+        # `cancelled`.
+        if resolved_status == "failed" and _cancel_requested_for(row, claim_token):
+            resolved_status = "cancelled"
+        if row["backend"] == "opencode-server":
+            observed = conn.execute(
+                """SELECT native_id, reason, requested_note FROM native_turn_recoveries
+                   WHERE task_id=? AND revision=? AND state='attention' AND native_state='quiescent'
+                   AND requested_decision IS NOT NULL""",
+                (task_id, native_revision),
+            ).fetchone()
+            if observed is None or resolved_status not in ("failed", "cancelled"):
+                raise OwnershipConflictError("OpenCode recovery requires verified native quiescence",
+                                             task_id=task_id)
+            quiescence_evidence = {
+                "source": "dashboard_operator", "outcome": "unattributed",
+                "reason": observed["reason"], "decision": resolved_status,
+                "note": observed["requested_note"] or "",
+            }
+            conn.execute(
+                """UPDATE native_turn_recoveries SET decision=?, resolved_at=?, resolved_by='dashboard_operator',
+                   requested_decision=NULL, revision=revision+1 WHERE task_id=?""", (resolved_status, now, task_id),
+            )
+            conn.execute("UPDATE mesh_tasks SET error_class='outcome_unattributed' WHERE id=?", (task_id,))
+            if row["session_id"] and observed["native_id"]:
+                self._commit_completion_identity(conn, row["session_id"], native_session_id=observed["native_id"],
+                                                 last_task_id=task_id)
+        elif native_revision is not None:
+            raise OwnershipConflictError("native observation belongs to a different backend", task_id=task_id)
+        # [A82 Stage 3 rework] Record the evidence/decision that
+        # resolved the hold (bounded) on the row itself.
+        evidence_note = "recovery_resolved: " + json.dumps(
+            {k: v for k, v in (quiescence_evidence or {}).items()
+             if k not in ("claim_token", "result")},
+            default=str, sort_keys=True,
+        )[:1800]
+        conn.execute(
+            """
+            UPDATE mesh_tasks
+            SET status = ?, completed_at = ?, updated_at = ?,
+                blocked_reason = NULL, error = ?,
+                effects_state = 'pending'  -- [A84] a started turn's outcome
+            WHERE id = ? AND queue_protocol = 1 AND claim_token = ?
+              AND status = 'recovery_required'
+            """,
+            (resolved_status, now, now, evidence_note, task_id, claim_token),
+        )
+        if conn.execute("SELECT changes()").fetchone()[0] == 0:
+            raise OwnershipConflictError(
+                "recovery resolution lost the state race", task_id=task_id,
+            )
+        # [A84 carry (o)] Same-txn durable Case completion outbox row.
+        self._record_case_child_outbox(
+            conn, task_id, row["flow_run_id"], resolved_status, now,
+        )
+        return RecoveryResolution(
+            task_id=task_id, resolved_status=resolved_status,
+        )
 
     def cancel_task(
         self,
@@ -14163,6 +14375,36 @@ def _get_migrations() -> List[tuple]:
             CREATE INDEX idx_case_birth_authorities_session
                 ON case_birth_authorities(session_id, expires_at);
         """),  # A111 P1: claim-bound authority to birth a Case from a trusted owner turn.
+        (54, """
+            CREATE TABLE native_turn_recoveries (
+                task_id TEXT PRIMARY KEY REFERENCES mesh_tasks(id),
+                native_id TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'waiting',
+                mode TEXT NOT NULL,
+                observation_kind TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 0,
+                next_at REAL NOT NULL DEFAULT 0,
+                observer_incarnation TEXT,
+                native_state TEXT NOT NULL DEFAULT 'unknown',
+                reason TEXT NOT NULL,
+                partial TEXT NOT NULL DEFAULT '',
+                observed_at TEXT,
+                approved_at TEXT,
+                decision TEXT,
+                requested_decision TEXT,
+                requested_note TEXT,
+                resolved_at TEXT,
+                resolved_by TEXT,
+                result_preview TEXT,
+                late_result TEXT,
+                late_preview TEXT
+            );
+            CREATE INDEX idx_native_turn_recovery_resolved ON native_turn_recoveries(resolved_at DESC)
+                WHERE resolved_at IS NOT NULL;
+            CREATE INDEX idx_mesh_tasks_recovery_attention ON mesh_tasks(id)
+                WHERE queue_protocol=1 AND status='recovery_required';
+        """),
     ]
 
 
@@ -14468,6 +14710,11 @@ def _turn_backing_error(op: str, err: Exception, **ctx: Any) -> BackingStoreErro
     silent success (the exact legacy anti-pattern the managed path avoids)."""
     logger.warning("event=db_turn_%s_failed err=%s ctx=%s", op, err, ctx)
     return BackingStoreError(f"managed {op} failed: {err}", op=op, **ctx)
+
+
+def _recovery_result_preview(result: dict, error: str | None) -> str:
+    output = str(result.get("output") or "")
+    return "\n\n".join(filter(None, ((error or "")[:500], output)))[:2048]
 
 
 def _is_quiescence_evidence(evidence: Any) -> bool:

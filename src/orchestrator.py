@@ -2245,6 +2245,13 @@ class TaskOrchestrator(ITaskOrchestrator):
             except Exception as e:  # noqa: BLE001 — row stays live; next tick retries
                 logger.warning("event=lost_carrier_synth_failed task_id=%s err=%s", tid, e)
                 continue
+            if outcome == "held":
+                from src.control.turn_queue import emit_turn_queue_changed
+
+                emit_turn_queue_changed(row.get("session_id"), "recovery_required",
+                                        turn_id=tid, status="recovery_required")
+                reaped += 1
+                continue
             if outcome == "synthesized":
                 reaped += 1
                 logger.info(

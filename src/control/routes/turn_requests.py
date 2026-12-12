@@ -8,12 +8,14 @@ tests that monkeypatch ``control_api`` keep reaching these handlers.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import threading
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.control import control_api as core
 
@@ -47,10 +49,90 @@ class TurnEnrollmentOut(BaseModel):
     changed: bool
 
 
+class NativeRecoveryApprovalBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, strict=True)
+
+
+class RecoveryAttentionItem(BaseModel):
+    task_id: str
+    session_id: str | None
+    backend: str | None
+    status: str
+    started_at: str
+    state: str
+    native_state: str
+    reason: str
+    partial: str | None
+    observed_at: str | None
+    approved_at: str | None
+    revision: int | None
+    requested_decision: str | None
+
+
+class RecentRecoveryDecision(BaseModel):
+    task_id: str
+    session_id: str | None
+    status: str
+    reason: str
+    partial: str
+    resolved_at: str
+    resolved_by: str
+    result_preview: str | None
+    late_preview: str | None
+
+
+class RecoveryAttentionPage(BaseModel):
+    items: list[RecoveryAttentionItem]
+    next: str | None
+    recent: list[RecentRecoveryDecision]
+
+
+_RECOVERY_READ_SLOTS = threading.BoundedSemaphore(4)
+
+
 def build_router(
     orchestrator: Any, *, require_auth: Callable[..., Any], bearer: HTTPBearer
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/recovery-attention", dependencies=[Depends(require_auth)],
+                responses={200: {"model": RecoveryAttentionPage}})
+    def api_recovery_attention(after: str = Query(default="", max_length=128)) -> JSONResponse:
+        if not _RECOVERY_READ_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail={"reason": "recovery_inbox_busy"})
+        try:
+            db = core._db()
+            if db is None:
+                raise HTTPException(status_code=503, detail={"reason": "db_unavailable"})
+            rows = db.list_native_recoveries(after, 26)
+            page = RecoveryAttentionPage(
+                items=rows[:25], next=rows[24]["task_id"] if len(rows) > 25 else None,
+                recent=db.list_recent_native_resolutions() if not after else [],
+            )
+            return JSONResponse(page.model_dump(mode="json"))
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail={"reason": "db_unavailable"}) from exc
+        finally:
+            _RECOVERY_READ_SLOTS.release()
+
+    @router.post("/api/turn-requests/{task_id}/approve-recovery", dependencies=[Depends(require_auth)],
+                 responses={200: {"model": TurnRecoveryResolveOut}})
+    async def api_approve_native_recovery(task_id: str, body: NativeRecoveryApprovalBody) -> JSONResponse:
+        from src.control.turn_admission import run_turn_mutation_async
+        from src.control.turn_queue import TurnQueueError, emit_turn_queue_changed
+
+        db = core._db()
+        if db is None:
+            raise HTTPException(status_code=503, detail={"reason": "db_unavailable"})
+        try:
+            session_id = await run_turn_mutation_async(lambda: db.approve_native_recovery(task_id, body.revision))
+        except TurnQueueError as exc:
+            raise HTTPException(status_code=exc.status_code, detail={"reason": exc.code}) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail={"reason": "db_unavailable"}) from exc
+        emit_turn_queue_changed(session_id, "recovery_required", turn_id=task_id, status="recovery_required")
+        return JSONResponse({"ok": True, "task_id": task_id, "status": "recovery_required"})
 
     @router.post("/api/turn-requests/{task_id}/resolve-recovery", dependencies=[Depends(require_auth)],
                  responses={200: {"model": TurnRecoveryResolveOut,
@@ -92,6 +174,13 @@ def build_router(
                     raise HTTPException(status_code=409, detail={"ok": False, "reason": "started_turn_cannot_requeue"})
                 if not body.acknowledge_uncertain:
                     raise HTTPException(status_code=409, detail={"ok": False, "reason": "acknowledgement_required"})
+                if row.get("backend") == "opencode-server":
+                    if status != "recovery_required" or body.native_revision is None:
+                        raise HTTPException(status_code=409, detail={"reason": "native_quiescence_required"})
+                    session_id = db.request_native_resolution(task_id, body.native_revision, body.decision, body.note)
+                    emit_turn_queue_changed(session_id, "recovery_required", turn_id=task_id,
+                                            status="recovery_required")
+                    return JSONResponse({"ok": True, "task_id": task_id, "status": "recovery_required"})
                 if status == "running":
                     db.enter_recovery(task_id, token, reason=f"operator: {body.note}"[:500])
                 evidence = {
@@ -112,6 +201,8 @@ def build_router(
                 return JSONResponse({"ok": True, "task_id": task_id, "status": res.resolved_status})
         except TurnQueueError as e:
             raise HTTPException(status_code=getattr(e, "status_code", 409), detail={"ok": False, "reason": e.code})
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail={"reason": "db_unavailable"}) from exc
         raise HTTPException(status_code=409, detail={"ok": False, "reason": "not_resolvable", "status": status})
 
     async def _turn_request_principal(

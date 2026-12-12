@@ -122,7 +122,7 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 | Job | Packet | Depends on | Status | What it is |
 |---|---|---|---|---|
 | **A117** | `AGENT_117_TELEMETRY_CONTEXT_ECONOMICS.md` | — | **active** — PR #293 merged; gateway/task-server live `05fad0a` | Context/advice, recovery lineage and SDK estimates verified; worker activation/natural acceptance remain explicit gates. |
-| **A118** | `AGENT_118_OPENCODE_REPLY_RECOVERY.md` | — | **active** — issue #298; P0 evidence review in progress; no implementation merged | Reconstruct the reported OpenCode missing-reply incident, determine whether managed-turn ownership/correlation is structurally wrong, and repair the proven cause with end-to-end attribution and visibility regressions. |
+| **A118** | `AGENT_118_OPENCODE_REPLY_RECOVERY.md` | — | **active** — issue #298; incident evidence and independent P0 review recorded | Reconstruct the reported OpenCode missing-reply incident, determine whether managed-turn ownership/correlation is structurally wrong, and repair the proven cause with end-to-end attribution and visibility regressions. |
 | **A111** | `AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md` | staged gates in packet | **active — P0 plan accepted; P1/P2 merged PR #339 (`41defce8`); targeted 245 tests + both required CI jobs pass; gateway/task-server live `218b6b4`, schema 53; workers mismatch and remain untouched; feature default-off** | P0–P6: failure/friction traces → inherited intent → evidence-bound closure → existing reviewer → recovery/bounds → measured quality/usability → useful hands-off proof. Coordinates A116 (A114 retired 2026-11-26 by SDK-budget abstention); held-out quality, pilots and protected production enrollment remain reserved gates. |
 | **A105** | `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md` | A104 ✅ | **active** — PRs #280/#281 merged; live `7d39020`; natural acceptance pending (stale marker is this external gate, not missing engineering) | Shared bounded HTTP turn signal wakes scheduler, effects and inbox; polls remain recovery. Await three natural eligible completions ≤2s and 24h observation; no paid proof turn. |
 | **A102** | `AGENT_102_UNIFY_BACKEND_PATHWAYS.md` | — | **blocked** — S2 merged + gateway live (`7c6d01a`); worker promotion and natural S3 acceptance pending | One carrier-owned `TurnControl` and natural backend operations; shims, rollout gates and dead gateway session execution removed. Worker restart needs the operator decision and drain/ancestry checks; no paid proof turn. |
@@ -142,6 +142,24 @@ ledger with the 2026-11-26 read-only Kanebra findings:
 ---
 
 ## Recent shift notes
+
+**2026-12-12 — OpenCode recovery boundaries (PR #348).** Home reads admit four
+requests per process through serialization. Each page has at most 25 unresolved
+rows and the first page includes 10 recent outcomes, with indexed queries and a
+five-second cooperative SQLite read budget. Operator actions cap bodies at 16 KiB
+with four permits per route. Carrier native observations cap bodies at 64 KiB. Recovery entry retains its
+16 KiB cap. Each has four body permits through response and a five-second body
+read deadline, and both share the four-handler carrier recovery pool. At 100
+callers, each pool admits up to four instead of materializing 100 bodies or
+projections. Managed writes share the five-second lock budget. Malformed input
+fails before mutation and unavailable backing stores return retryable errors.
+SQLite native I/O, COMMIT, ASGI buffers and transport drain have no additional
+hard deadline. Each carrier schedules one native recovery observation outside
+ordinary polling. Native responses retain the existing per-read 8 MiB cap and
+HTTP operation timeouts. Home retains up to 4,096 characters of partial work
+from each observed turn. The original transcript remains in the private store.
+A118 historical continuation ownership remains independently gated.
+
 
 **2026-12-08 — repo consolidation + lifecycle guardrail.** Local `main` reconciled with
 `origin/main` (`76ab8b1`); 12 merged/superseded branches deleted after content was preserved

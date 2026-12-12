@@ -1686,6 +1686,118 @@
         ]
       }
     },
+    "/api/recovery-attention": {
+      "get": {
+        "summary": "Recovery Attention",
+        "operationId": "api_recovery_attention_api_recovery_attention_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "default": "",
+              "title": "After"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryAttentionPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/turn-requests/{task_id}/approve-recovery": {
+      "post": {
+        "summary": "Approve Native Recovery",
+        "operationId": "api_approve_native_recovery_api_turn_requests__task_id__approve_recovery_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeRecoveryApprovalBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnRecoveryResolveOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Turns"
+        ]
+      }
+    },
     "/api/turn-requests/{task_id}/resolve-recovery": {
       "post": {
         "summary": "Resolve Turn Recovery",
@@ -11219,6 +11331,21 @@
         ],
         "title": "ModelsOut"
       },
+      "NativeRecoveryApprovalBody": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "NativeRecoveryApprovalBody"
+      },
       "NodesOut": {
         "properties": {
           "nodes": {
@@ -12232,6 +12359,80 @@
         ],
         "title": "QuotaWindowsOut"
       },
+      "RecentRecoveryDecision": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "partial": {
+            "type": "string",
+            "title": "Partial"
+          },
+          "resolved_at": {
+            "type": "string",
+            "title": "Resolved At"
+          },
+          "resolved_by": {
+            "type": "string",
+            "title": "Resolved By"
+          },
+          "result_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Preview"
+          },
+          "late_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Late Preview"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "session_id",
+          "status",
+          "reason",
+          "partial",
+          "resolved_at",
+          "resolved_by",
+          "result_preview",
+          "late_preview"
+        ],
+        "title": "RecentRecoveryDecision"
+      },
       "ReconcileWorkerWaitsOut": {
         "properties": {
           "ok": {
@@ -12386,6 +12587,164 @@
           "event_type"
         ],
         "title": "RecordSpecReviewOut"
+      },
+      "RecoveryAttentionItem": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "native_state": {
+            "type": "string",
+            "title": "Native State"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "partial": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "approved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "requested_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Decision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "session_id",
+          "backend",
+          "status",
+          "started_at",
+          "state",
+          "native_state",
+          "reason",
+          "partial",
+          "observed_at",
+          "approved_at",
+          "revision",
+          "requested_decision"
+        ],
+        "title": "RecoveryAttentionItem"
+      },
+      "RecoveryAttentionPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RecoveryAttentionItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/RecentRecoveryDecision"
+            },
+            "type": "array",
+            "title": "Recent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next",
+          "recent"
+        ],
+        "title": "RecoveryAttentionPage"
       },
       "ReviewSummary": {
         "properties": {
@@ -14013,6 +14372,18 @@
             "type": "boolean",
             "title": "Acknowledge Uncertain",
             "default": false
+          },
+          "native_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Native Revision"
           }
         },
         "additionalProperties": false,

@@ -1,16 +1,38 @@
 """OpenCode V2 transcript evidence for gateway-managed native sessions."""
 
+import base64
+import binascii
+import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from src.control.turn_queue import RecoveryRequiredError
+
 OWNER_KEY = "ai-team.turn.v1"
 HISTORY_LIMIT = 200
+RECOVERY_PARTIAL_LIMIT = 4096
 V2_VERSION = "2.4.2"
 
 
 class InvalidTranscript(ValueError):
     """The native projection cannot prove that the result belongs to the attempt."""
+
+    def __init__(self, reason: str, assistants: tuple[dict, ...] = ()) -> None:
+        super().__init__(reason[:500])
+        self.assistants = assistants
+
+
+class RecoveryObservationError(RecoveryRequiredError):
+    """The original attempt is still recoverable, or its native state is ambiguous."""
+
+    def __init__(self, reason: str, *, kind: Literal["transient", "ambiguity"] = "transient",
+                 native_state: Literal["unknown", "active", "quiescent"] = "unknown",
+                 partial: str = "") -> None:
+        super().__init__(reason[:500])
+        self.kind = kind
+        self.native_state = native_state
+        self.partial = partial[:RECOVERY_PARTIAL_LIMIT]
 
 
 class NativeOutcome(BaseModel):
@@ -22,6 +44,34 @@ class NativeOutcome(BaseModel):
     compaction: dict | None = None
 
 
+def _field_diag(value: object) -> str:
+    return repr(value[:64]) if isinstance(value, str) else "?"
+
+
+def validate_history_page(page: object, *, wire: bool = False) -> list:
+    if not isinstance(page, dict) or not isinstance(page.get("cursor"), dict):
+        raise InvalidTranscript("missing OpenCode history cursor")
+    messages = page.get("data")
+    if not isinstance(messages, list) or len(messages) > HISTORY_LIMIT:
+        raise InvalidTranscript("invalid OpenCode history page")
+    for direction, index in (("previous", 0), ("next", -1)):
+        token = page["cursor"].get(direction)
+        if token is None:
+            if wire and messages:
+                raise InvalidTranscript("missing OpenCode history cursor anchor")
+            continue
+        if not isinstance(token, str) or not 1 <= len(token) <= 512 or not messages:
+            raise InvalidTranscript("invalid OpenCode history cursor")
+        try:
+            decoded = json.loads(base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True))
+        except (ValueError, UnicodeError, binascii.Error) as exc:
+            raise InvalidTranscript("invalid OpenCode history cursor encoding") from exc
+        anchor = messages[index]
+        if not isinstance(anchor, dict) or decoded != {"id": anchor.get("id"), "order": "desc", "direction": direction}:
+            raise InvalidTranscript("inconsistent OpenCode history cursor anchor")
+    return messages
+
+
 def _msg_diag(item: object) -> str:
     if not isinstance(item, dict):
         return f"type={type(item).__name__}"
@@ -31,16 +81,18 @@ def _msg_diag(item: object) -> str:
     role = item.get("role")
     metadata = item.get("metadata")
     owner = isinstance(metadata, dict) and OWNER_KEY in metadata
-    parts = [f"id={identity!r}" if isinstance(identity, str) else "id=?",
-             f"type={kind!r}" if isinstance(kind, str) else "type=?"]
+    parts = [f"id={_field_diag(identity)}",
+             f"type={_field_diag(kind)}"]
     if isinstance(role, str):
-        parts.append(f"role={role!r}")
+        parts.append(f"role={_field_diag(role)}")
     if isinstance(reason, str):
-        parts.append(f"reason={reason!r}")
+        parts.append("reason_present=true")
     if isinstance(item.get("finish"), str):
-        parts.append(f"finish={item['finish']!r}")
+        parts.append(f"finish={_field_diag(item['finish'])}")
     if isinstance(item.get("status"), str):
-        parts.append(f"status={item['status']!r}")
+        parts.append(f"status={_field_diag(item['status'])}")
+    if isinstance(metadata, dict) and "source" in metadata:
+        parts.append("source_meta=true")
     if owner:
         parts.append("owner_meta=true")
     return " ".join(parts)
@@ -56,24 +108,25 @@ def _nearby_diag(messages: list, index: int, *, window: int = 2) -> str:
         if isinstance(item, dict):
             identity = item.get("id")
             kind = item.get("type")
-            nearby.append(f"{identity!r}:{kind!r}" if isinstance(identity, str) and isinstance(kind, str) else "?")
+            nearby.append(f"{_field_diag(identity)}:{_field_diag(kind)}")
         else:
             nearby.append(type(item).__name__)
     return "[" + ", ".join(nearby) + "]" if nearby else "[]"
 
 
-def _foreign_ingress(kind: str, item: dict, *, compaction: bool) -> str | None:
+def _foreign_ingress(kind: str, item: dict, *, compaction: bool, private_writer: bool) -> str | None:
     """Return a reason when a message proves foreign/ambiguous ownership, else None.
 
     Unknown kinds default to ignorable unless they prove foreign ingress or
     ownership ambiguity. Known ownership-relevant kinds stay strict.
     """
-    if kind == "idle":
-        return "competing idle marker"
     if kind == "user":
         return "foreign user ingress"
-    if kind == "synthetic":
-        return "foreign synthetic ingress"
+    metadata = item.get("metadata")
+    if isinstance(metadata, dict) and OWNER_KEY in metadata:
+        return "competing AI-Team ownership metadata"
+    if kind == "synthetic" and not private_writer:
+        return "unverified synthetic admission"
     if kind == "compaction":
         # Manual compactions are ownership-relevant admissions; only the owned
         # compaction marker is valid and it is matched before this walk.
@@ -88,16 +141,12 @@ def _foreign_ingress(kind: str, item: dict, *, compaction: bool) -> str | None:
         if compaction:
             return "unexpected assistant inside owned compaction interval"
         return None
-    # Unknown/additive kinds are ignored unless they carry an ownership marker
-    # that would indicate a competing AI-Team admission.
-    metadata = item.get("metadata")
-    if isinstance(metadata, dict) and OWNER_KEY in metadata:
-        return "message carries AI-Team ownership metadata"
     return None
 
 
 def native_outcome(
     page: object, item_id: str, turn_uuid: str, *, compaction: bool, predecessor: str,
+    private_writer: bool = False,
 ) -> NativeOutcome:
     """Read the documented input-to-idle interval in a fenced native session.
 
@@ -109,70 +158,65 @@ def native_outcome(
     Ownership invariants are strict; unknown benign message kinds are ignored
     unless they prove foreign ingress or ownership ambiguity.
     """
-    if not isinstance(page, dict) or not isinstance(page.get("cursor"), dict):
-        raise InvalidTranscript("missing OpenCode history cursor")
-    messages = page.get("data")
-    if not isinstance(messages, list) or len(messages) > HISTORY_LIMIT:
-        raise InvalidTranscript("invalid OpenCode history page")
+    messages = validate_history_page(page)
+    assert isinstance(page, dict)
     seen: set[str] = set()
-    owned: list[dict] = []
+    input_index = None
     for index, item in enumerate(messages):
         if not isinstance(item, dict):
             raise InvalidTranscript(f"invalid OpenCode message at index {index}")
         identity = item.get("id")
         kind = item.get("type")
-        if not isinstance(identity, str) or not isinstance(kind, str) or identity in seen:
+        if not isinstance(identity, str) or not identity or not isinstance(kind, str) or not kind or identity in seen:
             raise InvalidTranscript(
                 f"invalid or repeated OpenCode message identity: {_msg_diag(item)} nearby={_nearby_diag(messages, index)}")
         seen.add(identity)
         if identity == item_id:
-            if compaction:
-                if kind != "compaction" or item.get("reason") != "manual":
-                    raise InvalidTranscript(f"OpenCode compaction identity mismatch: {_msg_diag(item)}")
-            else:
-                metadata = item.get("metadata")
-                if kind != "user" or not isinstance(metadata, dict) or metadata.get(OWNER_KEY) != turn_uuid:
-                    raise InvalidTranscript(f"OpenCode input identity mismatch: {_msg_diag(item)}")
-            # Input must directly follow the committed pre-admission head.
-            # Otherwise a competing input may have been delivered before ours
-            # in the same execution and be hidden by the input-to-idle suffix.
-            older = messages[index + 1:index + 2]
-            if predecessor:
-                if not older or not isinstance(older[0], dict) or older[0].get("id") != predecessor:
-                    actual = _msg_diag(older[0]) if older else "none"
-                    raise InvalidTranscript(
-                        f"OpenCode input does not follow its admission checkpoint: expected={predecessor!r} actual={actual}")
-            elif older or page["cursor"].get("next"):
-                actual = _msg_diag(older[0]) if older else "none"
-                raise InvalidTranscript(
-                    f"OpenCode input does not follow an empty admission checkpoint: actual={actual} has_next={bool(page['cursor'].get('next'))}")
-            break
-        owned.append(item)
-    else:
+            input_index = index
+    if input_index is None:
         return NativeOutcome(state="absent")
 
-    # An idle marker closes the carrier's execution. Another marker or an
-    # external write past it indicates that the exclusive-writer invariant was
-    # violated before canonical completion, so refuse attribution.
-    terminal = owned[0] if owned and owned[0]["type"] == "idle" else None
-    steps = owned[1:] if terminal else owned
-    assistants: list[dict] = []
-    for offset, step in enumerate(reversed(steps)):
-        kind = step["type"]
-        ingress = _foreign_ingress(kind, step, compaction=compaction)
-        if ingress is not None:
-            # Recompute original index for nearby context.
-            original_index = (len(steps) - 1 - offset) + (1 if terminal else 0)
+    item = messages[input_index]
+    if compaction:
+        if item["type"] != "compaction" or item.get("reason") != "manual":
+            raise InvalidTranscript(f"OpenCode compaction identity mismatch: {_msg_diag(item)}")
+    else:
+        metadata = item.get("metadata")
+        if item["type"] != "user" or not isinstance(metadata, dict) or metadata.get(OWNER_KEY) != turn_uuid:
+            raise InvalidTranscript(f"OpenCode input identity mismatch: {_msg_diag(item)}")
+    older = messages[input_index + 1:input_index + 2]
+    if predecessor:
+        if not older or older[0]["id"] != predecessor:
+            actual = _msg_diag(older[0]) if older else "none"
             raise InvalidTranscript(
-                f"unexpected native message inside the owned execution: {ingress}; {_msg_diag(step)} nearby={_nearby_diag(messages, original_index)}")
+                f"OpenCode input does not follow its admission checkpoint: expected={_field_diag(predecessor)} actual={actual}")
+    elif older or page["cursor"].get("next"):
+        raise InvalidTranscript("OpenCode input does not follow an empty admission checkpoint")
+
+    # Native idle commits the end of one execution. A private native background
+    # wake can start a different execution afterwards. Keep its text separate.
+    assistants: list[dict] = []
+    terminal = None
+    for index in range(input_index - 1, -1, -1):
+        step = messages[index]
+        kind = step["type"]
+        if kind == "idle":
+            if index != 0 and not private_writer:
+                raise InvalidTranscript("unexpected native message after the idle boundary", tuple(assistants))
+            terminal = step
+            break
+        ingress = _foreign_ingress(kind, step, compaction=compaction, private_writer=private_writer)
+        if ingress is not None:
+            raise InvalidTranscript(
+                f"unexpected native message inside the owned execution: {ingress}; "
+                f"{_msg_diag(step)} nearby={_nearby_diag(messages, index)}", tuple(assistants))
         if kind == "assistant":
             assistants.append(step)
-        # Benign compaction reasons and unknown additive kinds are ignored.
     if terminal is None:
-        return NativeOutcome(state="running")
+        return NativeOutcome(state="running", assistants=tuple(assistants))
     outcome = terminal.get("outcome")
     if outcome not in ("succeeded", "failed", "interrupted"):
-        raise InvalidTranscript(f"invalid OpenCode idle outcome: {_msg_diag(terminal)}")
+        raise InvalidTranscript(f"invalid OpenCode idle outcome: {_msg_diag(terminal)}", tuple(assistants))
     if compaction:
         status = item.get("status")
         if status not in ("completed", "failed"):
@@ -182,6 +226,16 @@ def native_outcome(
     ):
         last = _msg_diag(assistants[-1]) if assistants else "none"
         raise InvalidTranscript(
-            f"OpenCode success has no terminal assistant step: terminal={_msg_diag(terminal)} last_assistant={last}")
+            f"OpenCode success has no terminal assistant step: terminal={_msg_diag(terminal)} last_assistant={last}",
+            tuple(assistants))
     return NativeOutcome(state="completed", terminal=terminal, assistants=tuple(assistants),
                          compaction=item if compaction else None)
+
+
+def assistant_text(assistants: tuple[dict, ...]) -> str:
+    return "".join(
+        part["text"] for step in assistants
+        if isinstance(content := step.get("content"), list)
+        for part in content if isinstance(part, dict) and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+    ).strip()

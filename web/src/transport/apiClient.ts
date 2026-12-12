@@ -234,6 +234,38 @@ export interface TurnQueueControl {
   hold: string | null;
 }
 
+export interface RecoveryAttentionItem {
+  task_id: string;
+  session_id: string | null;
+  backend: string | null;
+  status: string;
+  started_at: string;
+  state: "waiting" | "observing" | "attention";
+  native_state: "unknown" | "active" | "quiescent";
+  reason: string;
+  partial: string | null;
+  observed_at: string | null;
+  approved_at: string | null;
+  revision: number | null;
+  requested_decision: string | null;
+}
+
+export interface RecoveryAttentionPage {
+  items: RecoveryAttentionItem[];
+  next: string | null;
+  recent: {
+    task_id: string;
+    session_id: string | null;
+    status: string;
+    reason: string;
+    partial: string;
+    resolved_at: string;
+    resolved_by: string;
+    result_preview: string | null;
+    late_preview: string | null;
+  }[];
+}
+
 export interface TurnRecoveryResolution {
   ok: boolean;
   task_id: string;
@@ -299,6 +331,19 @@ export const api = {
     return post<ClaudeAuthLogin>(`/api/nodes/${encodeURIComponent(nodeId)}/claude-auth/cancel`, token, { login_id: loginId });
   },
 
+  recoveryAttention(token: string, after: string, signal?: AbortSignal): Promise<RecoveryAttentionPage> {
+    return get<RecoveryAttentionPage>(
+      `/api/recovery-attention?${new URLSearchParams({ after })}`, token, readSignal(signal),
+    );
+  },
+
+  approveNativeRecovery(token: string, turnId: string, revision: number): Promise<TurnRecoveryResolution> {
+    return post<TurnRecoveryResolution>(
+      `/api/turn-requests/${encodeURIComponent(turnId)}/approve-recovery`,
+      token, { revision }, undefined, readSignal(),
+    );
+  },
+
   turnRequests(token: string, sessionId: string, cursor = 0, limit = 50): Promise<TurnRequestPage> {
     const qs = new URLSearchParams({ cursor: String(cursor), limit: String(limit) });
     return get<TurnRequestPage>(
@@ -349,10 +394,12 @@ export const api = {
     decision: "failed" | "cancelled" | "requeue",
     note = "",
     acknowledge = true,
+    nativeRevision?: number,
   ): Promise<TurnRecoveryResolution> {
-    return turnMutation<TurnRecoveryResolution>(
-      `/api/turn-requests/${encodeURIComponent(turnId)}/resolve-recovery`, token, "POST",
-      { decision, acknowledge_uncertain: acknowledge, note },
+    return post<TurnRecoveryResolution>(
+      `/api/turn-requests/${encodeURIComponent(turnId)}/resolve-recovery`, token,
+      { decision, acknowledge_uncertain: acknowledge, note, native_revision: nativeRevision },
+      undefined, readSignal(),
     );
   },
 
