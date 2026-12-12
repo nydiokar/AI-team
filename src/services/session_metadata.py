@@ -29,10 +29,21 @@ MAX_ATTEMPTS = 5
 DISCOVERY_BATCH = 32
 
 
+# Before prompt-at-admission, protocol-zero rows retained the original
+# instruction in the canonical task payload.
+_TASK_PROMPT = """
+    COALESCE(NULLIF(t.prompt, ''), CASE
+        WHEN t.queue_protocol = 0 AND json_valid(t.payload) THEN
+            CASE WHEN json_type(t.payload, '$.prompt') = 'text'
+                THEN NULLIF(json_extract(t.payload, '$.prompt'), '')
+            END
+    END)
+"""
+
 # Managed manager boots and worker dispatches are admitted as system
 # instructions in the controller-owned automation scope.
-_INTENT = """
-    t.prompt IS NOT NULL AND t.prompt <> '' AND (
+_INTENT = f"""
+    ({_TASK_PROMPT}) IS NOT NULL AND (
         (t.queue_protocol = 1 AND t.turn_kind = 'instruction' AND (
             t.turn_source IN ('human', 'operator', 'agent')
             OR t.action = 'create_session' OR t.idempotency_scope LIKE 'automation:%'
@@ -64,13 +75,16 @@ class Source(BaseModel):
 def _source(conn: sqlite3.Connection, session_id: str) -> Source:
     row = conn.execute(
         f"""
-        SELECT id, revision,
-               length(CAST(prompt AS BLOB)) AS bytes,
-               CASE WHEN length(CAST(prompt AS BLOB)) <= ? THEN prompt END AS prompt
-        FROM mesh_tasks t WHERE t.session_id = ? AND ({_INTENT})
-        ORDER BY created_at, id LIMIT 1
+        WITH source AS MATERIALIZED (
+            SELECT id, revision, ({_TASK_PROMPT}) AS original
+            FROM mesh_tasks t WHERE t.session_id = ? AND ({_INTENT})
+            ORDER BY created_at, id LIMIT 1
+        )
+        SELECT id, revision, length(CAST(original AS BLOB)) AS bytes,
+               CASE WHEN length(CAST(original AS BLOB)) <= ? THEN original END AS prompt
+        FROM source
         """,
-        (MAX_SOURCE_BYTES, session_id),
+        (session_id, MAX_SOURCE_BYTES),
     ).fetchone()
     if row is None:
         raise MetadataFailure("missing_source")

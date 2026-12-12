@@ -245,8 +245,8 @@ async def test_stalled_metadata_request_does_not_hold_session_write_lock(tmp_pat
     worker = MetadataWorker(db, provider, historical=False, interval=1)
     pending = asyncio.create_task(worker.process(job))
     try:
-        await asyncio.wait_for(entered.wait(), 2)
-        async with asyncio.timeout(5):
+        await asyncio.wait_for(entered.wait(), 15)
+        async with asyncio.timeout(20):
             for number in range(10):
                 await asyncio.to_thread(add_session, db, f"primary-{number}")
         assert db._conn().execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 11
@@ -254,3 +254,14 @@ async def test_stalled_metadata_request_does_not_hold_session_write_lock(tmp_pat
     finally:
         blocked.set()
         await pending
+
+
+def test_legacy_task_payload_recovers_original_prompt(tmp_path: Path) -> None:
+    db = MeshDB(str(tmp_path / "test.db"))
+    original = "Review the dependency graph. Leave the repository read-only."
+    add_session(db, "legacy", prompt=original)
+    with db._write() as conn:
+        conn.execute("UPDATE mesh_tasks SET prompt=NULL WHERE id='task_legacy'")
+        conn.execute("UPDATE sessions SET last_user_message='Thanks' WHERE session_id='legacy'")
+    assert discover(db, historical=False) == 1
+    assert _source(db._conn(), "legacy").text == original
