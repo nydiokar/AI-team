@@ -1090,7 +1090,7 @@ async def _execute_task(
                 telemetry_context=context, telemetry_sink=sink,
             )
             if staged and http is not None and getattr(raw, "error_class", "") not in (
-                "managed_conflict", "recovery_required",
+                "managed_conflict", "recovery_required", "recovery_ambiguity",
             ):
                 await _delete_staged_file(staged, http)
         elif action == "run_oneoff":
@@ -1574,6 +1574,7 @@ class WorkerAgent:
 
     def _claim_forget(self, task_id: str) -> None:
         self._managed_claims.pop(task_id, None)
+        self._held_probe_at.pop(task_id, None)
         if self._claim_store is not None:
             self._claim_store.remove(task_id)
 
@@ -2200,6 +2201,90 @@ class WorkerAgent:
             return True
         return False
 
+    async def _reconcile_opencode_recovery(self, tid: str, tok: str, rec: dict, recovery: dict) -> None:
+        from src.backends.opencode_v2 import RECOVERY_PARTIAL_LIMIT, RecoveryObservationError
+
+        now = time.monotonic()
+        if now < self._held_probe_at.get(tid, 0):
+            return
+        if not rec.get("recovery_acked") and not await self._enter_managed_recovery(
+            tid, tok, rec.get("reason") or "OpenCode attempt without a delivered result",
+            verify_incarnation=True,
+        ):
+            return
+        native_id = str(recovery.get("backend_session_id") or "")
+        route = f"/tasks/{tid}/enter-recovery"
+        identity = {"node_id": self.cfg.node_id, "claim_token": tok, "incarnation_id": self._incarnation_id,
+                    "native_id": native_id}
+        self._held_probe_at[tid] = now + 5
+        pending = rec.get("native_observation")
+        try:
+            if isinstance(pending, dict):
+                await asyncio.to_thread(self._http.post, route, {**identity, **pending})
+                self._claim_record(tid, native_observation=None)
+                return
+            permission = await asyncio.to_thread(self._http.post, route, {
+                **identity, "observation": "reserve", "reason": rec.get("reason") or "",
+                "observe_only": bool(rec.get("native_ambiguity") or rec.get("oversize_artifact")),
+                "partial": str(rec.get("native_partial") or "")[:RECOVERY_PARTIAL_LIMIT],
+            })
+            if not isinstance(permission, dict) or permission.get("verified_incarnation") != self._incarnation_id:
+                return
+            if permission.get("run") is not True:
+                self._held_probe_at[tid] = now + float(permission.get("delay") or 5)
+                return
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 409):
+                await self._enter_managed_recovery(
+                    tid, tok, rec.get("reason") or "", verify_incarnation=True, recheck=True,
+                )
+            return
+        except (OSError, ValueError):
+            return
+
+        backend = (self._backends or {}).get("opencode-server")
+        recover = getattr(backend, "recover_turn", None)
+        action = str(recovery.get("action") or "")
+        session = self._session_for(str(rec.get("session_id") or ""), "opencode-server", {"session": recovery})
+        try:
+            if not callable(recover):
+                raise RecoveryObservationError("OpenCode backend is unavailable")
+            if not isinstance(recovery.get("predecessor"), str):
+                check_unsubmitted = getattr(backend, "recover_unsubmitted_turn", None)
+                if not recovery.get("write_ahead_v2") or not callable(check_unsubmitted):
+                    raise RecoveryObservationError("The original native admission checkpoint is unavailable", kind="ambiguity")
+                result = await asyncio.to_thread(check_unsubmitted, session)
+            else:
+                result = await asyncio.to_thread(
+                    recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), native_claim=recovery,
+                    cancel_requested=bool(rec.get("cancel_requested")), observe_only=bool(permission["observe_only"]),
+                )
+            if result is None:
+                raise RecoveryObservationError("OpenCode recovery returned no terminal evidence", kind="ambiguity")
+        except Exception as exc:
+            observed = exc if isinstance(exc, RecoveryObservationError) else RecoveryObservationError(
+                "OpenCode recovery observation could not be completed",
+            )
+            report = {"observation": observed.kind, "revision": permission["revision"],
+                      "native_state": observed.native_state, "reason": str(observed)[:500],
+                      "partial": observed.partial}
+            # A quiescence report must be contemporaneous with delivery. If
+            # the controller misses it, the expired lease requires a new read.
+            if observed.native_state != "quiescent":
+                self._claim_record(tid, native_observation=report)
+            try:
+                await asyncio.to_thread(self._http.post, route, {**identity, **report})
+            except (OSError, ValueError):
+                return
+            self._claim_record(tid, native_observation=None)
+            return
+        payload = _execution_payload(
+            result, session, action, result.execution_time, "" if result.success else _backend_error_detail(result),
+            list(result.errors or []), _usage_from_execution_result(result), "",
+        )
+        if tid not in self._pending_result_delivery:
+            await self._deliver_managed_result(tid, tok, payload)
+
     async def _recover_native_result(self, tid: str, tok: str, rec: dict, recovery: dict) -> bool:
         """Spool a native result through the ordinary fenced delivery path.
 
@@ -2230,9 +2315,10 @@ class WorkerAgent:
             await self._probe_held_attempt(tid, tok, rec, f"native recovery: {str(exc)[:160]}")
         return True
 
-    async def _reconcile_managed_claims(self, batch: int = 8) -> int:
+    async def _reconcile_managed_claims(self, batch: int = 8, *, background_native: bool = False) -> int:
         """[A82 Stage 3 rework, B2] Give every durably held managed attempt a
-        live exit (boot + every poll pass, bounded batch, no background tasks).
+        live exit (boot + every poll pass, bounded batch). OpenCode runs one
+        tracked observation off the polling path.
 
         Skips attempts still being handled in this process or owned by the
         result-delivery path (a spooled result). For the rest:
@@ -2252,8 +2338,11 @@ class WorkerAgent:
             return 0
         done = 0
         recs = self._claim_store.list(limit=batch, after=getattr(self, "_reconcile_cursor", None))
-        # M2: rotating cursor — a stuck record can never starve later ones.
-        self._reconcile_cursor = recs[-1].get("task_id") if len(recs) >= batch else None
+        # Preserve the last scheduled OpenCode record while it is still
+        # running. The next free slot starts after it even in a short batch.
+        native_task = getattr(self, "_opencode_recovery_task", None) if background_native else None
+        if native_task is None or native_task.done():
+            self._reconcile_cursor = recs[-1].get("task_id") if len(recs) >= batch else None
         for rec in recs:
             tid = str(rec.get("task_id") or "")
             tok = str(rec.get("claim_token") or "")
@@ -2268,6 +2357,28 @@ class WorkerAgent:
                 continue
             recovery = rec.get("native_recovery")
             native = isinstance(recovery, dict)
+            if rec.get("backend") == "opencode-server":
+                if not native:
+                    recovery = rec.get("native_preflight") or {}
+                if background_native:
+                    active = getattr(self, "_opencode_recovery_task", None)
+                    if active is not None and active.done():
+                        try:
+                            active.result()
+                        except Exception:
+                            logger.warning("event=opencode_recovery_pass_failed", exc_info=True)
+                        self._opencode_recovery_task = None
+                        active = None
+                    if active is None and time.monotonic() >= self._held_probe_at.get(tid, 0):
+                        self._opencode_recovery_task = asyncio.create_task(
+                            self._reconcile_opencode_recovery(tid, tok, rec, recovery),
+                        )
+                        self._reconcile_cursor = tid
+                else:
+                    await self._reconcile_opencode_recovery(tid, tok, rec, recovery)
+                    if tid not in self._managed_claims:
+                        done += 1
+                continue
             acked = bool(rec.get("recovery_acked"))
             if not acked or native:
                 options = {"verify_incarnation": True, "recheck": acked} if native else {}
@@ -3042,15 +3153,15 @@ class WorkerAgent:
         try:
             while not self._shutdown.is_set():
                 # [A82 Stage 3 rework, M3/B2] Re-send unacknowledged managed
-                # results and move durably held attempts (bounded batches; no
-                # background retry tasks). No-op when no carrier state exists.
+                # results and move durably held attempts in bounded batches.
+                # Native OpenCode reads do not delay unrelated polling.
                 # M1: managed-path failures (disk full, bad state) are logged
                 # and never kill legacy polling.
                 try:
                     if self._pending_result_delivery - self._delivering:
                         await self._redeliver_spooled_results()
                     if self._claim_store is not None:
-                        await self._reconcile_managed_claims()
+                        await self._reconcile_managed_claims(background_native=True)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -3273,7 +3384,17 @@ class WorkerAgent:
                         await self._release_managed_claim(task_id, claim_token, not_invoked=True)
                         return
                     try:
-                        self._claim_record(task_id, invoked=True, turn_uuid=turn_uuid)
+                        native_preflight = {}
+                        if task_row.get("backend") == "opencode-server":
+                            frozen = task_row.get("payload") or {}
+                            session_payload = frozen.get("session") if isinstance(frozen, dict) else None
+                            session_payload = session_payload if isinstance(session_payload, dict) else {}
+                            native_preflight = {"native_preflight": {
+                                "write_ahead_v2": True,
+                                "repo_path": session_payload.get("repo_path") or "",
+                                "backend_session_id": session_payload.get("backend_session_id") or "",
+                            }}
+                        self._claim_record(task_id, invoked=True, turn_uuid=turn_uuid, **native_preflight)
                     except Exception:
                         logger.error("event=managed_invoke_persist_failed task_id=%s", task_id)
                         await self._release_managed_claim(task_id, claim_token, not_invoked=True)
@@ -3301,7 +3422,12 @@ class WorkerAgent:
                 # result / deadline): move the started turn to recovery_required
                 # through the token-fenced carrier route and KEEP ownership — no
                 # result is reported, nothing is auto-released.
-                if managed and claim_token and result.get("error_class") == "recovery_required":
+                if managed and claim_token and result.get("error_class") in ("recovery_required", "recovery_ambiguity"):
+                    if task_row.get("backend") == "opencode-server":
+                        from src.backends.opencode_v2 import RECOVERY_PARTIAL_LIMIT
+
+                        self._claim_record(task_id, native_ambiguity=result.get("error_class") == "recovery_ambiguity",
+                                           native_partial=str(result.get("output") or "")[:RECOVERY_PARTIAL_LIMIT])
                     await self._enter_managed_recovery(
                         task_id, claim_token, "; ".join(result.get("errors") or [])
                     )
@@ -3539,7 +3665,7 @@ class WorkerAgent:
         # else recovery + carrier_restarted evidence (children reaped above).
         if self._claim_store is not None:
             try:
-                await self._reconcile_managed_claims()
+                await self._reconcile_managed_claims(background_native=True)
             except Exception:
                 logger.warning("event=managed_claim_boot_reconcile_failed", exc_info=True)
 
@@ -3611,6 +3737,12 @@ class WorkerAgent:
         for t in (poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile):
             t.cancel()
         await asyncio.gather(poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile, return_exceptions=True)
+
+        # Let the bounded native HTTP observation finish before tearing
+        # down its server or leaving its worker thread behind.
+        native_recovery = getattr(self, "_opencode_recovery_task", None)
+        if native_recovery is not None:
+            await asyncio.gather(native_recovery, return_exceptions=True)
 
         # Authentication is a separately-owned PTY, not a backend process. Close
         # it explicitly so SIGTERM cannot orphan an interactive CLI.

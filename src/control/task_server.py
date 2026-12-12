@@ -377,7 +377,7 @@ app.add_middleware(
     ],
 )
 app.add_middleware(
-    BodyCapMiddleware, rules=[(r"/tasks/[^/]+/enter-recovery", 16 * 1024)], read_deadline_sec=5,
+    BodyCapMiddleware, rules=[(r"/tasks/[^/]+/enter-recovery", 64 * 1024, 4)], read_deadline_sec=5,
 )
 app.add_middleware(
     BodyCapMiddleware,
@@ -1416,6 +1416,12 @@ def release_managed(task_id: str, payload: ManagedAttemptPayload) -> Dict[str, A
 class ManagedRecoveryPayload(ManagedAttemptPayload):
     reason: str = Field(default="", max_length=500)
     verify_incarnation: bool = False
+    native_id: str = Field(default="", max_length=256)
+    observation: Literal["reserve", "transient", "ambiguity"] | None = None
+    native_state: Literal["unknown", "active", "quiescent"] = "unknown"
+    revision: int = Field(default=0, ge=0, strict=True)
+    observe_only: bool = False
+    partial: str = Field(default="", max_length=4096)
 
 
 def _admit_managed_recovery() -> Iterator[None]:
@@ -1444,7 +1450,7 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
     if not task or int(task.get("queue_protocol") or 0) != 1:
         raise HTTPException(status_code=404, detail="no managed turn")
     verified: dict[str, str] = {}
-    if payload.verify_incarnation:
+    if payload.verify_incarnation or payload.observation is not None:
         current = _registered_incarnation(db, payload.node_id)
         if not current or payload.incarnation_id != current:
             # This claim may still be recoverable by the successor sharing the
@@ -1455,6 +1461,31 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> Dic
         task.get("claimed_by") or ""
     ) != payload.node_id:
         raise HTTPException(status_code=409, detail="recovery request from a superseded or foreign attempt")
+    if payload.observation is not None:
+        try:
+            if payload.observation == "reserve":
+                decision = db.reserve_native_recovery(
+                    task_id, payload.claim_token, payload.node_id, current, payload.native_id,
+                    reason=payload.reason, observe_only=payload.observe_only, partial=payload.partial,
+                )
+                if decision.pop("changed", False):
+                    _emit_managed_change(decision.pop("session_id"), task_id, "recovery_required", "recovery_required")
+                return {**decision, **verified}
+            observation = db.record_native_recovery(
+                task_id, payload.claim_token, payload.node_id, current, payload.native_id, payload.revision,
+                kind=payload.observation, native_state=payload.native_state,
+                reason=payload.reason, partial=payload.partial,
+            )
+        except TurnQueueError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail="native recovery backing store unavailable") from exc
+        if observation:
+            session_id, status = observation
+            _emit_managed_change(session_id, task_id, "recovery_required" if status == "recovery_required" else "resolved", status)
+            if status != "recovery_required":
+                _hint_turn_scheduler()
+        return {"recorded": bool(observation), **verified}
     if str(task.get("status")) == "recovery_required":
         return {"status": "recovery_required", "task_id": task_id, **verified}  # idempotent
     try:
@@ -1523,7 +1554,8 @@ def submit_managed_result(task_id: str, payload: ManagedResultPayload) -> Dict[s
     if task and str(task.get("status")) in ("completed", "failed", "failed_node_offline", "cancelled", "withdrawn"):
         if not _token_matches(task.get("claim_token"), payload.claim_token):
             raise HTTPException(status_code=409, detail="stale result presented a superseded or foreign claim token")
-        return {"status": "accepted (stale)", "task_id": task_id, "claim_token": payload.claim_token}
+        if task.get("error_class") != "outcome_unattributed":
+            return {"status": "accepted (stale)", "task_id": task_id, "claim_token": payload.claim_token}
     outcome = _commit_managed_result(
         db, task_id, payload.claim_token,
         success=payload.success, output=payload.output, errors=payload.errors,
@@ -1800,6 +1832,11 @@ def record_quiescence_observation(
             envelope=res,
         )
         return {"status": "reconciled", "task_id": outcome.task_id, "resolved_status": outcome.status}
+    if task.get("backend") == "opencode-server" and task.get("status") == "recovery_required":
+        # Old carriers discard their durable native checkpoint on 404/409.
+        # This claim is still current, so ask for the new observation protocol
+        # without sending a terminal or superseded-attempt signal.
+        raise HTTPException(status_code=428, detail="OpenCode recovery requires a native observation")
     # No result: a quiescence observation must carry an explicit terminal/stop
     # observation bound to a verifiable carrier identity. Without a result the
     # outcome is not success — only failed/cancelled may be recorded.

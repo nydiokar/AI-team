@@ -5,8 +5,8 @@ status: active              # ready | active | blocked | done | dead
 owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A118             # -> DISPATCH_LOG.md section with the verdict prose
-evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-11-18T10:45:01.322497+00:00"
+evidence: ["tests/test_opencode_v2_ownership.py","tests/test_turn_queue_carrier_integration.py","docs/OPENCODE_V2_MIGRATION_AUDIT.md"]                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-12-12T09:52:32.453973+00:00"
 ```
 
 # DISPATCH — A118 · OpenCode managed-turn reply recovery and correlation audit
@@ -164,9 +164,10 @@ continuations, and a 13:07:36 UTC assistant with `finish=stop`, no error,
 and 674 characters of text parented to the second continuation. That terminal
 is outside the V1 direct-parent predicate. The controller failure at 13:07:57
 and observed successful native terminal support the attribution explanation.
-The inspected interval has fewer than 100 messages. No provider error appears
-in the terminal. The historical worker build and complete transport trace remain
-unverified.
+The inspected interval contains 111 messages, so the 100-message read also
+excluded the managed input and its direct tool step at settlement. No provider
+error appears in that interval. The native session records 1.18.32. The historical
+worker build and complete transport trace remain unverified.
 
 #347 owns the V2 message classifier, bounded recovery and operator projection.
 A118 owns proof and acceptance for compaction continuation attribution,
@@ -175,8 +176,11 @@ input and checkpoint identity, attributable terminal output only, refusal of
 independent ingress, and original-attempt late delivery. V2 can use its committed
 idle delimiter inside the existing authenticated private writer boundary. A V1
 synthetic part and a neighboring assistant still lack independent causal proof.
-Keep #298 and A118 open until the continuation ownership and downstream proof
-are complete.
+The independent P0 review confirmed both the correlation and 100-message
+window findings. It accepted the private V2 ownership contract for #347 and
+requires separate causal evidence for historical V1 continuation recovery.
+Keep #298 and A118 open until that ownership and downstream proof are
+complete. See [PR #348](https://github.com/nydiokar/AI-team/pull/348).
 
 ## Milestone
 

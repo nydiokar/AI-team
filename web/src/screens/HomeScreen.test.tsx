@@ -8,6 +8,7 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -35,6 +36,7 @@ vi.mock("../components/home/BackendAccountSheet", () => ({
 }));
 
 import { HomeScreen } from "./HomeScreen";
+import { useAuthStore } from "../stores/authStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,6 +52,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  useAuthStore.getState().clear();
+  vi.unstubAllGlobals();
   hooks.targets = { data: [], isLoading: false, isError: false };
   hooks.quota = { data: undefined };
   hooks.sessions = { data: [] };
@@ -59,7 +63,8 @@ afterEach(() => {
 
 function render() {
   act(() => {
-    root.render(createElement(MemoryRouter, null, createElement(HomeScreen)));
+    root.render(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(MemoryRouter, null, createElement(HomeScreen))));
   });
 }
 
@@ -197,4 +202,49 @@ it("opens accessible picture settings with storage instructions", () => {
   act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Change kanebra picture"]')!.click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Saved on this browser only");
   expect(document.querySelector('input[type="file"]')?.getAttribute("accept")).toContain("image/png");
+});
+
+
+it("shows a durable recovery and sends a revision-bound decision only after confirmation", async () => {
+  const started = "2026-12-09T09:24:31Z";
+  const item = {
+    task_id: "task-held", session_id: "session-held", backend: "opencode-server",
+    status: "recovery_required", state: "attention", native_state: "quiescent", started_at: started,
+    observed_at: started, approved_at: null, requested_decision: null, reason: "Checkpoint mismatch",
+    partial: "Partial response", revision: 4,
+  };
+  let resolved = false;
+  const fetchRecovery = vi.fn(async (path: string, init?: RequestInit) => {
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer dashboard");
+    if (path.startsWith("/api/recovery-attention?")) {
+      return Response.json(resolved ? {
+        items: [], next: null, recent: [{
+          task_id: item.task_id, session_id: item.session_id, status: "failed", reason: item.reason,
+          resolved_at: started, resolved_by: "dashboard_operator", partial: item.partial, result_preview: null,
+          late_preview: "Late result retained",
+        }],
+      } : { items: [item], next: null, recent: [] });
+    }
+    expect(path).toBe("/api/turn-requests/task-held/resolve-recovery");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      decision: "failed", acknowledge_uncertain: true, note: "", native_revision: 4,
+    });
+    resolved = true;
+    return Response.json({ ok: true, status: "recovery_required", task_id: item.task_id });
+  });
+  vi.stubGlobal("fetch", fetchRecovery);
+  useAuthStore.getState().setToken("dashboard");
+  render();
+  await act(async () => { await vi.waitFor(() => expect(fetchRecovery).toHaveBeenCalled()); });
+  await vi.waitFor(() => expect(container.textContent).toContain("Checkpoint mismatch"));
+  expect(container.querySelector('a[href="/sessions/session-held"]')).not.toBeNull();
+  expect(container.textContent).toContain("Native quiescence verified");
+  expect(container.textContent).toContain("Partial response");
+  const button = (label: string) => [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === label)!;
+  act(() => button("Resolve as failed").click());
+  expect(container.textContent).toContain("After a fresh quiescence check");
+  expect(fetchRecovery.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  await act(async () => button("Confirm failed").click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Dashboard operator"));
+  expect(container.textContent).toContain("Late result retained");
 });

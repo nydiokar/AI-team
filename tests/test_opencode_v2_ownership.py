@@ -169,8 +169,10 @@ def test_recovery_reads_committed_history_after_idle_observation(tmp_path, monke
 
     monkeypatch.setattr(backend, "_native_status", native_status)
     monkeypatch.setattr(backend, "_native_outcome", history)
+    monkeypatch.setattr(backend, "_native_inbox", lambda *_: [])
     result = backend._recover_native_entry(entry, session, cancel_requested=False)
     assert result is not None and result.success and result.output == "owned"
+    assert observed == ["idle", "idle"]
 
 
 def test_recovery_holds_an_admitted_input_without_idle_even_when_status_is_idle(tmp_path, monkeypatch) -> None:
@@ -245,3 +247,48 @@ def test_first_session_reuses_native_format_id_after_lost_create_ack(
     else:
         assert len(creates) == 1
     assert recovered.oc_session_id == session.backend_session_id == native_id
+
+
+def test_pinned_instruction_and_auto_compaction_remain_inside_original_interval() -> None:
+    # Redacted shapes from the Kanebra session_message projection and the
+    # pinned V2.4.2 Session.Message schema. IDs and content are placeholders.
+    time = {"created": 1796808283000}
+    instruction = {"id": "msg_instruction", "type": "synthetic", "time": time,
+                   "text": "[redacted]", "description": "[redacted]",
+                   "metadata": {"instruction": {"paths": ["[redacted]"]}}}
+    shell_notice = {"id": "msg_shell", "type": "synthetic", "time": time,
+                    "text": "[redacted]", "metadata": {"source": "shell", "state": "completed"}}
+    compaction = {"id": "msg_auto", "type": "compaction", "time": time,
+                  "reason": "auto", "status": "completed", "summary": "[redacted]"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop",
+              "content": [{"type": "text", "text": "owned answer"}]}
+    later = {**answer, "id": "msg_later", "content": [{"type": "text", "text": "later answer"}]}
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    data = [{**idle, "id": "msg_later_idle"}, later, shell_notice, idle, answer, compaction, instruction, user()]
+    result = native_outcome({"data": data, "cursor": {}}, "msg_owner", "turn",
+                            compaction=False, predecessor="", private_writer=True)
+    assert result.terminal == idle
+    assert result.assistants == (answer,)
+
+
+def test_same_synthetic_shape_on_unverified_writer_is_unattributed() -> None:
+    item = {"id": "msg_synthetic", "type": "synthetic", "text": "[redacted]",
+            "metadata": {"instruction": {"paths": ["[redacted]"]}}}
+    with pytest.raises(InvalidTranscript, match="unverified"):
+        native_outcome({"data": [item, user()], "cursor": {}}, "msg_owner", "turn",
+                       compaction=False, predecessor="")
+
+
+@pytest.mark.parametrize("cursor", [{"next": []}, {"previous": "invalid"}, {"next": "broken"}])
+def test_malformed_cursor_cannot_prove_ownership(cursor: dict) -> None:
+    with pytest.raises(InvalidTranscript, match="cursor"):
+        native_outcome({"data": [user("msg_checkpoint"), user()], "cursor": cursor},
+                       "msg_owner", "turn", compaction=False, predecessor="msg_checkpoint")
+
+
+def test_private_writer_does_not_override_competing_managed_admission() -> None:
+    synthetic = {"id": "msg_intrusion", "type": "synthetic", "text": "[redacted]",
+                 "metadata": {"instruction": {"paths": ["[redacted]"]}, OWNER_KEY: "another-attempt"}}
+    with pytest.raises(InvalidTranscript, match="competing AI-Team ownership metadata"):
+        native_outcome({"data": [synthetic, user()], "cursor": {}}, "msg_owner", "turn",
+                       compaction=False, predecessor="", private_writer=True)

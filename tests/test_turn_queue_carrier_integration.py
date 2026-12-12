@@ -149,14 +149,14 @@ def _worker(tmp_path, http, *, managed: bool = True, incarnation: str = "inc-1",
 
 
 def _seed_turn(db: MeshDB, task_id: str = "t-1", session_id: str = "sess-1",
-               prompt: str = "frozen prompt") -> None:
+               prompt: str = "frozen prompt", backend: str = "claude") -> None:
     db.upsert_session(Session(
-        session_id=session_id, backend="claude", repo_path="/tmp/repo",
+        session_id=session_id, backend=backend, repo_path="/tmp/repo",
         status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=NODE,
     ))
     db.enroll_session(session_id)
     db.enqueue_turn(
-        task_id=task_id, session_id=session_id, backend="claude",
+        task_id=task_id, session_id=session_id, backend=backend,
         action="resume_session", payload={"task_id": task_id, "prompt": prompt},
         turn_source="human", turn_kind="instruction", machine_id=NODE,
     )
@@ -859,3 +859,282 @@ def test_native_recovery_admission_bound_leaves_claim_held(db):
             if acquired:
                 slots.release()
     assert client.post(route, json=body, headers=headers).status_code == 200
+
+
+def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.backends.opencode_v2 import RecoveryObservationError
+    from src.control import control_api
+
+    task_id = "t-opencode-recovery"
+    native_id = "ses_original"
+    worker_api = TestClient(ts.app)
+    http = _ClientHTTP(worker_api)
+    worker = _worker(tmp_path, http, incarnation="i")
+    _register_node(worker_api, managed_backends=("opencode-server",))
+    _seed_turn(db, task_id, "sess-opencode", backend="opencode-server")
+    token = db.claim_turn(task_id, NODE, "worker_daemon", "i")
+    db.start_turn(task_id, token, incarnation_id="i")
+    assert db.enter_recovery(task_id, token, "original acknowledgement lost")
+    worker._claim_record(
+        task_id, claim_token=token, session_id="sess-opencode", backend="opencode-server",
+        invoked=True, recovery_acked=True, turn_uuid="turn-original", reason="acknowledgement lost",
+        native_recovery={"backend_session_id": native_id, "repo_path": "/tmp/repo",
+                         "action": "resume_session", "scope": "/private", "predecessor": ""},
+    )
+    legacy = worker_api.post(f"/tasks/{task_id}/quiescence", json={
+        "node_id": NODE, "claim_token": token, "observer_incarnation": "i",
+        "quiescent": True, "terminal": True, "terminal_status": "failed",
+        "stop_evidence": "backend_quiescent",
+    }, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert legacy.status_code == 428
+    assert worker._claim_store.get(task_id)["native_recovery"]["backend_session_id"] == native_id
+    assert db.get_task(task_id)["status"] == "recovery_required"
+    now = [1000.0]
+    monkeypatch.setattr("src.control.db.time.time", lambda: now[0])
+    calls = []
+
+    def recover(session, *, turn_uuid, native_claim, cancel_requested, observe_only):
+        assert (session.backend_session_id, turn_uuid) == (native_id, "turn-original")
+        calls.append(observe_only)
+        if len(calls) == 1:
+            raise RecoveryObservationError("native transport timeout")
+        if len(calls) == 2:
+            raise RecoveryObservationError("native checkpoint mismatch", kind="ambiguity",
+                                           native_state="active", partial="partial work")
+        if len(calls) == 5:
+            raise RecoveryObservationError("later native execution is active", native_state="active")
+        raise RecoveryObservationError("settled without ownership", kind="ambiguity", native_state="quiescent")
+
+    worker._backends["opencode-server"] = SimpleNamespace(recover_turn=recover)
+    monkeypatch.setattr(control_api, "_db", lambda: db)
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: "dashboard")
+    dashboard = TestClient(control_api.build_control_api(object()))
+    auth = {"Authorization": "Bearer dashboard"}
+    inbox = "/api/recovery-attention"
+    resolve = f"/api/turn-requests/{task_id}/resolve-recovery"
+    approve = f"/api/turn-requests/{task_id}/approve-recovery"
+    body = {"decision": "failed", "acknowledge_uncertain": True}
+
+    assert dashboard.get(inbox).status_code == 401
+    assert dashboard.post(resolve, headers=auth, json=body).status_code == 409
+    asyncio.run(worker._reconcile_managed_claims())
+    assert calls == [False]
+
+    # Reopen SQLite and the carrier spool, without consuming another attempt
+    # before the persisted due time.
+    successor = _worker(tmp_path, http, incarnation="successor")
+    _register_node(worker_api, managed_backends=("opencode-server",), incarnation_id="successor")
+    successor._backends["opencode-server"] = SimpleNamespace(recover_turn=recover, forget_turn=lambda *_: True)
+    reopened = MeshDB(str(db._path))
+    assert reopened.list_native_recoveries("", 25)[0]["reason"] == "native transport timeout"
+    asyncio.run(successor._reconcile_managed_claims())
+    assert calls == [False]
+
+    now[0] += 6
+    successor._held_probe_at.clear()
+    asyncio.run(successor._reconcile_managed_claims())
+    interim = dashboard.get(inbox, headers=auth).json()["items"][0]
+    assert (interim["native_state"], interim["partial"]) == ("active", "partial work")
+    assert dashboard.post(resolve, headers=auth, json={**body, "native_revision": interim["revision"]}).status_code == 409
+    assert db.synthesize_managed_terminal(task_id) == "skipped"
+    assert db.get_task(task_id)["status"] == "recovery_required"
+
+    now[0] += 11
+    successor._held_probe_at.clear()
+    asyncio.run(successor._reconcile_managed_claims())
+    row = dashboard.get(inbox, headers=auth).json()["items"][0]
+    assert (row["state"], row["native_state"], row["reason"]) == ("attention", "quiescent", "native checkpoint mismatch")
+    assert calls == [False, False, True]
+    for _ in range(3):
+        successor._held_probe_at.clear()
+        asyncio.run(successor._reconcile_managed_claims())
+    assert calls == [False, False, True]
+
+    assert dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 200
+    assert dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 409
+    assert dashboard.post(resolve, headers=auth, json={**body, "native_revision": row["revision"]}).status_code == 409
+    successor._held_probe_at.clear()
+    asyncio.run(successor._reconcile_managed_claims())
+    row = dashboard.get(inbox, headers=auth).json()["items"][0]
+    assert calls[-1] is False
+
+    def resolve_once(_):
+        return dashboard.post(resolve, headers=auth, json={**body, "native_revision": row["revision"]}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(resolve_once, range(2))) == [200, 409]
+    assert db.get_task(task_id)["status"] == "recovery_required"
+    successor._held_probe_at.clear()
+    asyncio.run(successor._reconcile_managed_claims())
+    assert db.get_task(task_id)["status"] == "recovery_required"
+    now[0] += 6
+    successor._held_probe_at.clear()
+    asyncio.run(successor._reconcile_managed_claims())
+    outcome = dashboard.get(inbox, headers=auth).json()
+    assert outcome["items"] == []
+    assert outcome["recent"][0]["resolved_by"] == "dashboard_operator"
+    assert outcome["recent"][0]["partial"] == "partial work"
+    assert db.get_task(task_id)["error_class"] == "outcome_unattributed"
+
+    # A genuine result racing the decision remains evidence without a second
+    # canonical completion or overwriting the operator disposition.
+    late = {"node_id": NODE, "claim_token": token, "success": True, "output": "late answer",
+            "backend_session_id": native_id}
+    for _ in range(2):
+        assert worker_api.post(f"/tasks/{task_id}/result-managed", json=late,
+                               headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    assert dashboard.get(inbox, headers=auth).json()["recent"][0]["late_preview"] == "late answer"
+    assert db.get_task(task_id)["status"] == "failed"
+
+
+def test_native_recovery_backoff_exhaustion_and_stale_observation(db, monkeypatch):
+    client = TestClient(ts.app)
+    _register_node(client, managed_backends=("opencode-server",))
+    task_id, native_id = "t-opencode-budget", "ses_original"
+    _seed_turn(db, task_id, "sess-budget", backend="opencode-server")
+    token = db.claim_turn(task_id, NODE, "worker_daemon", "i")
+    db.start_turn(task_id, token, incarnation_id="i")
+    assert db.enter_recovery(task_id, token, "original acknowledgement lost")
+    now = [1000.0]
+    monkeypatch.setattr("src.control.db.time.time", lambda: now[0])
+
+    def reserve(instance):
+        return instance.reserve_native_recovery(
+            task_id, token, NODE, "i", native_id, reason="acknowledgement lost", observe_only=False, partial="",
+        )
+
+    def report(instance, revision, kind="transient", native_state="unknown"):
+        return instance.record_native_recovery(
+            task_id, token, NODE, "i", native_id, revision, kind=kind, native_state=native_state,
+            reason="offline", partial="",
+        )
+
+    for attempt in range(4):
+        db = MeshDB(str(db._path))
+        observation = reserve(db)
+        assert observation["run"]
+        assert not reserve(db)["run"]
+        assert report(db, observation["revision"]) == ("sess-budget", "recovery_required")
+        assert not reserve(db)["run"]
+        now[0] += 5 * 2 ** attempt
+    assert not reserve(db)["run"]
+    row = db.list_native_recoveries("", 25)[0]
+    assert row["state"] == "attention"
+    assert row["reason"].startswith("Native observation budget exhausted")
+    db.approve_native_recovery(task_id, row["revision"])
+    observation = reserve(db)
+    now[0] += 121
+    assert report(db, observation["revision"], "ambiguity", "quiescent") is None
+    assert db.get_task(task_id)["status"] == "recovery_required"
+    assert reserve(db)["run"]
+
+
+def test_v2_native_compaction_recovery_commits_original_result_once(db, tmp_path, monkeypatch):
+    import base64
+
+    from src.backends.opencode import OpenCodeServerBackend, managed_message_id
+    from src.backends.opencode_v2 import OWNER_KEY
+    from src.control import control_api
+
+    turn_uuid, native_id = "original-managed-turn", "ses_owned"
+    task_id, session_id = "t-opencode-compacted", "sess-compacted"
+    worker_api = TestClient(ts.app)
+    http = _ClientHTTP(worker_api)
+    worker = _worker(tmp_path, http, incarnation="i")
+    _register_node(worker_api, managed_backends=("opencode-server",))
+    _seed_turn(db, task_id, session_id, backend="opencode-server")
+    token = db.claim_turn(task_id, NODE, "worker_daemon", "i")
+    db.start_turn(task_id, token, incarnation_id="i")
+    assert db.enter_recovery(task_id, token, "original response not delivered")
+    monkeypatch.setenv("OPENCODE_V2_DATA_HOME", str(tmp_path))
+    backend = OpenCodeServerBackend()
+    backend._authorization = "isolated test server"
+    backend._base_urls["private"] = "mock://native"
+    backend._procs["private"] = object()
+    worker._backends["opencode-server"] = backend
+    worker._claim_record(
+        task_id, claim_token=token, session_id=session_id, backend="opencode-server",
+        invoked=True, recovery_acked=True, turn_uuid=turn_uuid,
+        native_recovery={"backend_session_id": native_id, "repo_path": str(tmp_path), "action": "resume_session",
+                         "scope": str(tmp_path), "predecessor": "msg_checkpoint"},
+    )
+
+    def bind(entry, session, _start):
+        assert session.backend_session_id == native_id
+        entry.key, entry.oc_session_id = "private", native_id
+        return None
+
+    history = [
+        {"id": "msg_idle", "type": "idle", "outcome": "succeeded"},
+        {"id": "msg_answer", "type": "assistant", "finish": "stop",
+         "content": [{"type": "text", "text": "owned answer"}]},
+        {"id": "msg_compaction", "type": "compaction", "status": "completed", "reason": "auto",
+         "summary": "[redacted]"},
+        {"id": "msg_instruction", "type": "synthetic", "text": "[redacted]",
+         "metadata": {"instruction": {"paths": ["[redacted]"]}}},
+        {"id": managed_message_id(turn_uuid), "type": "user", "metadata": {OWNER_KEY: turn_uuid}},
+        {"id": "msg_checkpoint", "type": "idle", "outcome": "succeeded"},
+    ]
+
+    def cursor(item, direction):
+        value = {"id": item["id"], "order": "desc", "direction": direction}
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    def native_http(_key, method, route, **_kwargs):
+        assert method == "GET"
+        if route == "/api/session/active":
+            return {"data": {}}, None
+        if route.endswith("/inbox"):
+            return {"data": []}, None
+        assert "/message?order=desc" in route
+        return {"data": history, "cursor": {"next": cursor(history[-1], "next"),
+                                            "previous": cursor(history[0], "previous")}}, None
+
+    monkeypatch.setattr(backend, "_managed_native_session", bind)
+    monkeypatch.setattr(backend, "_http", native_http)
+    asyncio.run(worker._reconcile_managed_claims())
+    asyncio.run(worker._reconcile_managed_claims())
+    assert [path for _, path, _ in http.calls if path.endswith("/result-managed")] == [
+        f"/tasks/{task_id}/result-managed",
+    ]
+    assert db.get_task(task_id)["status"] == "completed"
+    assert db.get_task(task_id)["reply_text"] == "owned answer"
+    monkeypatch.setattr(control_api, "_db", lambda: db)
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: "dashboard")
+    dashboard = TestClient(control_api.build_control_api(object()))
+    page = dashboard.get("/api/recovery-attention", headers={"Authorization": "Bearer dashboard"}).json()
+    assert page["items"] == []
+    assert page["recent"][0]["result_preview"] == "owned answer"
+
+
+def test_background_native_recovery_rotates_even_when_first_attention_is_due(tmp_path, monkeypatch):
+    worker = _worker(tmp_path, None)
+    for task_id in ("t-first", "t-next"):
+        worker._claim_record(task_id, claim_token="token", backend="opencode-server", invoked=True)
+    release = asyncio.Event()
+    calls = []
+
+    async def observe(task_id, *_):
+        calls.append(task_id)
+        if task_id == "t-first":
+            await release.wait()
+
+    monkeypatch.setattr(worker, "_reconcile_opencode_recovery", observe)
+
+    async def scenario():
+        await worker._reconcile_managed_claims(background_native=True)
+        await asyncio.sleep(0)
+        assert calls == ["t-first"]
+        # The poll can continue while native I/O is outstanding, and does not
+        # reset the cursor to the first record while that task is running.
+        await worker._reconcile_managed_claims(background_native=True)
+        assert calls == ["t-first"]
+        release.set()
+        await worker._opencode_recovery_task
+        await worker._reconcile_managed_claims(background_native=True)
+        await worker._opencode_recovery_task
+        assert calls == ["t-first", "t-next"]
+
+    asyncio.run(scenario())

@@ -13,6 +13,7 @@ import { NewSessionSheet } from "../components/sessions/NewSessionSheet";
 
 import { BackendAccountSheet, type AccountBackend } from "../components/home/BackendAccountSheet";
 import { cn } from "../lib/cn";
+import { RecoveryAttention } from "../components/home/RecoveryAttention";
 import { NodeActivityCards } from "../components/home/NodeActivityCards";
 import { BackendLogo } from "../components/home/BackendLogo";
 import { summarizeProviderUsage, type UsageWindow } from "../lib/homeUsage";
@@ -191,6 +192,7 @@ export function HomeScreen() {
       </header>
 
       <AttentionStrip approvals={approvals.data?.length ?? 0} />
+      <RecoveryAttention />
 
       <NodeActivityCards nodes={nodes} loading={targets.isLoading} error={targets.isError} />
 

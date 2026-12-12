@@ -48,6 +48,7 @@ export interface LiveInvalidationTarget {
   activitySessions: Set<string>;
   /** [A82 Stage 6] sessions needing ONLY the queue cards + session list refresh */
   queueSessions?: Set<string>;
+  recovery?: boolean;
   cases: Set<string>;
   tasks: boolean;
   approvals: boolean;
@@ -79,7 +80,11 @@ export function collectLiveInvalidationTargets(
 
     if (eventName === TURN_QUEUE_EVENT) {
       if (!sessionId) continue;
-      if (TURN_TERMINAL_CHANGES.has(String(raw.change ?? ""))) {
+      const change = String(raw.change ?? "");
+      if (TURN_TERMINAL_CHANGES.has(change) || change === "recovery_required") {
+        target.recovery = true;
+      }
+      if (TURN_TERMINAL_CHANGES.has(change)) {
         target.sessions.add(sessionId);
         target.tasks = true;
       } else {
@@ -133,6 +138,9 @@ export function invalidateLiveTargets(
     // aggressive poll dropped to the safety net.
     queryClient.invalidateQueries({ queryKey: ["artifacts"] });
     recordTaskListInvalidation();
+  }
+  if (target.recovery) {
+    queryClient.invalidateQueries({ queryKey: ["recovery-attention"] });
   }
   if (target.approvals) {
     queryClient.invalidateQueries({ queryKey: ["approvals"] });
@@ -189,6 +197,7 @@ const LIVE_QUERY_KEYS: readonly (readonly [string])[] = [
   ["session-messages"],
   ["session-turns"],
   ["session-turn-queue"],
+  ["recovery-attention"],
   ["session-usage"],
   ["session-activity"],
   ["work-list"],

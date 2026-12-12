@@ -22,6 +22,7 @@
  * affects only the selected waiting item. Pause/Resume is the persistent operator
  * hold; resume never clears recovery/Case/quota holds (the server decides).
  */
+import { Link } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -72,8 +73,10 @@ export function TurnQueuePanel({
   sessionId,
   page,
   ownedIds,
+  backend,
 }: {
   sessionId: string;
+  backend?: string;
   page: TurnRequestPage;
   /** Ids of turns the queue owns — WAITING ONLY (active/finished live in chat). */
   ownedIds: ReadonlySet<string>;
@@ -380,7 +383,12 @@ export function TurnQueuePanel({
         </p>
       )}
 
-      {attentionTurn && (
+      {attentionTurn?.status === "recovery_required" && backend === "opencode-server" && (
+        <p className="px-3 pb-2 text-xs text-warn">
+          <Link className="underline" to="/">Review this recovery on Home</Link>
+        </p>
+      )}
+      {attentionTurn && (attentionTurn.status !== "recovery_required" || backend !== "opencode-server") && (
         <RecoveryBlock
           turn={attentionTurn}
           open={resolving === attentionTurn.id}

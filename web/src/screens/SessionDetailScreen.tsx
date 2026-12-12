@@ -1397,7 +1397,7 @@ export function SessionDetailScreen() {
         )}
 
         {id && !closed && turnQueue?.enrolled && (
-          <TurnQueuePanel sessionId={id} page={turnQueue} ownedIds={queueIds} />
+          <TurnQueuePanel sessionId={id} page={turnQueue} ownedIds={queueIds} backend={session?.backend} />
         )}
 
         {/* Quota resume — shown for any manager session affiliated with a Case,
