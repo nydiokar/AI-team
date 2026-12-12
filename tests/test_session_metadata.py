@@ -1,5 +1,6 @@
 """Session navigation queue and model contract regressions."""
 
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,11 @@ from src.services.session_metadata import (
 )
 from src.services.session_metadata_provider import (
     CONTEXT,
+    CORRECTIVE_PROMPT_SHA256,
+    ORDINARY_CORRECTIVE_SHA256,
+    ORDINARY_PROMPT_SHA256,
     OUTPUT_TOKENS,
+    TARGETED_PROMPT_SHA256,
     LlamaMetadataProvider,
     Metadata,
     MetadataFailure,
@@ -133,6 +138,7 @@ async def test_context_limit_and_decoding_contract(extra: int) -> None:
     '{"title":"abc","summary":"Bearer confidential123"}',
     '{"title":"abc","summary":"unsafe\\u0000text"}',
     '{"title":"abc","summary":"ok","extra":3}',
+    '{"title":"Review","summary":"Assess the dependency changes without"}',
 ])
 def test_bad_output(value: str) -> None:
     with pytest.raises(MetadataFailure):
@@ -265,3 +271,82 @@ def test_legacy_task_payload_recovers_original_prompt(tmp_path: Path) -> None:
         conn.execute("UPDATE sessions SET last_user_message='Thanks' WHERE session_id='legacy'")
     assert discover(db, historical=False) == 1
     assert _source(db._conn(), "legacy").text == original
+
+
+@pytest.mark.asyncio
+async def test_targeted_prompt_keeps_source_and_unconstrained_schema() -> None:
+    provider = LlamaMetadataProvider("http://inference.invalid/v1", "metadata-test", "test-key")
+    text = "Verify corrected policy without activating live deployment."
+    try:
+        for manager, corrective, expected in (
+            (False, False, ORDINARY_PROMPT_SHA256),
+            (True, False, TARGETED_PROMPT_SHA256),
+            (False, True, ORDINARY_CORRECTIVE_SHA256),
+            (True, True, CORRECTIVE_PROMPT_SHA256),
+        ):
+            payload = provider.payload(text, manager_objective=manager, corrective=corrective)
+            system, user = payload["messages"]
+            assert sha256(system["content"].encode()).hexdigest() == expected
+            assert user == {"role": "user", "content": text}
+            assert payload["response_format"]["schema"]["properties"]["summary"] == {"type": "string"}
+    finally:
+        await provider.close()
+
+
+def test_legacy_display_label_requires_proven_full_source(tmp_path: Path) -> None:
+    db = MeshDB(str(tmp_path / "test.db"))
+    add_session(db, "short")
+    add_session(db, "clipped")
+    original = "Investigate the cache performance regression before changing production."
+    title = f"Task: {original[:50]}..."
+    with db._write() as conn:
+        conn.execute(
+            "UPDATE mesh_tasks SET prompt=NULL, payload=? WHERE id='task_short'",
+            ('{"prompt":"Task: Are you there?...","metadata":{"title":"Task: Are you there?..."}}',),
+        )
+        conn.execute(
+            """
+            UPDATE mesh_tasks SET prompt=NULL,
+                payload=json_object('prompt', ?, 'metadata', json_object('title', ?))
+            WHERE id='task_clipped'
+            """,
+            (title, title),
+        )
+    assert _source(db._conn(), "short").text == "Are you there?"
+    with pytest.raises(MetadataFailure, match="source_incomplete"):
+        _source(db._conn(), "clipped")
+    with db._write() as conn:
+        conn.execute(
+            """
+            UPDATE sessions SET task_history=json_array(json_object(
+                'task_id', 'task_clipped', 'user_message', ?
+            )) WHERE session_id='clipped'
+            """,
+            (original,),
+        )
+    assert _source(db._conn(), "clipped").text == original
+
+
+def test_inline_reference_wrapper_is_removed_only_when_proven(tmp_path: Path) -> None:
+    db = MeshDB(str(tmp_path / "test.db"))
+    original = "Implement the cache repair without restarting production."
+    wrapped = (
+        '<prior_context source="marked messages">\nQuoted old work\n'
+        "(Reference only. Your actual instruction follows.)\n</prior_context>\n\n"
+        f"<current_instruction>\n{original}\n</current_instruction>"
+    )
+    add_session(db, "with-carry", prompt=wrapped)
+    add_session(db, "literal", prompt=wrapped)
+    with db._write() as conn:
+        conn.execute(
+            "UPDATE mesh_tasks SET payload=json_set(payload,'$.metadata.continue_inline','Quoted old work') "
+            "WHERE session_id='with-carry'",
+        )
+    assert _source(db._conn(), "with-carry").text == original
+    assert _source(db._conn(), "literal").text == wrapped
+
+
+def test_prompt_secret_marker_is_redacted_before_transport() -> None:
+    from src.services.session_metadata_provider import redact_source
+
+    assert redact_source("Reply with PROMPT_SECRET_EXPERIMENT_000000XYZ.") == "Reply with [redacted]."

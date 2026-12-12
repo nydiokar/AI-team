@@ -14,7 +14,7 @@ from src.services.session_metadata import _source
 from src.services.session_metadata_provider import MetadataFailure
 
 
-def inventory(snapshot: Path, archive: Path) -> tuple[dict, list[dict]]:
+def inventory(snapshot: Path, archive: Path, prior_reviews: tuple[Path, ...] = ()) -> tuple[dict, list[dict]]:
     prior_ids: set[str] = set()
     prior_hashes: set[str] = set()
     for folder in (archive / "results").glob("intent_v2_*"):
@@ -30,6 +30,11 @@ def inventory(snapshot: Path, archive: Path) -> tuple[dict, list[dict]]:
         for case in records(archive / "results" / run / "dataset.jsonl")
         if case.get("session_id")
     }
+    for review in prior_reviews:
+        for case in records(review):
+            prior_sessions.add(case["session_id"])
+            prior_ids.add(case["source_id"])
+            prior_hashes.add(case["source_hash"])
     categories: Counter[str] = Counter()
     types: Counter[str] = Counter()
     groups: defaultdict[tuple[str, str], list[dict]] = defaultdict(list)
@@ -89,8 +94,9 @@ def main() -> None:
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--holdout", required=True, type=Path)
+    parser.add_argument("--exclude-holdout", type=Path, action="append", default=[])
     args = parser.parse_args()
-    summary, holdout = inventory(args.db, args.archive)
+    summary, holdout = inventory(args.db, args.archive, tuple(args.exclude_holdout))
     fd = os.open(args.holdout, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as file:
         for record in holdout:

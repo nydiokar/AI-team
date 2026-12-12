@@ -15,6 +15,21 @@ PROMPT_REVISION = "intent-v3"
 PROMPT_SHA256 = "a53916f239504e16006268ef666cee7abdee63c9a36e4738fd1f04ccb67a84ce"
 PROMPT_FILE_SHA256 = "2d31dcccd63b38ef26f3c7d74ba487b272b0d8d5be2b52003c943cedf7fd8790"
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "config/prompts/session-metadata/intent-v3.txt"
+TARGETED_PROMPT_REVISION = "intent-v5"
+TARGETED_PROMPT_SHA256 = "b6594fed4ebfa08754538a16cce4e8a45cb1f5763c39a9043739d62d1c4486cc"
+TARGETED_PROMPT_FILE_SHA256 = "ff5dd02891a36383a9c65cc6b11dad7674015a28fe124a09168782ee52d6e21d"
+CORRECTIVE_PROMPT_SHA256 = "a457fe5c6cab0ee18345586ef2ddf9f1ccb5dff295a6d2258dd8e1173651ec9b"
+_CORRECTIVE_SUFFIX = (
+    "\n\nFor this attempt, use the simplest complete sentence possible. "
+    "Keep the summary under 95 characters by leaving out secondary work."
+)
+ORDINARY_PROMPT_SHA256 = "94d94e3d3c3d8e7b75f1a9dcc55304c3780c2a8b4de1dc0b35bc447a619ea27a"
+ORDINARY_PROMPT_FILE_SHA256 = "c6463134c7b8673a4e556e604be7e0dbde89b388bf7852f6da7f272e67ddd26c"
+ORDINARY_CORRECTIVE_SHA256 = "fa22f57abaa754d277f2743db390f8910b42390abc269c3f2c56d2847f768c8b"
+_ORDINARY_CORRECTIVE_SUFFIX = (
+    "\n\nUse the shortest complete wording. Avoid all subordinate details and keep the summary under 95 characters."
+)
+GENERATION_POLICY = "intent-v7-v5-routing-1"
 CONTEXT = 16384
 OUTPUT_TOKENS = 192
 MAX_SOURCE_BYTES = CONTEXT * 256
@@ -29,6 +44,7 @@ _SENSITIVE = re.compile(
     r"""(?ix)
     -----BEGIN\ [^-\n]*PRIVATE\ KEY-----[\s\S]*?(?:-----END\ [^-\n]*PRIVATE\ KEY-----|\Z)
     |\b(?:sk-[\w-]{10,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16})
+    |\bPROMPT_SECRET_[A-Z0-9_]{8,}\b
     |\bBearer\s+[\w./+=-]{6,}
     |\b(?:api[_\ -]?key|access[_\ -]?token|password|secret(?:[_\ -]?(?:marker|value|key))?)
        ["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)
@@ -52,13 +68,23 @@ class MetadataFailure(Exception):
         self.corrective = corrective
 
 
-def prompt_text() -> str:
-    raw = PROMPT_PATH.read_bytes()
+def _checked_prompt(path: Path, file_hash: str, message_hash: str) -> str:
+    raw = path.read_bytes()
     prompt = raw.decode("utf-8").strip()
-    if (hashlib.sha256(raw).hexdigest() != PROMPT_FILE_SHA256
-            or hashlib.sha256(prompt.encode()).hexdigest() != PROMPT_SHA256):
+    if (hashlib.sha256(raw).hexdigest() != file_hash
+            or hashlib.sha256(prompt.encode()).hexdigest() != message_hash):
         raise MetadataFailure("prompt_identity")
     return prompt
+
+
+def prompt_text() -> str:
+    return _checked_prompt(PROMPT_PATH, PROMPT_FILE_SHA256, PROMPT_SHA256)
+
+
+def prompt_hash(*, targeted: bool, corrective: bool = False) -> str:
+    if targeted:
+        return CORRECTIVE_PROMPT_SHA256 if corrective else TARGETED_PROMPT_SHA256
+    return ORDINARY_CORRECTIVE_SHA256 if corrective else ORDINARY_PROMPT_SHA256
 
 
 def redact_source(source: str) -> str:
@@ -100,6 +126,9 @@ def validate_completion(response: dict, model: str, *, manager_objective: bool) 
         if not isinstance(value, str) or not valid_display_text(value.strip(" "), limit):
             raise MetadataFailure("invalid_display_text", corrective=True)
         data[field] = value.strip(" ")
+    summary = data["summary"]
+    if re.search(r"\b(?:and|or|but|without|with|for|to|by|the|of|including|while)$", summary, re.IGNORECASE):
+        raise MetadataFailure("incomplete_summary", corrective=True)
     if manager_objective and _GENERIC_MANAGER.fullmatch(data["title"]):
         raise MetadataFailure("suspected_semantic", corrective=True)
     return Metadata.model_validate(data)
@@ -117,7 +146,19 @@ class LlamaMetadataProvider:
         self.model = model
         self._key = key
         self.timeout = timeout
-        self.prompt = prompt_text()
+        prompt_text()
+        self.prompt = _checked_prompt(
+            PROMPT_PATH.with_name("intent-v7.txt"), ORDINARY_PROMPT_FILE_SHA256, ORDINARY_PROMPT_SHA256,
+        )
+        self.targeted_prompt = _checked_prompt(
+            PROMPT_PATH.with_name(f"{TARGETED_PROMPT_REVISION}.txt"),
+            TARGETED_PROMPT_FILE_SHA256, TARGETED_PROMPT_SHA256,
+        )
+        self.corrective_prompt = self.targeted_prompt + _CORRECTIVE_SUFFIX
+        self.ordinary_corrective_prompt = self.prompt + _ORDINARY_CORRECTIVE_SUFFIX
+        for targeted, prompt in ((True, self.corrective_prompt), (False, self.ordinary_corrective_prompt)):
+            if hashlib.sha256(prompt.encode()).hexdigest() != prompt_hash(targeted=targeted, corrective=True):
+                raise MetadataFailure("prompt_identity")
         self.client = httpx.AsyncClient(
             headers={"Authorization": f"Bearer {key}"},
             follow_redirects=False, trust_env=False, timeout=timeout,
@@ -157,27 +198,21 @@ class LlamaMetadataProvider:
             raise MetadataFailure("invalid_provider_response", corrective=True)
         return decoded
 
-    def payload(self, source: str, *, corrective: bool = False) -> dict:
-        schema = SCHEMA
+    def payload(self, source: str, *, corrective: bool = False, manager_objective: bool = False) -> dict:
+        system = self.targeted_prompt if manager_objective else self.prompt
         if corrective:
-            schema = {
-                **SCHEMA,
-                "properties": {
-                    "title": {"type": "string", "minLength": 1, "maxLength": 60},
-                    "summary": {"type": "string", "minLength": 1, "maxLength": 160},
-                },
-            }
+            system = self.corrective_prompt if manager_objective else self.ordinary_corrective_prompt
         return {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": self.prompt},
+                {"role": "system", "content": system},
                 {"role": "user", "content": source},
             ],
             "temperature": 0,
             "seed": 42,
             "max_tokens": OUTPUT_TOKENS,
             "cache_prompt": False,
-            "response_format": {"type": "json_object", "schema": schema},
+            "response_format": {"type": "json_object", "schema": SCHEMA},
         }
 
     def _model_meta(self, response: dict) -> dict | None:
@@ -207,7 +242,10 @@ class LlamaMetadataProvider:
         meta = self._model_meta(models)
         if meta is not None:
             self._verify_runtime(meta)
-        payload = self.payload(redact_source(source.replace(self._key, "[redacted]")), corrective=corrective)
+        payload = self.payload(
+            redact_source(source.replace(self._key, "[redacted]")),
+            corrective=corrective, manager_objective=manager_objective,
+        )
         template = await self._request("/apply-template", {"model": self.model, "messages": payload["messages"]})
         if meta is None:
             # Routers expose sleeping aliases before their model metadata is available.

@@ -81,6 +81,7 @@ fail() {
 }
 
 mkdir -p "$SNAP_DIR" "$ARCHIVE_DIR" "$TMP_ROOT" || { echo "cannot create $DEST_DIR" >&2; exit 1; }
+chmod 700 -- "$DEST_DIR" "$SNAP_DIR" "$ARCHIVE_DIR" "$TMP_ROOT" || { echo "cannot secure $DEST_DIR" >&2; exit 1; }
 
 exec 9>"$DEST_DIR/.lock"
 if ! flock -n 9; then

@@ -18,6 +18,7 @@ from src.services.session_metadata_provider import (
     LlamaMetadataProvider,
     Metadata,
     MetadataFailure,
+    prompt_hash,
     validate_completion,
 )
 
@@ -38,7 +39,7 @@ class RecordingProvider(LlamaMetadataProvider):
         self.attempts: list[dict] = []
 
     async def generate(self, source: str, *, manager_objective: bool = False, corrective: bool = False) -> Metadata:
-        attempt: dict = {"corrective": corrective}
+        attempt: dict = {"corrective": corrective, "prompt_sha256": prompt_hash(targeted=manager_objective, corrective=corrective)}
         self.attempts.append(attempt)
         start = time.perf_counter()
         try:
@@ -117,6 +118,11 @@ async def run(args: argparse.Namespace) -> None:
              "heldout": row, "run": "heldout", "settings": evidence[0]["settings"]}
             for row in records(args.holdout)
         ]
+    if args.case_id:
+        selected_ids = set(args.case_id)
+        evidence = [entry for entry in evidence if entry["case"]["id"] in selected_ids]
+        if {entry["case"]["id"] for entry in evidence} != selected_ids:
+            raise ValueError("some selected case IDs were not present in the dataset")
     isolated_copy(args.snapshot, args.output / "evaluation.db")
     db = MeshDB(str(args.output / "evaluation.db"))
     provider: RecordingProvider | None = None
@@ -200,6 +206,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--holdout", type=Path)
+    parser.add_argument("--case-id", action="append")
     args = parser.parse_args()
     args.output.mkdir(mode=0o700)
     asyncio.run(run(args))

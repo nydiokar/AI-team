@@ -15,15 +15,21 @@ from src.control.db import MeshDB
 from src.control.turn_queue import BackingStoreError
 from src.core.observability import emit_event
 from src.services.session_metadata_provider import (
+    CORRECTIVE_PROMPT_SHA256,
+    GENERATION_POLICY,
     MAX_SOURCE_BYTES,
+    ORDINARY_CORRECTIVE_SHA256,
+    ORDINARY_PROMPT_SHA256,
     PROMPT_SHA256,
+    TARGETED_PROMPT_SHA256,
     LlamaMetadataProvider,
     Metadata,
     MetadataFailure,
+    prompt_hash,
 )
 
 logger = logging.getLogger(__name__)
-SOURCE_POLICY = "origin-v1"
+SOURCE_POLICY = "origin-v3"
 LEASE_SECONDS = 360
 MAX_ATTEMPTS = 5
 DISCOVERY_BATCH = 32
@@ -72,15 +78,60 @@ class Source(BaseModel):
     manager: bool = False
 
 
+def _legacy_source_text(conn: sqlite3.Connection, session_id: str, task_id: str, label: str, prompt: str) -> str:
+    # Old transcript imports could copy task.title into a prompt. The writer
+    # formatted that title as "Task: {description[:50]}..." even for short input.
+    if not label.startswith("Task: ") or not label.endswith("...") or len(label) > 59:
+        return prompt
+    prefix = label[6:-3]
+    if prompt not in (label, label[6:]):
+        return prompt
+    if len(prefix) < 50 and prefix.strip():
+        return prefix
+    original = conn.execute(
+        """
+        WITH history AS MATERIALIZED (
+            SELECT h.value AS entry
+            FROM sessions s JOIN json_each(CASE WHEN json_valid(s.task_history) THEN s.task_history ELSE '[]' END) h
+            WHERE s.session_id = ? AND h.type = 'object'
+        )
+        SELECT json_extract(entry, '$.user_message')
+        FROM history
+        WHERE json_extract(entry, '$.task_id') = ?
+          AND json_type(entry, '$.user_message') = 'text'
+          AND length(CAST(json_extract(entry, '$.user_message') AS BLOB)) <= ?
+        LIMIT 1
+        """,
+        (session_id, task_id, MAX_SOURCE_BYTES),
+    ).fetchone()
+    if original and original[0].startswith(prefix):
+        return original[0]
+    raise MetadataFailure("source_incomplete")
+
+
+def _unwrap_inline_carry(prompt: str) -> str:
+    if not prompt.startswith('<prior_context source="marked messages">\n'):
+        return prompt
+    boundary = "(Reference only. Your actual instruction follows.)\n</prior_context>\n\n<current_instruction>\n"
+    _, separator, current = prompt.partition(boundary)
+    if not separator or not current.endswith("\n</current_instruction>"):
+        return prompt
+    return current.removesuffix("\n</current_instruction>")
+
+
 def _source(conn: sqlite3.Connection, session_id: str) -> Source:
     row = conn.execute(
         f"""
         WITH source AS MATERIALIZED (
-            SELECT id, revision, ({_TASK_PROMPT}) AS original
+            SELECT id, revision, ({_TASK_PROMPT}) AS original,
+                CASE WHEN t.queue_protocol = 0 AND json_valid(t.payload)
+                     THEN json_extract(t.payload, '$.metadata.title') END AS legacy_title,
+                CASE WHEN json_valid(t.payload)
+                     THEN json_type(t.payload, '$.metadata.continue_inline') = 'text' END AS inline_carry
             FROM mesh_tasks t WHERE t.session_id = ? AND ({_INTENT})
             ORDER BY created_at, id LIMIT 1
         )
-        SELECT id, revision, length(CAST(original AS BLOB)) AS bytes,
+        SELECT id, revision, legacy_title, inline_carry, length(CAST(original AS BLOB)) AS bytes,
                CASE WHEN length(CAST(original AS BLOB)) <= ? THEN original END AS prompt
         FROM source
         """,
@@ -91,6 +142,10 @@ def _source(conn: sqlite3.Connection, session_id: str) -> Source:
     if row["bytes"] > MAX_SOURCE_BYTES:
         raise MetadataFailure("capacity")
     prompt = row["prompt"]
+    if isinstance(row["legacy_title"], str):
+        prompt = _legacy_source_text(conn, session_id, row["id"], row["legacy_title"], prompt)
+    if row["inline_carry"]:
+        prompt = _unwrap_inline_carry(prompt)
     if not prompt.strip():
         raise MetadataFailure("missing_source")
     first, _, rest = prompt.partition("\n")
@@ -200,7 +255,7 @@ def _publish(session_id: str) -> None:
 def complete(
     db: MeshDB, job: sqlite3.Row, *, source: Source | None = None,
     result: Metadata | None = None, model: str | None = None,
-    failure: MetadataFailure | None = None, delay: float = 0,
+    failure: MetadataFailure | None = None, delay: float = 0, corrective: bool = False,
 ) -> None:
     historical = bool(job["historical"])
     state = "staged" if historical else "applied"
@@ -236,7 +291,7 @@ def complete(
             (
                 state, time.time() + delay, failure.reason if failure else None,
                 source.ref if source else None, source.revision if source else None, digest,
-                SOURCE_POLICY, model, PROMPT_SHA256, datetime.now(UTC).isoformat(),
+                SOURCE_POLICY, model, prompt_hash(targeted=bool(source and source.manager), corrective=corrective), datetime.now(UTC).isoformat(),
                 result.title if result and historical else None,
                 result.summary if result and historical else None,
                 result.title if result and not historical else None,
@@ -301,6 +356,7 @@ class MetadataWorker:
 
     async def process(self, job: sqlite3.Row) -> None:
         source: Source | None = None
+        corrective = False
         try:
             selected = await asyncio.to_thread(_load_source, self.db, job)
             if isinstance(selected, Metadata):
@@ -312,11 +368,12 @@ class MetadataWorker:
                 except MetadataFailure as exc:
                     if not exc.corrective:
                         raise
+                    corrective = True
                     result = await self._generate(source, corrective=True)
                 self.failures = 0
             await asyncio.to_thread(
                 complete, self.db, job, source=source, result=result,
-                model=self.provider.model if source and self.provider else None,
+                model=self.provider.model if source and self.provider else None, corrective=corrective,
             )
         except MetadataFailure as exc:
             delay = 0.0
@@ -336,7 +393,7 @@ class MetadataWorker:
                 self.runtime.provider = exc.reason
                 delay = 60.0
                 logger.warning("session_metadata_provider_blocked reason=%s", exc.reason)
-            await asyncio.to_thread(complete, self.db, job, source=source, failure=exc, delay=delay)
+            await asyncio.to_thread(complete, self.db, job, source=source, failure=exc, delay=delay, corrective=corrective)
 
     async def _process_claim(self, job: sqlite3.Row) -> None:
         try:
@@ -463,5 +520,10 @@ def queue_health(db: MeshDB) -> dict[str, object]:
         "oldest_pending_seconds": round(max(0, time.time() - oldest), 1) if oldest is not None else None,
         "backfill_can_run": backfill_can_run(db),
         "prompt_sha256": PROMPT_SHA256,
+        "ordinary_prompt_sha256": ORDINARY_PROMPT_SHA256,
+        "ordinary_corrective_sha256": ORDINARY_CORRECTIVE_SHA256,
+        "targeted_prompt_sha256": TARGETED_PROMPT_SHA256,
+        "corrective_prompt_sha256": CORRECTIVE_PROMPT_SHA256,
+        "generation_policy": GENERATION_POLICY,
         "source_policy": SOURCE_POLICY,
     }

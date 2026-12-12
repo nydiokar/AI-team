@@ -12,7 +12,12 @@ from pydantic import BaseModel
 from src.control.db import MeshDB
 from src.services.session_metadata import SOURCE_POLICY, _publish, _source
 from src.services.session_metadata_provider import (
+    CORRECTIVE_PROMPT_SHA256,
+    GENERATION_POLICY,
+    ORDINARY_CORRECTIVE_SHA256,
+    ORDINARY_PROMPT_SHA256,
     PROMPT_SHA256,
+    TARGETED_PROMPT_SHA256,
     MetadataFailure,
     valid_display_text,
 )
@@ -53,6 +58,11 @@ def verify_quality_gate(review: dict) -> None:
     cases = review.get("cases", [])
     if (
         review.get("prompt_sha256") != PROMPT_SHA256 or review.get("source_policy") != SOURCE_POLICY
+        or review.get("ordinary_prompt_sha256") != ORDINARY_PROMPT_SHA256
+        or review.get("ordinary_corrective_sha256") != ORDINARY_CORRECTIVE_SHA256
+        or review.get("targeted_prompt_sha256") != TARGETED_PROMPT_SHA256
+        or review.get("corrective_prompt_sha256") != CORRECTIVE_PROMPT_SHA256
+        or review.get("generation_policy") != GENERATION_POLICY
         or not review.get("reviewer") or review.get("known_regressions_passed") is not True
         or review.get("baseline_integration_cases") != 317
         or len(cases) < 100 or len({case["session_id"] for case in cases}) != len(cases)
@@ -102,7 +112,12 @@ def promote(db: MeshDB, approved: list[dict], batch: int) -> PromotionBatch:
             except MetadataFailure:
                 source = None
             if (
-                source is None or source.ref != candidate["source_id"]
+                candidate["source_policy"] != SOURCE_POLICY
+                or candidate["prompt_sha256"] not in (
+                    ORDINARY_PROMPT_SHA256, ORDINARY_CORRECTIVE_SHA256,
+                    TARGETED_PROMPT_SHA256, CORRECTIVE_PROMPT_SHA256,
+                )
+                or source is None or source.ref != candidate["source_id"]
                 or source.revision != candidate["source_revision"]
                 or hashlib.sha256(source.text.encode()).hexdigest() != candidate["source_hash"]
             ):
