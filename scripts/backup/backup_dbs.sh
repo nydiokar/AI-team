@@ -36,6 +36,7 @@
 # Install: daily crontab line tagged `aiteam-db-backup`; remove with
 #   crontab -l | grep -v aiteam-db-backup | crontab -
 set -uo pipefail
+umask 077
 
 # cron runs with a minimal PATH.
 export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"

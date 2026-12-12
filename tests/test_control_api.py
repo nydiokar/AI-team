@@ -1168,3 +1168,32 @@ def test_context_and_provider_cost_reconcile_from_native_stream_to_api(client, m
     usage = client.get("/api/sessions/native-session/usage", headers=_auth()).json()
     assert usage["tokens"]["total"] == 325330
     assert usage["provider_cost"] == {"usd": .47, "priced_turns": 1, "turns": 1, "coverage": "complete"}
+
+
+def test_navigation_metadata_uses_dashboard_auth_and_preserves_session_activity(client, monkeypatch):
+    from src.control.db import get_db
+    from src.core.interfaces import Session, SessionStatus
+    from src.services.session_metadata import display_metadata
+
+    db = get_db()
+    assert db is not None
+    monkeypatch.setattr(control_api, "_db", lambda: db)
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: TOKEN)
+    monkeypatch.setattr(control_api, "_worker_token", lambda: "fixture-worker-token")
+    monkeypatch.setenv("SESSION_METADATA_ENABLED", "1")
+    stamp = "2026-12-01T10:00:00+00:00"
+    db.upsert_session(Session(
+        "navigation-test", "codex", "/repo", SessionStatus.IDLE, created_at=stamp, updated_at=stamp,
+    ))
+    path = "/api/sessions/navigation-test/navigation-metadata"
+    command = {"action": "rename", "title": "Owner's session"}
+    assert client.post(path, headers=_auth("fixture-worker-token"), json=command).status_code == 403
+    assert client.post(path, headers=_auth(), content="x" * 1025).status_code == 413
+    assert client.post(path, headers=_auth(), json={"action": "rename", "title": "<script>bad</script>"}).status_code == 422
+    assert client.post(path, headers=_auth(), json=command).status_code == 200
+    assert display_metadata(db, ["navigation-test"])["navigation-test"]["title"] == command["title"]
+    assert db.get_session("navigation-test")["updated_at"] == stamp
+    owner = client.get("/api/sessions", headers=_auth()).json()["sessions"]
+    worker = client.get("/api/sessions", headers=_auth("fixture-worker-token")).json()["sessions"]
+    assert next(row for row in owner if row["session_id"] == "navigation-test")["navigation_metadata"]["title"] == command["title"]
+    assert "navigation_metadata" not in next(row for row in worker if row["session_id"] == "navigation-test")

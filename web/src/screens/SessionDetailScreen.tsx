@@ -47,6 +47,7 @@ import { JobRow, JobsReadNotice } from "../components/system/JobsPanel";
 import { ModelPickerSheet } from "../components/sessions/ModelPickerSheet";
 import { EffortPickerSheet } from "../components/sessions/EffortPickerSheet";
 import { GitPanelSheet } from "../components/sessions/GitPanelSheet";
+import { SessionMetadataSheet } from "../components/sessions/SessionMetadataSheet";
 import { SessionKeepSheet } from "../components/sessions/SessionKeepSheet";
 import { useSessions, useApprovals, useSessionMessages, useArtifacts, useArtifact, useSessionTurns, useSessionTurnQueue, useSessionUsage, useSessionActivity, useJobs, useCacheHeartbeats } from "../hooks/useLiveData";
 import { TurnQueuePanel } from "../components/timeline/TurnQueuePanel";
@@ -682,6 +683,7 @@ export function SessionDetailScreen() {
   const [effortPickerOpen, setEffortPickerOpen] = useState(false);
   const [gitPanelOpen, setGitPanelOpen] = useState(false);
   const [keepSheetOpen, setKeepSheetOpen] = useState(false);
+  const [metadataSheetOpen, setMetadataSheetOpen] = useState(false);
   const [compactConfirm, setCompactConfirm] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -938,7 +940,7 @@ export function SessionDetailScreen() {
       {tab !== "chat" && (
         <>
           <CompactTopBar
-            title={proj ?? session?.id ?? id ?? "Session"}
+            title={session?.navigation?.title ?? proj ?? session?.id ?? id ?? "Session"}
             onTitleClick={session ? () => setTab("info") : undefined}
             subtitle={
               session ? (
@@ -1023,6 +1025,14 @@ export function SessionDetailScreen() {
                               <GitBranch className="size-4" /> Git
                             </button>
                           )}
+                          {session.navigation?.editable && (
+                            <button
+                              onClick={() => act(() => setMetadataSheetOpen(true))}
+                              className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-ink-soft hover:bg-surface-2"
+                            >
+                              Edit session title
+                            </button>
+                          )}
                           <button
                             onClick={() => act(onKeepAction)}
                             className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-ink-soft hover:bg-surface-2"
@@ -1089,7 +1099,7 @@ export function SessionDetailScreen() {
             className={`sticky top-0 z-20 transition-transform duration-300 will-change-transform ${headerHidden ? "-translate-y-full" : ""}`}
           >
             <CompactTopBar
-              title={proj ?? session?.id ?? id ?? "Session"}
+              title={session?.navigation?.title ?? proj ?? session?.id ?? id ?? "Session"}
               onTitleClick={session ? () => setTab("info") : undefined}
               subtitle={
                 session ? (
@@ -1180,6 +1190,14 @@ export function SessionDetailScreen() {
                                 className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-ink-soft hover:bg-surface-2"
                               >
                                 <GitBranch className="size-4" /> Git
+                              </button>
+                            )}
+                            {session.navigation?.editable && (
+                              <button
+                                onClick={() => act(() => setMetadataSheetOpen(true))}
+                                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-ink-soft hover:bg-surface-2"
+                              >
+                                Edit session title
                               </button>
                             )}
                             <button
@@ -1485,6 +1503,9 @@ export function SessionDetailScreen() {
       )}
       {gitPanelOpen && id && (
         <GitPanelSheet sessionId={id} onClose={() => setGitPanelOpen(false)} />
+      )}
+      {metadataSheetOpen && session && (
+        <SessionMetadataSheet session={session} onClose={() => setMetadataSheetOpen(false)} />
       )}
       {keepSheetOpen && session && (
         <SessionKeepSheet session={session} onClose={() => setKeepSheetOpen(false)} />
