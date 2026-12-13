@@ -415,15 +415,16 @@ def test_repair_migration_requeues_only_transient_live_terminals(tmp_path: Path)
     from src.control.db import _get_migrations
 
     db = MeshDB(str(tmp_path / "test.db"))
-    for session_id in ("live", "historical", "capacity"):
+    for session_id in ("live", "historical", "capacity", "delayed"):
         add_session(db, session_id)
     discover(db, historical=False)
     with db._write() as conn:
         conn.execute("UPDATE session_metadata SET state = 'timeout', failure = 'timeout', attempts = 5, due_at = 10")
         conn.execute("UPDATE session_metadata SET historical = 1 WHERE session_id = 'historical'")
+        conn.execute("UPDATE session_metadata SET state = 'pending' WHERE session_id = 'delayed'")
         conn.execute("UPDATE session_metadata SET state = 'capacity', failure = 'capacity' WHERE session_id = 'capacity'")
         conn.execute(dict(_get_migrations())[56])
     rows = db._conn().execute("SELECT session_id, state, attempts, due_at FROM session_metadata").fetchall()
     assert {row[0]: tuple(row)[1:] for row in rows} == {
-        "live": ("pending", 5, 0), "historical": ("timeout", 5, 10), "capacity": ("capacity", 5, 10),
+        "live": ("pending", 5, 0), "delayed": ("pending", 5, 0), "historical": ("timeout", 5, 10), "capacity": ("capacity", 5, 10),
     }

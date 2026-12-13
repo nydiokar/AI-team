@@ -14443,7 +14443,7 @@ def _get_migrations() -> List[tuple]:
         """),
         (56, """
             UPDATE session_metadata SET state = 'pending', due_at = 0
-            WHERE historical = 0 AND state = failure
+            WHERE historical = 0 AND (state = failure OR state = 'pending')
               AND failure IN ('timeout', 'provider_unavailable', 'provider_loading');
         """),
     ]
