@@ -34,7 +34,7 @@ export interface RawSessionView {
   default_model: string | null;
   last_task_id: string;
   last_summary: string;
-  navigation_metadata?: { title: string | null; summary: string | null; manual: boolean; editable: boolean };
+  navigation_metadata?: { title: string | null; summary: string | null; manual: boolean; editable: boolean; kind?: "fallback" | "missing" | null };
   last_files_modified: string[];
   needs_input: boolean; //  status == awaiting_input
   is_active: boolean; //    status not in {closed,error}; cancelled remains resumable

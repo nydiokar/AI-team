@@ -80,6 +80,7 @@ class NavigationMetadataOut(BaseModel):
     title: str | None = None
     summary: str | None = None
     manual: bool = False
+    kind: Literal["fallback", "missing"] | None = None
     editable: bool = False
 
 
@@ -270,7 +271,7 @@ def build_router(
                             navigation = metadata.get(entry["session_id"])
                             if editable or navigation:
                                 entry["navigation_metadata"] = {
-                                    **(navigation or {"title": None, "summary": None, "manual": False}),
+                                    **(navigation or {"title": None, "summary": None, "manual": False, "kind": "missing"}),
                                     "editable": editable,
                                 }
             except Exception as e:

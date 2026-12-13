@@ -14441,6 +14441,11 @@ def _get_migrations() -> List[tuple]:
                 WHERE state IN ('pending', 'running');
             CREATE INDEX idx_sessions_metadata_created ON sessions(created_at, session_id);
         """),
+        (56, """
+            UPDATE session_metadata SET state = 'pending', due_at = 0
+            WHERE historical = 0 AND (state = failure OR state = 'pending')
+              AND failure IN ('timeout', 'provider_unavailable', 'provider_loading');
+        """),
     ]
 
 
