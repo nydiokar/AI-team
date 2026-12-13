@@ -111,7 +111,7 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def validate_completion(response: dict, model: str, *, manager_objective: bool) -> Metadata:
     if response.get("model") != model:
-        raise MetadataFailure("unexpected_model")
+        raise MetadataFailure("unexpected_model", transient=True)
     try:
         choice = response["choices"][0]
         if choice["finish_reason"] != "stop" or choice["message"].get("reasoning_content"):
@@ -221,7 +221,7 @@ class LlamaMetadataProvider:
             raise MetadataFailure("provider_contract")
         entry = next((item for item in entries if isinstance(item, dict) and item.get("id") == self.model), None)
         if entry is None:
-            raise MetadataFailure("unknown_model")
+            raise MetadataFailure("unknown_model", transient=True)
         meta = entry.get("meta")
         if meta is not None and not isinstance(meta, dict):
             raise MetadataFailure("provider_contract")
@@ -233,7 +233,7 @@ class LlamaMetadataProvider:
         if self.model == "qwen35-4b" and (
             meta.get("ftype") != "Q4_K - Medium" or meta.get("n_params") != 4205751296
         ):
-            raise MetadataFailure("unexpected_model")
+            raise MetadataFailure("model_configuration")
 
     async def generate(self, source: str, *, manager_objective: bool = False, corrective: bool = False) -> Metadata:
         if len(source.encode()) > MAX_SOURCE_BYTES:

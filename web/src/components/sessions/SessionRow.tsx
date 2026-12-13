@@ -134,7 +134,7 @@ export function SessionRow({
       {/* The useful human context gets the remaining visual weight. */}
       {session.navigation && (
         <p className="mt-2 h-10 overflow-hidden text-[14px] leading-5 text-ink line-clamp-2">
-          {session.navigation.summary ?? "Summary unavailable"}
+          {session.navigation.summary ?? "Original request unavailable"}
         </p>
       )}
       {draft ? (

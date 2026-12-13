@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from pathlib import Path
+from time import time
 
 import httpx
 import pytest
@@ -91,6 +92,7 @@ def test_manager_source_preserves_full_structured_objective(tmp_path: Path) -> N
         )
     source = _source(db._conn(), "manager")
     assert source.text == objective and source.manager
+    assert display_metadata(db, ["manager"])["manager"]["summary"].startswith("Validate trading economics")
 
 
 @pytest.mark.asyncio
@@ -193,7 +195,7 @@ def test_staging_lease_and_metadata_only_rollback(tmp_path: Path) -> None:
     complete(db, abandoned, source=source, result=metadata)
     assert db._conn().execute("SELECT state FROM session_metadata").fetchone()[0] == "running"
     complete(db, job, source=source, result=metadata)
-    assert not display_metadata(db, ["old"])
+    assert display_metadata(db, ["old"])["old"]["kind"] == "fallback"
     review = [{"session_id": "old", "generation": job["generation"], "decision": "approve"}]
     assert promote(db, review, 1).applied == 0
     control(db, "resume")
@@ -201,7 +203,9 @@ def test_staging_lease_and_metadata_only_rollback(tmp_path: Path) -> None:
     assert display_metadata(db, ["old"])["old"]["title"] == metadata.title
     assert update_metadata(db, "old", title="Owner title", regenerate=False)
     control(db, "rollback")
-    assert display_metadata(db, ["old"])["old"] == {"title": "Owner title", "summary": None, "manual": True}
+    assert display_metadata(db, ["old"])["old"] == {
+        "title": "Owner title", "summary": source.text, "manual": True, "kind": "fallback",
+    }
     assert _source(db._conn(), "old") == source
 
 
@@ -350,3 +354,76 @@ def test_prompt_secret_marker_is_redacted_before_transport() -> None:
     from src.services.session_metadata_provider import redact_source
 
     assert redact_source("Reply with PROMPT_SECRET_EXPERIMENT_000000XYZ.") == "Reply with [redacted]."
+
+
+def test_immediate_fallback_redacts_source_and_respects_title(tmp_path: Path, monkeypatch) -> None:
+    db = MeshDB(str(tmp_path / "test.db"))
+    monkeypatch.setenv("SESSION_METADATA_API_KEY", "configured-test-key")
+    add_session(db, "s", prompt="Review paper trading.\n\tpassword=hunter-42 <script> configured-test-key")
+    fallback = display_metadata(db, ["s"])["s"]
+    assert fallback["kind"] == "fallback"
+    assert fallback["summary"] == "Review paper trading. [redacted] [redacted]"
+    assert db._conn().execute("SELECT COUNT(*) FROM session_metadata").fetchone()[0] == 0
+    assert update_metadata(db, "s", title="Owner title", regenerate=False)
+    assert display_metadata(db, ["s"])["s"]["title"] == "Owner title"
+
+
+@pytest.mark.asyncio
+async def test_live_jobs_recover_past_retry_budget_with_backfill_paused(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock
+
+    from src.services.session_metadata import MAX_PROVIDER_BACKOFF, MetadataWorker
+
+    path = str(tmp_path / "test.db")
+    db = MeshDB(path)
+    add_session(db, "s")
+    discover(db, historical=False)
+    provider = AsyncMock(spec=LlamaMetadataProvider)
+    provider.model = "qwen35-4b"
+    provider.generate.side_effect = MetadataFailure("timeout", transient=True)
+    worker = MetadataWorker(db, provider, historical=True, interval=1)
+    for attempt in range(1, 10):
+        job = claim(db, historical=False)
+        assert job is not None and job["attempts"] == attempt
+        await worker.process(job)
+        retry = db._conn().execute("SELECT state, due_at, queued_at FROM session_metadata").fetchone()
+        assert retry["state"] == "pending"
+        assert 0 < retry["due_at"] - time() <= MAX_PROVIDER_BACKOFF
+        assert claim(db, historical=False) is None
+        with db._write() as conn:
+            conn.execute("UPDATE session_metadata SET due_at = 0")
+    db.close()
+
+    db = MeshDB(path)
+    provider.generate.side_effect = None
+    provider.generate.return_value = Metadata(title="Trading strategy", summary="Compare paper trading strategies.")
+    worker = MetadataWorker(db, provider, historical=True, interval=1)
+    job = claim(db, historical=False)
+    assert job is not None and job["attempts"] == 10
+    await worker.process(job)
+    assert display_metadata(db, ["s"])["s"]["title"] == "Trading strategy"
+    assert update_metadata(db, "s", title=None, regenerate=True)
+    job = claim(db, historical=False)
+    assert job is not None
+    provider.generate.side_effect = MetadataFailure("authentication")
+    await worker.process(job)
+    assert display_metadata(db, ["s"])["s"]["summary"] == "Compare paper trading strategies."
+    assert db._conn().execute("SELECT failure FROM session_metadata").fetchone()[0] == "authentication"
+
+
+def test_repair_migration_requeues_only_transient_live_terminals(tmp_path: Path) -> None:
+    from src.control.db import _get_migrations
+
+    db = MeshDB(str(tmp_path / "test.db"))
+    for session_id in ("live", "historical", "capacity"):
+        add_session(db, session_id)
+    discover(db, historical=False)
+    with db._write() as conn:
+        conn.execute("UPDATE session_metadata SET state = 'timeout', failure = 'timeout', attempts = 5, due_at = 10")
+        conn.execute("UPDATE session_metadata SET historical = 1 WHERE session_id = 'historical'")
+        conn.execute("UPDATE session_metadata SET state = 'capacity', failure = 'capacity' WHERE session_id = 'capacity'")
+        conn.execute(dict(_get_migrations())[56])
+    rows = db._conn().execute("SELECT session_id, state, attempts, due_at FROM session_metadata").fetchall()
+    assert {row[0]: tuple(row)[1:] for row in rows} == {
+        "live": ("pending", 5, 0), "historical": ("timeout", 5, 10), "capacity": ("capacity", 5, 10),
+    }

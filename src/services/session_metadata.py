@@ -2,11 +2,15 @@
 
 import asyncio
 import hashlib
+import html
+import json
 import logging
 import os
 import random
+import re
 import sqlite3
 import time
+import unicodedata
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
@@ -26,12 +30,19 @@ from src.services.session_metadata_provider import (
     Metadata,
     MetadataFailure,
     prompt_hash,
+    redact_source,
+    valid_display_text,
 )
 
 logger = logging.getLogger(__name__)
 SOURCE_POLICY = "origin-v3"
 LEASE_SECONDS = 360
-MAX_ATTEMPTS = 5
+MAX_PROVIDER_BACKOFF = 120
+CONFIGURATION_RECHECK = 300
+PREVIEW_CHARS = 4096
+_INLINE_START = '<prior_context source="marked messages">\n'
+_INLINE_BOUNDARY = "(Reference only. Your actual instruction follows.)\n</prior_context>\n\n<current_instruction>\n"
+_INLINE_END = "\n</current_instruction>"
 DISCOVERY_BATCH = 32
 
 
@@ -110,13 +121,12 @@ def _legacy_source_text(conn: sqlite3.Connection, session_id: str, task_id: str,
 
 
 def _unwrap_inline_carry(prompt: str) -> str:
-    if not prompt.startswith('<prior_context source="marked messages">\n'):
+    if not prompt.startswith(_INLINE_START):
         return prompt
-    boundary = "(Reference only. Your actual instruction follows.)\n</prior_context>\n\n<current_instruction>\n"
-    _, separator, current = prompt.partition(boundary)
-    if not separator or not current.endswith("\n</current_instruction>"):
+    _, separator, current = prompt.partition(_INLINE_BOUNDARY)
+    if not separator or not current.endswith(_INLINE_END):
         return prompt
-    return current.removesuffix("\n</current_instruction>")
+    return current.removesuffix(_INLINE_END)
 
 
 def _source(conn: sqlite3.Connection, session_id: str) -> Source:
@@ -198,7 +208,7 @@ def backfill_can_run(db: MeshDB) -> bool:
 
 def discover(db: MeshDB, *, historical: bool) -> int:
     with db._managed_write("session_metadata_discover") as conn:
-        return conn.execute(
+        rows = conn.execute(
             f"""
             INSERT INTO session_metadata(session_id, session_created, parent_id, historical, queued_at, state)
             SELECT s.session_id, s.created_at, s.continued_from, ?, ?,
@@ -215,9 +225,15 @@ def discover(db: MeshDB, *, historical: bool) -> int:
             ORDER BY s.created_at, s.session_id LIMIT ?
             ON CONFLICT(session_id) DO UPDATE SET state = excluded.state
             WHERE session_metadata.state = 'awaiting_source'
+            RETURNING session_id, state
             """,
             (int(historical), time.time(), int(historical), int(historical), DISCOVERY_BATCH),
-        ).rowcount
+        ).fetchall()
+    if not historical:
+        for row in rows:
+            if row["state"] == "pending":
+                _publish(row["session_id"])
+    return len(rows)
 
 
 def claim(
@@ -246,6 +262,17 @@ def claim(
             """,
             (now + lease_seconds, *params),
         ).fetchone()
+
+
+def release_claim(db: MeshDB, job: sqlite3.Row) -> None:
+    with db._managed_write("session_metadata_release") as conn:
+        conn.execute(
+            """
+            UPDATE session_metadata SET state = 'pending', due_at = 0
+            WHERE session_id = ? AND generation = ? AND state = 'running'
+            """,
+            (job["session_id"], job["generation"]),
+        )
 
 
 def _publish(session_id: str) -> None:
@@ -343,8 +370,6 @@ class MetadataWorker:
         try:
             result = await self.provider.generate(source.text, manager_objective=source.manager, corrective=corrective)
             self.runtime.corrected += int(corrective)
-            if self.circuit_until != float("inf"):
-                self.runtime.provider = "available"
             return result
         except MetadataFailure as exc:
             self.runtime.timeouts += int(exc.reason == "timeout")
@@ -370,7 +395,9 @@ class MetadataWorker:
                         raise
                     corrective = True
                     result = await self._generate(source, corrective=True)
-                self.failures = 0
+                if time.monotonic() >= self.circuit_until:
+                    self.failures = 0
+                    self.runtime.provider = "available"
             await asyncio.to_thread(
                 complete, self.db, job, source=source, result=result,
                 model=self.provider.model if source and self.provider else None, corrective=corrective,
@@ -379,25 +406,29 @@ class MetadataWorker:
             delay = 0.0
             if exc.transient:
                 self.failures += 1
-                backoff = min(900, 2 ** min(10, self.failures) * 5) * random.uniform(0.8, 1.2)
-                if self.circuit_until != float("inf"):
-                    self.circuit_until = max(self.circuit_until, time.monotonic() + backoff)
-                    self.runtime.provider = "backoff"
-                if job["attempts"] < MAX_ATTEMPTS:
-                    delay = backoff
+                backoff = min(MAX_PROVIDER_BACKOFF, 2 ** min(5, self.failures) * 5 * random.uniform(0.8, 1.2))
+                self.circuit_until = max(self.circuit_until, time.monotonic() + backoff)
+                self.runtime.provider = "backoff"
+                delay = backoff
             elif exc.reason in {
-                "authentication", "unknown_model", "unexpected_model",
+                "authentication", "model_configuration",
                 "runtime_context", "provider_contract", "token_count_mismatch",
             }:
-                self.circuit_until = float("inf")
+                self.circuit_until = time.monotonic() + CONFIGURATION_RECHECK
                 self.runtime.provider = exc.reason
-                delay = 60.0
+                delay = CONFIGURATION_RECHECK
                 logger.warning("session_metadata_provider_blocked reason=%s", exc.reason)
             await asyncio.to_thread(complete, self.db, job, source=source, failure=exc, delay=delay, corrective=corrective)
 
     async def _process_claim(self, job: sqlite3.Row) -> None:
         try:
             await self.process(job)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.to_thread(release_claim, self.db, job)
+            except (sqlite3.Error, OSError, BackingStoreError):
+                logger.warning("session_metadata_store_unavailable")
+            raise
         except (sqlite3.Error, OSError, BackingStoreError):
             logger.warning("session_metadata_store_unavailable")
 
@@ -410,7 +441,7 @@ class MetadataWorker:
                             await asyncio.to_thread(discover, self.db, historical=False)
                         if self.provider and time.monotonic() >= self.circuit_until:
                             lease = max(LEASE_SECONDS, self.provider.timeout * 10 + 30)
-                            limit = self.runtime.concurrency
+                            limit = self.runtime.concurrency if self.runtime.provider == "available" else 1
                             job = await asyncio.to_thread(
                                 claim, self.db, historical=False, lease_seconds=lease, concurrency=limit,
                             )
@@ -487,6 +518,114 @@ def update_metadata(db: MeshDB, session_id: str, *, title: str | None, regenerat
     return True
 
 
+def _excerpt(text: str, limit: int, *, sentence: bool = False) -> str:
+    if len(text) <= limit:
+        return text
+    if sentence:
+        endings = list(re.finditer(r"[.!?](?= |$)", text[:limit]))
+        if endings and endings[-1].end() >= limit // 2:
+            return text[:endings[-1].end()]
+    prefix = text[:limit - 1]
+    return (prefix.rsplit(" ", 1)[0] if " " in prefix else prefix) + "…"
+
+
+def _fallback_text(source: str) -> Metadata | None:
+    source = html.unescape(source)
+    source = "".join(
+        " " if char.isspace() else char for char in source
+        if char.isspace() or not unicodedata.category(char).startswith("C")
+    )
+    key = os.getenv("SESSION_METADATA_API_KEY")
+    if key:
+        source = source.replace(key, "[redacted]")
+    source = redact_source(source)
+    source = re.sub(r"<[^>]*(?:>|$)", " ", source)
+    source = " ".join(source.split()).strip(" `#")
+    if not source or not re.sub(r"\[(?:redacted|template marker)\]", "", source).strip():
+        return None
+    title = _excerpt(source, 60)
+    summary = _excerpt(source, 160, sentence=True)
+    if not valid_display_text(title, 60) or not valid_display_text(summary, 160):
+        return None
+    return Metadata(title=title, summary=summary)
+
+
+def _fallback_sources(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Metadata]:
+    if not ids:
+        return {}
+    # The indexed first-turn lookup and structured joins stay inside one batched
+    # read. SQLite returns at most PREVIEW_CHARS per session to the dashboard.
+    rows = conn.execute(
+        f"""
+        WITH originals AS NOT MATERIALIZED (
+            SELECT s.session_id, t.id, ({_TASK_PROMPT}) AS prompt,
+                CASE WHEN t.queue_protocol = 0 AND json_valid(t.payload)
+                     THEN json_extract(t.payload, '$.metadata.title') END AS legacy_title,
+                CASE WHEN json_valid(t.payload)
+                     THEN json_type(t.payload, '$.metadata.continue_inline') = 'text' END AS inline_carry,
+                a.expected_deliverable, s.task_history
+            FROM sessions s JOIN mesh_tasks t ON t.id = (
+                SELECT t.id FROM mesh_tasks t WHERE t.session_id = s.session_id AND ({_INTENT})
+                ORDER BY t.created_at, t.id LIMIT 1
+            )
+            LEFT JOIN delegated_assignments a ON a.assignment_id = t.assignment_id
+                 AND a.worker_session_id = s.session_id
+            WHERE s.session_id IN (SELECT value FROM json_each(:ids))
+        ), sources AS (
+            SELECT o.session_id, CASE
+                WHEN o.expected_deliverable IS NOT NULL THEN o.expected_deliverable
+                WHEN instr(o.prompt, 'You are being invoked as the Manager for a new objective.' || char(10)) = 1
+                THEN (
+                    SELECT f.objective_lock FROM flow_links l JOIN flow_runs f USING(flow_run_id)
+                    WHERE l.entity_type = 'session' AND l.entity_id = o.session_id AND l.role = 'manager'
+                    AND f.objective_lock <> '' AND instr(o.prompt,
+                        'You are being invoked as the Manager for a new objective.' || char(10)
+                        || 'Case: ' || f.flow_run_id || char(10) || 'Objective: '
+                        || f.objective_lock || char(10)) = 1 LIMIT 1
+                )
+                WHEN o.legacy_title LIKE 'Task: %...' AND length(o.legacy_title) <= 59
+                     AND o.prompt IN (o.legacy_title, substr(o.legacy_title, 7))
+                THEN CASE WHEN length(o.legacy_title) < 59
+                    THEN substr(o.legacy_title, 7, length(o.legacy_title) - 9)
+                    ELSE (
+                        SELECT json_extract(h.value, '$.user_message')
+                        FROM json_each(CASE WHEN json_valid(o.task_history) THEN o.task_history ELSE '[]' END) h
+                        WHERE CASE WHEN h.type = 'object' THEN
+                            json_extract(h.value, '$.task_id') = o.id
+                            AND json_type(h.value, '$.user_message') = 'text'
+                            AND substr(json_extract(h.value, '$.user_message'), 1, 50)
+                                = substr(o.legacy_title, 7, 50)
+                        END LIMIT 1
+                    )
+                END
+                WHEN o.inline_carry AND instr(o.prompt, :inline_start) = 1 THEN
+                    CASE WHEN instr(o.prompt, :inline_boundary) > 0
+                              AND substr(o.prompt, -length(:inline_end)) = :inline_end
+                    THEN substr(o.prompt, instr(o.prompt, :inline_boundary) + length(:inline_boundary),
+                         length(o.prompt) - length(:inline_end)
+                         - instr(o.prompt, :inline_boundary) - length(:inline_boundary) + 1)
+                    END
+                ELSE o.prompt END AS source
+            FROM originals o
+        )
+        SELECT session_id, substr(source, 1, :limit) AS excerpt
+        FROM sources
+        """,
+        {
+            "ids": json.dumps(ids), "limit": PREVIEW_CHARS,
+            "inline_start": _INLINE_START, "inline_boundary": _INLINE_BOUNDARY, "inline_end": _INLINE_END,
+        },
+    )
+    result: dict[str, Metadata] = {}
+    for row in rows:
+        source: str | None = row["excerpt"]
+        if not source:
+            continue
+        if preview := _fallback_text(source):
+            result[row["session_id"]] = preview
+    return result
+
+
 def display_metadata(db: MeshDB, ids: list[str]) -> dict[str, dict[str, object]]:
     if not ids:
         return {}
@@ -501,12 +640,28 @@ def display_metadata(db: MeshDB, ids: list[str]) -> dict[str, dict[str, object]]
             AND m.session_created = s.created_at AND m.parent_id IS s.continued_from
         LEFT JOIN session_metadata p ON p.session_id = s.continued_from
             AND (m.state IS NULL OR m.state = 'awaiting_source')
+            AND NOT EXISTS (
+                SELECT 1 FROM mesh_tasks t WHERE t.session_id = s.session_id AND ({_INTENT})
+            )
         WHERE s.session_id IN ({','.join('?' for _ in ids)})
-            AND (m.manual_title IS NOT NULL OR m.generated_title IS NOT NULL OR p.generated_title IS NOT NULL)
         """,
         ids,
     )
-    return {row["session_id"]: {"title": row["title"], "summary": row["summary"], "manual": bool(row["manual"])} for row in rows}
+    display = {
+        row["session_id"]: {"title": row["title"], "summary": row["summary"], "manual": bool(row["manual"])}
+        for row in rows
+    }
+    missing = [session_id for session_id, item in display.items() if not item["summary"]]
+    fallbacks = _fallback_sources(db._conn(), missing)
+    for session_id in missing:
+        item = display[session_id]
+        if preview := fallbacks.get(session_id):
+            item.update(title=item["title"] or preview.title, summary=preview.summary, kind="fallback")
+        elif item["title"]:
+            item["kind"] = "missing"
+        else:
+            del display[session_id]
+    return display
 
 
 def queue_health(db: MeshDB) -> dict[str, object]:
