@@ -5,17 +5,17 @@ use a stub orchestrator carrying the REAL SessionService (over an isolated store
 via conftest) plus async spies for submit_instruction / compact_session and a sync
 spy for cancel_task — so we assert the adapter wiring without invoking any backend.
 """
+
 from contextlib import nullcontext
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-from src.services.session_store import SessionStore
-from src.services.session_service import SessionService
 from src.control.db import get_db
+from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 from tests.stage8a_legacy import unenrolled
-
 
 TOKEN = "test-write-token"
 
@@ -38,11 +38,11 @@ class _FakeBackend:
 class _StubOrchestrator:
     def __init__(self):
         self.session_service = SessionService(SessionStore(), repo_path_validator=lambda _p: None)
-        self.submitted = []          # (description, session_id, cwd, source)
+        self.submitted = []  # (description, session_id, cwd, source)
         self.submit_kwargs = []
         self.parent_flow_run_ids = []  # [A32] loose lineage id per submit
-        self.cancelled = []          # task_ids
-        self.compacted = []          # session_ids
+        self.cancelled = []  # task_ids
+        self.compacted = []  # session_ids
         self._backends = {"claude": _FakeBackend()}
         self._next_task_id = "task_web_1"
         # When set, submit_instruction raises the harness admission block instead of
@@ -50,18 +50,28 @@ class _StubOrchestrator:
         # guard armed. None ⇒ normal accept.
         self.block_task_id = None
 
-    async def submit_instruction(self, description, session_id=None, cwd=None,
-                                 target_files=None, source="runtime",
-                                 parent_flow_run_id=None, **_):
+    async def submit_instruction(
+        self,
+        description,
+        session_id=None,
+        cwd=None,
+        target_files=None,
+        source="runtime",
+        parent_flow_run_id=None,
+        **_,
+    ):
         if self.block_task_id is not None:
             from src.orchestrator import HarnessAdmissionBlocked
+
             raise HarnessAdmissionBlocked(self.block_task_id, "local_execution_disabled")
         self.submitted.append((description, session_id, cwd, source))
-        self.submit_kwargs.append({
-            "target_files": target_files,
-            "parent_flow_run_id": parent_flow_run_id,
-            **_,
-        })
+        self.submit_kwargs.append(
+            {
+                "target_files": target_files,
+                "parent_flow_run_id": parent_flow_run_id,
+                **_,
+            }
+        )
         # [A32] Record the loose lineage id separately so tests can assert it is
         # threaded from InstructionBody without disturbing the legacy tuple shape.
         self.parent_flow_run_ids.append(parent_flow_run_id)
@@ -93,16 +103,21 @@ def _auth(token=TOKEN):
 
 # --- auth on every write ----------------------------------------------------
 
+
 def test_writes_require_auth(client):
     assert client.post("/api/instructions", json={"description": "hi"}).status_code in (401, 403)
-    assert client.post("/api/sessions", json={"backend": "claude", "repo_path": "/x"}).status_code in (401, 403)
+    assert client.post(
+        "/api/sessions", json={"backend": "claude", "repo_path": "/x"}
+    ).status_code in (401, 403)
 
 
 # --- create session ---------------------------------------------------------
 
+
 def test_create_session_tags_web_origin(client, orch, tmp_path):
-    r = client.post("/api/sessions", headers=_auth(),
-                    json={"backend": "claude", "repo_path": str(tmp_path)})
+    r = client.post(
+        "/api/sessions", headers=_auth(), json={"backend": "claude", "repo_path": str(tmp_path)}
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
@@ -115,8 +130,9 @@ def test_create_session_tags_web_origin(client, orch, tmp_path):
 
 
 def test_create_session_unknown_backend_is_400(client, tmp_path):
-    r = client.post("/api/sessions", headers=_auth(),
-                    json={"backend": "nope", "repo_path": str(tmp_path)})
+    r = client.post(
+        "/api/sessions", headers=_auth(), json={"backend": "nope", "repo_path": str(tmp_path)}
+    )
     assert r.status_code == 400
     assert r.json()["detail"]["reason"] == "unknown_backend"
 
@@ -128,16 +144,16 @@ def test_create_session_invalid_repo_path_is_400_with_detail(monkeypatch):
     from src.services.session_service import CommandResult
 
     def reject(_p):
-        return CommandResult(False, reason="invalid_repo_path",
-                             detail="Path does not exist.")
+        return CommandResult(False, reason="invalid_repo_path", detail="Path does not exist.")
 
     orch = _StubOrchestrator()
     orch.session_service = SessionService(SessionStore(), repo_path_validator=reject)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     client = TestClient(control_api.build_control_api(orch))
 
-    r = client.post("/api/sessions", headers=_auth(),
-                    json={"backend": "claude", "repo_path": "/no/such/dir"})
+    r = client.post(
+        "/api/sessions", headers=_auth(), json={"backend": "claude", "repo_path": "/no/such/dir"}
+    )
     assert r.status_code == 400
     detail = r.json()["detail"]
     assert detail["reason"] == "invalid_repo_path"
@@ -147,6 +163,7 @@ def test_create_session_invalid_repo_path_is_400_with_detail(monkeypatch):
 
 
 # --- instructions -----------------------------------------------------------
+
 
 def test_instruction_one_off(client, orch):
     r = client.post("/api/instructions", headers=_auth(), json={"description": "do a thing"})
@@ -161,6 +178,7 @@ def test_instruction_oversized_description_rejected(client, orch):
     """[A72/P2-3] Generous server-side cap on the write surface: an oversized
     description must be rejected by pydantic (422) without reaching the service."""
     from src.control.control_api import _MAX_INSTRUCTION_CHARS
+
     big = "x" * (_MAX_INSTRUCTION_CHARS + 1)
     r = client.post("/api/instructions", headers=_auth(), json={"description": big})
     assert r.status_code == 422
@@ -175,28 +193,30 @@ def test_instruction_oversized_description_rejected(client, orch):
 def test_manager_objective_oversized_rejected(client, orch):
     """[A72/P2-3] Manager boot objective shares the cap."""
     from src.control.control_api import _MAX_INSTRUCTION_CHARS
+
     big = "y" * (_MAX_INSTRUCTION_CHARS + 1)
-    r = client.post("/api/manager", headers=_auth(),
-                    json={"objective": big, "repo_path": "/tmp"})
+    r = client.post("/api/manager", headers=_auth(), json={"objective": big, "repo_path": "/tmp"})
     assert r.status_code == 422
 
 
 def test_case_open_objective_oversized_rejected(client, orch):
     """[A72/P2-3] M3.3 open-case objective shares the cap."""
     from src.control.control_api import _MAX_INSTRUCTION_CHARS
-    big = "z" * (_MAX_INSTRUCTION_CHARS + 1)
-    r = client.post("/api/cases", headers=_auth(),
-                    json={"objective": big, "session_id": "s1"})
-    assert r.status_code == 422
 
+    big = "z" * (_MAX_INSTRUCTION_CHARS + 1)
+    r = client.post("/api/cases", headers=_auth(), json={"objective": big, "session_id": "s1"})
+    assert r.status_code == 422
 
 
 def test_instruction_threads_parent_flow_run_id(client, orch):
     """[A32] A Manager→worker dispatch passes parent_flow_run_id; it must reach
     submit_instruction (which stamps it onto the child flow_runs row). Endpoint
     just threads it — no gating here."""
-    r = client.post("/api/instructions", headers=_auth(),
-                    json={"description": "child work", "parent_flow_run_id": "flow_parent_1"})
+    r = client.post(
+        "/api/instructions",
+        headers=_auth(),
+        json={"description": "child work", "parent_flow_run_id": "flow_parent_1"},
+    )
     assert r.status_code == 200
     assert orch.parent_flow_run_ids[-1] == "flow_parent_1"
 
@@ -208,19 +228,22 @@ def test_instruction_threads_parent_flow_run_id(client, orch):
 # enrolled envelope is covered by
 # tests/test_turn_queue_producer1.py::test_P1_08_web_enrolled_envelope_and_no_busy.
 def test_instruction_unknown_session_404(client):
-    r = client.post("/api/instructions", headers=_auth(),
-                    json={"description": "x", "session_id": "nope"})
+    r = client.post(
+        "/api/instructions", headers=_auth(), json={"description": "x", "session_id": "nope"}
+    )
     assert r.status_code == 404
 
 
 # --- admission block (HarnessAdmissionBlocked) ------------------------------
 
+
 def test_blocked_oneoff_instruction_is_409_with_reason(client, orch):
     """A one-off submit refused at admission returns a clean 409
     with the stable machine reason + human detail — not an opaque 500."""
     orch.block_task_id = "task_blocked_1"
-    r = client.post("/api/instructions", headers=_auth(),
-                    json={"description": "migrate the auth schema"})
+    r = client.post(
+        "/api/instructions", headers=_auth(), json={"description": "migrate the auth schema"}
+    )
     assert r.status_code == 409
     detail = r.json()["detail"]
     assert detail["reason"] == "local_execution_disabled"
@@ -234,12 +257,16 @@ def test_blocked_session_instruction_reverts_busy_to_idle(client, orch, tmp_path
     """When a session submit is blocked AFTER the optimistic mark_busy, the session
     must be returned to IDLE — never stranded BUSY with no in-flight task."""
     from src.core.interfaces import SessionStatus
+
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     sid = res.session.session_id
     orch.block_task_id = "task_blocked_2"
 
-    r = client.post("/api/instructions", headers=_auth(),
-                    json={"description": "rewrite the mesh router", "session_id": sid})
+    r = client.post(
+        "/api/instructions",
+        headers=_auth(),
+        json={"description": "rewrite the mesh router", "session_id": sid},
+    )
     assert r.status_code == 409
     assert r.json()["detail"]["reason"] == "local_execution_disabled"
     # The session is usable again, not stuck BUSY.
@@ -248,6 +275,7 @@ def test_blocked_session_instruction_reverts_busy_to_idle(client, orch, tmp_path
 
 
 # --- idempotency ------------------------------------------------------------
+
 
 def test_idempotency_key_dedupes_instruction(client, orch):
     h = {**_auth(), "Idempotency-Key": "k1"}
@@ -270,6 +298,7 @@ def test_idempotency_key_is_concurrency_safe(monkeypatch, orch):
     would time out) if the async path ever held a blocking threading.Lock across
     its ``await``."""
     import asyncio
+
     import httpx
 
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
@@ -309,16 +338,17 @@ def test_idempotency_key_is_concurrency_safe(monkeypatch, orch):
 
 # --- file upload ------------------------------------------------------------
 
+
 def test_upload_local_session_writes_uploads_dir(orch, tmp_path):
     import asyncio
 
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     assert res.ok
-    unenrolled(get_db(), res.session.session_id)  # [A82 Stage 8a] legacy branch: an unenrolled session
+    unenrolled(
+        get_db(), res.session.session_id
+    )  # [A82 Stage 8a] legacy branch: an unenrolled session
 
-    body = asyncio.run(
-        control_api._store_session_upload(orch, res.session, "note.txt", b"hello")
-    )
+    body = asyncio.run(control_api._store_session_upload(orch, res.session, "note.txt", b"hello"))
 
     assert body["ok"] is True
     assert body["path"] == "uploads/note.txt"
@@ -332,7 +362,9 @@ def test_upload_local_session_with_instruction_references_deduped_name(orch, tmp
 
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     assert res.ok
-    unenrolled(get_db(), res.session.session_id)  # [A82 Stage 8a] legacy branch: an unenrolled session
+    unenrolled(
+        get_db(), res.session.session_id
+    )  # [A82 Stage 8a] legacy branch: an unenrolled session
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
     (upload_dir / "note.txt").write_text("old", encoding="utf-8")
@@ -381,7 +413,9 @@ def test_upload_remote_session_stages_without_separate_delivery_task(
     staged_files = list((tmp_path / "state" / "uploads").glob("*/spec.md"))
     assert len(staged_files) == 1
     assert staged_files[0].read_bytes() == b"# spec"
-    wrong_gateway_path = tmp_path / r"C:\Users\Cicada38\Projects\tokens_ingest" / "uploads" / "spec.md"
+    wrong_gateway_path = (
+        tmp_path / r"C:\Users\Cicada38\Projects\tokens_ingest" / "uploads" / "spec.md"
+    )
     assert not wrong_gateway_path.exists()
 
 
@@ -391,6 +425,7 @@ def test_upload_remote_session_with_instruction_attaches_file_to_single_turn(
     tmp_path,
 ):
     import asyncio
+
     from src.core.interfaces import SessionStatus
 
     res = orch.session_service.create_session(
@@ -398,7 +433,9 @@ def test_upload_remote_session_with_instruction_attaches_file_to_single_turn(
         repo_path=r"C:\Users\Cicada38\Projects\tokens_ingest",
     )
     assert res.ok
-    unenrolled(get_db(), res.session.session_id)  # [A82 Stage 8a] legacy branch: an unenrolled session
+    unenrolled(
+        get_db(), res.session.session_id
+    )  # [A82 Stage 8a] legacy branch: an unenrolled session
     res.session.machine_id = "Horse"
     orch.session_service.store.save(res.session)
     monkeypatch.setattr("src.control.node_inspector.session_node", lambda _session: "Horse")
@@ -453,6 +490,7 @@ def test_instruction_metadata_includes_pending_uploaded_file():
 
 # --- stop / compact ---------------------------------------------------------
 
+
 def test_stop_cancels_last_task(client, orch, tmp_path):
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     s = res.session
@@ -464,6 +502,7 @@ def test_stop_cancels_last_task(client, orch, tmp_path):
     assert orch.cancelled == ["task_running"]
     # Stop records the run outcome, but CANCELLED is not a closed lifecycle.
     from src.core.interfaces import SessionStatus
+
     stopped = orch.session_service.store.get(s.session_id)
     assert stopped.status == SessionStatus.CANCELLED
     assert stopped.status != SessionStatus.CLOSED
@@ -484,6 +523,7 @@ def test_stop_unknown_session_404(client):
 
 
 # --- parity: close / restore / model (U3.5/P5) ------------------------------
+
 
 def test_close_then_restore(client, orch, tmp_path):
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
@@ -563,6 +603,7 @@ def test_close_unknown_session_404(client):
 
 # --- parity tier 2: inspect / jobs (U3.5/P6,P7) -----------------------------
 
+
 def test_inspect_routes_through_inspector(client, orch, monkeypatch, tmp_path):
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     sid = res.session.session_id
@@ -573,16 +614,22 @@ def test_inspect_routes_through_inspector(client, orch, monkeypatch, tmp_path):
             return {"path": session.repo_path, "dirs": ["a", "b"]}
 
     import src.control.node_inspector as ni
+
     monkeypatch.setattr(ni, "get_inspector", lambda: _FakeInspector())
 
-    r = client.post(f"/api/sessions/{sid}/inspect", headers=_auth(),
-                    json={"op": "list_dirs", "limit": 12})
+    r = client.post(
+        f"/api/sessions/{sid}/inspect", headers=_auth(), json={"op": "list_dirs", "limit": 12}
+    )
     assert r.status_code == 200 and r.json()["dirs"] == ["a", "b"]
 
 
 def test_inspect_unknown_session_404(client):
-    assert client.post("/api/sessions/nope/inspect", headers=_auth(),
-                       json={"op": "list_dirs"}).status_code == 404
+    assert (
+        client.post(
+            "/api/sessions/nope/inspect", headers=_auth(), json={"op": "list_dirs"}
+        ).status_code
+        == 404
+    )
 
 
 def test_jobs_returns_running_and_recent(client, monkeypatch):
@@ -656,6 +703,7 @@ def test_jobs_requires_auth(client):
 
 # --- [M3.3] POST /api/cases — open a new Case on an existing Manager session ---
 
+
 def _wire_open_case(orch, *, returns="case-new"):
     """Give the stub orchestrator the two hooks the /api/cases route calls."""
     orch.open_case_calls = []
@@ -672,13 +720,18 @@ def test_open_case_opens_on_existing_session(client, orch):
     sess = orch.session_service.store.create(backend="claude", repo_path="/tmp/repo")
     r = client.post(
         "/api/cases",
-        json={"objective": "next objective", "session_id": sess.session_id,
-              "completion_criteria": "tests green"},
+        json={
+            "objective": "next objective",
+            "session_id": sess.session_id,
+            "completion_criteria": "tests green",
+        },
         headers=_auth(),
     )
     assert r.status_code == 200
     assert r.json() == {"ok": True, "case_id": "case-new"}
-    assert orch.open_case_calls == [("next objective", sess.session_id, "manager", "tests green", None)]
+    assert orch.open_case_calls == [
+        ("next objective", sess.session_id, "manager", "tests green", None)
+    ]
 
 
 def test_open_case_threads_round_cap_through_route(client, orch):
@@ -715,7 +768,10 @@ def test_open_case_unknown_session_returns_404(client, orch):
 
 
 def test_open_case_requires_auth(client):
-    assert client.post("/api/cases", json={"objective": "x", "session_id": "s"}).status_code in (401, 403)
+    assert client.post("/api/cases", json={"objective": "x", "session_id": "s"}).status_code in (
+        401,
+        403,
+    )
 
 
 # --- upload: canonical node resolution + structured errors ------------------
@@ -750,8 +806,10 @@ def test_upload_endpoint_remote_session_resolves_via_db_when_registry_empty(
     repo = r"C:\Users\Cicada38\Projects\tokens_ingest"
     session = _pin_session(orch, "Horse", repo)
 
-    with patch("src.control.node_registry.get_registry", return_value=NodeRegistry()), \
-         patch("src.control.db.get_db", return_value=db):
+    with (
+        patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
+        patch("src.control.db.get_db", return_value=db),
+    ):
         resp = client.post(
             f"/api/sessions/{session.session_id}/upload",
             headers=_auth(),
@@ -780,8 +838,10 @@ def test_upload_pinned_session_unknown_node_is_structured_409_not_500(
     session.repo_path = str(blocker)  # uploads/ can't be created beneath a file
     orch.session_service.store.save(session)
 
-    with patch("src.control.node_registry.get_registry", return_value=NodeRegistry()), \
-         patch("src.control.db.get_db", return_value=None):
+    with (
+        patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
+        patch("src.control.db.get_db", return_value=None),
+    ):
         resp = client.post(
             f"/api/sessions/{session.session_id}/upload",
             headers=_auth(),

@@ -1,5 +1,6 @@
 """Clean baseline with complete membership and a latest-applicable review."""
 
+
 def append_review(conn, spec, passed):
     conn.execute("INSERT INTO flow_events (spec, passed) VALUES (?, ?)", (spec, passed))
 

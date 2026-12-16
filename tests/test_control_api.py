@@ -6,15 +6,15 @@ files. These tests use a minimal stand-in orchestrator wrapping the real
 SessionService over an isolated store (conftest), plus the real DB for
 tasks/nodes — mirroring test_dashboard.py's coverage on the new in-process surface.
 """
-import pytest
+
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-from src.services.session_store import SessionStore
 from src.services.session_service import CommandResult, SessionService
+from src.services.session_store import SessionStore
 from tests.stage8a_legacy import claim_pre_cutover, enqueue_pre_cutover
-
 
 TOKEN = "test-control-token"
 
@@ -42,12 +42,18 @@ def _auth(token=TOKEN):
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest.mark.parametrize("active,totals,state", [
-    (True, {}, "pending"), (False, {}, "unavailable"),
-    (True, {"input": 10, "output": 2}, "partial"),
-    (False, {"input": 0, "output": 0}, "recorded"),
-])
-def test_session_usage_distinguishes_unknown_from_recorded_zero(client, monkeypatch, active, totals, state):
+@pytest.mark.parametrize(
+    "active,totals,state",
+    [
+        (True, {}, "pending"),
+        (False, {}, "unavailable"),
+        (True, {"input": 10, "output": 2}, "partial"),
+        (False, {"input": 0, "output": 0}, "recorded"),
+    ],
+)
+def test_session_usage_distinguishes_unknown_from_recorded_zero(
+    client, monkeypatch, active, totals, state
+):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -56,7 +62,12 @@ def test_session_usage_distinguishes_unknown_from_recorded_zero(client, monkeypa
         get_session_token_totals=lambda ids: {"usage-session": totals} if totals else {},
         live_task_sessions=lambda ids: {"usage-session"} if active else set(),
         session_usage_incomplete=lambda sid: False,
-        session_provider_cost=lambda sid: {"usd": None, "priced_turns": 0, "turns": 0, "coverage": "partial"},
+        session_provider_cost=lambda sid: {
+            "usd": None,
+            "priced_turns": 0,
+            "turns": 0,
+            "coverage": "partial",
+        },
     )
     monkeypatch.setattr(control_api, "_db", lambda: db)
     response = client.get("/api/sessions/usage-session/usage", headers=_auth())
@@ -102,6 +113,7 @@ def test_session_usage_limits_concurrent_reads(client, monkeypatch):
 
 
 # --- auth -------------------------------------------------------------------
+
 
 def test_health_is_open(client):
     r = client.get("/health")
@@ -150,6 +162,7 @@ def test_no_worker_token_only_dashboard_accepted(monkeypatch, orch):
 
 
 # --- runtime flags -----------------------------------------------------------
+
 
 def test_flags_endpoint_lists_env_fallback(client, monkeypatch):
     monkeypatch.setenv("CACHE_HEARTBEAT_ACTIVE", "1")
@@ -238,11 +251,14 @@ def test_registry_inventory_covers_known_boolean_flags():
 
 # --- read-model endpoints (fed by the live SessionService) ------------------
 
+
 def test_sessions_endpoint_reflects_service(client, orch, tmp_path):
     from src.core.interfaces import SessionOrigin
 
     res = orch.session_service.create_session(
-        backend="claude", repo_path=str(tmp_path), chat_id=1,
+        backend="claude",
+        repo_path=str(tmp_path),
+        chat_id=1,
         origin=SessionOrigin("web", "user"),
     )
     assert res.ok
@@ -257,8 +273,9 @@ def test_sessions_endpoint_reflects_service(client, orch, tmp_path):
 
 
 def test_create_session_autopins_unpinned_remote_repo(monkeypatch):
-    from config import config
     from fastapi.testclient import TestClient
+
+    from config import config
     from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
 
     monkeypatch.setattr(config.mesh, "enabled", True)
@@ -295,8 +312,9 @@ def test_create_session_autopins_unpinned_remote_repo(monkeypatch):
 
 
 def test_create_session_without_matching_remote_repo_keeps_local_validation(monkeypatch):
-    from config import config
     from fastapi.testclient import TestClient
+
+    from config import config
     from src.control.node_registry import get_registry
 
     monkeypatch.setattr(config.mesh, "enabled", True)
@@ -337,7 +355,9 @@ def test_tasks_and_nodes_endpoints_return_lists(client):
 
 
 @pytest.mark.asyncio
-async def test_quota_windows_endpoint_returns_disabled_shape_when_coordinator_not_constructed(monkeypatch, orch):
+async def test_quota_windows_endpoint_returns_disabled_shape_when_coordinator_not_constructed(
+    monkeypatch, orch
+):
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     transport = httpx.ASGITransport(app=control_api.build_control_api(orch))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -401,6 +421,7 @@ def test_mesh_health_endpoint_exposes_history_and_reconcile(client, monkeypatch,
 
 def test_turn_graph_diagnostics_and_timeline_endpoints(client):
     from datetime import timedelta
+
     from src.control.db import get_db
     from src.control.telemetry_store import TelemetryStore
     from src.core.telemetry import build_event, utc_now
@@ -459,9 +480,7 @@ def test_turn_graph_diagnostics_and_timeline_endpoints(client):
 
     turns = client.get("/api/turns", headers=_auth())
     detail = client.get("/api/turns/turn_control_api", headers=_auth())
-    diagnostics = client.get(
-        "/api/turns/turn_control_api/diagnostics", headers=_auth()
-    )
+    diagnostics = client.get("/api/turns/turn_control_api/diagnostics", headers=_auth())
     graph = client.get("/api/turns/turn_control_api/graph", headers=_auth())
     timeline = client.get("/api/turns/turn_control_api/events", headers=_auth())
 
@@ -477,13 +496,16 @@ def test_turn_graph_diagnostics_and_timeline_endpoints(client):
 
 def test_session_timeline_returns_durable_mixed_items(client, orch, tmp_path):
     from datetime import timedelta
+
     from src.control.db import get_db
     from src.control.telemetry_store import TelemetryStore
     from src.core.interfaces import SessionStatus
     from src.core.telemetry import build_event, utc_now
 
     res = orch.session_service.create_session(
-        backend="codex", repo_path=str(tmp_path), chat_id=42,
+        backend="codex",
+        repo_path=str(tmp_path),
+        chat_id=42,
     )
     assert res.ok
     sid = res.session.session_id
@@ -572,11 +594,15 @@ def test_session_timeline_returns_durable_mixed_items(client, orch, tmp_path):
     assert task_item["durability"] == "durable"
 
 
-def test_session_timeline_is_bounded_stably_ordered_and_missing_telemetry_ok(client, orch, tmp_path):
+def test_session_timeline_is_bounded_stably_ordered_and_missing_telemetry_ok(
+    client, orch, tmp_path
+):
     from src.control.db import get_db
 
     res = orch.session_service.create_session(
-        backend="codex", repo_path=str(tmp_path), chat_id=43,
+        backend="codex",
+        repo_path=str(tmp_path),
+        chat_id=43,
     )
     assert res.ok
     sid = res.session.session_id
@@ -594,7 +620,9 @@ def test_session_timeline_is_bounded_stably_ordered_and_missing_telemetry_ok(cli
         )
 
     r1 = client.get(f"/api/sessions/{sid}/timeline?limit=2", headers=_auth())
-    r2 = client.get(f"/api/sessions/{sid}/timeline?limit=2&cursor={r1.json()['next_cursor']}", headers=_auth())
+    r2 = client.get(
+        f"/api/sessions/{sid}/timeline?limit=2&cursor={r1.json()['next_cursor']}", headers=_auth()
+    )
 
     assert r1.status_code == 200
     assert r2.status_code == 200
@@ -607,7 +635,10 @@ def test_session_timeline_is_bounded_stably_ordered_and_missing_telemetry_ok(cli
 
 # --- session timeline honesty ------------------------------------------------
 
-def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(client, orch, tmp_path):
+
+def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(
+    client, orch, tmp_path
+):
     import json
     from datetime import timedelta
 
@@ -616,7 +647,9 @@ def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(cli
     from src.core.telemetry import build_event, utc_now
 
     res = orch.session_service.create_session(
-        backend="codex", repo_path=str(tmp_path), chat_id=44,
+        backend="codex",
+        repo_path=str(tmp_path),
+        chat_id=44,
     )
     assert res.ok
     sid = res.session.session_id
@@ -638,7 +671,9 @@ def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(cli
             incarnation_id=incarnation,
         )
 
-    enqueue_pre_cutover(db, "task_worker_unknown", sid, "worker-stale", "codex", "resume_session", {})
+    enqueue_pre_cutover(
+        db, "task_worker_unknown", sid, "worker-stale", "codex", "resume_session", {}
+    )
     assert claim_pre_cutover(db, "task_worker_unknown", "worker-stale")
     db.heartbeat_node(
         "worker-stale",
@@ -654,7 +689,9 @@ def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(cli
             (old, old, old, "worker-stale"),
         )
 
-    enqueue_pre_cutover(db, "task_stale_claim", sid, "worker-restarted", "codex", "resume_session", {})
+    enqueue_pre_cutover(
+        db, "task_stale_claim", sid, "worker-restarted", "codex", "resume_session", {}
+    )
     assert claim_pre_cutover(db, "task_stale_claim", "worker-restarted")
     db.upsert_node(
         node_id="worker-restarted",
@@ -717,11 +754,7 @@ def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(cli
 
     assert r.status_code == 200
     items = r.json()["items"]
-    task_states = {
-        item["task_id"]: item
-        for item in items
-        if item["kind"] == "task_state"
-    }
+    task_states = {item["task_id"]: item for item in items if item["kind"] == "task_state"}
     assert task_states["task_worker_unknown"]["status"] == "worker_unknown"
     assert task_states["task_worker_unknown"]["staleness"] == "unknown"
     assert task_states["task_stale_claim"]["status"] == "stale_claim"
@@ -741,6 +774,7 @@ def test_session_timeline_surfaces_restart_stale_detached_recovered_and_lost(cli
 
 # --- Move G′: sectioned /api/tasks + session-status overlay ------------------
 
+
 def test_tasks_sectioned_returns_five_buckets(client):
     r = client.get("/api/tasks?sectioned=true", headers=_auth())
     assert r.status_code == 200
@@ -758,11 +792,13 @@ def test_tasks_flat_shape_unchanged_by_default(client):
 def test_tasks_sectioned_overlays_session_status(client, orch, tmp_path):
     """An in-flight task whose session AWAITING_INPUT lands in `attention` as
     waiting_for_input — the bucket the flat mesh status alone can't reach."""
-    from src.core.interfaces import SessionStatus
     from src.control.db import get_db
+    from src.core.interfaces import SessionStatus
 
     res = orch.session_service.create_session(
-        backend="claude", repo_path=str(tmp_path), chat_id=7,
+        backend="claude",
+        repo_path=str(tmp_path),
+        chat_id=7,
     )
     assert res.ok
     sid = res.session.session_id
@@ -772,8 +808,12 @@ def test_tasks_sectioned_overlays_session_status(client, orch, tmp_path):
     orch.session_service.store.save(sess)
     # An active (pending) task pointing at that session.
     get_db().enqueue_task(
-        task_id="task_overlay", session_id=sid, machine_id=None,
-        backend="claude", action="run_oneoff", payload={"prompt": "x"},
+        task_id="task_overlay",
+        session_id=sid,
+        machine_id=None,
+        backend="claude",
+        action="run_oneoff",
+        payload={"prompt": "x"},
     )
 
     sections = client.get("/api/tasks?sectioned=true", headers=_auth()).json()["sections"]
@@ -785,6 +825,7 @@ def test_tasks_sectioned_overlays_session_status(client, orch, tmp_path):
 
 # --- Move H: approvals (durable gate) ---------------------------------------
 
+
 def test_approvals_list_empty_by_default(client):
     r = client.get("/api/approvals", headers=_auth())
     assert r.status_code == 200 and r.json()["approvals"] == []
@@ -792,8 +833,11 @@ def test_approvals_list_empty_by_default(client):
 
 def test_approval_request_then_pending_then_resolve(client):
     # request → pending shows it
-    rq = client.post("/api/approvals", headers=_auth(),
-                     json={"action": "deploy to prod", "session_id": "s1", "risk": "high"})
+    rq = client.post(
+        "/api/approvals",
+        headers=_auth(),
+        json={"action": "deploy to prod", "session_id": "s1", "risk": "high"},
+    )
     assert rq.status_code == 200
     appr = rq.json()["approval"]
     assert appr["status"] == "pending" and appr["action"] == "deploy to prod"
@@ -803,27 +847,35 @@ def test_approval_request_then_pending_then_resolve(client):
     assert any(a["id"] == appr_id for a in pend)
 
     # resolve approved → leaves the queue
-    rr = client.post(f"/api/approvals/{appr_id}/resolve", headers=_auth(),
-                     json={"decision": "approved", "resolved_by": "me"})
+    rr = client.post(
+        f"/api/approvals/{appr_id}/resolve",
+        headers=_auth(),
+        json={"decision": "approved", "resolved_by": "me"},
+    )
     assert rr.status_code == 200 and rr.json()["approval"]["status"] == "approved"
     pend2 = client.get("/api/approvals?status=pending", headers=_auth()).json()["approvals"]
     assert not any(a["id"] == appr_id for a in pend2)
 
 
 def test_resolve_twice_is_409(client):
-    appr_id = client.post("/api/approvals", headers=_auth(),
-                          json={"action": "x", "session_id": "s1"}).json()["approval"]["id"]
-    assert client.post(f"/api/approvals/{appr_id}/resolve", headers=_auth(),
-                       json={"decision": "approved"}).status_code == 200
-    again = client.post(f"/api/approvals/{appr_id}/resolve", headers=_auth(),
-                        json={"decision": "rejected"})
+    appr_id = client.post(
+        "/api/approvals", headers=_auth(), json={"action": "x", "session_id": "s1"}
+    ).json()["approval"]["id"]
+    assert (
+        client.post(
+            f"/api/approvals/{appr_id}/resolve", headers=_auth(), json={"decision": "approved"}
+        ).status_code
+        == 200
+    )
+    again = client.post(
+        f"/api/approvals/{appr_id}/resolve", headers=_auth(), json={"decision": "rejected"}
+    )
     assert again.status_code == 409
     assert again.json()["detail"]["reason"] == "already_resolved"
 
 
 def test_resolve_missing_is_404(client):
-    r = client.post("/api/approvals/nope/resolve", headers=_auth(),
-                    json={"decision": "approved"})
+    r = client.post("/api/approvals/nope/resolve", headers=_auth(), json={"decision": "approved"})
     assert r.status_code == 404 and r.json()["detail"]["reason"] == "not_found"
 
 
@@ -834,8 +886,10 @@ def test_request_missing_action_is_400(client):
 
 # --- UI-4: artifacts / files ------------------------------------------------
 
+
 def _seed_artifact(tmp_path, task_id, **fields):
     import json
+
     body = {"task_id": task_id, "success": True, "timestamp": "2026-06-24T00:00:00"}
     body.update(fields)
     (tmp_path / f"{task_id}.json").write_text(json.dumps(body), encoding="utf-8")
@@ -845,6 +899,7 @@ def test_artifacts_list_and_detail(client, monkeypatch, tmp_path):
     """Canonical source is the DB (mesh_tasks). The endpoint reads enriched task
     rows, not the files."""
     from src.control.db import get_db
+
     db = get_db()
     db.enqueue_task("task_a4", None, None, "claude", "run_oneoff", {})
     db.enrich_task("task_a4", files_modified=["x.py", "y.py"])
@@ -921,11 +976,14 @@ def test_jobs_endpoint_filters_by_session_id(client):
 
 # --- nodes: DB fallback annotates liveness when the registry is empty -------
 
+
 def test_nodes_fallback_annotates_live_when_registry_empty(client):
     from src.control.db import get_db
+
     d = get_db()
-    d.upsert_node(node_id="N1", tailscale_ip="127.0.0.1", api_port=9001,
-                  backends=["claude"], max_concurrent=1)  # last_heartbeat=now
+    d.upsert_node(
+        node_id="N1", tailscale_ip="127.0.0.1", api_port=9001, backends=["claude"], max_concurrent=1
+    )  # last_heartbeat=now
     r = client.get("/api/nodes", headers=_auth())
     assert r.status_code == 200
     n1 = next(n for n in r.json()["nodes"] if n["node_id"] == "N1")
@@ -935,8 +993,10 @@ def test_nodes_fallback_annotates_live_when_registry_empty(client):
 
 # --- events poll (same reader as the dashboard) -----------------------------
 
+
 def test_events_endpoint(client, monkeypatch, tmp_path):
     from src.core import observability
+
     monkeypatch.setattr(observability, "_LOGS_DIR", tmp_path)
     observability.emit_event("dispatch", task_id="tX")
     r = client.get("/api/events", headers=_auth())
@@ -949,6 +1009,7 @@ def test_events_endpoint(client, monkeypatch, tmp_path):
 
 # --- [quota-resume] Case resume endpoints ------------------------------------
 
+
 class _ResumeOrchestrator(_StubOrchestrator):
     """Records what the API layer asked the orchestrator to do. The resume logic
     itself is covered in test_case_quota_resume.py; what matters HERE is the
@@ -959,8 +1020,11 @@ class _ResumeOrchestrator(_StubOrchestrator):
         super().__init__()
         self.calls: list = []
         self._resume_result = resume_result or {
-            "ok": True, "reason": "", "case_id": "c1",
-            "mode": "in_place", "session_id": "mgr-1",
+            "ok": True,
+            "reason": "",
+            "case_id": "c1",
+            "mode": "in_place",
+            "session_id": "mgr-1",
         }
         self._state = state or {"case_id": "c1", "paused": False}
 
@@ -978,9 +1042,12 @@ def _resume_client(monkeypatch, orch):
 
 
 def test_case_resume_state_is_served(monkeypatch):
-    orch = _ResumeOrchestrator(state={
-        "paused": True, "quota": {"exhausted": True, "evidence": "limit_reached"},
-    })
+    orch = _ResumeOrchestrator(
+        state={
+            "paused": True,
+            "quota": {"exhausted": True, "evidence": "limit_reached"},
+        }
+    )
     c = _resume_client(monkeypatch, orch)
 
     r = c.get("/api/cases/case-42/resume-state", headers=_auth())
@@ -1012,10 +1079,15 @@ def test_case_resume_without_a_mode_lets_the_harness_choose(monkeypatch):
 def test_case_resume_conflict_is_409_not_500(monkeypatch):
     """A lost single-flight race is a normal outcome the UI explains ('already
     running'), not a server error."""
-    orch = _ResumeOrchestrator(resume_result={
-        "ok": False, "reason": "resume_in_flight", "case_id": "c1",
-        "mode": "in_place", "session_id": None,
-    })
+    orch = _ResumeOrchestrator(
+        resume_result={
+            "ok": False,
+            "reason": "resume_in_flight",
+            "case_id": "c1",
+            "mode": "in_place",
+            "session_id": None,
+        }
+    )
     c = _resume_client(monkeypatch, orch)
 
     r = c.post("/api/cases/c1/resume", headers=_auth(), json={})
@@ -1025,10 +1097,15 @@ def test_case_resume_conflict_is_409_not_500(monkeypatch):
 
 
 def test_case_resume_unknown_case_is_404(monkeypatch):
-    orch = _ResumeOrchestrator(resume_result={
-        "ok": False, "reason": "case_not_found", "case_id": "nope",
-        "mode": "", "session_id": None,
-    })
+    orch = _ResumeOrchestrator(
+        resume_result={
+            "ok": False,
+            "reason": "case_not_found",
+            "case_id": "nope",
+            "mode": "",
+            "session_id": None,
+        }
+    )
     c = _resume_client(monkeypatch, orch)
 
     assert c.post("/api/cases/nope/resume", headers=_auth(), json={}).status_code == 404
@@ -1043,16 +1120,17 @@ def test_case_resume_requires_auth(monkeypatch):
 def test_home_node_summary_and_busy_guard(client, monkeypatch, tmp_path):
     from src.control.db import MeshDB
     from src.control.routes import monitoring
-    db = MeshDB(str(tmp_path / 'home.db'))
-    monkeypatch.setattr(control_api, '_db', lambda: db)
-    monkeypatch.setattr(control_api, '_live_nodes', lambda: [{'node_id': 'node', 'live': True}])
-    response = client.get('/api/nodes?activity=true', headers=_auth())
+
+    db = MeshDB(str(tmp_path / "home.db"))
+    monkeypatch.setattr(control_api, "_db", lambda: db)
+    monkeypatch.setattr(control_api, "_live_nodes", lambda: [{"node_id": "node", "live": True}])
+    response = client.get("/api/nodes?activity=true", headers=_auth())
     assert response.status_code == 200
-    assert response.json()['nodes'][0]['activity']['counts']['running'] == 0
+    assert response.json()["nodes"][0]["activity"]["counts"]["running"] == 0
     for _ in range(4):
         monitoring._HOME_READ_SLOTS.acquire()
     try:
-        assert client.get('/api/nodes?activity=true', headers=_auth()).status_code == 429
+        assert client.get("/api/nodes?activity=true", headers=_auth()).status_code == 429
     finally:
         for _ in range(4):
             monitoring._HOME_READ_SLOTS.release()
@@ -1060,10 +1138,11 @@ def test_home_node_summary_and_busy_guard(client, monkeypatch, tmp_path):
 
 def test_quota_read_rejects_excess_concurrency(client):
     from src.control.routes.cost import _QUOTA_READ_SLOTS
+
     for _ in range(4):
         _QUOTA_READ_SLOTS.acquire()
     try:
-        assert client.get('/api/quota-windows', headers=_auth()).status_code == 429
+        assert client.get("/api/quota-windows", headers=_auth()).status_code == 429
     finally:
         for _ in range(4):
             _QUOTA_READ_SLOTS.release()
@@ -1071,20 +1150,25 @@ def test_quota_read_rejects_excess_concurrency(client):
 
 def test_home_reads_report_database_failure_per_request(client, monkeypatch, tmp_path):
     import sqlite3
-    from src.control.db import MeshDB
+
     from src.control import home_status
-    monkeypatch.setattr(control_api, '_db', lambda: MeshDB(str(tmp_path / 'failure.db')))
-    monkeypatch.setattr(control_api, '_live_nodes', lambda: [{'node_id': 'node'}])
+    from src.control.db import MeshDB
+
+    monkeypatch.setattr(control_api, "_db", lambda: MeshDB(str(tmp_path / "failure.db")))
+    monkeypatch.setattr(control_api, "_live_nodes", lambda: [{"node_id": "node"}])
+
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError('unavailable')
-    monkeypatch.setattr(home_status, 'node_activity', unavailable)
-    monkeypatch.setattr(home_status, 'codex_usage', unavailable)
-    assert client.get('/api/nodes?activity=true', headers=_auth()).status_code == 503
-    assert client.get('/api/quota-windows', headers=_auth()).status_code == 503
+        raise sqlite3.OperationalError("unavailable")
+
+    monkeypatch.setattr(home_status, "node_activity", unavailable)
+    monkeypatch.setattr(home_status, "codex_usage", unavailable)
+    assert client.get("/api/nodes?activity=true", headers=_auth()).status_code == 503
+    assert client.get("/api/quota-windows", headers=_auth()).status_code == 503
 
 
 def test_timeline_rejects_excess_reads_and_oversized_identity(client):
     from src.control.routes.sessions import _USAGE_READ_SLOTS
+
     assert client.get(f"/api/sessions/{'x' * 129}/timeline", headers=_auth()).status_code == 422
     for _ in range(4):
         assert _USAGE_READ_SLOTS.acquire(blocking=False)
@@ -1134,8 +1218,11 @@ def test_timeline_retains_read_slot_through_serialization_failure(client, monkey
         sessions._USAGE_READ_SLOTS.release()
 
 
-def test_context_and_provider_cost_reconcile_from_native_stream_to_api(client, monkeypatch, tmp_path) -> None:
+def test_context_and_provider_cost_reconcile_from_native_stream_to_api(
+    client, monkeypatch, tmp_path
+) -> None:
     import json
+
     from src.control.db import MeshDB
     from src.control.telemetry_store import TelemetryStore
     from src.core.telemetry import TelemetryContext
@@ -1143,18 +1230,53 @@ def test_context_and_provider_cost_reconcile_from_native_stream_to_api(client, m
 
     db = MeshDB(str(tmp_path / "native-api.db"))
     store = TelemetryStore(db)
-    adapter = ClaudeStreamJsonAdapter(TelemetryContext(
-        turn_id="native-turn", invocation_id="inv", node_id="node", session_id="native-session",
-        backend="claude", model="opus",
-    ), emitter_process_instance_id="proc")
+    adapter = ClaudeStreamJsonAdapter(
+        TelemetryContext(
+            turn_id="native-turn",
+            invocation_id="inv",
+            node_id="node",
+            session_id="native-session",
+            backend="claude",
+            model="opus",
+        ),
+        emitter_process_instance_id="proc",
+    )
     lines = [
-        {"type": "assistant", "message": {"id": "a", "model": "opus", "usage": {
-            "input_tokens": 100, "cache_read_input_tokens": 150000, "cache_creation_input_tokens": 10000}}},
-        {"type": "assistant", "message": {"id": "b", "model": "opus", "usage": {
-            "input_tokens": 200, "cache_read_input_tokens": 160000, "cache_creation_input_tokens": 5000}}},
-        {"type": "result", "turn_cost_usd": .47, "modelUsage": {"opus": {"contextWindow": 200000}},
-         "usage": {"input_tokens": 300, "output_tokens": 30, "cache_read_input_tokens": 310000,
-                   "cache_creation_input_tokens": 15000}},
+        {
+            "type": "assistant",
+            "message": {
+                "id": "a",
+                "model": "opus",
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_read_input_tokens": 150000,
+                    "cache_creation_input_tokens": 10000,
+                },
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "b",
+                "model": "opus",
+                "usage": {
+                    "input_tokens": 200,
+                    "cache_read_input_tokens": 160000,
+                    "cache_creation_input_tokens": 5000,
+                },
+            },
+        },
+        {
+            "type": "result",
+            "turn_cost_usd": 0.47,
+            "modelUsage": {"opus": {"contextWindow": 200000}},
+            "usage": {
+                "input_tokens": 300,
+                "output_tokens": 30,
+                "cache_read_input_tokens": 310000,
+                "cache_creation_input_tokens": 15000,
+            },
+        },
     ]
     events = [event for line in lines for event in adapter.consume_line(json.dumps(line))]
     store.insert_events(events)
@@ -1162,15 +1284,22 @@ def test_context_and_provider_cost_reconcile_from_native_stream_to_api(client, m
     monkeypatch.setattr(control_api, "_telemetry_store", lambda: store)
     response = client.get("/api/sessions/native-session/timeline", headers=_auth())
     assert response.status_code == 200
-    assert response.json()["context_fill"]["context_used_ratio"] == .826
+    assert response.json()["context_fill"]["context_used_ratio"] == 0.826
     assert response.json()["context_economics"]["context_tokens"] == 165200
     assert response.json()["context_economics"]["recommendation"] == "compact"
     usage = client.get("/api/sessions/native-session/usage", headers=_auth()).json()
     assert usage["tokens"]["total"] == 325330
-    assert usage["provider_cost"] == {"usd": .47, "priced_turns": 1, "turns": 1, "coverage": "complete"}
+    assert usage["provider_cost"] == {
+        "usd": 0.47,
+        "priced_turns": 1,
+        "turns": 1,
+        "coverage": "complete",
+    }
 
 
-def test_navigation_metadata_uses_dashboard_auth_and_preserves_session_activity(client, monkeypatch):
+def test_navigation_metadata_uses_dashboard_auth_and_preserves_session_activity(
+    client, monkeypatch
+):
     from src.control.db import get_db
     from src.core.interfaces import Session, SessionStatus
     from src.services.session_metadata import display_metadata
@@ -1182,18 +1311,37 @@ def test_navigation_metadata_uses_dashboard_auth_and_preserves_session_activity(
     monkeypatch.setattr(control_api, "_worker_token", lambda: "fixture-worker-token")
     monkeypatch.setenv("SESSION_METADATA_ENABLED", "1")
     stamp = "2026-12-01T10:00:00+00:00"
-    db.upsert_session(Session(
-        "navigation-test", "codex", "/repo", SessionStatus.IDLE, created_at=stamp, updated_at=stamp,
-    ))
+    db.upsert_session(
+        Session(
+            "navigation-test",
+            "codex",
+            "/repo",
+            SessionStatus.IDLE,
+            created_at=stamp,
+            updated_at=stamp,
+        )
+    )
     path = "/api/sessions/navigation-test/navigation-metadata"
     command = {"action": "rename", "title": "Owner's session"}
     assert client.post(path, headers=_auth("fixture-worker-token"), json=command).status_code == 403
     assert client.post(path, headers=_auth(), content="x" * 1025).status_code == 413
-    assert client.post(path, headers=_auth(), json={"action": "rename", "title": "<script>bad</script>"}).status_code == 422
+    assert (
+        client.post(
+            path, headers=_auth(), json={"action": "rename", "title": "<script>bad</script>"}
+        ).status_code
+        == 422
+    )
     assert client.post(path, headers=_auth(), json=command).status_code == 200
     assert display_metadata(db, ["navigation-test"])["navigation-test"]["title"] == command["title"]
     assert db.get_session("navigation-test")["updated_at"] == stamp
     owner = client.get("/api/sessions", headers=_auth()).json()["sessions"]
     worker = client.get("/api/sessions", headers=_auth("fixture-worker-token")).json()["sessions"]
-    assert next(row for row in owner if row["session_id"] == "navigation-test")["navigation_metadata"]["title"] == command["title"]
-    assert "navigation_metadata" not in next(row for row in worker if row["session_id"] == "navigation-test")
+    assert (
+        next(row for row in owner if row["session_id"] == "navigation-test")["navigation_metadata"][
+            "title"
+        ]
+        == command["title"]
+    )
+    assert "navigation_metadata" not in next(
+        row for row in worker if row["session_id"] == "navigation-test"
+    )

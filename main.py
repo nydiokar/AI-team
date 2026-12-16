@@ -2,14 +2,15 @@
 """
 Main entry point for the Telegram Coding Gateway.
 """
+
 import asyncio
 import json
+import logging
 import os
 import signal
 import socket
 import subprocess
 import sys
-import logging
 from pathlib import Path
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -19,7 +20,7 @@ src_path = Path(__file__).parent / "src"
 if str(src_path) not in sys.path:
     sys.path.append(str(src_path))
 
-from src.orchestrator import TaskOrchestrator
+from config import config
 from src.core.observability import init_logging
 from src.core.process_utils import (
     current_process_create_time,
@@ -27,7 +28,7 @@ from src.core.process_utils import (
     process_matches_entrypoint,
     terminate_process_tree,
 )
-from config import config
+from src.orchestrator import TaskOrchestrator
 
 # Configure logging via the shared observability spine: bracketed-context
 # format, automatic [node=<hostname>] on every line, secret redaction, and a
@@ -43,6 +44,7 @@ init_logging(
 )
 
 logger = logging.getLogger(__name__)
+
 
 class _GatewayInstanceLock:
     """Single-instance guard with takeover for the same gateway process."""
@@ -61,14 +63,18 @@ class _GatewayInstanceLock:
             if pid in (os.getpid(), os.getppid()):
                 # A recycled pid namespace (container restart) can hand us the
                 # stale lock's pid: it is us or our parent, never a rival.
-                logger.warning(f"Stale gateway lock names our own process tree (pid={pid}); replacing it")
+                logger.warning(
+                    f"Stale gateway lock names our own process tree (pid={pid}); replacing it"
+                )
             elif pid and process_matches_entrypoint(
                 pid,
                 started=started,
                 app_root=self.app_root,
                 entrypoint=self.app_root / "main.py",
             ):
-                logger.warning(f"Existing gateway instance detected (pid={pid}); terminating it before restart")
+                logger.warning(
+                    f"Existing gateway instance detected (pid={pid}); terminating it before restart"
+                )
                 terminate_process_tree(pid)
             elif pid and pid_exists(pid):
                 raise RuntimeError(
@@ -111,6 +117,7 @@ class _GatewayInstanceLock:
         except Exception:
             return None
 
+
 def _render_status(status) -> None:
     """Pure formatter for a status dict — no side effects, no locks.
 
@@ -121,7 +128,9 @@ def _render_status(status) -> None:
     print("Component Status:")
     components = status["components"]
 
-    print(f"  Claude Code CLI: {'[OK] Available' if components['claude_available'] else '[--] Not available'}")
+    print(
+        f"  Claude Code CLI: {'[OK] Available' if components['claude_available'] else '[--] Not available'}"
+    )
 
     llama_status = status["llama_status"]
     if llama_status.get("helpers_enabled"):
@@ -129,14 +138,16 @@ def _render_status(status) -> None:
     else:
         print("  Ollama helpers: [--] Optional helper disabled")
 
-    print(f"  External task watcher: {'[OK] Running' if components['file_watcher_running'] else '[--] Stopped'}")
+    print(
+        f"  External task watcher: {'[OK] Running' if components['file_watcher_running'] else '[--] Stopped'}"
+    )
 
     telegram_status = status.get("telegram", {})
     if telegram_status.get("configured"):
         label = "[OK] Running" if telegram_status.get("running") else "[--] Configured but stopped"
         print(f"  Telegram Bot: {label}")
     else:
-        print(f"  Telegram Bot: [--] Not configured (set GATEWAY_TELEGRAM_BOT_TOKEN)")
+        print("  Telegram Bot: [--] Not configured (set GATEWAY_TELEGRAM_BOT_TOKEN)")
 
     print()
     print("Task Status:")
@@ -149,7 +160,7 @@ def _render_status(status) -> None:
 
 class OrchestratorCLI:
     """Command-line interface for the orchestrator"""
-    
+
     def __init__(self):
         self._instance_lock = _GatewayInstanceLock(
             logs_dir / "gateway.lock",
@@ -163,34 +174,34 @@ class OrchestratorCLI:
             raise
         self.shutdown_event = asyncio.Event()
         self._shutdown_requested = False
-    
+
     async def start(self):
         """Start the orchestrator"""
-        
+
         # Setup signal handlers
         for sig in [signal.SIGINT, signal.SIGTERM]:
             signal.signal(sig, self._signal_handler)
-        
+
         try:
             print("Telegram Coding Gateway")
             print("=======================")
             print()
-            
+
             # Start orchestrator
             await self.orchestrator.start()
-            
+
             # Print status
             status = self.orchestrator.get_status()
             self._print_status(status)
-            
+
             print()
             print("Orchestrator is running. Press Ctrl+C to stop.")
             print(f"Compatibility watcher directory: {Path(config.system.tasks_dir).resolve()}")
             print()
-            
+
             # Wait for shutdown signal
             await self.shutdown_event.wait()
-            
+
         except KeyboardInterrupt:
             pass
         finally:
@@ -198,7 +209,7 @@ class OrchestratorCLI:
             await self.orchestrator.stop()
             self._instance_lock.release()
             print("Shutdown complete.")
-    
+
     def _signal_handler(self, signum, frame):
         """Handle shutdown signals"""
         if self._shutdown_requested:
@@ -206,34 +217,36 @@ class OrchestratorCLI:
         self._shutdown_requested = True
         logger.info(f"Received signal {signum}, initiating shutdown")
         self.shutdown_event.set()
-    
+
     def _print_status(self, status):
         """Print formatted status (delegates to the module-level formatter)."""
         _render_status(status)
 
+
 async def create_sample_task():
     """Create a sample task for testing"""
-    
+
     orchestrator = TaskOrchestrator()
-    
+
     print("Creating sample compatibility task file...")
-    
+
     sample_description = """
-    Review the database connection code in our application and identify any 
+    Review the database connection code in our application and identify any
     potential issues with connection pooling, timeout handling, and error recovery.
     Focus on performance and reliability improvements.
     """
-    
+
     task_id = orchestrator.create_task_from_description(sample_description)
     print(f"Created sample task: {task_id}")
     print(f"Compatibility task file: {Path(config.system.tasks_dir) / f'{task_id}.task.md'}")
 
+
 async def show_status():
     """Show current orchestrator status"""
-    
+
     orchestrator = TaskOrchestrator()
     await orchestrator._check_component_status()
-    
+
     status = orchestrator.get_status()
 
     print("Telegram Coding Gateway Status")
@@ -245,25 +258,26 @@ async def show_status():
     # the running gateway. `status` must never touch that lock.
     _render_status(status)
 
+
 async def test_telegram_interface():
     """Test Telegram interface functionality"""
-    
+
     orchestrator = TaskOrchestrator()
-    
+
     if not orchestrator.telegram_interface:
         print("❌ Telegram interface not configured")
         print("Set GATEWAY_TELEGRAM_BOT_TOKEN environment variable to enable Telegram")
         return
-    
+
     if not orchestrator.telegram_interface.is_available():
         print("❌ Telegram interface not available")
         print("Check that python-telegram-bot is installed and bot token is valid")
         return
-    
+
     print("✅ Telegram interface is available and configured")
     print("Bot token: [CONFIGURED]")
     print("Allowed users: [CONFIGURED]")
-    
+
     # Test notification functionality
     try:
         # Start bot temporarily for sending message
@@ -275,6 +289,7 @@ async def test_telegram_interface():
         )
         # Give Telegram API a brief moment
         import asyncio as _asyncio
+
         await _asyncio.sleep(1.0)
         await orchestrator.telegram_interface.stop()
         print("✅ Test notification dispatched (check your Telegram)")
@@ -369,7 +384,7 @@ def _telemetry_cleanup(args=None):
 
 def main():
     """Main entry point"""
-    
+
     if len(sys.argv) > 1:
         command = sys.argv[1]
         # Maintenance commands
@@ -432,6 +447,7 @@ def main():
         cli = OrchestratorCLI()
         asyncio.run(cli.start())
 
+
 def print_help():
     """Print help information"""
     print("""Telegram Coding Gateway
@@ -473,6 +489,7 @@ Directory Structure:
 For full functionality, ensure Claude Code CLI or Codex CLI is installed and accessible.
 """)
 
+
 def _handle_clean(args):
     """Handle maintenance clean commands"""
     if not args:
@@ -496,6 +513,7 @@ def _handle_clean(args):
         return
     print("Unknown clean target. Use 'tasks' or 'artifacts'.")
 
+
 def _clean_tasks():
     tasks_dir = Path(config.system.tasks_dir)
     processed = tasks_dir / "processed"
@@ -508,15 +526,18 @@ def _clean_tasks():
         except Exception:
             continue
 
+
 def _clean_artifacts(days: int) -> int:
     from datetime import datetime, timedelta
+
     cutoff = datetime.now() - timedelta(days=days)
     removed = 0
     for base in (Path(config.system.results_dir), Path(config.system.summaries_dir)):
         base.mkdir(parents=True, exist_ok=True)
         for p in base.glob("*"):
             try:
-                mtime = datetime.fromtimestamp(p.stat().st_mtime)
+                # Compare local wall times to preserve calendar-day retention across DST.
+                mtime = datetime.fromtimestamp(p.stat().st_mtime)  # noqa: DTZ006
                 if mtime < cutoff:
                     p.unlink(missing_ok=True)
                     removed += 1
@@ -524,11 +545,12 @@ def _clean_artifacts(days: int) -> int:
                 continue
     return removed
 
+
 def _print_stats(args=None):
     """Compute and print lightweight metrics from logs/events.ndjson"""
     import json
     from datetime import datetime
-    from statistics import median
+
     args = args or []
     write_json = "--write-json" in args
 
@@ -590,17 +612,20 @@ def _print_stats(args=None):
 
     success_rate = (successes / total_tasks) * 100.0 if total_tasks else 0.0
     d_sorted = sorted(durations)
+
     def pct(p: float) -> float:
         if not d_sorted:
             return 0.0
-        idx = max(0, min(len(d_sorted) - 1, int(round((p/100.0) * (len(d_sorted) - 1)))))
+        idx = max(0, min(len(d_sorted) - 1, int(round((p / 100.0) * (len(d_sorted) - 1)))))
         return d_sorted[idx]
 
     print("Metrics (from logs/events.ndjson)")
     print("=================================")
     if first_ts and last_ts:
         print(f"Window: {first_ts.isoformat()} -> {last_ts.isoformat()}")
-    print(f"Tasks: total={total_tasks} success={successes} failed={failures} success_rate={success_rate:.1f}%")
+    print(
+        f"Tasks: total={total_tasks} success={successes} failed={failures} success_rate={success_rate:.1f}%"
+    )
     print("Durations (s):")
     print(f"  p50={pct(50):.2f}  p90={pct(90):.2f}  p95={pct(95):.2f}  p99={pct(99):.2f}")
     print("By Task Type:")
@@ -640,6 +665,7 @@ def _print_stats(args=None):
         except Exception as e:
             print(f"Failed to write metrics: {e}")
 
+
 def _tail_events(args=None):
     """Print recent events from logs/events.ndjson (Windows-friendly).
 
@@ -648,6 +674,7 @@ def _tail_events(args=None):
     """
     import json as _json
     from collections import deque as _deque
+
     args = args or []
     task_filter = None
     max_lines = 50
@@ -692,6 +719,7 @@ def _tail_events(args=None):
         extra = {k: v for k, v in ev.items() if k not in ("timestamp", "event", "task_id")}
         print(f"{ts}  {name:18s}  task={tid}  {extra}")
 
+
 def _validate_artifacts(args=None):
     """Validate artifacts against docs/schema/results.schema.json
 
@@ -701,9 +729,9 @@ def _validate_artifacts(args=None):
     By default this is strict and fails on legacy artifacts (no schema_version).
     Use --ignore-legacy to skip those.
     """
-    from pathlib import Path as _Path
     import json as _json
     import sys as _sys
+    from pathlib import Path as _Path
 
     schema_path = _Path("docs/schema/results.schema.json")
     results_dir = _Path(config.system.results_dir)
@@ -807,20 +835,24 @@ def _validate_artifacts(args=None):
             for e in errors[:10]:
                 print(f"  - {e}")
             if len(errors) > 10:
-                print(f"  ... and {len(errors)-10} more")
+                print(f"  ... and {len(errors) - 10} more")
             failed += 1
         else:
             print(f"{p.name}: OK")
             ok += 1
 
     print()
-    print(f"Validation summary: total={total} ok={ok} failed={failed} skipped_legacy={skipped_legacy}")
+    print(
+        f"Validation summary: total={total} ok={ok} failed={failed} skipped_legacy={skipped_legacy}"
+    )
     if failed:
         _sys.exit(1)
+
 
 def _create_sample_artifact():
     """Create a new-schema sample artifact via orchestrator writer."""
     from datetime import datetime as _dt
+
     from src.core.interfaces import TaskResult as _TaskResult
 
     orch = TaskOrchestrator()
@@ -841,11 +873,12 @@ def _create_sample_artifact():
     orch._write_artifacts(task_id, tr)
     print(f"Created sample artifact: {Path(config.system.results_dir) / (task_id + '.json')}")
 
+
 def _doctor():
     """Print effective configuration and check CLI availability."""
+    from pathlib import Path as _Path
     from shutil import which as _which
     from subprocess import run as _run
-    from pathlib import Path as _Path
 
     # Reload env-derived fields to reflect current environment
     try:
@@ -865,15 +898,17 @@ def _doctor():
     print(f"  Base CWD          : {config.claude.base_cwd}")
     print(f"  Allowed root      : {config.claude.allowed_root}")
     if not config.claude.base_cwd or not config.claude.allowed_root:
-        print("  Scope warning     : CLAUDE_BASE_CWD / CLAUDE_ALLOWED_ROOT are unset; path safety is weaker")
+        print(
+            "  Scope warning     : CLAUDE_BASE_CWD / CLAUDE_ALLOWED_ROOT are unset; path safety is weaker"
+        )
 
     # Basic directory diagnostics (existence and readability)
     print("\nDirectory diagnostics:")
     dirs = {
-        "tasks_dir"    : _Path(config.system.tasks_dir),
-        "results_dir"  : _Path(config.system.results_dir),
+        "tasks_dir": _Path(config.system.tasks_dir),
+        "results_dir": _Path(config.system.results_dir),
         "summaries_dir": _Path(config.system.summaries_dir),
-        "logs_dir"     : _Path(config.system.logs_dir),
+        "logs_dir": _Path(config.system.logs_dir),
     }
     for name, path in dirs.items():
         try:
@@ -889,14 +924,18 @@ def _doctor():
                     writable = True
             except Exception:
                 writable = False
-            print(f"  {name:14s}: {str(path)} | exists={readable} writable={writable if name=='logs_dir' else 'n/a'}")
+            print(
+                f"  {name:14s}: {str(path)} | exists={readable} writable={writable if name == 'logs_dir' else 'n/a'}"
+            )
         except Exception as e:
             print(f"  {name:14s}: {str(path)} | ERROR: {e}")
 
     # Validate working directory allowlist relationship
     try:
         base = _Path(config.claude.base_cwd).resolve() if config.claude.base_cwd else None
-        allowed = _Path(config.claude.allowed_root).resolve() if config.claude.allowed_root else None
+        allowed = (
+            _Path(config.claude.allowed_root).resolve() if config.claude.allowed_root else None
+        )
         if base and allowed:
             within = (allowed in base.parents) or (base == allowed)
             print(f"\nWorking directory allowlist: base_within_allowed={within}")
@@ -918,12 +957,13 @@ def _doctor():
     except Exception as e:
         print(f"  Auth check failed: {e}")
 
+
 def _health(args=None):
     """Local operability check with exit code for supervisors."""
     import json as _json
     import sys as _sys
-    from shutil import which as _which
     from pathlib import Path as _Path
+    from shutil import which as _which
 
     args = args or []
     as_json = "--json" in args
@@ -951,14 +991,16 @@ def _health(args=None):
     checks["backend_available"] = bool(checks["claude_cli"] or checks["codex_cli"])
 
     payload = {
-        "ok": all([
-            checks["tasks_dir"],
-            checks["results_dir"],
-            checks["summaries_dir"],
-            checks["logs_dir"],
-            checks["telegram_configured"],
-            checks["backend_available"],
-        ]),
+        "ok": all(
+            [
+                checks["tasks_dir"],
+                checks["results_dir"],
+                checks["summaries_dir"],
+                checks["logs_dir"],
+                checks["telegram_configured"],
+                checks["backend_available"],
+            ]
+        ),
         "checks": checks,
         "errors": dir_errors,
     }
@@ -976,32 +1018,34 @@ def _health(args=None):
         _sys.exit(1)
     return
 
+
 def _handle_git_commit(args):
     """Handle git-commit command"""
     if not args:
         print("Usage: python main.py git-commit <task_id> [--no-branch] [--push]")
         print("Example: python main.py git-commit abc123 --push")
         return
-    
+
     task_id = args[0]
     create_branch = "--no-branch" not in args
     push_branch = "--push" in args
-    
+
     try:
         from src.services.git_automation import GitAutomationService
+
         git_service = GitAutomationService()
-        
+
         # For CLI, we'll use a generic description since we don't have task context
         task_description = f"Task {task_id} changes"
-        
+
         print(f"Committing changes for task {task_id}...")
         result = git_service.safe_commit_task(
             task_id=task_id,
             task_description=task_description,
             create_branch=create_branch,
-            push_branch=push_branch
+            push_branch=push_branch,
         )
-        
+
         if result["success"]:
             print(f"✅ Successfully committed task {task_id}")
             if result["branch_name"]:
@@ -1018,11 +1062,12 @@ def _handle_git_commit(args):
             print(f"❌ Failed to commit task {task_id}:")
             for error in result["errors"]:
                 print(f"  • {error}")
-                
+
     except ImportError as e:
         print(f"❌ Git automation service not available: {e}")
     except Exception as e:
         print(f"❌ Error: {e}")
+
 
 def _handle_git_commit_all(args):
     """Handle git-commit-all command"""
@@ -1030,25 +1075,26 @@ def _handle_git_commit_all(args):
         print("Usage: python main.py git-commit-all <task_id> [--no-branch] [--push]")
         print("⚠️  This commits ALL staged changes - use with caution!")
         return
-    
+
     task_id = args[0]
     create_branch = "--no-branch" not in args
     push_branch = "--push" in args
-    
+
     try:
         from src.services.git_automation import GitAutomationService
+
         git_service = GitAutomationService()
-        
+
         task_description = f"Task {task_id} changes"
-        
+
         print(f"Committing all staged changes for task {task_id}...")
         result = git_service.commit_all_staged(
             task_id=task_id,
             task_description=task_description,
             create_branch=create_branch,
-            push_branch=push_branch
+            push_branch=push_branch,
         )
-        
+
         if result["success"]:
             print(f"✅ Successfully committed all staged changes for task {task_id}")
             if result["branch_name"]:
@@ -1061,93 +1107,103 @@ def _handle_git_commit_all(args):
             print(f"❌ Failed to commit staged changes for task {task_id}:")
             for error in result["errors"]:
                 print(f"  • {error}")
-                
+
     except ImportError as e:
         print(f"❌ Git automation service not available: {e}")
     except Exception as e:
         print(f"❌ Error: {e}")
+
 
 def _handle_git_status():
     """Handle git-status command"""
     try:
         from src.services.git_automation import GitAutomationService
+
         git_service = GitAutomationService()
-        
+
         print("📊 Git Repository Status")
         print("=" * 30)
-        
+
         status = git_service.get_git_status_summary()
-        
+
         if "error" in status:
-            if "Not in a git repository" in status['error']:
-                print(f"❌ Not in a git repository")
+            if "Not in a git repository" in status["error"]:
+                print("❌ Not in a git repository")
             else:
                 print(f"❌ {status['error']}")
             return
-        
+
         print(f"🌿 Branch: {status['current_branch']}")
-        print(f"🧹 Working directory: {'Clean' if status['working_directory_clean'] else 'Has changes'}")
-        
-        if not status['working_directory_clean']:
-            changes = status['changes']
-            print(f"\n📝 Changes:")
+        print(
+            f"🧹 Working directory: {'Clean' if status['working_directory_clean'] else 'Has changes'}"
+        )
+
+        if not status["working_directory_clean"]:
+            changes = status["changes"]
+            print("\n📝 Changes:")
             print(f"  • Modified: {changes['modified']}")
             print(f"  • Created: {changes['created']}")
             print(f"  • Deleted: {changes['deleted']}")
             print(f"  • Total: {changes['total']}")
-            
-            if status['staged_files']:
+
+            if status["staged_files"]:
                 print(f"\n📦 Staged files: {len(status['staged_files'])}")
-                for file_path in status['staged_files'][:5]:
+                for file_path in status["staged_files"][:5]:
                     print(f"  • {file_path}")
-                if len(status['staged_files']) > 5:
+                if len(status["staged_files"]) > 5:
                     print(f"  • ... and {len(status['staged_files']) - 5} more")
-            
-            if status['unstaged_files']:
+
+            if status["unstaged_files"]:
                 print(f"\n📄 Unstaged files: {len(status['unstaged_files'])}")
-                for file_path in status['unstaged_files'][:5]:
+                for file_path in status["unstaged_files"][:5]:
                     print(f"  • {file_path}")
-                if len(status['unstaged_files']) > 5:
+                if len(status["unstaged_files"]) > 5:
                     print(f"  • ... and {len(status['unstaged_files']) - 5} more")
-            
+
             # Safety information
-            safety = status['safety']
-            if safety['has_sensitive_files']:
+            safety = status["safety"]
+            if safety["has_sensitive_files"]:
                 print(f"\n🚫 Sensitive files detected: {len(safety['sensitive_files'])}")
-                for file_path in safety['sensitive_files'][:5]:
+                for file_path in safety["sensitive_files"][:5]:
                     print(f"  • {file_path}")
-                if len(safety['sensitive_files']) > 5:
+                if len(safety["sensitive_files"]) > 5:
                     print(f"  • ... and {len(safety['sensitive_files']) - 5} more")
-                    
+
     except ImportError as e:
         print(f"❌ Git automation service not available: {e}")
     except Exception as e:
         print(f"❌ Error: {e}")
 
+
 async def _reload_workers():
     """Reload worker pool configuration from environment variables"""
     print("Reloading worker pool configuration from environment...")
-    
+
     # Create a temporary orchestrator to access the reload functionality
     orchestrator = TaskOrchestrator()
-    
+
     try:
         # Check if we need to start the orchestrator first to access workers
         if not orchestrator.running:
-            print("Note: Orchestrator is not currently running. This would only apply to a running instance.")
+            print(
+                "Note: Orchestrator is not currently running. This would only apply to a running instance."
+            )
             print("Current environment configuration:")
             config.reload_from_env()
             print(f"  MAX_CONCURRENT_TASKS: {config.system.max_concurrent_tasks}")
             print(f"  MAX_QUEUE_SIZE: {config.system.max_queue_size}")
             print(f"  TELEGRAM_RATE_LIMIT_REQUESTS: {config.system.telegram_rate_limit_requests}")
-            print(f"  TELEGRAM_RATE_LIMIT_WINDOW_SEC: {config.system.telegram_rate_limit_window_sec}")
+            print(
+                f"  TELEGRAM_RATE_LIMIT_WINDOW_SEC: {config.system.telegram_rate_limit_window_sec}"
+            )
         else:
             # This would be used if orchestrator is running (future enhancement)
             await orchestrator.reload_worker_pool()
             print("Worker pool reloaded successfully")
-            
+
     except Exception as e:
         print(f"Failed to reload worker pool: {e}")
+
 
 if __name__ == "__main__":
     main()

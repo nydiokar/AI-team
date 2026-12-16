@@ -1,4 +1,5 @@
 """Bounded FIFO queue that leaves busy Codex sessions pending, without using a worker."""
+
 import asyncio
 from collections.abc import Callable
 from typing import Any

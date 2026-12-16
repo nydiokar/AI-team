@@ -1,5 +1,6 @@
 """[A60] Warm-worker idle-reaper — DB query + orchestrator sweep coverage."""
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ from src.orchestrator import TaskOrchestrator
 
 
 def _iso(delta_sec: float) -> str:
-    return (datetime.now(timezone.utc) - timedelta(seconds=delta_sec)).isoformat()
+    return (datetime.now(UTC) - timedelta(seconds=delta_sec)).isoformat()
 
 
 def _worker_session(
@@ -47,9 +48,7 @@ def test_list_idle_warm_workers_includes_unaffiliated_idle(tmp_path: Path) -> No
 def test_list_idle_warm_workers_excludes_open_case(tmp_path: Path) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
     flow_run_id = db.create_flow_run("task_1", "in_progress")
-    db.upsert_session(
-        _worker_session("s_open_case", idle_sec=7200, current_case_id=flow_run_id)
-    )
+    db.upsert_session(_worker_session("s_open_case", idle_sec=7200, current_case_id=flow_run_id))
 
     cutoff = _iso(3600)
     rows = db.list_idle_warm_workers(cutoff)
@@ -65,9 +64,7 @@ def test_list_idle_warm_workers_includes_closed_case(tmp_path: Path) -> None:
             "UPDATE flow_runs SET status = 'closed' WHERE flow_run_id = ?",
             (flow_run_id,),
         )
-    db.upsert_session(
-        _worker_session("s_closed_case", idle_sec=7200, current_case_id=flow_run_id)
-    )
+    db.upsert_session(_worker_session("s_closed_case", idle_sec=7200, current_case_id=flow_run_id))
 
     cutoff = _iso(3600)
     rows = db.list_idle_warm_workers(cutoff)
@@ -77,9 +74,7 @@ def test_list_idle_warm_workers_includes_closed_case(tmp_path: Path) -> None:
 
 def test_list_idle_warm_workers_excludes_busy(tmp_path: Path) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
-    db.upsert_session(
-        _worker_session("s_busy", status=SessionStatus.BUSY, idle_sec=7200)
-    )
+    db.upsert_session(_worker_session("s_busy", status=SessionStatus.BUSY, idle_sec=7200))
 
     cutoff = _iso(3600)
     rows = db.list_idle_warm_workers(cutoff)
@@ -122,15 +117,16 @@ def test_reap_idle_warm_workers_closes_and_clears_affiliation(tmp_path: Path) ->
                 "UPDATE flow_runs SET status = 'closed' WHERE flow_run_id = ?",
                 (flow_run_id,),
             )
-        session = _worker_session(
-            "s_reap_me", idle_sec=7200, current_case_id=flow_run_id
-        )
+        session = _worker_session("s_reap_me", idle_sec=7200, current_case_id=flow_run_id)
         db.upsert_session(session)
         orch.session_store.save(session, touch=False)
 
-        with patch("src.control.db.get_db", return_value=db), \
-             patch.object(orch.session_service, "close_session") as mock_close:
+        with (
+            patch("src.control.db.get_db", return_value=db),
+            patch.object(orch.session_service, "close_session") as mock_close,
+        ):
             from src.services.session_service import CommandResult
+
             mock_close.return_value = CommandResult(True)
             import asyncio
 
@@ -150,14 +146,14 @@ def test_reap_idle_warm_workers_never_reaps_open_case(tmp_path: Path) -> None:
         orch = TaskOrchestrator()
         db = MeshDB(str(tmp_path / "mesh.db"))
         flow_run_id = db.create_flow_run("task_1", "in_progress")  # stays open
-        session = _worker_session(
-            "s_open_case_live", idle_sec=7200, current_case_id=flow_run_id
-        )
+        session = _worker_session("s_open_case_live", idle_sec=7200, current_case_id=flow_run_id)
         db.upsert_session(session)
         orch.session_store.save(session, touch=False)
 
-        with patch("src.control.db.get_db", return_value=db), \
-             patch.object(orch.session_service, "close_session") as mock_close:
+        with (
+            patch("src.control.db.get_db", return_value=db),
+            patch.object(orch.session_service, "close_session") as mock_close,
+        ):
             import asyncio
 
             reaped = asyncio.run(orch._reap_idle_warm_workers_once())

@@ -12,16 +12,21 @@ IR01 the 2026-10-09 incident end to end: a Manager-own turn, operator messages, 
      presents only the worker task, zero withdrawals, zero self-addressed rows, and
      the latest reply is in the chat window.
 """
+
 import asyncio
 import json
 
 import pytest
 
 from src.control import turn_admission as ta
-from src.core.interfaces import Session, SessionStatus as SS
+from src.core.interfaces import Session
+from src.core.interfaces import SessionStatus as SS
 from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _no_cli_spawn, _setup, _submit,
+    NOW,
+    _no_cli_spawn,
+    _setup,
+    _submit,
 )
 
 
@@ -41,16 +46,25 @@ def _env(tmp_path, monkeypatch):
 
 
 def _add_session(db, sid, *, status=SS.IDLE):
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="/tmp/repo",
-        status=status, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=status,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session(sid)
 
 
 def _complete(db, tid, *, status="completed"):
     tok = _run(db, tid)
-    assert db.complete_turn(tid, tok, {"success": status == "completed", "output": "ok"}, status=status)
+    assert db.complete_turn(
+        tid, tok, {"success": status == "completed", "output": "ok"}, status=status
+    )
 
 
 def _finish(db, o, tid, *, status="completed"):
@@ -67,8 +81,11 @@ def _rows(db, sql, *a):
 
 
 def _wakes(db):
-    return _rows(db, "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'continuation' "
-                     "ORDER BY queue_sequence")
+    return _rows(
+        db,
+        "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'continuation' "
+        "ORDER BY queue_sequence",
+    )
 
 
 def _drive(db, o, rounds=8):
@@ -91,15 +108,26 @@ def _bulk_noise(db, cid, *, events=520, session_rows=1050):
         conn.executemany(
             "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
             "payload_json, created_at) VALUES (?, 'task.attached', 'system', 'task', ?, '{}', ?)",
-            [(cid, f"junk-{i}", f"2026-10-09T00:{i // 60:02d}:{i % 60:02d}+00:00") for i in range(events)],
+            [
+                (cid, f"junk-{i}", f"2026-10-09T00:{i // 60:02d}:{i % 60:02d}+00:00")
+                for i in range(events)
+            ],
         )
         conn.executemany(
             "INSERT INTO mesh_tasks (id, session_id, machine_id, backend, action, payload, prompt, status, "
             "created_at, updated_at, completed_at, queue_protocol, turn_source, turn_kind, reply_text) "
             "VALUES (?, 'sess-1', 'worker-a', 'claude', 'resume_session', '{}', ?, 'completed', ?, ?, ?, "
             "0, 'human', 'instruction', 'old reply')",
-            [(f"old-{i}", f"old prompt {i}", f"2026-01-01T00:00:{i % 60:02d}.{i:06d}+00:00",
-              "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00") for i in range(session_rows)],
+            [
+                (
+                    f"old-{i}",
+                    f"old prompt {i}",
+                    f"2026-01-01T00:00:{i % 60:02d}.{i:06d}+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                )
+                for i in range(session_rows)
+            ],
         )
 
 
@@ -116,8 +144,14 @@ def test_IR01_incident_2026_10_09_wakes_exactly_once_with_only_the_worker(tmp_pa
     op1 = _submit(o, description="operator: enable the gpu", operation_id="op-1")
     _pass(db, o)
     tok = _run(db, op1)
-    child = _submit(o, description="worker: do gpu-enable", session_id="w-1",
-                    source="automation_session", join_case_id=cid, operation_id="d-1")
+    child = _submit(
+        o,
+        description="worker: do gpu-enable",
+        session_id="w-1",
+        source="automation_session",
+        join_case_id=cid,
+        operation_id="d-1",
+    )
     assert db.complete_turn(op1, tok, {"success": True, "output": "dispatched"}, status="completed")
     # 3. History far past every oldest-N window.
     _bulk_noise(db, cid)
@@ -137,8 +171,9 @@ def test_IR01_incident_2026_10_09_wakes_exactly_once_with_only_the_worker(tmp_pa
         assert str(t) not in wake["prompt"]
     assert _rows(db, "SELECT id FROM mesh_tasks WHERE status = 'withdrawn'") == []
     inbox = _rows(db, "SELECT * FROM agent_inbox")
-    assert [(m["about_task_id"], m["recipient_session_id"], m["state"]) for m in inbox] \
-        == [(str(child), "sess-1", "acked")]
+    assert [(m["about_task_id"], m["recipient_session_id"], m["state"]) for m in inbox] == [
+        (str(child), "sess-1", "acked")
+    ]
     assert not [m for m in inbox if m["recipient_session_id"] == m["sender_session_id"]]
     assert db.pending_for("sess-1").messages == []
     # The chat window holds the latest reply (newest window, not the oldest 1,000).
@@ -160,7 +195,10 @@ def _case(db, sid="sess-1"):
 
 
 def _msg_states(db):
-    return {r["about_task_id"]: r["state"] for r in _rows(db, "SELECT about_task_id, state FROM agent_inbox")}
+    return {
+        r["about_task_id"]: r["state"]
+        for r in _rows(db, "SELECT about_task_id, state FROM agent_inbox")
+    }
 
 
 def _admitted(db):
@@ -179,8 +217,10 @@ def _close(o, sid):
 
 def _expire_backoff(db):
     with db._write() as conn:
-        conn.execute("UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
-                     "WHERE state = 'pending'")
+        conn.execute(
+            "UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
+            "WHERE state = 'pending'"
+        )
 
 
 def test_M01_idle_recipient_is_woken_once_and_acked(tmp_path, monkeypatch):
@@ -200,12 +240,12 @@ def test_M02_busy_recipient_gets_one_wake_queued_behind_the_operator_turn(tmp_pa
     cid = _case(db)
     op = _submit(o, description="operator: long task", operation_id="op-1")
     _pass(db, o)
-    op_tok = _run(db, op)                      # the recipient is busy
+    op_tok = _run(db, op)  # the recipient is busy
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
     for _ in range(4):
         _tick(o)
         _pass(db, o)
-    assert _admitted(db) == 1                  # admitted once, queued behind, never interrupts
+    assert _admitted(db) == 1  # admitted once, queued behind, never interrupts
     (wake,) = _wakes(db)
     assert wake["status"] == "queued"
     assert db.pending_for("sess-1").carried_by(wake["id"])
@@ -221,16 +261,26 @@ def test_M03_dead_recipient_follows_recorded_lineage_to_its_successor(tmp_path, 
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
     # sess-1 dies; it was continued as sess-2 (recorded lineage).
     _close(o, "sess-1")
-    db.upsert_session(Session(session_id="sess-2", backend="claude", repo_path="/tmp/repo",
-                              status=SS.AWAITING_INPUT, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a", continued_from="sess-1"))
+    db.upsert_session(
+        Session(
+            session_id="sess-2",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.AWAITING_INPUT,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+            continued_from="sess-1",
+        )
+    )
     db.enroll_session("sess-2")
     ran = _drive(db, o)
     assert _admitted(db) == 1 and len(ran) == 1
     (wake,) = _wakes(db)
     assert wake["session_id"] == "sess-2"
     assert _rows(db, "SELECT recipient_session_id, state FROM agent_inbox") == [
-        {"recipient_session_id": "sess-2", "state": "acked"}]
+        {"recipient_session_id": "sess-2", "state": "acked"}
+    ]
 
 
 def test_M03b_dead_recipient_without_successor_dies_with_one_alert(tmp_path, monkeypatch):
@@ -262,12 +312,12 @@ def test_M04_gateway_restart_mid_delivery_never_double_delivers(tmp_path, monkey
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
-    _tick(o)                                     # admitted + claimed (delivered)
+    _tick(o)  # admitted + claimed (delivered)
     assert _admitted(db) == 1
-    o2 = _fresh(o, monkeypatch)                  # a new gateway process, same DB
+    o2 = _fresh(o, monkeypatch)  # a new gateway process, same DB
     for _ in range(3):
         _tick(o2)
-    assert _admitted(db) == 1                    # in flight ⇒ no second wake
+    assert _admitted(db) == 1  # in flight ⇒ no second wake
     ran = _drive(db, o2)
     assert len(ran) == 1 and _admitted(db) == 1
     assert _msg_states(db) == {"task_w1": "acked"}
@@ -304,7 +354,9 @@ def test_M06_out_of_band_tagged_review_acks_without_a_wake(tmp_path, monkeypatch
     assert db.pending_for("sess-1").messages == []
 
 
-def test_M06b_review_while_the_wake_is_queued_withdraws_it_once_and_never_readmits(tmp_path, monkeypatch):
+def test_M06b_review_while_the_wake_is_queued_withdraws_it_once_and_never_readmits(
+    tmp_path, monkeypatch
+):
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     op = _submit(o, description="operator: busy", operation_id="op-1")
@@ -325,7 +377,7 @@ def test_M07_operator_message_interleaving_before_the_wake_keeps_one_wake(tmp_pa
     cid = _case(db)
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
     op = _submit(o, description="operator: quick question", operation_id="op-1")  # queued first
-    _tick(o)                                     # wake queued behind the operator turn
+    _tick(o)  # wake queued behind the operator turn
     _pass(db, o)
     _complete(db, op)
     ran = _drive(db, o)
@@ -343,7 +395,7 @@ def test_M08_case_closed_with_pending_messages_kills_them_without_a_wake(tmp_pat
     assert _drive(db, o) == [] and _admitted(db) == 0
     (row,) = _rows(db, "SELECT state, last_error, alerted_at FROM agent_inbox")
     assert (row["state"], row["last_error"]) == ("dead", "case_closed")
-    assert row["alerted_at"]                     # deliberate close ⇒ no operator alert
+    assert row["alerted_at"]  # deliberate close ⇒ no operator alert
     assert db.pending_for("sess-1").messages == []
 
 
@@ -351,9 +403,17 @@ def test_M09_rebound_recipient_messages_follow_the_rebind_record(tmp_path, monke
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
-    db.upsert_session(Session(session_id="sess-9", backend="claude", repo_path="/tmp/repo",
-                              status=SS.AWAITING_INPUT, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="sess-9",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.AWAITING_INPUT,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session("sess-9")
     db.create_flow_link(cid, "session", "sess-9", "manager", created_by="system")  # rebind
     assert db.pending_for("sess-1").messages == []
@@ -362,12 +422,14 @@ def test_M09_rebound_recipient_messages_follow_the_rebind_record(tmp_path, monke
     assert _admitted(db) == 1 and _wakes(db)[0]["session_id"] == "sess-9" and len(ran) == 1
 
 
-def test_M10_wake_withdrawn_N_times_is_admitted_exactly_N_times_then_dead_and_alerted(tmp_path, monkeypatch):
+def test_M10_wake_withdrawn_N_times_is_admitted_exactly_N_times_then_dead_and_alerted(
+    tmp_path, monkeypatch
+):
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     op = _submit(o, description="operator: hold the session", operation_id="op-1")
     _pass(db, o)
-    _run(db, op)                                 # keeps every wake queued
+    _run(db, op)  # keeps every wake queued
     alerts = []
 
     class _N:
@@ -386,7 +448,11 @@ def test_M10_wake_withdrawn_N_times_is_admitted_exactly_N_times_then_dead_and_al
     assert _admitted(db) == ib.MAX_ATTEMPTS
     assert len(_withdrawn(db)) == ib.MAX_ATTEMPTS
     (row,) = _rows(db, "SELECT state, last_error, attempts FROM agent_inbox")
-    assert (row["state"], row["last_error"], row["attempts"]) == ("dead", "attempts_exhausted", ib.MAX_ATTEMPTS)
+    assert (row["state"], row["last_error"], row["attempts"]) == (
+        "dead",
+        "attempts_exhausted",
+        ib.MAX_ATTEMPTS,
+    )
     assert len(alerts) == 1 and alerts[0]["reason"] == "attempts_exhausted"
     assert db.pending_for("sess-1").messages == []
 
@@ -400,7 +466,7 @@ def test_M11_backoff_holds_redelivery(tmp_path, monkeypatch):
     assert db.withdraw_turn(w["id"], actor="operator:test")
     for _ in range(3):
         _tick(o)
-    assert _admitted(db) == 1                    # backoff (30 s) not elapsed
+    assert _admitted(db) == 1  # backoff (30 s) not elapsed
     (m,) = db.pending_for("sess-1").messages
     assert m.state == "pending" and m.attempts == 1 and m.ready_at > ib.now_iso()
 
@@ -420,10 +486,10 @@ def test_M12_producer_and_activation_read_the_same_function(tmp_path, monkeypatc
         return real(conn, recipient, **kw)
 
     monkeypatch.setattr(ib, "pending_for", spy)
-    phase["now"] = "producer"        # only the wake producer runs in a tick
+    phase["now"] = "producer"  # only the wake producer runs in a tick
     _tick(o)
     assert _admitted(db) == 1
-    phase["now"] = "activation"      # only the activation check runs in a pass
+    phase["now"] = "activation"  # only the activation check runs in a pass
     _pass(db, o)
     assert "producer" in calls and "activation" in calls
     (w,) = _wakes(db)
@@ -450,25 +516,50 @@ def test_M14_pre_inbox_token_wake_is_superseded_and_never_rearmed(tmp_path, monk
     deleted A82 producer wrote them (A104 Phase 5: no finalizer discharges the
     token any more — production has none left; it stays inert)."""
     from src.control.db import (
-        CONTINUATION_ACTION, CONTINUATION_MACHINE_SENTINEL, continuation_task_id,
+        CONTINUATION_ACTION,
+        CONTINUATION_MACHINE_SENTINEL,
+        continuation_task_id,
         producer_turn_id,
     )
 
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     cont_id = continuation_task_id(cid, 1)
-    db.enqueue_task(cont_id, session_id=None, machine_id=CONTINUATION_MACHINE_SENTINEL,
-                    backend="claude", action=CONTINUATION_ACTION,
-                    payload={"case_id": cid, "generation": 1, "session_id": "sess-1",
-                             "presented_task_ids": ["w1"]})
+    db.enqueue_task(
+        cont_id,
+        session_id=None,
+        machine_id=CONTINUATION_MACHINE_SENTINEL,
+        backend="claude",
+        action=CONTINUATION_ACTION,
+        payload={
+            "case_id": cid,
+            "generation": 1,
+            "session_id": "sess-1",
+            "presented_task_ids": ["w1"],
+        },
+    )
     turn_id = producer_turn_id(cont_id, "sess-1", 1)
     db.enqueue_turn(
-        turn_id, "sess-1", "claude", "resume_session", {"prompt": "legacy wake"},
-        operation_id=f"{cont_id}#1", turn_source="system", turn_kind="continuation",
-        idempotency_scope="automation:sess-1:continuation", flow_run_id=cid,
-        machine_id="worker-a", producer_token=cont_id,
-        producer_meta={"token_id": cont_id, "turn_id": turn_id, "attempt": 1, "case_id": cid,
-                       "generation": 1, "presented_task_ids": ["w1"]},
+        turn_id,
+        "sess-1",
+        "claude",
+        "resume_session",
+        {"prompt": "legacy wake"},
+        operation_id=f"{cont_id}#1",
+        turn_source="system",
+        turn_kind="continuation",
+        idempotency_scope="automation:sess-1:continuation",
+        flow_run_id=cid,
+        machine_id="worker-a",
+        producer_token=cont_id,
+        producer_meta={
+            "token_id": cont_id,
+            "turn_id": turn_id,
+            "attempt": 1,
+            "case_id": cid,
+            "generation": 1,
+            "presented_task_ids": ["w1"],
+        },
     )
     assert db.continuation_token_for_turn(turn_id)["id"] == cont_id
     assert _admitted(db) == 1
@@ -489,14 +580,14 @@ def test_M15_pause_handlers_run_for_every_open_case_even_with_an_empty_inbox(tmp
     resume themselves) — they must keep running for every open Case each tick,
     not only for Cases whose inbox holds something; a paused Case gets no wake."""
     db, o = _env(tmp_path, monkeypatch)
-    quiet = _case(db)                         # nothing in its inbox
+    quiet = _case(db)  # nothing in its inbox
     busy = db.open_case("other", "sess-1", role="manager")
     seed_finished_child(db, busy, "task_w1", requester="sess-1")
     seen = []
 
     async def quota(db_, cid):
         seen.append(cid)
-        return cid == busy                    # the Case with mail is quota-paused
+        return cid == busy  # the Case with mail is quota-paused
 
     async def transient(db_, cid):
         return False
@@ -505,7 +596,7 @@ def test_M15_pause_handlers_run_for_every_open_case_even_with_an_empty_inbox(tmp
     monkeypatch.setattr(o, "_handle_transient_paused_case", transient)
     _tick(o)
     assert quiet in seen and busy in seen
-    assert _admitted(db) == 0                  # paused ⇒ no wake
+    assert _admitted(db) == 0  # paused ⇒ no wake
     assert [m.state for m in db.pending_for("sess-1").messages] == ["pending"]
 
 
@@ -519,24 +610,36 @@ def test_M16_retry_of_a_failed_wake_carries_its_messages_no_second_wake(tmp_path
     _pass(db, o)
     (wake,) = _wakes(db)
     assert wake["status"] == "pending", wake["status"]
-    _complete(db, wake["id"], status="failed")          # e.g. a usage-limit failure
+    _complete(db, wake["id"], status="failed")  # e.g. a usage-limit failure
     (m,) = db.pending_for("sess-1").messages
     assert m.state == "pending" and m.attempts == 1
     # The A82 recovery producer admits retry R of the failed wake.
-    monkeypatch.setattr(db, "retry_decision", lambda sid, parent: types.SimpleNamespace(action="retry"))
+    monkeypatch.setattr(
+        db, "retry_decision", lambda sid, parent: types.SimpleNamespace(action="retry")
+    )
     r = db.enqueue_turn(
-        "rturn-1", "sess-1", "claude", "resume_session", {"task": {}}, body="retry",
-        operation_id="retry-1", turn_source="system", turn_kind="retry",
-        idempotency_scope="automation:sess-1:retry", admission_hash="h-retry",
-        parent_task_id=wake["id"], flow_run_id=cid, machine_id="worker-a",
+        "rturn-1",
+        "sess-1",
+        "claude",
+        "resume_session",
+        {"task": {}},
+        body="retry",
+        operation_id="retry-1",
+        turn_source="system",
+        turn_kind="retry",
+        idempotency_scope="automation:sess-1:retry",
+        admission_hash="h-retry",
+        parent_task_id=wake["id"],
+        flow_run_id=cid,
+        machine_id="worker-a",
     )
     (m,) = db.pending_for("sess-1").messages
     assert m.state == "delivered" and m.delivery_turn_id == str(r) and m.attempts == 2
     _expire_backoff(db)
     for _ in range(3):
         _tick(o)
-    assert _admitted(db) == 1                            # no second wake beside R
-    with db._write() as conn:                            # R activates (its token/pause are
+    assert _admitted(db) == 1  # no second wake beside R
+    with db._write() as conn:  # R activates (its token/pause are
         conn.execute("UPDATE mesh_tasks SET status = 'pending' WHERE id = ?", (str(r),))  # A82's)
     _complete(db, str(r))
     assert _msg_states(db) == {"task_w1": "acked"}

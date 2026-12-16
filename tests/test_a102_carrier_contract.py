@@ -1,4 +1,5 @@
 """A102: carrier-owned control reaches the single natural backend interface."""
+
 from __future__ import annotations
 
 import asyncio
@@ -15,18 +16,29 @@ from src.worker.agent import WorkerAgent, _execute_task
 
 def _row(action: str, native: str = "native") -> dict:
     return {
-        "id": "task", "session_id": "session", "backend": "claude", "action": action,
-        "payload": {"prompt": "prompt", "session": {
-            "session_id": "session", "backend": "claude", "repo_path": "/repo",
-            "backend_session_id": native,
-        }},
+        "id": "task",
+        "session_id": "session",
+        "backend": "claude",
+        "action": action,
+        "payload": {
+            "prompt": "prompt",
+            "session": {
+                "session_id": "session",
+                "backend": "claude",
+                "repo_path": "/repo",
+                "backend_session_id": native,
+            },
+        },
     }
 
 
 def _ownership() -> ManagedTurnOwnership:
     return ManagedTurnOwnership(
-        task_id="task", session_id="session", node_id="node",
-        claim_token="token", turn_uuid="uuid",
+        task_id="task",
+        session_id="session",
+        node_id="node",
+        claim_token="token",
+        turn_uuid="uuid",
     )
 
 
@@ -47,18 +59,27 @@ class _Backend:
         return ExecutionResult(True, "compacted")
 
 
-@pytest.mark.parametrize("action,native,operation", [
-    ("create_session", "", "create"), ("resume_session", "", "create"),
-    ("resume_session", "native", "resume"), ("compact_session", "native", "compact"),
-])
+@pytest.mark.parametrize(
+    "action,native,operation",
+    [
+        ("create_session", "", "create"),
+        ("resume_session", "", "create"),
+        ("resume_session", "native", "resume"),
+        ("compact_session", "native", "compact"),
+    ],
+)
 def test_claimed_turn_uses_natural_operation_and_carrier_control(action, native, operation):
     backend = _Backend()
     ownership = _ownership()
     on_process = lambda identity: None
-    out = asyncio.run(_execute_task(
-        _row(action, native), {"claude": backend},
-        ownership=ownership, on_process=on_process,
-    ))
+    out = asyncio.run(
+        _execute_task(
+            _row(action, native),
+            {"claude": backend},
+            ownership=ownership,
+            on_process=on_process,
+        )
+    )
     assert out["success"]
     kind, turn, prompt = backend.calls[0]
     assert kind == operation and turn.turn_uuid == ownership.turn_uuid
@@ -94,9 +115,9 @@ def test_old_cancel_without_bounded_turn_identity_fails_visibly(target):
 
 def test_turn_scoped_cancel_is_delivered_without_a_work_slot():
     calls: list[tuple[str, str]] = []
-    backend = SimpleNamespace(cancel=lambda session, turn_uuid: calls.append(
-        (session.session_id, turn_uuid)
-    ) or True)
+    backend = SimpleNamespace(
+        cancel=lambda session, turn_uuid: calls.append((session.session_id, turn_uuid)) or True
+    )
     row = _row("cancel_turn")
     row["payload"]["turn_uuid"] = "target"
     out = asyncio.run(_execute_task(row, {"claude": backend}))
@@ -113,8 +134,10 @@ def test_worker_advertises_only_installed_registered_adapters():
 def test_carrier_control_survives_31_minutes_of_native_progress(monkeypatch):
     now = [0.0]
     control = TurnControl(
-        turn_uuid="uuid", limits=TurnLimits(stall_sec=10, hard_cap_sec=7200),
-        ownership=_ownership(), progress=ProgressClock(now=lambda: now[0]),
+        turn_uuid="uuid",
+        limits=TurnLimits(stall_sec=10, hard_cap_sec=7200),
+        ownership=_ownership(),
+        progress=ProgressClock(now=lambda: now[0]),
     )
     monkeypatch.setattr("src.core.turn_liveness.turn_control", lambda *a, **k: control)
 
@@ -130,9 +153,13 @@ def test_carrier_control_survives_31_minutes_of_native_progress(monkeypatch):
             assert turn.expired() == "stalled"
             return ExecutionResult(True, "completed after progressing for 31 minutes")
 
-    out = asyncio.run(_execute_task(
-        _row("resume_session"), {"claude": Progressing()}, ownership=control.ownership,
-    ))
+    out = asyncio.run(
+        _execute_task(
+            _row("resume_session"),
+            {"claude": Progressing()},
+            ownership=control.ownership,
+        )
+    )
     assert out["success"] is True
 
 
@@ -163,7 +190,9 @@ def test_unclaimed_session_refusal_precedes_staged_attachment_side_effects(actio
 
 @pytest.mark.parametrize("executable", [None, "/fake/codex"])
 def test_missing_or_unsupported_codex_runtime_is_not_advertised(monkeypatch, executable):
-    monkeypatch.setattr("src.backends.codex_native.resolve_codex_executable", lambda env: executable)
+    monkeypatch.setattr(
+        "src.backends.codex_native.resolve_codex_executable", lambda env: executable
+    )
     monkeypatch.setattr("src.backends.codex_native._managed_protocol_supported", lambda *a: False)
     worker = WorkerAgent.__new__(WorkerAgent)
     worker.cfg = SimpleNamespace(backends=["claude", "codex"])
@@ -174,6 +203,7 @@ def test_missing_or_unsupported_codex_runtime_is_not_advertised(monkeypatch, exe
 def test_unavailable_probe_does_not_hide_healthy_adapters(monkeypatch):
     def failed_probe():
         raise OSError("runtime unavailable")
+
     monkeypatch.setattr("src.backends.registry.codex_runtime_available", failed_probe)
     worker = WorkerAgent.__new__(WorkerAgent)
     worker.cfg = SimpleNamespace(backends=["claude", "codex"])
@@ -181,11 +211,21 @@ def test_unavailable_probe_does_not_hide_healthy_adapters(monkeypatch):
     assert worker._managed_backends() == ["claude"]
 
 
-@pytest.mark.parametrize("payload", [
-    "[]", "broken JSON", [], False, 0, ["not", "an", "object"], {"metadata": ["bad"]},
-    {"session": ["bad"]}, {"prompt": ["bad"]},
-    {"metadata": {"staged_file": "bad"}},
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[]",
+        "broken JSON",
+        [],
+        False,
+        0,
+        ["not", "an", "object"],
+        {"metadata": ["bad"]},
+        {"session": ["bad"]},
+        {"prompt": ["bad"]},
+        {"metadata": {"staged_file": "bad"}},
+    ],
+)
 def test_malformed_task_payload_is_rejected_before_backend_or_attachment_access(payload):
     backend = _Backend()
     row = _row("resume_session")

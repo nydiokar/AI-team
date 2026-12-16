@@ -11,7 +11,7 @@ import json
 import logging
 import math
 from bisect import bisect_left, bisect_right
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -89,7 +89,7 @@ def build_session_timeline(
     bounded_limit: int = max(1, min(int(limit), 200))
     offset: int = _cursor_offset(cursor)
     source_limit: int = 500
-    generated_at: str = datetime.now(tz=timezone.utc).isoformat()
+    generated_at: str = datetime.now(tz=UTC).isoformat()
 
     tasks: list[dict[str, object]] = []
     nodes: list[dict[str, object]] = []
@@ -117,24 +117,21 @@ def build_session_timeline(
             lambda: db.list_jobs(session_id=session_id, limit=source_limit),
         )
         approvals, coverage["approvals"] = _load_list(
-            "approvals",
-            lambda: db.list_approvals(session_id=session_id, limit=source_limit)
+            "approvals", lambda: db.list_approvals(session_id=session_id, limit=source_limit)
         )
         coverage["artifacts"] = coverage["tasks"]
 
     if telemetry_store is not None:
         turns, telemetry_status = _load_list(
             "telemetry",
-            lambda: telemetry_store.list_turns(session_id=session_id, limit=source_limit)
+            lambda: telemetry_store.list_turns(session_id=session_id, limit=source_limit),
         )
         coverage["telemetry"] = (
             _telemetry_coverage(turns) if telemetry_status == "complete" else telemetry_status
         )
 
     nodes_by_id: dict[str, dict[str, object]] = {
-        str(node.get("node_id")): node
-        for node in nodes
-        if node.get("node_id")
+        str(node.get("node_id")): node for node in nodes if node.get("node_id")
     }
     turns_by_task: dict[str, dict[str, object]] = {
         str(turn.get("task_id") or turn.get("turn_id")): turn
@@ -202,7 +199,9 @@ def build_session_timeline(
                     id=f"task:{task_id}:artifact",
                     kind="artifact",
                     source="mesh_tasks",
-                    timestamp=_timestamp(task.get("completed_at"), task.get("updated_at"), task.get("created_at")),
+                    timestamp=_timestamp(
+                        task.get("completed_at"), task.get("updated_at"), task.get("created_at")
+                    ),
                     session_id=session_id,
                     task_id=task_id,
                     backend=_text(task.get("backend")) or None,
@@ -221,11 +220,18 @@ def build_session_timeline(
                 id=f"turn:{turn_id}",
                 kind="turn_event",
                 source="llm_turns",
-                timestamp=_timestamp(turn.get("ended_at"), turn.get("started_at"), turn.get("updated_at"), turn.get("created_at")),
+                timestamp=_timestamp(
+                    turn.get("ended_at"),
+                    turn.get("started_at"),
+                    turn.get("updated_at"),
+                    turn.get("created_at"),
+                ),
                 session_id=session_id,
                 task_id=_text(turn.get("task_id")) or None,
                 turn_id=turn_id,
-                node_id=_text(turn.get("execution_node_id")) or _text(turn.get("gateway_node_id")) or None,
+                node_id=_text(turn.get("execution_node_id"))
+                or _text(turn.get("gateway_node_id"))
+                or None,
                 backend=_text(turn.get("backend")) or None,
                 status=_text(turn.get("final_status")) or "unknown",
                 confidence="medium",
@@ -247,7 +253,9 @@ def build_session_timeline(
                 id=f"job:{job_id}",
                 kind="job_state",
                 source="jobs",
-                timestamp=_timestamp(job.get("finished_at"), job.get("updated_at"), job.get("started_at")),
+                timestamp=_timestamp(
+                    job.get("finished_at"), job.get("updated_at"), job.get("started_at")
+                ),
                 session_id=session_id,
                 job_id=job_id,
                 node_id=_text(job.get("node_id")) or None,
@@ -256,7 +264,9 @@ def build_session_timeline(
                 summary=f"Job {job.get('label') or job_id} {derived_job.state}",
                 detail={
                     "label": job.get("label"),
-                    "reason": "Result consumed; no pending continuation." if job.get("consumed_at") else None,
+                    "reason": "Result consumed; no pending continuation."
+                    if job.get("consumed_at")
+                    else None,
                     "exit_code": job.get("exit_code"),
                     "tail": _text(job.get("tail"))[:500] or None,
                 },
@@ -320,12 +330,17 @@ def build_session_timeline(
         )
     economics = _session_context_economics(turns, tasks, approvals)
     economics["compaction_coverage"] = (
-        "unavailable" if "unavailable" in (coverage["tasks"], coverage["telemetry"])
-        else "partial" if "partial" in (coverage["tasks"], coverage["telemetry"]) else "complete"
+        "unavailable"
+        if "unavailable" in (coverage["tasks"], coverage["telemetry"])
+        else "partial"
+        if "partial" in (coverage["tasks"], coverage["telemetry"])
+        else "complete"
     )
     economics["recovery_coverage"] = "unavailable"
     if db is not None and callable(getattr(db, "session_recovery_evidence", None)):
-        recovery_rows, recovery_coverage = _load_list("recovery_evidence", lambda: db.session_recovery_evidence(session_id))
+        recovery_rows, recovery_coverage = _load_list(
+            "recovery_evidence", lambda: db.session_recovery_evidence(session_id)
+        )
         economics["recovery_coverage"] = recovery_coverage
         economics["recoveries"] = _recovery_evidence(recovery_rows)
     # Single honest ordering pass over ALL items (incl. the session head).
@@ -389,7 +404,7 @@ def _timestamp(*values: object) -> str:
         text = _text(value)
         if text:
             return text
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _text(value: object) -> str:
@@ -521,7 +536,9 @@ def _loads_dict(raw: object) -> dict[str, Any]:
 
 
 def _session_context_economics(
-    turns: list[dict[str, object]], tasks: list[dict[str, object]], approvals: list[dict[str, object]],
+    turns: list[dict[str, object]],
+    tasks: list[dict[str, object]],
+    approvals: list[dict[str, object]],
 ) -> dict[str, Any]:
     from src.services.context_economics import (
         compaction_outcome,
@@ -533,16 +550,23 @@ def _session_context_economics(
     latest = turns[0] if turns else {}
     metrics = _loads_dict(latest.get("metrics"))
     result = context_economics(
-        metrics.get("turn_exit_context_tokens"), metrics.get("context_window_tokens"),
+        metrics.get("turn_exit_context_tokens"),
+        metrics.get("context_window_tokens"),
         turn_model(latest),
     ).model_dump()
     ordered = sorted(turns, key=lambda row: _text(row.get("started_at") or row.get("created_at")))
     by_task = {str(row.get("task_id") or row.get("turn_id")): row for row in turns}
     start_times = [_text(row.get("started_at") or row.get("created_at")) for row in ordered]
-    completed = sorted((row for row in turns if row.get("ended_at")), key=lambda row: _text(row.get("ended_at")))
+    completed = sorted(
+        (row for row in turns if row.get("ended_at")), key=lambda row: _text(row.get("ended_at"))
+    )
     end_times = [_text(row.get("ended_at")) for row in completed]
     compactions = sorted(
-        (row for row in tasks if row.get("turn_kind") == "compaction" or row.get("action") == "compact_session"),
+        (
+            row
+            for row in tasks
+            if row.get("turn_kind") == "compaction" or row.get("action") == "compact_session"
+        ),
         key=lambda row: _text(row.get("started_at") or row.get("created_at")),
     )
     outcomes: list[dict[str, Any]] = []
@@ -552,19 +576,28 @@ def _session_context_economics(
     for index, task in enumerate(compactions):
         start = _text(task.get("started_at") or task.get("created_at"))
         end = _text(task.get("completed_at"))
-        next_start = (_text(compactions[index + 1].get("started_at") or compactions[index + 1].get("created_at"))
-                      if index + 1 < len(compactions) else "")
+        next_start = (
+            _text(
+                compactions[index + 1].get("started_at") or compactions[index + 1].get("created_at")
+            )
+            if index + 1 < len(compactions)
+            else ""
+        )
         compact_turn = by_task.get(str(task.get("id")))
         native_boundaries = _loads_dict((compact_turn or {}).get("metrics")).get("compactions")
         before_index = bisect_right(end_times, start) - 1
         after_index = bisect_left(start_times, end) if end else len(ordered)
         before = completed[before_index] if before_index >= 0 else None
         after = ordered[after_index] if after_index < len(ordered) else None
-        if after and ((next_start and _text(after.get("started_at")) >= next_start)
-                      or _loads_dict(after.get("metrics")).get("compactions")):
+        if after and (
+            (next_start and _text(after.get("started_at")) >= next_start)
+            or _loads_dict(after.get("metrics")).get("compactions")
+        ):
             after = None  # another intervention makes attribution ambiguous
         # A native session replacement cannot prove the compactor's effect.
-        native_end = (compact_turn or {}).get("backend_session_id_end") or (before or {}).get("backend_session_id_end")
+        native_end = (compact_turn or {}).get("backend_session_id_end") or (before or {}).get(
+            "backend_session_id_end"
+        )
         if after and (not native_end or native_end != after.get("backend_session_id_start")):
             after = None
         before_tokens = _loads_dict((before or {}).get("metrics")).get("turn_exit_context_tokens")
@@ -572,14 +605,22 @@ def _session_context_economics(
         if native_boundaries:
             # A local /compact may report its boundary and cost without a model
             # request. Join the next observation, retaining the native before value.
-            manual_after[str(task.get("id"))] = after_tokens if task.get("status") == "completed" else None
+            manual_after[str(task.get("id"))] = (
+                after_tokens if task.get("status") == "completed" else None
+            )
             continue
         outcome = compaction_outcome(
-            str(task.get("id")), str(task.get("status") or "unknown"), before_tokens, after_tokens,
-            turn_model(after or before or {}), observed_turn_cost(by_task.get(str(task.get("id")))),
+            str(task.get("id")),
+            str(task.get("status") or "unknown"),
+            before_tokens,
+            after_tokens,
+            turn_model(after or before or {}),
+            observed_turn_cost(by_task.get(str(task.get("id")))),
         ).model_dump()
         outcome["observed_at"] = end or start
-        outcome["measurement"] = "observed" if after_tokens is not None else "awaiting_next_context_observation"
+        outcome["measurement"] = (
+            "observed" if after_tokens is not None else "awaiting_next_context_observation"
+        )
         outcomes.append(outcome)
     for turn in ordered:
         boundaries = _loads_dict(turn.get("metrics")).get("compactions", [])
@@ -589,27 +630,50 @@ def _session_context_economics(
             if after_tokens is None and index == len(boundaries) - 1:
                 after_tokens = manual_after.get(str(turn.get("task_id") or turn.get("turn_id")))
             outcome = compaction_outcome(
-                str(boundary.get("event_id")), str(manual_task.get("status")) if manual_task else "completed", boundary.get("before_tokens"),
-                after_tokens, turn_model(turn),
-                observed_turn_cost(turn) if str(turn.get("task_id") or turn.get("turn_id")) in compact_task_ids else None,
+                str(boundary.get("event_id")),
+                str(manual_task.get("status")) if manual_task else "completed",
+                boundary.get("before_tokens"),
+                after_tokens,
+                turn_model(turn),
+                observed_turn_cost(turn)
+                if str(turn.get("task_id") or turn.get("turn_id")) in compact_task_ids
+                else None,
             ).model_dump()
-            outcome["observed_at"] = boundary.get("observed_at") or turn.get("started_at") or turn.get("created_at") or ""
+            outcome["observed_at"] = (
+                boundary.get("observed_at")
+                or turn.get("started_at")
+                or turn.get("created_at")
+                or ""
+            )
             outcome["measurement"] = "native_boundary_observed"
             outcome["trigger"] = boundary.get("trigger")
             outcomes.append(outcome)
-    result["compactions"] = sorted(outcomes, key=lambda row: str(row.get("observed_at") or ""), reverse=True)[:20]
+    result["compactions"] = sorted(
+        outcomes, key=lambda row: str(row.get("observed_at") or ""), reverse=True
+    )[:20]
     result["recoveries"] = [
-        {"task_id": task.get("id"), "kind": task.get("turn_kind"), "status": task.get("status"),
-         "observed_usd": observed_turn_cost(by_task.get(str(task.get("id")))),
-         "tokens": _loads_dict((by_task.get(str(task.get("id"))) or {}).get("metrics")),
-         "cost_basis": "recorded_tokens_api_equivalent"}
-        for task in tasks if task.get("turn_kind") in ("respawn", "retry")
+        {
+            "task_id": task.get("id"),
+            "kind": task.get("turn_kind"),
+            "status": task.get("status"),
+            "observed_usd": observed_turn_cost(by_task.get(str(task.get("id")))),
+            "tokens": _loads_dict((by_task.get(str(task.get("id"))) or {}).get("metrics")),
+            "cost_basis": "recorded_tokens_api_equivalent",
+        }
+        for task in tasks
+        if task.get("turn_kind") in ("respawn", "retry")
     ][:20]
     result["proposals"] = [
-        {"approval_id": row.get("id"), "status": row.get("status"), "created_at": row.get("created_at"),
-         "action": row.get("action"), "estimate": _recovery_proposal(row).get("estimate"),
-         "cost_scope": _recovery_proposal(row).get("cost_scope")}
-        for row in approvals if row.get("action") in ("case_manager_respawn", "case_resume")
+        {
+            "approval_id": row.get("id"),
+            "status": row.get("status"),
+            "created_at": row.get("created_at"),
+            "action": row.get("action"),
+            "estimate": _recovery_proposal(row).get("estimate"),
+            "cost_scope": _recovery_proposal(row).get("cost_scope"),
+        }
+        for row in approvals
+        if row.get("action") in ("case_manager_respawn", "case_resume")
     ][:20]
     result["history_limit"] = 500
     return result
@@ -621,18 +685,46 @@ def _recovery_proposal(row: dict[str, object]) -> dict[str, Any]:
     payload = _loads_dict(row.get("payload"))
     estimate = _loads_dict(payload.get("estimate"))
     bounded_estimate = {
-        key: value for key, value in estimate.items()
-        if key in ("known", "usd", "cache_creation_tokens", "basis", "context_quality", "observed_at", "reason", "session_id", "model")
+        key: value
+        for key, value in estimate.items()
+        if key
+        in (
+            "known",
+            "usd",
+            "cache_creation_tokens",
+            "basis",
+            "context_quality",
+            "observed_at",
+            "reason",
+            "session_id",
+            "model",
+        )
         and isinstance(value, (str, int, float, bool, type(None)))
         and (not isinstance(value, str) or len(value) <= 128)
-        and (type(value) not in (int, float) or (-2**63 <= value <= 2**63 - 1 and math.isfinite(value)))
+        and (
+            type(value) not in (int, float)
+            or (-(2**63) <= value <= 2**63 - 1 and math.isfinite(value))
+        )
     }
-    bounded_estimate = {"known": False, "reason": "no_recorded_estimate", "session_id": row.get("session_id"),
-                        "model": None, "cache_creation_tokens": None, "usd": None, "basis": "unknown", **bounded_estimate}
+    bounded_estimate = {
+        "known": False,
+        "reason": "no_recorded_estimate",
+        "session_id": row.get("session_id"),
+        "model": None,
+        "cache_creation_tokens": None,
+        "usd": None,
+        "basis": "unknown",
+        **bounded_estimate,
+    }
     economics = _loads_dict(estimate.get("economics"))
     bounded_estimate["economics"] = {
-        key: value if type(value) in (int, float) and -2**63 <= value <= 2**63 - 1 and math.isfinite(value) else None
-        for key, value in ((key, economics.get(key)) for key in ("context_used_ratio", "warm_read_usd", "cold_premium_usd"))
+        key: value
+        if type(value) in (int, float) and -(2**63) <= value <= 2**63 - 1 and math.isfinite(value)
+        else None
+        for key, value in (
+            (key, economics.get(key))
+            for key in ("context_used_ratio", "warm_read_usd", "cold_premium_usd")
+        )
     }
     return {
         "mode": str(payload.get("mode") or "")[:32],
@@ -641,23 +733,46 @@ def _recovery_proposal(row: dict[str, object]) -> dict[str, Any]:
     }
 
 
-
 def _recovery_evidence(rows: list[dict[str, object]]) -> list[dict[str, Any]]:
     from src.services.context_economics import observed_turn_cost
 
     result: list[dict[str, Any]] = []
     for row in rows:
-        turn = {**row, "metrics": _loads_dict(row.get("metrics_json")),
-                "coverage": _loads_dict(row.get("coverage_json")),
-                "observed_models": _loads_list(row.get("observed_models"))}
-        estimate = _recovery_proposal({"action": "case_resume", "payload": row.get("payload")}).get("estimate")
-        result.append({"task_id": row.get("task_id"), "status": row.get("status"),
-                       "session_id": row.get("session_id"), "prior_session_id": row.get("prior_session_id"),
-                       "kind": row.get("turn_kind"), "observed_usd": observed_turn_cost(turn),
-                       "estimate": estimate, "cost_basis": (
-                           "sdk_reported_estimate" if turn["metrics"].get("provider_reported_cost_usd") is not None
-                           else "recorded_tokens_api_equivalent_5m_write"),
-                       "tokens": {key: turn["metrics"].get(key) for key in (
-                           "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
-                           "turn_entry_context_tokens", "turn_exit_context_tokens", "context_used_ratio")}})
+        turn = {
+            **row,
+            "metrics": _loads_dict(row.get("metrics_json")),
+            "coverage": _loads_dict(row.get("coverage_json")),
+            "observed_models": _loads_list(row.get("observed_models")),
+        }
+        estimate = _recovery_proposal({"action": "case_resume", "payload": row.get("payload")}).get(
+            "estimate"
+        )
+        result.append(
+            {
+                "task_id": row.get("task_id"),
+                "status": row.get("status"),
+                "session_id": row.get("session_id"),
+                "prior_session_id": row.get("prior_session_id"),
+                "kind": row.get("turn_kind"),
+                "observed_usd": observed_turn_cost(turn),
+                "estimate": estimate,
+                "cost_basis": (
+                    "sdk_reported_estimate"
+                    if turn["metrics"].get("provider_reported_cost_usd") is not None
+                    else "recorded_tokens_api_equivalent_5m_write"
+                ),
+                "tokens": {
+                    key: turn["metrics"].get(key)
+                    for key in (
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_tokens",
+                        "cache_creation_tokens",
+                        "turn_entry_context_tokens",
+                        "turn_exit_context_tokens",
+                        "context_used_ratio",
+                    )
+                },
+            }
+        )
     return result

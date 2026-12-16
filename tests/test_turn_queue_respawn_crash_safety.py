@@ -18,10 +18,11 @@ the in-process TestClient with injected faults:
 
 No paid CLI (autouse spawn guard from the producer-1 suite).
 """
+
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,11 +32,16 @@ import src.control.node_registry as nr_mod
 import src.control.task_server as ts_server
 import src.worker.agent as agent_mod
 from src.control import turn_admission as ta
-from src.control.db import MeshDB, respawn_task_id
+from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from tests.test_turn_queue_4b import _pass, _wire
 from tests.test_turn_queue_carrier_integration import (
-    NODE, TOKEN, _ClientHTTP, _FakeBackend, _row, _worker,
+    NODE,
+    TOKEN,
+    _ClientHTTP,
+    _FakeBackend,
+    _row,
+    _worker,
 )
 from tests.test_turn_queue_producer1 import NOW, _no_cli_spawn  # noqa: F401  (autouse)
 
@@ -76,7 +82,7 @@ class _Counting(_FakeBackend):
         super().__init__()
         self.invocations: int = 0
 
-    async def __call__(self, *a: Any, **k: Any) -> Dict[str, Any]:
+    async def __call__(self, *a: Any, **k: Any) -> dict[str, Any]:
         self.invocations += 1
         return await super().__call__(*a, **k)
 
@@ -87,10 +93,17 @@ def _env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[MeshDB, Any, s
     monkeypatch.setattr(ts_server, "get_db", lambda: db)
     monkeypatch.setattr(nr_mod, "_registry", nr_mod.NodeRegistry())
     monkeypatch.setattr(ts_server, "_worker_token", lambda: TOKEN)
-    db.upsert_session(Session(
-        session_id=DEAD, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.CLOSED, created_at=NOW, updated_at=NOW, machine_id=NODE,
-    ))
+    db.upsert_session(
+        Session(
+            session_id=DEAD,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.CLOSED,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
     db.enroll_session(DEAD)
     from src.core.session_task_queue import SessionTaskQueue
     from src.orchestrator import TaskOrchestrator
@@ -105,8 +118,9 @@ def _env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[MeshDB, Any, s
     o._emit_event = lambda name, task, data=None: o.events.append(name)
     o._emit_turn_telemetry = lambda name, task, data=None, **k: o.events.append(name)
     _wire(o)
-    case_id: str = db.open_case("ship X", DEAD, role="manager",
-                                completion_criteria='{"round_cap": 5}')
+    case_id: str = db.open_case(
+        "ship X", DEAD, role="manager", completion_criteria='{"round_cap": 5}'
+    )
     return db, o, case_id
 
 
@@ -114,9 +128,13 @@ def _respawn(o: Any, db: MeshDB, case_id: str) -> bool:
     return asyncio.run(o._respawn_manager_managed(db, case_id, 1, DEAD, "ship X"))
 
 
-def _respawn_turns(db: MeshDB) -> List[Dict[str, Any]]:
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'respawn'").fetchall()]
+def _respawn_turns(db: MeshDB) -> list[dict[str, Any]]:
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'respawn'")
+        .fetchall()
+    ]
 
 
 def _session_count(db: MeshDB) -> int:
@@ -183,8 +201,11 @@ def test_respawn_start_never_acked_releases_not_invoked_then_runs_once(tmp_path,
     assert backend.invocations == 0
     row = _row(db, tid)
     assert row["status"] == "pending" and not row["claim_token"], row
-    old_tokens = {c[2]["claim_token"] for c in http.calls
-                  if c[0] == "POST" and c[1].endswith("/start-managed")}
+    old_tokens = {
+        c[2]["claim_token"]
+        for c in http.calls
+        if c[0] == "POST" and c[1].endswith("/start-managed")
+    }
     assert len(old_tokens) == 1
 
     http.lose_start = 0
@@ -231,9 +252,15 @@ def test_respawn_carrier_crash_between_claim_and_start_refuses_old_grant(tmp_pat
     # The old grant is refused at start under the new incarnation AND when the
     # stale incarnation is replayed from the durable claim record.
     for inc in ("inc-2", "inc-1"):
-        r = http.client.post(f"/tasks/{tid}/start-managed", json={
-            "node_id": NODE, "claim_token": old_token, "incarnation_id": inc,
-        }, headers={"Authorization": f"Bearer {TOKEN}"})
+        r = http.client.post(
+            f"/tasks/{tid}/start-managed",
+            json={
+                "node_id": NODE,
+                "claim_token": old_token,
+                "incarnation_id": inc,
+            },
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
         assert r.status_code == 409, (inc, r.status_code, r.text)
     assert _row(db, tid)["status"] == "pending"
 

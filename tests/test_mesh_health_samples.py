@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from src.control.db import MeshDB
@@ -47,7 +47,7 @@ def test_record_mesh_health_sample_captures_current_mesh_load(tmp_path: Path) ->
 
 def test_mesh_health_sample_retention_prunes_old_rows(tmp_path: Path) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
-    old_time = (datetime.utcnow() - timedelta(hours=3)).isoformat()
+    old_time = (datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=3)).isoformat()
     db._conn().execute(
         """
         INSERT INTO mesh_health_samples (

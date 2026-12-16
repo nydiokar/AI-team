@@ -23,6 +23,7 @@ IB08 state transitions are conditional (idempotent) and attempts are bounded (D3
 IB09 an agent→agent send is a request: its completion lands in the sender's inbox
 IB10 migration keeps every ``completion_outbox`` row (none silently dropped)
 """
+
 import json
 import sqlite3
 
@@ -31,10 +32,14 @@ import pytest
 from src.control import agent_inbox as ib
 from src.control import turn_admission as ta
 from src.control.db import MeshDB
-from src.core.interfaces import Session, SessionStatus as SS
+from src.core.interfaces import Session
+from src.core.interfaces import SessionStatus as SS
 from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _no_cli_spawn, _setup, _submit,
+    NOW,
+    _no_cli_spawn,
+    _setup,
+    _submit,
 )
 
 
@@ -53,10 +58,17 @@ def _env(tmp_path, monkeypatch):
 
 
 def _add_session(db, sid):
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="/tmp/repo",
-        status=SS.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session(sid)
 
 
@@ -68,20 +80,31 @@ def _finish(db, o, tid, *, status="completed"):
 
 
 def _inbox(db):
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM agent_inbox ORDER BY created_at, message_id").fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM agent_inbox ORDER BY created_at, message_id")
+        .fetchall()
+    ]
 
 
 def _dispatch(o, target, cid, *, requester=None, op):
-    kw = dict(description=f"work for {target}", session_id=target, source="automation_session",
-              join_case_id=cid, operation_id=op)
+    kw = dict(
+        description=f"work for {target}",
+        session_id=target,
+        source="automation_session",
+        join_case_id=cid,
+        operation_id=op,
+    )
     if requester is not None:
         kw["requester_session_id"] = requester
     return _submit(o, **kw)
 
 
 # IB01 ---------------------------------------------------------------------- #
-def test_IB01_incident_shape_only_the_dispatched_worker_reaches_the_requester(tmp_path, monkeypatch):
+def test_IB01_incident_shape_only_the_dispatched_worker_reaches_the_requester(
+    tmp_path, monkeypatch
+):
     db, o = _env(tmp_path, monkeypatch)
     _add_session(db, "w-1")
     cid = db.open_case("ship X", "sess-1", role="manager")
@@ -126,8 +149,12 @@ def test_IB01b_a_wake_turn_completion_produces_no_row(tmp_path, monkeypatch):
     seed_finished_child(db, cid, "child-1", requester="sess-1")
     (msg,) = _inbox(db)
     assert asyncio.run(o._wake_dispatcher_tick_once()) == 1
-    wakes = [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'continuation'").fetchall()]
+    wakes = [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'continuation'")
+        .fetchall()
+    ]
     (wake,) = wakes
     assert _inbox(db)[0]["state"] == "delivered"
     _finish(db, o, wake["id"])
@@ -194,7 +221,11 @@ def test_IB05_requester_resolved_server_side_from_the_executing_case_member(tmp_
     _pass(db, o)
     _run(db, mgr_turn)
     child = _dispatch(o, "w-1", cid, op="d-1")
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),))
+        .fetchone()
+    )
     assert row["sender_session_id"] == "sess-1"
 
 
@@ -205,9 +236,15 @@ def test_IB05b_ambiguous_or_absent_executor_resolves_to_nobody(tmp_path, monkeyp
     cid = db.open_case("ship X", "sess-1", role="manager")
     # Nobody executing ⇒ no requester (never a role lookup).
     child = _dispatch(o, "w-1", cid, op="d-1")
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),))
+        .fetchone()
+    )
     assert row["sender_session_id"] is None
-    events = [e for e in db.list_flow_events(cid) if e["event_type"] == "inbox.requester_unresolved"]
+    events = [
+        e for e in db.list_flow_events(cid) if e["event_type"] == "inbox.requester_unresolved"
+    ]
     assert len(events) == 1 and events[0]["entity_id"] == str(child)
 
 
@@ -215,11 +252,22 @@ def test_IB05b_ambiguous_or_absent_executor_resolves_to_nobody(tmp_path, monkeyp
 def test_IB06_a_session_never_addresses_itself(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
     cid = db.open_case("ship X", "sess-1", role="manager")
-    t = _submit(o, description="self", session_id="sess-1", source="automation_session",
-                join_case_id=cid, operation_id="s-1", requester_session_id="sess-1")
+    t = _submit(
+        o,
+        description="self",
+        session_id="sess-1",
+        source="automation_session",
+        join_case_id=cid,
+        operation_id="s-1",
+        requester_session_id="sess-1",
+    )
     _finish(db, o, t)
     assert _inbox(db) == []
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(t),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(t),))
+        .fetchone()
+    )
     assert row["sender_session_id"] is None
 
 
@@ -239,8 +287,12 @@ def test_IB07_pending_for_returns_messages_and_outstanding_requests(tmp_path, mo
     assert db.pending_for("sess-1", case_id="other-case").messages == []
     assert db.pending_for("w-1").messages == [] and db.pending_for("w-1").outstanding_task_ids == []
     # Index-served: the pending read never scans the table.
-    plan = " ".join(r[3] for r in db._conn().execute(
-        "EXPLAIN QUERY PLAN " + ib.PENDING_SQL, ("sess-1", None, None, ib.PENDING_LIMIT)).fetchall())
+    plan = " ".join(
+        r[3]
+        for r in db._conn()
+        .execute("EXPLAIN QUERY PLAN " + ib.PENDING_SQL, ("sess-1", None, None, ib.PENDING_LIMIT))
+        .fetchall()
+    )
     assert "idx_agent_inbox_pending" in plan and "SCAN agent_inbox" not in plan
 
 
@@ -316,7 +368,11 @@ def test_IB09_completion_is_addressed_by_the_persisted_requester_only(tmp_path, 
         conn.execute("UPDATE mesh_tasks SET sender_session_id = 'w-1' WHERE id = ?", (str(t),))
     _finish(db, o, t)
     (row,) = _inbox(db)
-    assert (row["about_task_id"], row["recipient_session_id"], row["sender_session_id"]) == (str(t), "w-1", "sess-1")
+    assert (row["about_task_id"], row["recipient_session_id"], row["sender_session_id"]) == (
+        str(t),
+        "w-1",
+        "sess-1",
+    )
     assert row["case_id"] is None  # Case is provenance only; none here
 
 
@@ -332,10 +388,13 @@ def test_IB10_migration_keeps_every_outbox_row(tmp_path, historical_mesh_db):
             conn.execute(
                 "INSERT INTO completion_outbox (child_task_id, case_id, outcome, created_at, delivered_at, delivery_reason) "
                 "VALUES (?, 'case-1', 'success', '2026-10-09T14:00:00+00:00', ?, ?)",
-                (tid, delivered, "wake" if delivered else None))
+                (tid, delivered, "wake" if delivered else None),
+            )
     db.close()
     reopened = MeshDB(path)
-    rows = {r["about_task_id"]: dict(r) for r in reopened._conn().execute("SELECT * FROM agent_inbox")}
+    rows = {
+        r["about_task_id"]: dict(r) for r in reopened._conn().execute("SELECT * FROM agent_inbox")
+    }
     assert set(rows) == {"t-a", "t-b"}
     assert rows["t-a"]["state"] == "dead" and rows["t-a"]["last_error"] == "unaddressed_pre_inbox"
     assert rows["t-b"]["state"] == "acked"
@@ -356,10 +415,13 @@ def test_IB11_http_requester_field_is_honoured_only_for_automation(monkeypatch):
             seen.append(kw.get("requester_session_id"))
             return "t-1"
 
-    body = api.InstructionBody(description="x", session_id="w-1", case_id="c-1",
-                               requester_session_id="mgr-1")
+    body = api.InstructionBody(
+        description="x", session_id="w-1", case_id="c-1", requester_session_id="mgr-1"
+    )
     session = type("S", (), {"session_id": "w-1", "repo_path": "/tmp"})()
-    asyncio.run(api._submit_managed_instruction(_Orch(), body, session, None, principal="automation"))
+    asyncio.run(
+        api._submit_managed_instruction(_Orch(), body, session, None, principal="automation")
+    )
     asyncio.run(api._submit_managed_instruction(_Orch(), body, session, None, principal=None))
     assert seen == ["mgr-1", None]
 
@@ -376,13 +438,17 @@ def test_IB12_stale_explicit_requester_falls_back_to_the_executing_member(tmp_pa
     executing Case member is used instead."""
     db, o = _env(tmp_path, monkeypatch)
     _add_session(db, "w-1")
-    _add_session(db, "stale-sess")            # open, but not in this Case
+    _add_session(db, "stale-sess")  # open, but not in this Case
     cid = db.open_case("ship X", "sess-1", role="manager")
     mgr = _submit(o, description="operator: go", operation_id="op-1")
     _pass(db, o)
     _run(db, mgr)
     child = _dispatch(o, "w-1", cid, requester="stale-sess", op="d-1")
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),))
+        .fetchone()
+    )
     assert row["sender_session_id"] == "sess-1"
     (ev,) = _unresolved(db, cid)
     assert json.loads(ev["payload_json"])["reason"] == "explicit_requester_rejected"
@@ -395,12 +461,16 @@ def test_IB13_valid_explicit_worker_requester_wins_over_server_resolution(tmp_pa
     for sid in ("w-1", "w-2"):
         _add_session(db, sid)
     cid = db.open_case("ship X", "sess-1", role="manager")
-    _dispatch(o, "w-1", cid, requester="sess-1", op="d-1")      # w-1 joins the Case
+    _dispatch(o, "w-1", cid, requester="sess-1", op="d-1")  # w-1 joins the Case
     mgr = _submit(o, description="operator: go", operation_id="op-1")
     _pass(db, o)
-    _run(db, mgr)                                                # Manager executing too
+    _run(db, mgr)  # Manager executing too
     second = _dispatch(o, "w-2", cid, requester="w-1", op="d-2")
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(second),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(second),))
+        .fetchone()
+    )
     assert row["sender_session_id"] == "w-1"
     assert _unresolved(db, cid) == []
 
@@ -410,8 +480,15 @@ def test_IB14_invalid_requester_and_nobody_executing_is_audited_not_silent(tmp_p
     _add_session(db, "w-1")
     cid = db.open_case("ship X", "sess-1", role="manager")
     child = _dispatch(o, "w-1", cid, requester="no-such-session", op="d-1")
-    row = db._conn().execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),)).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT sender_session_id FROM mesh_tasks WHERE id = ?", (str(child),))
+        .fetchone()
+    )
     assert row["sender_session_id"] is None
     (ev,) = _unresolved(db, cid)
     payload = json.loads(ev["payload_json"])
-    assert payload["reason"] == "explicit_requester_rejected" and payload["explicit"] == "no-such-session"
+    assert (
+        payload["reason"] == "explicit_requester_rejected"
+        and payload["explicit"] == "no-such-session"
+    )

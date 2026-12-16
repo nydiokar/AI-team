@@ -1,4 +1,5 @@
 """Completion federation protocol: in-process HTTP, bounded input/output, real SQLite."""
+
 from __future__ import annotations
 
 import io
@@ -35,11 +36,16 @@ def test_completion_api_bounds_auth_failure_and_serialization_gate(api, monkeypa
     db, client = api
     auth = {"Authorization": "Bearer completion-test"}
     schema = client.get("/openapi.json").json()
-    assert schema["paths"]["/jobs/completions"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
+    assert schema["paths"]["/jobs/completions"]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"] == {
         "$ref": "#/components/schemas/JobCompletionPage",
     }
     assert client.get("/jobs/completions").status_code in (401, 403)
-    assert client.get("/jobs/completions", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert (
+        client.get("/jobs/completions", headers={"Authorization": "Bearer wrong"}).status_code
+        == 401
+    )
     for query in ("limit=0", "limit=26", "after_id=x%20y", "after_id=" + "x" * 129):
         assert client.get("/jobs/completions?" + query, headers=auth).status_code == 422
     assert client.get("/jobs/completions", headers=auth).json() == {"jobs": [], "next_cursor": None}
@@ -56,8 +62,10 @@ def test_completion_api_bounds_auth_failure_and_serialization_gate(api, monkeypa
     slots.release()
     monkeypatch.setattr(task_server, "get_db", lambda: db)
     with monkeypatch.context() as backing_failure:
+
         def unavailable(*args, **kwargs):
             raise sqlite3.OperationalError("private db path")
+
         backing_failure.setattr(db, "job_completion_page", unavailable)
         response = client.get("/jobs/completions", headers=auth)
         assert response.status_code == 503
@@ -85,11 +93,18 @@ def test_result_api_ownership_bounds_gate_and_backing_failure(api, monkeypatch) 
     body = {"session_id": "sess-1", "node_id": "worker-a"}
     _register(db, "job_read", agent=True)
     assert client.post("/jobs/job_read/result", json=body).status_code in (401, 403)
-    assert client.post("/jobs/job_read/result", content=b"x" * 2049, headers=auth).status_code == 413
+    assert (
+        client.post("/jobs/job_read/result", content=b"x" * 2049, headers=auth).status_code == 413
+    )
     assert client.post("/jobs/job_read/result", content=b"{", headers=auth).status_code == 422
     for invalid in ({**body, "session_id": "x" * 129}, {**body, "extra": "x"}):
         assert client.post("/jobs/job_read/result", json=invalid, headers=auth).status_code == 422
-    assert client.post("/jobs/job_read/result", json={**body, "session_id": "other"}, headers=auth).status_code == 403
+    assert (
+        client.post(
+            "/jobs/job_read/result", json={**body, "session_id": "other"}, headers=auth
+        ).status_code
+        == 403
+    )
     assert client.post("/jobs/missing/result", json=body, headers=auth).status_code == 404
     running = client.post("/jobs/job_read/result", json=body, headers=auth)
     assert running.status_code == 200 and not running.json()["consumed"]
@@ -111,7 +126,9 @@ def test_result_api_ownership_bounds_gate_and_backing_failure(api, monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_federation_more_than_50_old_starts_and_late_transition_behind_cursor(api, tmp_path, monkeypatch) -> None:
+async def test_federation_more_than_50_old_starts_and_late_transition_behind_cursor(
+    api, tmp_path, monkeypatch
+) -> None:
     remote_db, api_client = api
     local, orch = _env(tmp_path / "local", monkeypatch)
     monkeypatch.setattr(config.mesh, "jobs_read_mode", "federated")
@@ -125,12 +142,17 @@ async def test_federation_more_than_50_old_starts_and_late_transition_behind_cur
 
     def urlopen(request, timeout) -> io.BytesIO:
         calls.append(request.full_url)
-        response = api_client.get(request.full_url.replace("http://remote", ""), headers={"Authorization": "Bearer completion-test"})
+        response = api_client.get(
+            request.full_url.replace("http://remote", ""),
+            headers={"Authorization": "Bearer completion-test"},
+        )
         assert response.status_code == 200
         return io.BytesIO(response.content)
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    orch._remote_jobs_client = lambda: TaskServerClient("http://remote", "completion-test", timeout=2)
+    orch._remote_jobs_client = lambda: TaskServerClient(
+        "http://remote", "completion-test", timeout=2
+    )
     orch.notifier.notify_task_outcome = AsyncMock()
     await orch._poll_job_completions_once()
     assert len(calls) == 4  # bounded per pass even with a larger backlog
@@ -138,15 +160,30 @@ async def test_federation_more_than_50_old_starts_and_late_transition_behind_cur
     for _ in range(9):
         await orch._poll_job_completions_once()
     assert {c.args[0] for c in orch.notifier.notify_task_outcome.call_args_list} == {
-        "a_late", *(f"j{i:03d}" for i in range(130)),
+        "a_late",
+        *(f"j{i:03d}" for i in range(130)),
     }
     assert orch.notifier.notify_task_outcome.call_count == 131
-    assert local._conn().execute("SELECT COUNT(*) FROM job_completion_effects WHERE notification_state='done' AND action_state='done'").fetchone()[0] == 131
+    assert (
+        local._conn()
+        .execute(
+            "SELECT COUNT(*) FROM job_completion_effects WHERE notification_state='done' AND action_state='done'"
+        )
+        .fetchone()[0]
+        == 131
+    )
 
 
-@pytest.mark.parametrize("body", [b"{", b"x" * 1048577, json.dumps({"jobs": [], "next_cursor": "stuck"}).encode(),
-                                      json.dumps({"jobs": [{"id": "x", "status": "garbage"}], "next_cursor": None}).encode()],
-                         ids=["truncated", "oversized", "stuck", "invalid-status"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"{",
+        b"x" * 1048577,
+        json.dumps({"jobs": [], "next_cursor": "stuck"}).encode(),
+        json.dumps({"jobs": [{"id": "x", "status": "garbage"}], "next_cursor": None}).encode(),
+    ],
+    ids=["truncated", "oversized", "stuck", "invalid-status"],
+)
 def test_client_rejects_malformed_oversized_and_nonadvancing_pages(monkeypatch, body) -> None:
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: io.BytesIO(body))
     with pytest.raises(ValueError):
@@ -163,7 +200,9 @@ def test_old_remote_protocol_fails_explicitly(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_remote_outage_does_not_suppress_already_durable_effects(tmp_path, monkeypatch) -> None:
+async def test_remote_outage_does_not_suppress_already_durable_effects(
+    tmp_path, monkeypatch
+) -> None:
     from tests.test_turn_queue_4d import _job
 
     db, orch = _env(tmp_path, monkeypatch)
@@ -179,14 +218,18 @@ async def test_remote_outage_does_not_suppress_already_durable_effects(tmp_path,
     assert db.get_job_completion("job_x")["notification_state"] == "done"
 
 
-def test_migration_47_skips_historical_terminals_enrolls_running_and_future(tmp_path, monkeypatch) -> None:
+def test_migration_47_skips_historical_terminals_enrolls_running_and_future(
+    tmp_path, monkeypatch
+) -> None:
     path = tmp_path / "migration.db"
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE seed_guard (id INTEGER)")  # do not seed the v47 test template
     conn.close()
     migrations = db_module._get_migrations
     with monkeypatch.context() as before:
-        before.setattr(db_module, "_get_migrations", lambda: [(v, s) for v, s in migrations() if v < 47])
+        before.setattr(
+            db_module, "_get_migrations", lambda: [(v, s) for v, s in migrations() if v < 47]
+        )
         before.setattr(db_module, "_CURRENT_VERSION", 46)
         old = MeshDB(str(path))
         # Seed v46 rows using its schema. Current job writers require v51.
@@ -194,8 +237,10 @@ def test_migration_47_skips_historical_terminals_enrolls_running_and_future(tmp_
             legacy.executemany(
                 "INSERT INTO jobs(id, session_id, node_id, label, status, notify, started_at, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 1, '2026-01-01', '2026-01-01', '2026-01-01')",
-                [(job_id, "sess-1", "worker-a", "offline job", status)
-                 for job_id, status in (("historical", "done"), ("running", "running"))],
+                [
+                    (job_id, "sess-1", "worker-a", "offline job", status)
+                    for job_id, status in (("historical", "done"), ("running", "running"))
+                ],
             )
         old.close()
     upgraded = MeshDB(str(path))
@@ -209,7 +254,12 @@ def test_migration_47_skips_historical_terminals_enrolls_running_and_future(tmp_
         upgraded.stage_local_job_completions()
         assert upgraded.get_job_completion("historical") is None
         assert upgraded.pending_job_completions() == ["future", "running"]
-        plan = [r[3] for r in upgraded._conn().execute("EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') AND (notify=1 OR notify_agent=1) AND id > '' ORDER BY id LIMIT 25")]
+        plan = [
+            r[3]
+            for r in upgraded._conn().execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') AND (notify=1 OR notify_agent=1) AND id > '' ORDER BY id LIMIT 25"
+            )
+        ]
         assert any("idx_jobs_completions" in p for p in plan)
         assert not any("TEMP B-TREE" in p for p in plan)
     finally:

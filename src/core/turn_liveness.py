@@ -45,7 +45,9 @@ def turn_limits(stall_override: float | None = None) -> TurnLimits:
     try:
         from config import config as _cfg
 
-        stall = float(max(60, int(getattr(_cfg.system, "inactivity_timeout_sec", DEFAULT_STALL_SEC))))
+        stall = float(
+            max(60, int(getattr(_cfg.system, "inactivity_timeout_sec", DEFAULT_STALL_SEC)))
+        )
         task_timeout = int(getattr(_cfg.system, "task_timeout", 0) or 0)
     except (ImportError, AttributeError, TypeError, ValueError):
         pass  # no/invalid config ⇒ the defaults above
@@ -122,9 +124,17 @@ class TurnControl(BaseModel):
         return self.progress.remaining(self.limits)
 
 
-def turn_control(turn_uuid: str, *, ownership: Any = None,
-                 on_process: Callable[[dict], Any] | None = None,
-                 stall_override: float | None = None) -> TurnControl:
+def turn_control(
+    turn_uuid: str,
+    *,
+    ownership: Any = None,
+    on_process: Callable[[dict], Any] | None = None,
+    stall_override: float | None = None,
+) -> TurnControl:
     """A :class:`TurnControl` whose clock starts now, limits from :func:`turn_limits`."""
-    return TurnControl(turn_uuid=turn_uuid, limits=turn_limits(stall_override),
-                       ownership=ownership, on_process=on_process)
+    return TurnControl(
+        turn_uuid=turn_uuid,
+        limits=turn_limits(stall_override),
+        ownership=ownership,
+        on_process=on_process,
+    )

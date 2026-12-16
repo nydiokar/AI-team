@@ -1,4 +1,5 @@
 """The production policy API, carrier claim/receipt and canonical SQLite path."""
+
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +20,12 @@ from src.services import claude_usage_control
 from src.services.quota_policy_store import QuotaPolicy
 from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
 from src.services.quota_scheduler import QuotaScheduler
-from src.services.quota_window_coordinator import QuotaWindowCoordinator, QuotaWindowStore, _principal_hash, utc_now
+from src.services.quota_window_coordinator import (
+    QuotaWindowCoordinator,
+    QuotaWindowStore,
+    _principal_hash,
+    utc_now,
+)
 from src.worker.agent import WorkerAgent
 
 TOKEN = "quota-fixture"
@@ -45,10 +51,18 @@ class FakeRuntime:
     async def read_claude(self, **_):
         self.reads["claude"] += 1
         reset = self._reset("claude")
-        window = {"utilization": 1 if reset else 0, "resets_at": reset.isoformat() if reset else None}
-        return {"rate_limits_available": True, "subscription_type": "max", "rate_limits": {
-            "five_hour": window, "seven_day": window,
-        }}
+        window = {
+            "utilization": 1 if reset else 0,
+            "resets_at": reset.isoformat() if reset else None,
+        }
+        return {
+            "rate_limits_available": True,
+            "subscription_type": "max",
+            "rate_limits": {
+                "five_hour": window,
+                "seven_day": window,
+            },
+        }
 
     async def warm_claude(self, **_):
         self.turns["claude"] += 1
@@ -57,11 +71,14 @@ class FakeRuntime:
     def read_account_rate_limits(self, timeout):
         self.reads["codex"] += 1
         reset = self._reset("codex")
-        return {"plan_type": "pro", "primary": {
-            "used_percent": 1 if reset else 0,
-            "window_minutes": 300,
-            "resets_at": int(reset.timestamp()) if reset else None,
-        }}
+        return {
+            "plan_type": "pro",
+            "primary": {
+                "used_percent": 1 if reset else 0,
+                "window_minutes": 300,
+                "resets_at": int(reset.timestamp()) if reset else None,
+            },
+        }
 
     def prewarm_quota(self, run_id, prompt, timeout):
         assert len(run_id) == 32
@@ -81,22 +98,38 @@ def quota(tmp_path, monkeypatch):
     monkeypatch.setattr(task_server, "_worker_token", lambda: TOKEN)
     monkeypatch.delenv("QUOTA_PREWARM_ENABLED", raising=False)
     fake = FakeRuntime()
-    monkeypatch.setattr(claude_usage_control, "read_claude_usage_raw_with_new_client", fake.read_claude)
-    monkeypatch.setattr(claude_usage_control, "open_claude_window_with_minimal_turn", fake.warm_claude)
+    monkeypatch.setattr(
+        claude_usage_control, "read_claude_usage_raw_with_new_client", fake.read_claude
+    )
+    monkeypatch.setattr(
+        claude_usage_control, "open_claude_window_with_minimal_turn", fake.warm_claude
+    )
     monkeypatch.setattr(claude_usage_control, "claude_code_version", lambda *_, **__: "fixture")
     db = get_db()
     db.upsert_node("carrier", "", 1, ["claude", "codex"], 2, incarnation_id=OWNER["incarnation_id"])
-    db.heartbeat_node("carrier", live_state=json.dumps({
-        "incarnation_id": OWNER["incarnation_id"], "quota_protocol": 1,
-        "quota_principals": {p: _principal_hash(p, f"test-{p}-account") for p in ("claude", "codex")},
-    }))
-    coordinator = QuotaWindowCoordinator(store=QuotaWindowStore(config.quota.db_path), adapters=[], enabled=True)
+    db.heartbeat_node(
+        "carrier",
+        live_state=json.dumps(
+            {
+                "incarnation_id": OWNER["incarnation_id"],
+                "quota_protocol": 1,
+                "quota_principals": {
+                    p: _principal_hash(p, f"test-{p}-account") for p in ("claude", "codex")
+                },
+            }
+        ),
+    )
+    coordinator = QuotaWindowCoordinator(
+        store=QuotaWindowStore(config.quota.db_path), adapters=[], enabled=True
+    )
     scheduler = QuotaScheduler(coordinator, db, {}, local_execution=False, notifier=None)
     gateway_app = FastAPI()
-    gateway_app.include_router(build_router(
-        SimpleNamespace(quota_scheduler=scheduler, quota_coordinator=coordinator),
-        require_auth=task_server._require_auth,
-    ))
+    gateway_app.include_router(
+        build_router(
+            SimpleNamespace(quota_scheduler=scheduler, quota_coordinator=coordinator),
+            require_auth=task_server._require_auth,
+        )
+    )
     gateway = TestClient(gateway_app)
     carrier = TestClient(task_server.app)
 
@@ -126,20 +159,33 @@ def quota(tmp_path, monkeypatch):
     agent._delivery_parked = set()
     agent._result_delivery_semaphore = asyncio.Semaphore(2)
     return SimpleNamespace(
-        scheduler=scheduler, db=db, coordinator=coordinator,
-        fake=fake, gateway=gateway, carrier=carrier, agent=agent,
+        scheduler=scheduler,
+        db=db,
+        coordinator=coordinator,
+        fake=fake,
+        gateway=gateway,
+        carrier=carrier,
+        agent=agent,
     )
 
 
 def configure(quota, provider, observe, warm, rev=0, **changes):
     defaults = {
-        "observation_enabled": observe, "prewarm_enabled": warm, "node_id": "carrier",
-        "principal_hash": _principal_hash(provider, f"test-{provider}-account"), "verify_delay_sec": 0,
+        "observation_enabled": observe,
+        "prewarm_enabled": warm,
+        "node_id": "carrier",
+        "principal_hash": _principal_hash(provider, f"test-{provider}-account"),
+        "verify_delay_sec": 0,
     }
     policy = QuotaPolicy(**{**defaults, **changes})
-    return quota.gateway.put(f"/api/quota-config/{provider}", headers=AUTH, json={
-        "expected_revision": rev, "policy": policy.model_dump(),
-    })
+    return quota.gateway.put(
+        f"/api/quota-config/{provider}",
+        headers=AUTH,
+        json={
+            "expected_revision": rev,
+            "policy": policy.model_dump(),
+        },
+    )
 
 
 async def tick(quota, *, deliver=True, now=None):
@@ -154,7 +200,9 @@ async def tick(quota, *, deliver=True, now=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["claude", "codex"])
-@pytest.mark.parametrize("observe,warm", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize(
+    "observe,warm", [(False, False), (True, False), (False, True), (True, True)]
+)
 async def test_independent_switches_through_api_and_carrier(quota, provider, observe, warm):
     assert configure(quota, provider, observe, warm).status_code == 200
     for _ in range(12):
@@ -162,8 +210,11 @@ async def test_independent_switches_through_api_and_carrier(quota, provider, obs
     assert quota.fake.turns[provider] == int(warm)
     assert bool(quota.fake.reads[provider]) == (observe or warm)
     windows = quota.gateway.get("/api/quota-windows", headers=AUTH).json()
-    matching = [r for r in windows["latest_snapshots"]
-                if r["bucket_id"] == QUOTA_PROVIDER_SPECS[provider].prewarm_bucket]
+    matching = [
+        r
+        for r in windows["latest_snapshots"]
+        if r["bucket_id"] == QUOTA_PROVIDER_SPECS[provider].prewarm_bucket
+    ]
     assert bool(matching) == (observe or warm)
     state = windows["quota_policy"]["providers"][provider]["state"]
     assert state["activations_today"] == int(warm)
@@ -178,8 +229,10 @@ async def test_policy_update_fences_queue_and_never_undoes_submitted_claim(quota
     await tick(quota, deliver=False)
     op = quota.scheduler.policies.active("codex")
     assert json.loads(op["request"])["kind"] == "activate"
-    path = f'/tasks/{op["id"]}/quota'
-    assert quota.carrier.post(f'/tasks/{op["id"]}/claim', headers=AUTH, json=OWNER).status_code == 409
+    path = f"/tasks/{op['id']}/quota"
+    assert (
+        quota.carrier.post(f"/tasks/{op['id']}/claim", headers=AUTH, json=OWNER).status_code == 409
+    )
     assert configure(quota, "codex", False, False, rev=0).status_code == 409
     assert configure(quota, "codex", False, False, rev=1).status_code == 200
     assert quota.carrier.post(path, headers=AUTH, json=OWNER).status_code == 409
@@ -190,21 +243,43 @@ async def test_policy_update_fences_queue_and_never_undoes_submitted_claim(quota
         await tick(quota)
     await tick(quota, deliver=False)
     op = quota.scheduler.policies.active("codex")
-    path = f'/tasks/{op["id"]}/quota'
+    path = f"/tasks/{op['id']}/quota"
     assert quota.carrier.post(path, headers=AUTH, json=OWNER).status_code == 200
     assert quota.carrier.post(path, headers=AUTH, json=OWNER).status_code == 409
     assert configure(quota, "codex", False, False, rev=3).status_code == 200
-    assert quota.carrier.post(path, headers=AUTH, json={
-        **OWNER, "incarnation_id": "wrong", "receipt": {"ok": True},
-    }).status_code == 409
+    assert (
+        quota.carrier.post(
+            path,
+            headers=AUTH,
+            json={
+                **OWNER,
+                "incarnation_id": "wrong",
+                "receipt": {"ok": True},
+            },
+        ).status_code
+        == 409
+    )
     quota.fake.turns["codex"] = 1  # already-submitted operation settles after disable
     for _ in range(2):
-        assert quota.carrier.post(path, headers=AUTH, json={
-            **OWNER, "receipt": {"ok": True},
-        }).status_code == 200
+        assert (
+            quota.carrier.post(
+                path,
+                headers=AUTH,
+                json={
+                    **OWNER,
+                    "receipt": {"ok": True},
+                },
+            ).status_code
+            == 200
+        )
     quota.scheduler = QuotaScheduler(
-        QuotaWindowCoordinator(store=QuotaWindowStore(config.quota.db_path), adapters=[], enabled=True),
-        quota.db, {}, local_execution=False, notifier=None,
+        QuotaWindowCoordinator(
+            store=QuotaWindowStore(config.quota.db_path), adapters=[], enabled=True
+        ),
+        quota.db,
+        {},
+        local_execution=False,
+        notifier=None,
     )
     for _ in range(7):
         await tick(quota)
@@ -227,7 +302,10 @@ async def test_persisted_budget_uncertainty_and_delayed_verification(quota):
     assert quota.fake.turns["codex"] == 1
     assert quota.scheduler.policies.unsettled("codex") is None
 
-    assert configure(quota, "codex", False, True, rev=1, max_per_day=1, verify_delay_sec=1).status_code == 200
+    assert (
+        configure(quota, "codex", False, True, rev=1, max_per_day=1, verify_delay_sec=1).status_code
+        == 200
+    )
     for _ in range(8):
         await tick(quota)
     assert quota.scheduler.read_status()["providers"]["codex"]["reason"] == "daily_budget_spent:1"
@@ -237,9 +315,13 @@ async def test_persisted_budget_uncertainty_and_delayed_verification(quota):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "behavior, expected",
-    [("opened", "opened"), ("opened_zero", "opened"), ("stays_idle", "uncertain"),
-     ("weekly_exhausted", "codex_weekly_quota_exhausted"),
-     ("monthly", "codex_window_duration_mismatch:43200")],
+    [
+        ("opened", "opened"),
+        ("opened_zero", "opened"),
+        ("stays_idle", "uncertain"),
+        ("weekly_exhausted", "codex_weekly_quota_exhausted"),
+        ("monthly", "codex_window_duration_mismatch:43200"),
+    ],
 )
 async def test_codex_rolling_idle_reset_through_carrier(quota, monkeypatch, behavior, expected):
     clock = utc_now()
@@ -247,15 +329,23 @@ async def test_codex_rolling_idle_reset_through_carrier(quota, monkeypatch, beha
     opens_window = behavior in ("opened", "opened_zero")
 
     def limits(_timeout):
-        reset = opened_at + timedelta(hours=5) if opens_window and opened_at else clock + timedelta(hours=5)
-        return {"primary": {
-            "used_percent": int(behavior == "opened" and opened_at is not None),
-            "window_minutes": 43200 if behavior == "monthly" else 300,
-            "resets_at": int(reset.timestamp()),
-        }, "secondary": {
-            "used_percent": 100 if behavior == "weekly_exhausted" else 30, "window_minutes": 10080,
-            "resets_at": int((clock + timedelta(days=4)).timestamp()),
-        }}
+        reset = (
+            opened_at + timedelta(hours=5)
+            if opens_window and opened_at
+            else clock + timedelta(hours=5)
+        )
+        return {
+            "primary": {
+                "used_percent": int(behavior == "opened" and opened_at is not None),
+                "window_minutes": 43200 if behavior == "monthly" else 300,
+                "resets_at": int(reset.timestamp()),
+            },
+            "secondary": {
+                "used_percent": 100 if behavior == "weekly_exhausted" else 30,
+                "window_minutes": 10080,
+                "resets_at": int((clock + timedelta(days=4)).timestamp()),
+            },
+        }
 
     def activate(*args):
         nonlocal opened_at
@@ -269,10 +359,17 @@ async def test_codex_rolling_idle_reset_through_carrier(quota, monkeypatch, beha
     # The adapter's default clock is bound at definition time.
     from src.services.quota_operations import CodexRateLimitsQuotaAdapter
 
-    monkeypatch.setattr("src.services.quota_operations.CodexRateLimitsQuotaAdapter",
-                        lambda **kwargs: CodexRateLimitsQuotaAdapter(**kwargs, now=lambda: clock))
+    monkeypatch.setattr(
+        "src.services.quota_operations.CodexRateLimitsQuotaAdapter",
+        lambda **kwargs: CodexRateLimitsQuotaAdapter(**kwargs, now=lambda: clock),
+    )
     clock += timedelta(seconds=1)
-    assert configure(quota, "codex", False, True, observe_interval_sec=60, verify_delay_sec=90).status_code == 200
+    assert (
+        configure(
+            quota, "codex", False, True, observe_interval_sec=60, verify_delay_sec=90
+        ).status_code
+        == 200
+    )
     for _ in range(3):
         await tick(quota, now=clock)
     status = quota.scheduler.read_status()["providers"]["codex"]
@@ -302,16 +399,28 @@ async def test_mismatch_and_simultaneous_ticks_never_submit(quota):
     for _ in range(8):
         await tick(quota)
     assert quota.fake.turns["claude"] == 0
-    assert quota.scheduler.read_status()["providers"]["claude"]["reason"] == "invalid_or_stale_snapshot"
+    assert (
+        quota.scheduler.read_status()["providers"]["claude"]["reason"]
+        == "invalid_or_stale_snapshot"
+    )
 
 
 def test_api_bounds_and_auth(quota):
     assert quota.gateway.get("/api/quota-config").status_code == 401
-    assert quota.gateway.put("/api/quota-config/codex", headers=AUTH, content=b"x" * 16385).status_code == 413
-    assert quota.gateway.put("/api/quota-config/codex", headers=AUTH, content=b"{}").status_code == 422
+    assert (
+        quota.gateway.put("/api/quota-config/codex", headers=AUTH, content=b"x" * 16385).status_code
+        == 413
+    )
+    assert (
+        quota.gateway.put("/api/quota-config/codex", headers=AUTH, content=b"{}").status_code == 422
+    )
     assert quota.carrier.post("/tasks/" + "a" * 32 + "/quota", json=OWNER).status_code == 401
-    assert quota.carrier.post("/tasks/" + "a" * 32 + "/quota", headers=AUTH,
-                              content=b"x" * 16385).status_code == 413
+    assert (
+        quota.carrier.post(
+            "/tasks/" + "a" * 32 + "/quota", headers=AUTH, content=b"x" * 16385
+        ).status_code
+        == 413
+    )
 
 
 @pytest.mark.asyncio
@@ -323,8 +432,18 @@ async def test_lost_worker_receipt_replays_from_the_existing_spool(quota, monkey
 
     def drop_one_activation_receipt(path, body, timeout):
         nonlocal failed
-        if body.get("receipt") == {"ok": True, "uncertain": False, "error": "", "usd": None,
-                                    "quiet": True, "evidence": None} and not failed:
+        if (
+            body.get("receipt")
+            == {
+                "ok": True,
+                "uncertain": False,
+                "error": "",
+                "usd": None,
+                "quiet": True,
+                "evidence": None,
+            }
+            and not failed
+        ):
             failed = True
             raise OSError("controller unavailable")
         return send(path, body, timeout)
@@ -374,25 +493,36 @@ async def test_acceptance_requires_five_cycles_for_each_provider(quota, final_ou
             principal = store.policies()[provider][1].principal_hash
             for i in range(5 if provider == "claude" else 4):
                 run_id = f"{provider}-{i}"
-                conn.execute("INSERT INTO quota_operations(id,provider,node,request,created,expires,phase) "
-                             "VALUES (?,?,'carrier','{}',?,?,'done')", (run_id, provider, at, at))
-                conn.execute("INSERT INTO quota_attempts(id,provider,principal,revision,node,started,ended,"
-                             "outcome,reset_at,context) VALUES (?,?,?,1,'carrier',?,?,'opened','future','{}')",
-                             (run_id, provider, principal, at + i + 2, at + i + 2))
+                conn.execute(
+                    "INSERT INTO quota_operations(id,provider,node,request,created,expires,phase) "
+                    "VALUES (?,?,'carrier','{}',?,?,'done')",
+                    (run_id, provider, at, at),
+                )
+                conn.execute(
+                    "INSERT INTO quota_attempts(id,provider,principal,revision,node,started,ended,"
+                    "outcome,reset_at,context) VALUES (?,?,?,1,'carrier',?,?,'opened','future','{}')",
+                    (run_id, provider, principal, at + i + 2, at + i + 2),
+                )
     await check_quota_acceptance(store, notifier, now + timedelta(minutes=1))
     assert notifier.messages == []
 
     with store.store._write() as conn:
-        conn.execute("INSERT INTO quota_operations(id,provider,node,request,created,expires,phase) "
-                     "VALUES ('codex-final','codex','carrier','{}',?,?,'done')", (at, at))
-        conn.execute("INSERT INTO quota_attempts(id,provider,principal,revision,node,started,ended,"
-                     "outcome,reset_at,context) VALUES ('codex-final','codex',?,1,'carrier',?,?,?,'future','{}')",
-                     (store.policies()["codex"][1].principal_hash, at + 8, at + 8, final_outcome))
+        conn.execute(
+            "INSERT INTO quota_operations(id,provider,node,request,created,expires,phase) "
+            "VALUES ('codex-final','codex','carrier','{}',?,?,'done')",
+            (at, at),
+        )
+        conn.execute(
+            "INSERT INTO quota_attempts(id,provider,principal,revision,node,started,ended,"
+            "outcome,reset_at,context) VALUES ('codex-final','codex',?,1,'carrier',?,?,?,'future','{}')",
+            (store.policies()["codex"][1].principal_hash, at + 8, at + 8, final_outcome),
+        )
     from src.services.quota_policy_store import QuotaPolicyStore
 
     reopened = QuotaPolicyStore(QuotaWindowStore(config.quota.db_path))
-    await asyncio.gather(*(check_quota_acceptance(reopened, notifier, now + timedelta(minutes=1))
-                           for _ in range(3)))
+    await asyncio.gather(
+        *(check_quota_acceptance(reopened, notifier, now + timedelta(minutes=1)) for _ in range(3))
+    )
     assert len(notifier.messages) == 1
     assert ("PASS" if final_outcome == "opened" else "FAIL") in notifier.messages[0]
     assert reopened.status(now)["acceptance"]["delivery"] == "sent:7"
@@ -409,9 +539,15 @@ async def test_offline_legacy_claude_carrier_does_not_release_cutover(quota):
     assert "claude" not in quota.scheduler.policies.policies()
 
     quota.db.upsert_node("legacy", "", 1, ["claude"], 2, incarnation_id="new")
-    quota.db.heartbeat_node("legacy", live_state=json.dumps({
-        "incarnation_id": "new", "quota_protocol": 1,
-    }))
+    quota.db.heartbeat_node(
+        "legacy",
+        live_state=json.dumps(
+            {
+                "incarnation_id": "new",
+                "quota_protocol": 1,
+            }
+        ),
+    )
     await tick(quota)
     revision, policy = quota.scheduler.policies.policies()["claude"]
     assert quota.scheduler.policies.legacy_prewarm_retired()
@@ -435,9 +571,18 @@ async def test_quota_verdict_uses_configured_chat_without_polling_package(monkey
         return BytesIO(b'{"ok":true,"result":{"message_id":19}}')
 
     monkeypatch.setattr(notification_service, "urlopen", send)
-    notifier = notification_service.NotificationService(orchestrator=SimpleNamespace(telegram_interface=None))
+    notifier = notification_service.NotificationService(
+        orchestrator=SimpleNamespace(telegram_interface=None)
+    )
     assert notifier.quota_acceptance_channel_ready()
     assert await notifier.notify_quota_acceptance("Quota acceptance PASS") == 19
-    assert calls == [("https://api.telegram.org/botfixture-token/sendMessage", {
-        "chat_id": ["77"], "text": ["Quota acceptance PASS"],
-    }, 10)]
+    assert calls == [
+        (
+            "https://api.telegram.org/botfixture-token/sendMessage",
+            {
+                "chat_id": ["77"],
+                "text": ["Quota acceptance PASS"],
+            },
+            10,
+        )
+    ]

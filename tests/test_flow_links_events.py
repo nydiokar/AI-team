@@ -13,15 +13,13 @@ Proves the additive migration-23 substrate:
 RECORD/relationship layer only — nothing here is read to drive execution.
 """
 
-import pytest
-
 from src.control.db import (
-    MeshDB,
     _CURRENT_VERSION,
+    FLOW_EVENT_ACTORS,
+    FLOW_EVENT_TYPES,
     FLOW_LINK_ENTITY_TYPES,
     FLOW_LINK_ROLES,
-    FLOW_EVENT_TYPES,
-    FLOW_EVENT_ACTORS,
+    MeshDB,
 )
 
 
@@ -40,6 +38,7 @@ def _schema_version(db):
 # ---------------------------------------------------------------------------
 # Schema presence + idempotence
 # ---------------------------------------------------------------------------
+
 
 def test_fresh_db_has_substrate_schema(tmp_path):
     db = _db(tmp_path)
@@ -66,10 +65,12 @@ def test_reopen_is_idempotent(tmp_path):
 # flow_links — round-trip, idempotence, forward/reverse lookup
 # ---------------------------------------------------------------------------
 
+
 def test_create_flow_link_round_trip(tmp_path):
     db = _db(tmp_path)
-    lid = db.create_flow_link("case-1", "task", "task_abc", "root_task",
-                              created_by="operator", metadata={"note": "hi"})
+    lid = db.create_flow_link(
+        "case-1", "task", "task_abc", "root_task", created_by="operator", metadata={"note": "hi"}
+    )
     assert isinstance(lid, int)
     rows = db.list_flow_links(flow_run_id="case-1")
     assert len(rows) == 1
@@ -113,19 +114,28 @@ def test_list_flow_links_forward_and_reverse(tmp_path):
 # flow_events — append-only, ordered
 # ---------------------------------------------------------------------------
 
+
 def test_flow_events_append_only_ordered(tmp_path):
     db = _db(tmp_path)
     e1 = db.append_flow_event("case-1", "flow.created", "operator")
-    e2 = db.append_flow_event("case-1", "task.dispatched", "manager",
-                              entity_type="task", entity_id="t1",
-                              payload={"reason": "spawn worker"})
-    e3 = db.append_flow_event("case-1", "flow.stage_changed", "system",
-                              from_state="intent", to_state="execution")
+    e2 = db.append_flow_event(
+        "case-1",
+        "task.dispatched",
+        "manager",
+        entity_type="task",
+        entity_id="t1",
+        payload={"reason": "spawn worker"},
+    )
+    e3 = db.append_flow_event(
+        "case-1", "flow.stage_changed", "system", from_state="intent", to_state="execution"
+    )
     assert e1 < e2 < e3  # monotonic ids
 
     events = db.list_flow_events("case-1")
     assert [e["event_type"] for e in events] == [
-        "flow.created", "task.dispatched", "flow.stage_changed",
+        "flow.created",
+        "task.dispatched",
+        "flow.stage_changed",
     ]
     assert events[1]["entity_id"] == "t1"
     assert events[1]["payload_json"] == '{"reason": "spawn worker"}'
@@ -138,6 +148,7 @@ def test_flow_events_append_only_ordered(tmp_path):
 # Legacy writers unaffected — old approval rows carry NULL flow_run_id
 # ---------------------------------------------------------------------------
 
+
 def test_legacy_approval_writer_still_works_with_null_flow(tmp_path):
     db = _db(tmp_path)
     db.create_approval("appr-1", action="run_thing", risk="medium")
@@ -149,6 +160,7 @@ def test_legacy_approval_writer_still_works_with_null_flow(tmp_path):
 # ---------------------------------------------------------------------------
 # Vocabulary constants exported for callers/tests
 # ---------------------------------------------------------------------------
+
 
 def test_vocabulary_constants_present():
     assert "task" in FLOW_LINK_ENTITY_TYPES and "flow" in FLOW_LINK_ENTITY_TYPES

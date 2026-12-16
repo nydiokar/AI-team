@@ -9,13 +9,13 @@ Wake-Dispatcher re-injects restart-context into the corpse forever. The restart-
 recovery design always intended a fresh `create_session` (role re-boot + A54
 boot-reconcile + injected <prior_context>) for a lost session; this routes it there.
 """
+
 import types
 
 import pytest
 
-from src.orchestrator import TaskOrchestrator
 import src.orchestrator as orch_mod
-
+from src.orchestrator import TaskOrchestrator
 
 HOST = "gateway-host"
 

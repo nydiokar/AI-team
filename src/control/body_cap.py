@@ -6,16 +6,18 @@ middleware counts the bytes as they are RECEIVED for the matching routes and
 answers a structured 413 as soon as the cap is exceeded — before the body is
 parsed or reaches the route. Buffering is bounded by the cap itself.
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
 import re
 import threading
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-Scope = Dict[str, Any]
-Message = Dict[str, Any]
+Scope = dict[str, Any]
+Message = dict[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
@@ -30,18 +32,23 @@ class BodyCapMiddleware:
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
-        rules: List[Tuple[str, int] | Tuple[str, int, int]],
-        read_deadline_sec: Optional[float] = None,
+        rules: list[tuple[str, int] | tuple[str, int, int]],
+        read_deadline_sec: float | None = None,
     ) -> None:
         self.app = app
         self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None]] = []
         for rule in rules:
             path_pattern, max_bytes = rule[:2]
             concurrency = rule[2] if len(rule) == 3 else None
-            self.rules.append((
-                re.compile(path_pattern), int(max_bytes),
-                threading.BoundedSemaphore(int(concurrency)) if concurrency is not None else None,
-            ))
+            self.rules.append(
+                (
+                    re.compile(path_pattern),
+                    int(max_bytes),
+                    threading.BoundedSemaphore(int(concurrency))
+                    if concurrency is not None
+                    else None,
+                )
+            )
         # [A82 Stage 4a] Optional total body-read deadline for capped routes
         # (design §8 "Body-read deadline"); None keeps the prior behavior.
         self.read_deadline_sec = read_deadline_sec
@@ -79,11 +86,12 @@ class BodyCapMiddleware:
                 except ValueError:
                     await _reject(send, status=400, reason="invalid_content_length")
                     return
-        chunks: List[bytes] = []
+        chunks: list[bytes] = []
         total = 0
         loop_deadline = (
             asyncio.get_running_loop().time() + self.read_deadline_sec
-            if self.read_deadline_sec is not None else None
+            if self.read_deadline_sec is not None
+            else None
         )
         while True:
             if loop_deadline is None:
@@ -92,7 +100,7 @@ class BodyCapMiddleware:
                 remaining = loop_deadline - asyncio.get_running_loop().time()
                 try:
                     message = await asyncio.wait_for(receive(), timeout=max(0.0, remaining))
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await _reject(send, status=408, reason="body_read_timeout")
                     return
             if message["type"] == "http.disconnect":
@@ -119,12 +127,19 @@ class BodyCapMiddleware:
 
 
 async def _reject(send: Send, status: int = 413, reason: str = "payload_too_large") -> None:
-    body = _TOO_LARGE if reason == "payload_too_large" else json.dumps(
-        {"detail": {"ok": False, "reason": reason}}
-    ).encode()
-    await send({
-        "type": "http.response.start",
-        "status": status,
-        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
-    })
+    body = (
+        _TOO_LARGE
+        if reason == "payload_too_large"
+        else json.dumps({"detail": {"ok": False, "reason": reason}}).encode()
+    )
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
     await send({"type": "http.response.body", "body": body})

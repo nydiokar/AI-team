@@ -1,7 +1,7 @@
 """Pinned carrier routing through the canonical durable queue; offline stays pinned."""
+
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 
 import pytest
@@ -11,7 +11,9 @@ from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from tests.test_turn_queue_4b import _pass, _wire
 from tests.test_turn_queue_producer1 import (
-    _no_cli_spawn, _register_carrier, _setup, _submit,
+    _register_carrier,
+    _setup,
+    _submit,
 )
 
 

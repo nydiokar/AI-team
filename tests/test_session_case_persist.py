@@ -8,6 +8,7 @@ Manager's own turn-end persist) overwrote the clear.
 The fix: ``current_case_id`` / ``case_role`` are owned EXCLUSIVELY by the targeted
 ``set_session_case`` writer; ``upsert_session`` no longer touches them on conflict.
 """
+
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 

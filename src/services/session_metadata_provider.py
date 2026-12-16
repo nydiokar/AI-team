@@ -1,4 +1,5 @@
 """Bounded llama-server requests and validation for private navigation metadata."""
+
 import asyncio
 import hashlib
 import html
@@ -26,9 +27,7 @@ _CORRECTIVE_SUFFIX = (
 ORDINARY_PROMPT_SHA256 = "94d94e3d3c3d8e7b75f1a9dcc55304c3780c2a8b4de1dc0b35bc447a619ea27a"
 ORDINARY_PROMPT_FILE_SHA256 = "c6463134c7b8673a4e556e604be7e0dbde89b388bf7852f6da7f272e67ddd26c"
 ORDINARY_CORRECTIVE_SHA256 = "fa22f57abaa754d277f2743db390f8910b42390abc269c3f2c56d2847f768c8b"
-_ORDINARY_CORRECTIVE_SUFFIX = (
-    "\n\nUse the shortest complete wording. Avoid all subordinate details and keep the summary under 95 characters."
-)
+_ORDINARY_CORRECTIVE_SUFFIX = "\n\nUse the shortest complete wording. Avoid all subordinate details and keep the summary under 95 characters."
 GENERATION_POLICY = "intent-v7-v5-routing-1"
 CONTEXT = 16384
 OUTPUT_TOKENS = 192
@@ -52,7 +51,9 @@ _SENSITIVE = re.compile(
     """
 )
 _MARKUP = re.compile(r"<\s*[/!?a-zA-Z][^>]*>")
-_GENERIC_MANAGER = re.compile(r"manager (?:role activation|invocation|activation|role setup)", re.IGNORECASE)
+_GENERIC_MANAGER = re.compile(
+    r"manager (?:role activation|invocation|activation|role setup)", re.IGNORECASE
+)
 
 
 class Metadata(BaseModel):
@@ -71,8 +72,10 @@ class MetadataFailure(Exception):
 def _checked_prompt(path: Path, file_hash: str, message_hash: str) -> str:
     raw = path.read_bytes()
     prompt = raw.decode("utf-8").strip()
-    if (hashlib.sha256(raw).hexdigest() != file_hash
-            or hashlib.sha256(prompt.encode()).hexdigest() != message_hash):
+    if (
+        hashlib.sha256(raw).hexdigest() != file_hash
+        or hashlib.sha256(prompt.encode()).hexdigest() != message_hash
+    ):
         raise MetadataFailure("prompt_identity")
     return prompt
 
@@ -127,7 +130,9 @@ def validate_completion(response: dict, model: str, *, manager_objective: bool) 
             raise MetadataFailure("invalid_display_text", corrective=True)
         data[field] = value.strip(" ")
     summary = data["summary"]
-    if re.search(r"\b(?:and|or|but|without|with|for|to|by|the|of|including|while)$", summary, re.IGNORECASE):
+    if re.search(
+        r"\b(?:and|or|but|without|with|for|to|by|the|of|including|while)$", summary, re.IGNORECASE
+    ):
         raise MetadataFailure("incomplete_summary", corrective=True)
     if manager_objective and _GENERIC_MANAGER.fullmatch(data["title"]):
         raise MetadataFailure("suspected_semantic", corrective=True)
@@ -137,10 +142,18 @@ def validate_completion(response: dict, model: str, *, manager_objective: bool) 
 class LlamaMetadataProvider:
     def __init__(self, base_url: str, model: str, key: str, timeout: float = 15) -> None:
         parsed = urlsplit(base_url)
-        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username or parsed.password or parsed.query or parsed.fragment
-                or parsed.path.rstrip("/") != "/v1" or not key or not model
-                or not 1 <= timeout <= 120):
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.path.rstrip("/") != "/v1"
+            or not key
+            or not model
+            or not 1 <= timeout <= 120
+        ):
             raise MetadataFailure("invalid_configuration")
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -148,20 +161,30 @@ class LlamaMetadataProvider:
         self.timeout = timeout
         prompt_text()
         self.prompt = _checked_prompt(
-            PROMPT_PATH.with_name("intent-v7.txt"), ORDINARY_PROMPT_FILE_SHA256, ORDINARY_PROMPT_SHA256,
+            PROMPT_PATH.with_name("intent-v7.txt"),
+            ORDINARY_PROMPT_FILE_SHA256,
+            ORDINARY_PROMPT_SHA256,
         )
         self.targeted_prompt = _checked_prompt(
             PROMPT_PATH.with_name(f"{TARGETED_PROMPT_REVISION}.txt"),
-            TARGETED_PROMPT_FILE_SHA256, TARGETED_PROMPT_SHA256,
+            TARGETED_PROMPT_FILE_SHA256,
+            TARGETED_PROMPT_SHA256,
         )
         self.corrective_prompt = self.targeted_prompt + _CORRECTIVE_SUFFIX
         self.ordinary_corrective_prompt = self.prompt + _ORDINARY_CORRECTIVE_SUFFIX
-        for targeted, prompt in ((True, self.corrective_prompt), (False, self.ordinary_corrective_prompt)):
-            if hashlib.sha256(prompt.encode()).hexdigest() != prompt_hash(targeted=targeted, corrective=True):
+        for targeted, prompt in (
+            (True, self.corrective_prompt),
+            (False, self.ordinary_corrective_prompt),
+        ):
+            if hashlib.sha256(prompt.encode()).hexdigest() != prompt_hash(
+                targeted=targeted, corrective=True
+            ):
                 raise MetadataFailure("prompt_identity")
         self.client = httpx.AsyncClient(
             headers={"Authorization": f"Bearer {key}"},
-            follow_redirects=False, trust_env=False, timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+            timeout=timeout,
         )
 
     async def close(self) -> None:
@@ -172,7 +195,9 @@ class LlamaMetadataProvider:
         try:
             async with asyncio.timeout(self.timeout):
                 async with self.client.stream(
-                    "GET" if payload is None else "POST", base + path, json=payload,
+                    "GET" if payload is None else "POST",
+                    base + path,
+                    json=payload,
                     headers={"Accept-Encoding": "identity"},
                 ) as response:
                     status = response.status_code
@@ -198,10 +223,14 @@ class LlamaMetadataProvider:
             raise MetadataFailure("invalid_provider_response", corrective=True)
         return decoded
 
-    def payload(self, source: str, *, corrective: bool = False, manager_objective: bool = False) -> dict:
+    def payload(
+        self, source: str, *, corrective: bool = False, manager_objective: bool = False
+    ) -> dict:
         system = self.targeted_prompt if manager_objective else self.prompt
         if corrective:
-            system = self.corrective_prompt if manager_objective else self.ordinary_corrective_prompt
+            system = (
+                self.corrective_prompt if manager_objective else self.ordinary_corrective_prompt
+            )
         return {
             "model": self.model,
             "messages": [
@@ -219,7 +248,10 @@ class LlamaMetadataProvider:
         entries = response.get("data")
         if not isinstance(entries, list):
             raise MetadataFailure("provider_contract")
-        entry = next((item for item in entries if isinstance(item, dict) and item.get("id") == self.model), None)
+        entry = next(
+            (item for item in entries if isinstance(item, dict) and item.get("id") == self.model),
+            None,
+        )
         if entry is None:
             raise MetadataFailure("unknown_model", transient=True)
         meta = entry.get("meta")
@@ -235,7 +267,9 @@ class LlamaMetadataProvider:
         ):
             raise MetadataFailure("model_configuration")
 
-    async def generate(self, source: str, *, manager_objective: bool = False, corrective: bool = False) -> Metadata:
+    async def generate(
+        self, source: str, *, manager_objective: bool = False, corrective: bool = False
+    ) -> Metadata:
         if len(source.encode()) > MAX_SOURCE_BYTES:
             raise MetadataFailure("capacity")
         models = await self._request("/models")
@@ -244,9 +278,12 @@ class LlamaMetadataProvider:
             self._verify_runtime(meta)
         payload = self.payload(
             redact_source(source.replace(self._key, "[redacted]")),
-            corrective=corrective, manager_objective=manager_objective,
+            corrective=corrective,
+            manager_objective=manager_objective,
         )
-        template = await self._request("/apply-template", {"model": self.model, "messages": payload["messages"]})
+        template = await self._request(
+            "/apply-template", {"model": self.model, "messages": payload["messages"]}
+        )
         if meta is None:
             # Routers expose sleeping aliases before their model metadata is available.
             meta = self._model_meta(await self._request("/models"))
@@ -256,10 +293,15 @@ class LlamaMetadataProvider:
         if not isinstance(template.get("prompt"), str):
             raise MetadataFailure("provider_contract")
         tokenization = await self._request(
-            "/tokenize", {"model": self.model, "content": template["prompt"], "add_special": True},
+            "/tokenize",
+            {"model": self.model, "content": template["prompt"], "add_special": True},
         )
         tokens = tokenization.get("tokens")
-        if not isinstance(tokens, list) or not tokens or any(type(token) is not int for token in tokens):
+        if (
+            not isinstance(tokens, list)
+            or not tokens
+            or any(type(token) is not int for token in tokens)
+        ):
             raise MetadataFailure("provider_contract")
         if len(tokens) + OUTPUT_TOKENS > CONTEXT:
             raise MetadataFailure("capacity")

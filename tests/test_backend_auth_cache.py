@@ -130,8 +130,10 @@ def test_cached_observation_does_not_wait_for_an_inflight_forced_refresh() -> No
 
 def test_per_key_locks_are_released_after_success_and_failure() -> None:
     cache = BackendAuthCache()
+
     def failed() -> dict[str, object]:
         raise OSError("offline")
+
     with pytest.raises(OSError):
         cache.read("node", failed)
     assert not cache._key_locks

@@ -11,25 +11,23 @@ Invariants proved:
 
 Run: `pytest tests/test_claude_driver_manager_tools.py -q` (plain pytest — cost-guard clean).
 """
+
 from __future__ import annotations
 
 import json
 from types import SimpleNamespace
 
-import pytest
-
 from src.backends import claude_driver as cd
 from src.backends.claude_role_adapter import base_tool_names, manager_tool_names
-
 
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
 
+
 def _write_claude_json(tmp_path, monkeypatch, servers: dict) -> None:
     """Point Path.home() at tmp_path and write a ~/.claude.json with mcpServers."""
-    (tmp_path / ".claude.json").write_text(
-        json.dumps({"mcpServers": servers}), encoding="utf-8")
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
     monkeypatch.setattr(cd.Path, "home", staticmethod(lambda: tmp_path))
 
 
@@ -67,6 +65,7 @@ _ROLE_WORKER_TOOLS = {"mcp__manager__submit_case_evidence"}
 # Gate predicates
 # --------------------------------------------------------------------------- #
 
+
 def test_manager_configured_true_when_present(tmp_path, monkeypatch):
     _write_claude_json(tmp_path, monkeypatch, {"manager": {"command": "python"}})
     assert cd._mcp_manager_configured() is True
@@ -85,6 +84,7 @@ def test_manager_configured_false_when_no_file(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # Assembly — per-role grant
 # --------------------------------------------------------------------------- #
+
 
 def test_default_has_no_manager_tools(monkeypatch):
     """No role + no manager server ⇒ exactly _DEFAULT_TOOLS (+jobs off)."""
@@ -127,9 +127,12 @@ def test_role_worker_grants_only_scoped_case_submission(monkeypatch):
     assert not (_ROLE_WORKER_TOOLS & tools)
     assert not (_ROLE_MANAGER_TOOLS & tools)
 
-    scoped_tools = set(cd._session_allowed_tools(
-        role="worker", case_submission_enabled=True,
-    ))
+    scoped_tools = set(
+        cd._session_allowed_tools(
+            role="worker",
+            case_submission_enabled=True,
+        )
+    )
     assert _ROLE_WORKER_TOOLS <= scoped_tools
     assert not (_ROLE_MANAGER_TOOLS & scoped_tools)
 
@@ -137,15 +140,24 @@ def test_role_worker_grants_only_scoped_case_submission(monkeypatch):
 def test_case_submission_tool_cannot_be_added_by_worker_profile_overlay(monkeypatch):
     monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: False)
     monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
-    _set_dynamic(monkeypatch, dynamic=True, overlay=json.dumps({
-        "profiles": {"worker_v1": sorted(_ROLE_WORKER_TOOLS)},
-    }))
+    _set_dynamic(
+        monkeypatch,
+        dynamic=True,
+        overlay=json.dumps(
+            {
+                "profiles": {"worker_v1": sorted(_ROLE_WORKER_TOOLS)},
+            }
+        ),
+    )
 
     tools = set(cd._session_allowed_tools(role="worker"))
     assert not (_ROLE_WORKER_TOOLS & tools)
-    scoped_tools = set(cd._session_allowed_tools(
-        role="worker", case_submission_enabled=True,
-    ))
+    scoped_tools = set(
+        cd._session_allowed_tools(
+            role="worker",
+            case_submission_enabled=True,
+        )
+    )
     assert _ROLE_WORKER_TOOLS <= scoped_tools
 
 
@@ -168,6 +180,7 @@ def test_jobs_grant_independent_of_manager(monkeypatch):
 # --------------------------------------------------------------------------- #
 # Base (universal) tool profile — every role gets it; CI-pinned to the jobs server
 # --------------------------------------------------------------------------- #
+
 
 def test_base_grant_matches_advertised_jobs_surface():
     """base_v1 must grant EXACTLY the jobs server's advertised tools — a new jobs
@@ -203,23 +216,40 @@ def test_unmapped_role_is_least_privilege(monkeypatch):
 # A108 — dynamic tool-profile overlay flows through the driver grant end-to-end
 # --------------------------------------------------------------------------- #
 
+
 def _set_dynamic(monkeypatch, *, dynamic, overlay=""):
     import src.control.db as _db
-    monkeypatch.setattr(_db, "runtime_flag_enabled",
-                        lambda name: dynamic if name == "TOOL_PROFILES_DYNAMIC" else False)
-    monkeypatch.setattr(_db, "runtime_flag_value",
-                        lambda name: overlay if name == "TOOL_PROFILES_OVERLAY" else None)
+
+    monkeypatch.setattr(
+        _db,
+        "runtime_flag_enabled",
+        lambda name: dynamic if name == "TOOL_PROFILES_DYNAMIC" else False,
+    )
+    monkeypatch.setattr(
+        _db, "runtime_flag_value", lambda name: overlay if name == "TOOL_PROFILES_OVERLAY" else None
+    )
 
 
 def test_overlay_grants_extra_manager_tool_through_driver(monkeypatch):
     """With the gate ON, an overlay-added manager tool reaches the Manager session's
     allowed_tools — no code/redeploy, just the controller value."""
     import json
+
     from src.backends.claude_role_adapter import static_profile_tools
+
     monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: True)
     monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
-    _set_dynamic(monkeypatch, dynamic=True, overlay=json.dumps(
-        {"profiles": {"manager_v1": static_profile_tools()["manager_v1"] + ["mcp__manager__brand_new"]}}))
+    _set_dynamic(
+        monkeypatch,
+        dynamic=True,
+        overlay=json.dumps(
+            {
+                "profiles": {
+                    "manager_v1": static_profile_tools()["manager_v1"] + ["mcp__manager__brand_new"]
+                }
+            }
+        ),
+    )
     tools = cd._session_allowed_tools(role="manager")
     assert "mcp__manager__brand_new" in tools
 
@@ -227,10 +257,14 @@ def test_overlay_grants_extra_manager_tool_through_driver(monkeypatch):
 def test_gate_off_driver_grant_is_static(monkeypatch):
     """Gate OFF ⇒ the driver grant is exactly the static surface (byte-identical)."""
     import json
+
     monkeypatch.setattr(cd, "_mcp_jobs_configured", lambda: True)
     monkeypatch.setattr(cd, "_mcp_manager_configured", lambda: True)
-    _set_dynamic(monkeypatch, dynamic=False, overlay=json.dumps(
-        {"profiles": {"manager_v1": ["mcp__manager__should_be_ignored"]}}))
+    _set_dynamic(
+        monkeypatch,
+        dynamic=False,
+        overlay=json.dumps({"profiles": {"manager_v1": ["mcp__manager__should_be_ignored"]}}),
+    )
     tools = cd._session_allowed_tools(role="manager")
     assert "mcp__manager__should_be_ignored" not in tools
     assert _ROLE_MANAGER_TOOLS <= set(tools)
@@ -265,12 +299,18 @@ def test_case_capability_rotation_refuses_busy_claude_session(monkeypatch):
 
 
 def test_case_birth_capability_is_confined_to_manager_mcp_environment(tmp_path, monkeypatch):
-    _write_claude_json(tmp_path, monkeypatch, {
-        "manager": {"command": "python", "args": ["mcp_manager.py"], "env": {"BASE": "1"}},
-    })
+    _write_claude_json(
+        tmp_path,
+        monkeypatch,
+        {
+            "manager": {"command": "python", "args": ["mcp_manager.py"], "env": {"BASE": "1"}},
+        },
+    )
 
     server = cd._manager_mcp_server_for_case_capability(
-        "manager-session", "birth-secret", birth=True,
+        "manager-session",
+        "birth-secret",
+        birth=True,
     )
 
     assert server is not None

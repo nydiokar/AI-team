@@ -8,6 +8,7 @@ fat artifact files can be archived/deleted. Idempotent: re-running only fills ga
     python scripts/backfill_conversation_turns.py            # backfill
     python scripts/backfill_conversation_turns.py --verify   # parity check only
 """
+
 from __future__ import annotations
 
 import glob
@@ -22,10 +23,10 @@ from src.control.db import MeshDB
 from src.control.transcript import _extract_result_from_ndjson
 
 try:
-    from src.services.result_text import extract_usage_from_ndjson, extract_text_from_payload
+    from src.services.result_text import extract_text_from_payload, extract_usage_from_ndjson
 except Exception:  # pragma: no cover
     extract_usage_from_ndjson = lambda s: None  # type: ignore
-    extract_text_from_payload = lambda p: ""    # type: ignore
+    extract_text_from_payload = lambda p: ""  # type: ignore
 
 DB_PATH = "state/mesh.db"
 RESULTS = "results"
@@ -43,6 +44,7 @@ def _reply_from_artifact(art: dict) -> str:
         p = Path(RESULTS) / archived
         if p.exists():
             import gzip
+
             try:
                 with gzip.open(p, "rt", encoding="utf-8") as gz:
                     t = _extract_result_from_ndjson(gz.read())
@@ -91,7 +93,7 @@ def backfill(batch_size: int = 500) -> None:
     keep it to seconds even with hundreds of multi-MB artifacts."""
     db = MeshDB(DB_PATH)
     prompts, hist_replies = _history_index()
-    known_ids = db.existing_task_ids()           # one query, not 1 per file
+    known_ids = db.existing_task_ids()  # one query, not 1 per file
     files = glob.glob(os.path.join(RESULTS, "task_*.json"))
     enriched = skipped_no_row = skipped_no_text = 0
     pending: list = []
@@ -139,23 +141,27 @@ def backfill(batch_size: int = 500) -> None:
             usage = extract_usage_from_ndjson(art.get("raw_stdout") or "")
         except Exception:
             usage = None
-        pending.append({
-            "task_id": task_id,
-            "prompt": prompt or None,
-            "reply_text": reply or None,
-            "parsed_output": art.get("parsed_output"),
-            "file_changes": art.get("file_changes") or None,
-            "files_modified": art.get("files_modified") or [],
-            "usage": usage,
-            "error_class": (art.get("retry") or {}).get("error_class") or None,
-            "return_code": art.get("return_code"),
-        })
+        pending.append(
+            {
+                "task_id": task_id,
+                "prompt": prompt or None,
+                "reply_text": reply or None,
+                "parsed_output": art.get("parsed_output"),
+                "file_changes": art.get("file_changes") or None,
+                "files_modified": art.get("files_modified") or [],
+                "usage": usage,
+                "error_class": (art.get("retry") or {}).get("error_class") or None,
+                "return_code": art.get("return_code"),
+            }
+        )
         enriched += 1
         if len(pending) >= batch_size:
             flush()
     flush()
-    print(f"backfill done: enriched={enriched} skipped_no_db_row={skipped_no_row} "
-          f"skipped_no_text={skipped_no_text} total_files={len(files)}")
+    print(
+        f"backfill done: enriched={enriched} skipped_no_db_row={skipped_no_row} "
+        f"skipped_no_text={skipped_no_text} total_files={len(files)}"
+    )
 
 
 def verify() -> None:
@@ -163,6 +169,7 @@ def verify() -> None:
     text from the DB path. Compares per-turn reply length/prefix."""
     db = MeshDB(DB_PATH)
     import sqlite3
+
     c = sqlite3.connect(DB_PATH)
     c.row_factory = sqlite3.Row
     sess = c.execute("SELECT session_id FROM sessions WHERE task_history != '[]'").fetchall()
@@ -192,9 +199,13 @@ def verify() -> None:
             if len(db_reply) < len(file_reply) - 2:
                 mismatches += 1
                 if mismatches <= 10:
-                    print(f"  MISMATCH {r['task_id']}: db_len={len(db_reply)} file_len={len(file_reply)}")
-    print(f"parity: checked={checked} mismatches={mismatches} "
-          f"-> {'PASS' if mismatches == 0 else 'FAIL'}")
+                    print(
+                        f"  MISMATCH {r['task_id']}: db_len={len(db_reply)} file_len={len(file_reply)}"
+                    )
+    print(
+        f"parity: checked={checked} mismatches={mismatches} "
+        f"-> {'PASS' if mismatches == 0 else 'FAIL'}"
+    )
 
 
 if __name__ == "__main__":

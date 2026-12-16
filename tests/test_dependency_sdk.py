@@ -15,11 +15,14 @@ from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITra
 async def test_sdk_transport_reaps_child_in_cancelled_scope() -> None:
     """Use SDK teardown with a real, harmless child, without SDK connect/auth."""
     transport: SubprocessCLITransport = SubprocessCLITransport(
-        prompt="offline", options=ClaudeAgentOptions(cli_path=sys.executable),
+        prompt="offline",
+        options=ClaudeAgentOptions(cli_path=sys.executable),
     )
     child: Process = await anyio.open_process(
         [sys.executable, "-c", "import time; time.sleep(60)"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     transport._process = child
     try:
@@ -44,8 +47,13 @@ def test_sdk_bundled_cli_version_without_model_call(tmp_path: Path) -> None:
     assert claude_agent_sdk.__file__ is not None
     executable = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
     result = subprocess.run(
-        [str(executable), "--version"], cwd=tmp_path,
-        env={"HOME": str(tmp_path)}, capture_output=True, text=True, timeout=15, check=False,
+        [str(executable), "--version"],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert __cli_version__ in result.stdout
@@ -55,11 +63,18 @@ async def test_sdk_real_bundled_cli_control_handshake_without_prompt(tmp_path: P
     """Initialize/interrupt/close the actual bundled CLI; never submit a prompt."""
     from src.backends.claude_driver import _SDKSession
 
-    client = ClaudeSDKClient(options=ClaudeAgentOptions(
-        cwd=str(tmp_path), setting_sources=[],
-        env={"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
-             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"},
-    ))
+    client = ClaudeSDKClient(
+        options=ClaudeAgentOptions(
+            cwd=str(tmp_path),
+            setting_sources=[],
+            env={
+                "HOME": str(tmp_path),
+                "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_AUTOUPDATER": "1",
+            },
+        )
+    )
     child = None
     try:
         # Use the application's cold-start budget, including the SDK's 60s
@@ -123,11 +138,19 @@ async def test_sdk_patched_transport_checks_init_and_reaps_real_process(
 
     monkeypatch.setattr(claude_driver, "_stream_resync_installed", False)
     # Restore the SDK class after this test, including when another test patched it.
-    monkeypatch.setattr(SubprocessCLITransport, "_read_messages_impl", SubprocessCLITransport._read_messages_impl)
+    monkeypatch.setattr(
+        SubprocessCLITransport, "_read_messages_impl", SubprocessCLITransport._read_messages_impl
+    )
     claude_driver._install_sdk_stream_resync()
-    transport = SubprocessCLITransport(prompt="offline", options=ClaudeAgentOptions(cli_path=sys.executable))
+    transport = SubprocessCLITransport(
+        prompt="offline", options=ClaudeAgentOptions(cli_path=sys.executable)
+    )
     child = await anyio.open_process(
-        [sys.executable, "-c", 'print(\'{"type":"system","subtype":"init","claude_code_version":"2.1.300"}\')'],
+        [
+            sys.executable,
+            "-c",
+            'print(\'{"type":"system","subtype":"init","claude_code_version":"2.1.300"}\')',
+        ],
         stdout=subprocess.PIPE,
     )
     assert child.stdout is not None
@@ -153,7 +176,9 @@ async def test_sdk_real_subprocess_create_continue_resume_and_disconnect(tmp_pat
     peer.write_text(source.read_text())
     peer.chmod(0o700)
     for resume in (None, "offline-session"):
-        client = ClaudeSDKClient(options=ClaudeAgentOptions(cli_path=str(peer), cwd=str(tmp_path), resume=resume))
+        client = ClaudeSDKClient(
+            options=ClaudeAgentOptions(cli_path=str(peer), cwd=str(tmp_path), resume=resume)
+        )
         child = None
         try:
             with anyio.fail_after(10):
@@ -174,7 +199,9 @@ async def test_sdk_real_subprocess_create_continue_resume_and_disconnect(tmp_pat
             with anyio.CancelScope(shield=True):
                 try:
                     await client.disconnect()
-                    assert child is not None and child.returncode is not None, "SDK disconnect left a live child"
+                    assert child is not None and child.returncode is not None, (
+                        "SDK disconnect left a live child"
+                    )
                 finally:
                     if child is not None:
                         if child.returncode is None:
@@ -209,4 +236,6 @@ def test_application_sdk_session_with_actual_sdk_and_protocol_peer(tmp_path: Pat
             if session._thread is not None:
                 session._thread.join(timeout=10)
                 assert not session._thread.is_alive(), "application SDK loop did not stop"
-            assert not session.pid or not psutil.pid_exists(session.pid), "application left its SDK child alive"
+            assert not session.pid or not psutil.pid_exists(session.pid), (
+                "application left its SDK child alive"
+            )

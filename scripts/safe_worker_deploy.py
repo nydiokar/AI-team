@@ -18,8 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
-
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,7 +75,9 @@ def _assert_env_file_private(env_file: str) -> None:
         )
 
 
-def _run(cmd: List[str], *, env: Dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
     print("+", " ".join(cmd))
     cp = subprocess.run(
         cmd,
@@ -95,20 +96,20 @@ def _run(cmd: List[str], *, env: Dict[str, str] | None = None, check: bool = Tru
     return cp
 
 
-def _required_env(names: List[str]) -> None:
+def _required_env(names: list[str]) -> None:
     missing = [name for name in names if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"missing required env: {', '.join(missing)}")
 
 
-def _headers() -> Dict[str, str]:
+def _headers() -> dict[str, str]:
     return {
         "Authorization": f"Bearer {os.environ['WORKER_TOKEN']}",
         "Content-Type": "application/json",
     }
 
 
-def _http_get(path: str, params: Dict[str, str] | None = None, timeout: int = 10) -> Any:
+def _http_get(path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
     base = os.environ["CONTROLLER_URL"].rstrip("/")
     url = f"{base}{path}"
     if params:
@@ -118,7 +119,7 @@ def _http_get(path: str, params: Dict[str, str] | None = None, timeout: int = 10
         return json.loads(resp.read())
 
 
-def _http_post(path: str, body: Dict[str, Any], timeout: int = 10) -> Any:
+def _http_post(path: str, body: dict[str, Any], timeout: int = 10) -> Any:
     base = os.environ["CONTROLLER_URL"].rstrip("/")
     req = urllib.request.Request(
         f"{base}{path}",
@@ -130,7 +131,7 @@ def _http_post(path: str, body: Dict[str, Any], timeout: int = 10) -> Any:
         return json.loads(resp.read())
 
 
-def _node_row(node_id: str) -> Dict[str, Any] | None:
+def _node_row(node_id: str) -> dict[str, Any] | None:
     try:
         nodes = _http_get("/nodes")
     except Exception:
@@ -141,8 +142,8 @@ def _node_row(node_id: str) -> Dict[str, Any] | None:
     return None
 
 
-def _check_tools(backends: List[str]) -> None:
-    problems: List[str] = []
+def _check_tools(backends: list[str]) -> None:
+    problems: list[str] = []
     if "codex" in backends:
         node_hint = os.environ.get("CODEX_NODE_PATH") or os.environ.get("NODE_EXE")
         path_value = os.environ.get("PATH") or os.environ.get("Path") or ""
@@ -151,7 +152,9 @@ def _check_tools(backends: List[str]) -> None:
         else:
             node_ok = shutil.which("node", path=path_value) is not None
         if not node_ok:
-            problems.append("codex requested but node.exe/node is not available; set CODEX_NODE_PATH")
+            problems.append(
+                "codex requested but node.exe/node is not available; set CODEX_NODE_PATH"
+            )
         if shutil.which("codex", path=path_value) is None:
             problems.append("codex requested but codex executable is not on PATH")
     if "claude" in backends and shutil.which("claude") is None:
@@ -164,13 +167,16 @@ def _check_tools(backends: List[str]) -> None:
             from src.backends.opencode_v2 import V2_VERSION
 
             try:
-                checked = subprocess.run([executable, "--version"], check=True, capture_output=True,
-                                         text=True, timeout=5)
+                checked = subprocess.run(
+                    [executable, "--version"], check=True, capture_output=True, text=True, timeout=5
+                )
                 version = checked.stdout.strip().removeprefix("opencode ").removeprefix("v")
             except (OSError, subprocess.SubprocessError):
                 version = ""
             if version != V2_VERSION:
-                problems.append(f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH")
+                problems.append(
+                    f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH"
+                )
     if problems:
         raise RuntimeError("; ".join(problems))
 
@@ -196,11 +202,37 @@ print("worker_startup_preflight_ok")
     _run([sys.executable, "-c", code.strip()])
 
 
-def _preflight(backends: List[str]) -> None:
-    _required_env(["WORKER_NODE_ID", "WORKER_TOKEN", "WORKER_TAILSCALE_IP", "CONTROLLER_URL", "WORKER_BACKENDS"])
-    _run([sys.executable, "-m", "py_compile", "worker_main.py", "src/worker/agent.py", "src/worker/config.py"])
-    _run([sys.executable, "-m", "py_compile", "src/backends/codex_native.py", "src/backends/claude_code.py",
-          "src/backends/opencode.py", "src/backends/opencode_v2.py"])
+def _preflight(backends: list[str]) -> None:
+    _required_env(
+        [
+            "WORKER_NODE_ID",
+            "WORKER_TOKEN",
+            "WORKER_TAILSCALE_IP",
+            "CONTROLLER_URL",
+            "WORKER_BACKENDS",
+        ]
+    )
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            "worker_main.py",
+            "src/worker/agent.py",
+            "src/worker/config.py",
+        ]
+    )
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            "src/backends/codex_native.py",
+            "src/backends/claude_code.py",
+            "src/backends/opencode.py",
+            "src/backends/opencode_v2.py",
+        ]
+    )
     _worker_startup_preflight()
     _http_get("/health")
     _check_tools(backends)
@@ -210,14 +242,16 @@ def _pm2_delete(app: str) -> None:
     _run([_pm2_cmd(), "delete", app], check=False)
 
 
-def _canary_environment(node_id: str, port: int, base_env: Dict[str, str] | None = None) -> Dict[str, str]:
+def _canary_environment(
+    node_id: str, port: int, base_env: dict[str, str] | None = None
+) -> dict[str, str]:
     """Build the canary environment without letting .env overwrite its identity.
 
     worker_main.py loads a configured AI_TEAM_ENV_FILE with override=True. The
     canary inherits that file's production WORKER_NODE_ID unless the configured
     path is removed; the default .env load then preserves our process overrides.
     """
-    env: Dict[str, str] = (base_env if base_env is not None else os.environ).copy()
+    env: dict[str, str] = (base_env if base_env is not None else os.environ).copy()
     env.pop("AI_TEAM_ENV_FILE", None)
     env.update(
         {
@@ -257,15 +291,19 @@ def _start_canary(app: str, node_id: str, port: int) -> None:
     )
 
 
-def _wait_for_node(node_id: str, timeout_sec: int) -> Dict[str, Any]:
+def _wait_for_node(node_id: str, timeout_sec: int) -> dict[str, Any]:
     deadline = time.time() + timeout_sec
-    last: Dict[str, Any] | None = None
+    last: dict[str, Any] | None = None
     while time.time() < deadline:
         row = _node_row(node_id)
         if row:
             last = row
             live = row.get("live_state") or {}
-            if row.get("status") == "online" and isinstance(live, dict) and live.get("canary") is True:
+            if (
+                row.get("status") == "online"
+                and isinstance(live, dict)
+                and live.get("canary") is True
+            ):
                 return row
         time.sleep(2)
     raise RuntimeError(f"canary {node_id!r} did not become healthy; last={last}")
@@ -299,8 +337,16 @@ def main() -> int:
     parser.add_argument("--canary-suffix", default="-canary")
     parser.add_argument("--canary-port-offset", type=int, default=100)
     parser.add_argument("--health-timeout", type=int, default=90)
-    parser.add_argument("--no-promote", action="store_true", help="start and verify canary, then leave real worker untouched")
-    parser.add_argument("--keep-canary", action="store_true", help="with --no-promote, leave the healthy canary running")
+    parser.add_argument(
+        "--no-promote",
+        action="store_true",
+        help="start and verify canary, then leave real worker untouched",
+    )
+    parser.add_argument(
+        "--keep-canary",
+        action="store_true",
+        help="with --no-promote, leave the healthy canary running",
+    )
     args = parser.parse_args()
 
     _load_env()

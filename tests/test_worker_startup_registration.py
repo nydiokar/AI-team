@@ -6,7 +6,6 @@ import asyncio
 from types import SimpleNamespace
 
 import src.worker.agent as agent_mod
-from config.models import ModelOption
 
 
 def _worker() -> agent_mod.WorkerAgent:
@@ -79,7 +78,9 @@ def test_registration_allows_for_gateway_side_sqlite_work() -> None:
         list_repos=lambda: [],
     )
     worker._incarnation_id = "incarnation"
-    worker._model_capabilities = {"codex": [{"name": "gpt-test", "is_default": True, "efforts": []}]}
+    worker._model_capabilities = {
+        "codex": [{"name": "gpt-test", "is_default": True, "efforts": []}]
+    }
     posted: list[tuple[str, dict, int]] = []
 
     class _Http:
@@ -97,8 +98,10 @@ def test_registration_allows_for_gateway_side_sqlite_work() -> None:
 
 def test_codex_advertisement_uses_persistent_runtime(monkeypatch) -> None:
     monkeypatch.setenv("CODEX_DEFAULT_MODEL", "gpt-5.6-terra")
+
     class Runtime:
         def list_models(self):
             return [{"model": "gpt-6-astra", "isDefault": True}, {"model": "gpt-5.6-terra"}]
+
     advertised = agent_mod._discover_node_models(["codex"], {"codex": Runtime()})["codex"]
     assert [item["name"] for item in advertised if item["is_default"]] == ["gpt-5.6-terra"]

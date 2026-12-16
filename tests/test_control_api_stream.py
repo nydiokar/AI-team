@@ -5,6 +5,7 @@ The frame logic is tested by driving the extracted async generator directly —
 Starlette's TestClient buffers streaming responses and cannot drive an endless
 SSE stream, so we test event_stream_frames() with a bounded max_iterations.
 """
+
 import json
 
 import pytest
@@ -13,9 +14,8 @@ from fastapi.testclient import TestClient
 from src.control import control_api
 from src.control.control_api import event_stream_frames
 from src.core import observability
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
-
+from src.services.session_store import SessionStore
 
 TOKEN = "test-stream-token"
 
@@ -39,6 +39,7 @@ def events_file(monkeypatch, tmp_path):
 
 # --- auth (returns before any streaming, safe through TestClient) -----------
 
+
 def test_stream_rejects_bad_token(client):
     with client.stream("GET", "/api/events/stream?token=wrong") as r:
         assert r.status_code == 401
@@ -53,11 +54,13 @@ def test_bearer_header_parsing():
     class _Req:
         def __init__(self, h):
             self.headers = h
+
     assert control_api._bearer_from_header(_Req({"Authorization": "Bearer abc"})) == "abc"
     assert control_api._bearer_from_header(_Req({})) is None
 
 
 # --- frame generation (drive the async generator directly) ------------------
+
 
 async def _collect(gen):
     return [frame async for frame in gen]
@@ -69,7 +72,7 @@ async def test_stream_primes_with_existing_events(events_file):
     frames = await _collect(event_stream_frames(max_iterations=0))
     # First frame is the priming tail and must contain our event.
     assert frames[0].startswith("data:")
-    payload = json.loads(frames[0][len("data:"):].strip())
+    payload = json.loads(frames[0][len("data:") :].strip())
     assert "hello_stream" in [e["event"] for e in payload["events"]]
 
 
@@ -91,7 +94,9 @@ async def test_stream_pushes_new_event_then_keepalive(events_file):
         return None
 
     gen = event_stream_frames(
-        is_disconnected=never_disconnect, sleep=noop_sleep, max_iterations=2,
+        is_disconnected=never_disconnect,
+        sleep=noop_sleep,
+        max_iterations=2,
         keepalive_every=1,
     )
     # frame 0 = connect comment (empty tail)
@@ -102,7 +107,7 @@ async def test_stream_pushes_new_event_then_keepalive(events_file):
     observability.emit_event("late_event", task_id="t9")
     second = await it.__anext__()
     assert second.startswith("data:")
-    payload = json.loads(second[len("data:"):].strip())
+    payload = json.loads(second[len("data:") :].strip())
     assert "late_event" in [e["event"] for e in payload["events"]]
     # Third iteration: nothing new → keep-alive comment.
     third = await it.__anext__()
@@ -120,7 +125,9 @@ async def test_stream_withholds_keepalive_until_interval(events_file):
         return None
 
     gen = event_stream_frames(
-        is_disconnected=never_disconnect, sleep=noop_sleep, max_iterations=3,
+        is_disconnected=never_disconnect,
+        sleep=noop_sleep,
+        max_iterations=3,
         keepalive_every=3,
     )
     frames = [frame async for frame in gen]

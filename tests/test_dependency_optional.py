@@ -27,7 +27,11 @@ def test_dispatch_parquet_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(dispatch_state, "STATE_PARQUET", parquet)
     monkeypatch.setattr(dispatch_state, "STATE_MD", markdown)
     job = dispatch_state.JobState(
-        "offline", "offline.md", "ready", "2026-11-13T00:00:00Z", "2026-11-13T00:00:00Z",
+        "offline",
+        "offline.md",
+        "ready",
+        "2026-11-13T00:00:00Z",
+        "2026-11-13T00:00:00Z",
     )
     dispatch_state.render([job])
     result = pd.read_parquet(parquet)
@@ -50,9 +54,12 @@ def test_push_adapter_encrypts_and_signs_to_local_relay(tmp_path: Path, transpor
         def do_POST(self) -> None:
             length = int(self.headers["Content-Length"])
             assert 0 < length < 65536
-            received.put_nowait(_PushCapture(
-                body=self.rfile.read(length), authorization=self.headers["Authorization"],
-            ))
+            received.put_nowait(
+                _PushCapture(
+                    body=self.rfile.read(length),
+                    authorization=self.headers["Authorization"],
+                )
+            )
             self.send_response(201)
             self.end_headers()
 
@@ -62,20 +69,32 @@ def test_push_adapter_encrypts_and_signs_to_local_relay(tmp_path: Path, transpor
     receiver = ec.generate_private_key(ec.SECP256R1())
     signing = ec.generate_private_key(ec.SECP256R1())
     private_key = tmp_path / "vapid.pem"
-    private_key.write_bytes(signing.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
-    ))
+    private_key.write_bytes(
+        signing.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
     public = receiver.public_key().public_bytes(
-        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint,
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
     )
     auth = b"isolated-auth-key"
     with HTTPServer(("127.0.0.1", 0), Relay) as relay:
         thread = threading.Thread(target=relay.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         endpoint = f"http://127.0.0.1:{relay.server_port}"
-        service = PushService(SimpleNamespace(push=SimpleNamespace(
-            vapid_private_key=str(private_key), vapid_subject="mailto:offline@example.test", send_timeout_sec=3,
-        )), None)
+        service = PushService(
+            SimpleNamespace(
+                push=SimpleNamespace(
+                    vapid_private_key=str(private_key),
+                    vapid_subject="mailto:offline@example.test",
+                    send_timeout_sec=3,
+                )
+            ),
+            None,
+        )
         try:
             subscription = {
                 "endpoint": endpoint,
@@ -86,18 +105,32 @@ def test_push_adapter_encrypts_and_signs_to_local_relay(tmp_path: Path, transpor
             if transport == "application":
                 service._send_blocking(subscription, data)
             else:
-                response = asyncio.run(webpush_async(
-                    subscription_info={"endpoint": endpoint, "keys": {
-                        "p256dh": subscription["p256dh_key"], "auth": subscription["auth_key"],
-                    }}, data=data, vapid_private_key=str(private_key),
-                    vapid_claims={"sub": "mailto:offline@example.test"}, timeout=3,
-                ))
+                response = asyncio.run(
+                    webpush_async(
+                        subscription_info={
+                            "endpoint": endpoint,
+                            "keys": {
+                                "p256dh": subscription["p256dh_key"],
+                                "auth": subscription["auth_key"],
+                            },
+                        },
+                        data=data,
+                        vapid_private_key=str(private_key),
+                        vapid_claims={"sub": "mailto:offline@example.test"},
+                        timeout=3,
+                    )
+                )
                 assert not isinstance(response, str)
                 assert response.status == 201
             capture = received.get(timeout=3)
-            assert http_ece.decrypt(capture.body, private_key=receiver, auth_secret=auth) == b'{"body":"offline notification"}'
+            assert (
+                http_ece.decrypt(capture.body, private_key=receiver, auth_secret=auth)
+                == b'{"body":"offline notification"}'
+            )
             token = capture.authorization.split("t=", 1)[1].split(",", 1)[0]
-            claims = jwt.decode(token, signing.public_key(), algorithms=["ES256"], audience=endpoint)
+            claims = jwt.decode(
+                token, signing.public_key(), algorithms=["ES256"], audience=endpoint
+            )
             assert claims["sub"] == "mailto:offline@example.test"
         finally:
             relay.shutdown()

@@ -5,6 +5,7 @@ This script is intentionally outside production quota wiring. It starts
 headless SDK sessions, sends only the ``get_usage`` control request, prints a
 sanitized raw response, and closes every SDK client it opens.
 """
+
 from __future__ import annotations
 
 import argparse

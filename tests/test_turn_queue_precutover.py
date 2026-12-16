@@ -19,10 +19,11 @@ PC04-08 P2 staged-file ingestion: attached managed turn (orchestrator, web,
           refs refused, carrier fetches BEFORE invoke and a fetch failure is a
           not-invoked release (never a turn without its file).
 """
+
 import asyncio
 import json
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -33,11 +34,17 @@ from src.control import turn_scheduler as ts
 from src.core.interfaces import ExecutionResult, Session, SessionStatus
 from src.orchestrator import HarnessAdmissionBlocked, TaskOrchestrator
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _client, _managed_rows, _no_cli_spawn, _register_carrier, _sess, _setup,
+    NOW,
+    _client,
+    _managed_rows,
+    _no_cli_spawn,
+    _register_carrier,
+    _sess,
+    _setup,
     _submit,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 STAGED = {"file_id": "0123456789abcdef", "filename": "spec.md"}
 
 
@@ -47,17 +54,27 @@ def _fresh_allowance(monkeypatch):
 
 
 def _pass(db, o):
-    return asyncio.run(ts.run_scheduler_pass(
-        db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        recover_lineage=o._recover_managed_lineage,
-        void_lineage=o._void_withdrawn_lineage_async,
-    ))
+    return asyncio.run(
+        ts.run_scheduler_pass(
+            db,
+            o._prepare_managed_turn,
+            allowance=ta.SharedWaitingAllowance(),
+            recover_lineage=o._recover_managed_lineage,
+            void_lineage=o._void_withdrawn_lineage_async,
+        )
+    )
 
 
 def _protocol0_rows(db, action):
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE COALESCE(queue_protocol, 0) = 0 AND action = ?",
-        (action,)).fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute(
+            "SELECT * FROM mesh_tasks WHERE COALESCE(queue_protocol, 0) = 0 AND action = ?",
+            (action,),
+        )
+        .fetchall()
+    ]
 
 
 def _unblock(db, tid):
@@ -69,10 +86,17 @@ def _unblock(db, tid):
 # --------------------------------------------------------------------------- #
 def _born_managed_service(db, o, sid="mgr-1", machine="worker-a"):
     """Stage-8 shape: the session is enrolled AT creation (born managed)."""
+
     def create_session(**kw):
-        s = Session(session_id=sid, backend=kw.get("backend") or "claude",
-                    repo_path=kw["repo_path"], status=SessionStatus.IDLE,
-                    created_at=NOW, updated_at=NOW, machine_id=machine)
+        s = Session(
+            session_id=sid,
+            backend=kw.get("backend") or "claude",
+            repo_path=kw["repo_path"],
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=machine,
+        )
         db.upsert_session(s)
         db.enroll_session(sid)
         return types.SimpleNamespace(ok=True, session=o.session_store.get(sid))
@@ -104,9 +128,15 @@ def test_PC01_manager_invoke_first_turn_is_one_managed_automation_turn(tmp_path,
     s = _sess("mgr-1")
     assert s.status == SessionStatus.IDLE and not s.last_task_id
     # Replay of the SAME invoke identity collapses (no second turn / link).
-    again = asyncio.run(o.submit_instruction(
-        description=row["prompt"], session_id="mgr-1", cwd="/tmp/repo",
-        source="manager_invoke", operation_id=f"manager_invoke:{case_id}"))
+    again = asyncio.run(
+        o.submit_instruction(
+            description=row["prompt"],
+            session_id="mgr-1",
+            cwd="/tmp/repo",
+            source="manager_invoke",
+            operation_id=f"manager_invoke:{case_id}",
+        )
+    )
     assert again == tid and again.idempotent_replay
     links = [l for l in db.list_flow_links(flow_run_id=case_id) if l["entity_type"] == "task"]
     assert len(links) == 1 and len(_managed_rows(db)) == 1
@@ -118,8 +148,13 @@ def test_PC01_manager_invoke_first_turn_is_one_managed_automation_turn(tmp_path,
     assert payload["session"]["last_user_message"] == row["prompt"]
     tok = db.claim_turn(tid, "worker-a", "worker_daemon", "inc-1")
     db.start_turn(tid, tok, incarnation_id="inc-1")
-    db.complete_turn(task_id=tid, claim_token=tok, result={"success": True, "output": "booted"},
-                     status="completed", native_session_id="native-mgr")
+    db.complete_turn(
+        task_id=tid,
+        claim_token=tok,
+        result={"success": True, "output": "booted"},
+        status="completed",
+        native_session_id="native-mgr",
+    )
     assert db.get_task(tid)["status"] == "completed"
     assert _sess("mgr-1").backend_session_id == "native-mgr"
 
@@ -176,7 +211,8 @@ def _offline(db, node="worker-a"):
 
 
 def test_PC03_registered_offline_carrier_admits_queued_and_activates_on_return(
-        tmp_path, monkeypatch):
+    tmp_path, monkeypatch
+):
     db, o = _setup(tmp_path, monkeypatch)
     _offline(db)
     tid = _submit(o, operation_id="op-off")
@@ -213,8 +249,11 @@ def test_PC03c_policy_off_refuses_offline_carrier_503(tmp_path, monkeypatch):
     assert _managed_rows(db) == []
 
 
-@pytest.mark.parametrize("node,managed", [("ghost", None), ("legacy-node", ())],
-                         ids=["unknown-node", "never-registered-managed"])
+@pytest.mark.parametrize(
+    "node,managed",
+    [("ghost", None), ("legacy-node", ())],
+    ids=["unknown-node", "never-registered-managed"],
+)
 def test_PC03d_unknown_or_unmanaged_node_still_503(tmp_path, monkeypatch, node, managed):
     db, o = _setup(tmp_path, monkeypatch, machine=node)
     if managed is not None:
@@ -230,8 +269,12 @@ def test_PC03d_unknown_or_unmanaged_node_still_503(tmp_path, monkeypatch, node, 
 # --------------------------------------------------------------------------- #
 def test_PC04_staged_file_instruction_is_one_managed_turn(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
-    tid = _submit(o, description="read it\n\n📎 File: `uploads/spec.md`",
-                  extra_metadata={"staged_file": dict(STAGED)}, operation_id="op-file")
+    tid = _submit(
+        o,
+        description="read it\n\n📎 File: `uploads/spec.md`",
+        extra_metadata={"staged_file": dict(STAGED)},
+        operation_id="op-file",
+    )
     assert isinstance(tid, tq.TurnAdmission)
     assert json.loads(db.get_task(tid)["payload"])["metadata"]["staged_file"] == STAGED
     assert _pass(db, o).activated == 1
@@ -241,12 +284,16 @@ def test_PC04_staged_file_instruction_is_one_managed_turn(tmp_path, monkeypatch)
     assert _sess().status == SessionStatus.IDLE
 
 
-@pytest.mark.parametrize("bad", [
-    {"file_id": "../etc", "filename": "a.txt"},
-    {"file_id": "0123456789abcdef", "filename": "../../.bashrc"},
-    {"file_id": "0123456789abcdef", "filename": ".."},
-    {"file_id": "0123456789abcdef"},
-], ids=["id-traversal", "name-traversal", "name-dots", "name-missing"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"file_id": "../etc", "filename": "a.txt"},
+        {"file_id": "0123456789abcdef", "filename": "../../.bashrc"},
+        {"file_id": "0123456789abcdef", "filename": ".."},
+        {"file_id": "0123456789abcdef"},
+    ],
+    ids=["id-traversal", "name-traversal", "name-dots", "name-missing"],
+)
 def test_PC04b_malformed_staged_ref_refused_422(tmp_path, monkeypatch, bad):
     db, o = _setup(tmp_path, monkeypatch)
     with pytest.raises(tq.MalformedTurnError):
@@ -257,8 +304,12 @@ def test_PC04b_malformed_staged_ref_refused_422(tmp_path, monkeypatch, bad):
 def test_PC05_file_only_delivery_is_protocol0_control_row(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     meta = {"staged_file": dict(STAGED), "task_type": "fetch_staged_file"}
-    tid = _submit(o, description="File `uploads/spec.md` delivered to session.",
-                  source="telegram_session", extra_metadata=meta)
+    tid = _submit(
+        o,
+        description="File `uploads/spec.md` delivered to session.",
+        source="telegram_session",
+        extra_metadata=meta,
+    )
     assert type(tid) is str and not isinstance(tid, tq.TurnAdmission)
     assert _managed_rows(db) == [] and o.task_queue.qsize() == 0
     rows = _protocol0_rows(db, "fetch_staged_file")
@@ -302,8 +353,12 @@ def test_PC06_web_upload_with_instruction_is_managed_attached_turn(tmp_path, mon
     if machine is None:
         monkeypatch.setattr(config.mesh, "local_carrier_node_id", "worker-a")
     db, o, repo, stage_root, c = _web_app(tmp_path, monkeypatch, machine=machine)
-    r = c.post("/api/sessions/sess-1/upload", headers={"Authorization": "Bearer tok"},
-               files={"file": ("spec.md", b"# spec")}, data={"instruction": "read it"})
+    r = c.post(
+        "/api/sessions/sess-1/upload",
+        headers={"Authorization": "Bearer tok"},
+        files={"file": ("spec.md", b"# spec")},
+        data={"instruction": "read it"},
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["delivery"] == "attached" and body["staged_file"]["filename"] == "spec.md"
@@ -322,16 +377,27 @@ def test_PC06_web_upload_with_instruction_is_managed_attached_turn(tmp_path, mon
 
 def test_PC06b_web_upload_without_instruction_carries_to_next_instruction(tmp_path, monkeypatch):
     db, o, repo, stage_root, c = _web_app(tmp_path, monkeypatch)
-    r = c.post("/api/sessions/sess-1/upload", headers={"Authorization": "Bearer tok"},
-               files={"file": ("spec.md", b"# spec")})
+    r = c.post(
+        "/api/sessions/sess-1/upload",
+        headers={"Authorization": "Bearer tok"},
+        files={"file": ("spec.md", b"# spec")},
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["delivery"] == "pending_instruction" and _managed_rows(db) == []
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok"}, json={
-        "description": "now read it", "session_id": "sess-1",
-        "upload_attachment": {"filename": "spec.md", "path": "uploads/spec.md",
-                              "staged_file": body["staged_file"]},
-    })
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok"},
+        json={
+            "description": "now read it",
+            "session_id": "sess-1",
+            "upload_attachment": {
+                "filename": "spec.md",
+                "path": "uploads/spec.md",
+                "staged_file": body["staged_file"],
+            },
+        },
+    )
     assert r.status_code == 200, r.text
     rows = _managed_rows(db)
     assert len(rows) == 1
@@ -342,8 +408,12 @@ def test_PC06b_web_upload_without_instruction_carries_to_next_instruction(tmp_pa
 def test_PC06c_web_upload_refused_admission_cleans_stage_and_keeps_status(tmp_path, monkeypatch):
     db, o, repo, stage_root, c = _web_app(tmp_path, monkeypatch)
     db._conn().execute("UPDATE nodes SET managed_backends = '[]'")
-    r = c.post("/api/sessions/sess-1/upload", headers={"Authorization": "Bearer tok"},
-               files={"file": ("spec.md", b"# spec")}, data={"instruction": "read it"})
+    r = c.post(
+        "/api/sessions/sess-1/upload",
+        headers={"Authorization": "Bearer tok"},
+        files={"file": ("spec.md", b"# spec")},
+        data={"instruction": "read it"},
+    )
     assert r.status_code == 503 and r.json()["detail"]["reason"] == "carrier_unavailable"
     assert list(stage_root.glob("*/spec.md")) == []
     assert _managed_rows(db) == [] and _sess().status == SessionStatus.IDLE
@@ -385,9 +455,11 @@ def _tg_document(o, tmp_path, monkeypatch, caption):
 
     doc = types.SimpleNamespace(file_id="tg-file-1", file_name="spec.md", file_size=6)
     update = types.SimpleNamespace(
-        effective_chat=types.SimpleNamespace(id=1), effective_user=types.SimpleNamespace(id=1),
-        message=types.SimpleNamespace(reply_text=reply_text, document=doc, photo=None,
-                                      caption=caption),
+        effective_chat=types.SimpleNamespace(id=1),
+        effective_user=types.SimpleNamespace(id=1),
+        message=types.SimpleNamespace(
+            reply_text=reply_text, document=doc, photo=None, caption=caption
+        ),
     )
     context = types.SimpleNamespace(bot=types.SimpleNamespace(get_file=get_file))
     asyncio.run(tg._handle_document(update, context))
@@ -409,7 +481,8 @@ def test_PC07_telegram_document_with_caption_is_queued_attached_turn(tmp_path, m
 
 
 def test_PC07b_telegram_document_without_caption_is_file_delivery_control_row(
-        tmp_path, monkeypatch):
+    tmp_path, monkeypatch
+):
     db, o = _setup(tmp_path, monkeypatch)
     sess, saved, replies, stage_root = _tg_document(o, tmp_path, monkeypatch, "")
     assert _managed_rows(db) == []
@@ -437,7 +510,6 @@ class _StagedBackend:
         self.seen = []
         self.log = log
 
-
     def is_quiescent(self, session) -> bool:
         return True
 
@@ -449,8 +521,9 @@ class _StagedBackend:
         self.seen.append(f.read_bytes() if f.exists() else None)
         if self.log is not None:
             self.log.append(("INVOKE",))
-        return ExecutionResult(success=True, output="read", errors=[],
-                               backend_session_id="native-1")
+        return ExecutionResult(
+            success=True, output="read", errors=[], backend_session_id="native-1"
+        )
 
 
 class _StageHTTP:
@@ -469,10 +542,21 @@ class _StageHTTP:
 
 
 def _staged_row(repo):
-    return {"id": "t-1", "backend": "claude", "action": "resume_session", "payload": {
-        "prompt": "read it", "metadata": {"staged_file": dict(STAGED)},
-        "session": {"session_id": "s", "backend": "claude", "backend_session_id": "n",
-                    "repo_path": str(repo)}}}
+    return {
+        "id": "t-1",
+        "backend": "claude",
+        "action": "resume_session",
+        "payload": {
+            "prompt": "read it",
+            "metadata": {"staged_file": dict(STAGED)},
+            "session": {
+                "session_id": "s",
+                "backend": "claude",
+                "backend_session_id": "n",
+                "repo_path": str(repo),
+            },
+        },
+    }
 
 
 def test_PC08_carrier_fetches_staged_file_before_managed_invoke(tmp_path):
@@ -482,12 +566,19 @@ def test_PC08_carrier_fetches_staged_file_before_managed_invoke(tmp_path):
     repo.mkdir()
     http = _StageHTTP()
     b = _StagedBackend(repo, log=http.calls)
-    own = tq.ManagedTurnOwnership(task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged")
-    out = asyncio.run(agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own))
+    own = tq.ManagedTurnOwnership(
+        task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged"
+    )
+    out = asyncio.run(
+        agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own)
+    )
     assert out["success"] is True and b.seen == [b"# spec"]
     # The staged copy is removed only AFTER the prompt was submitted.
-    assert http.calls == [("GET", f"/files/{STAGED['file_id']}"), ("INVOKE",),
-                          ("DELETE", f"/files/{STAGED['file_id']}")]
+    assert http.calls == [
+        ("GET", f"/files/{STAGED['file_id']}"),
+        ("INVOKE",),
+        ("DELETE", f"/files/{STAGED['file_id']}"),
+    ]
 
 
 def test_PC08b_carrier_fetch_failure_never_invokes_backend(tmp_path):
@@ -497,8 +588,12 @@ def test_PC08b_carrier_fetch_failure_never_invokes_backend(tmp_path):
     repo.mkdir()
     b = _StagedBackend(repo)
     http = _StageHTTP(fail=True)
-    own = tq.ManagedTurnOwnership(task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged")
-    out = asyncio.run(agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own))
+    own = tq.ManagedTurnOwnership(
+        task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged"
+    )
+    out = asyncio.run(
+        agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own)
+    )
     assert b.seen == [] and out["success"] is False
     assert out["error_class"] == "managed_conflict"
     assert out["errors"][0].startswith("staged_file_unavailable")
@@ -524,7 +619,10 @@ def test_PC08c_fetch_failure_through_real_carrier_is_not_invoked_release(tmp_pat
     import src.control.node_registry as nr_mod
     from src.control import task_server as tsrv
     from tests.test_turn_queue_carrier_integration import (
-        NODE, TOKEN, _ClientHTTP, _worker,
+        NODE,
+        TOKEN,
+        _ClientHTTP,
+        _worker,
     )
 
     mdb = db_mod.MeshDB(str(tmp_path / "mesh.db"))
@@ -554,15 +652,31 @@ def test_PC08c_fetch_failure_through_real_carrier_is_not_invoked_release(tmp_pat
     repo.mkdir()
     b = _StagedBackend(repo)
     w._backends = {"claude": b}
-    mdb.upsert_session(Session(session_id="sess-1", backend="claude", repo_path=str(repo),
-                               status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW,
-                               machine_id=NODE, backend_session_id="n"))
+    mdb.upsert_session(
+        Session(
+            session_id="sess-1",
+            backend="claude",
+            repo_path=str(repo),
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+            backend_session_id="n",
+        )
+    )
     mdb.enroll_session("sess-1")
     payload = _staged_row(repo)["payload"]
     payload["task_id"] = "t-1"
-    mdb.enqueue_turn(task_id="t-1", session_id="sess-1", backend="claude",
-                     action="resume_session", payload=payload, turn_source="human",
-                     turn_kind="instruction", machine_id=NODE)
+    mdb.enqueue_turn(
+        task_id="t-1",
+        session_id="sess-1",
+        backend="claude",
+        action="resume_session",
+        payload=payload,
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
+    )
     mdb.activate_turn("t-1")
 
     async def scenario():

@@ -1,7 +1,13 @@
 # The inbox module owns the store. It serves lifecycle, recovery, audit and
 # pending-state reads. tests/test_a104_single_pending_source.py separately
 # guards the pending_for read model and its producer/activation callers.
-scope: [src, scripts]
+scope: [src, scripts, worker_main.py]
+# Workers use the controller client for mesh state (docs/backend/DATABASE_AUTHORITY.md).
+forbidden_in:
+  src/worker:
+    - {pattern: '^MeshDB$|^get_db$', kinds: [import, ref]}
+  worker_main.py:
+    - {pattern: '^MeshDB$|^get_db$', kinds: [import, ref]}
 stores:
   agent_inbox:
     readers: &inbox_owners

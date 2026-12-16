@@ -19,6 +19,7 @@ DB07 revision audit commits with the edit and ROLLS BACK with a failed edit
 DB08 no legacy execution bypass — the managed completion refuses a never-started
       / foreign-token turn (the legacy swallowing helper is untouched)
 """
+
 import sqlite3
 from datetime import datetime
 
@@ -26,12 +27,10 @@ import pytest
 
 from src.control.db import MeshDB
 from src.control.turn_queue import (
-    OwnershipConflictError,
-    TurnNotFoundError,
     QUEUE_PROTOCOL_MANAGED,
+    OwnershipConflictError,
 )
 from src.core.interfaces import Session, SessionStatus
-
 
 NOW = datetime(2026, 9, 25, 12, 0, 0).isoformat()
 
@@ -96,14 +95,25 @@ def test_DB01_migration_survives_duplicate_legacy_and_null_session_rows(tmp_path
     # Migration 34 is present and every legacy row defaulted to protocol 0.
     ver = db._conn().execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     assert ver >= 34
-    rows = db._conn().execute(
-        "SELECT queue_protocol FROM mesh_tasks WHERE id IN "
-        "('lg1','lg2','lg3','cx','sched')"
-    ).fetchall()
+    rows = (
+        db._conn()
+        .execute(
+            "SELECT queue_protocol FROM mesh_tasks WHERE id IN ('lg1','lg2','lg3','cx','sched')"
+        )
+        .fetchall()
+    )
     assert rows and all(r[0] == 0 for r in rows), "legacy rows are not protocol 0"
     cols = {r[1] for r in db._conn().execute("PRAGMA table_info(mesh_tasks)").fetchall()}
-    for c in ("queue_protocol", "queue_sequence", "claim_token", "revision",
-              "idempotency_key", "admission_hash", "coalesce_key", "started_at"):
+    for c in (
+        "queue_protocol",
+        "queue_sequence",
+        "claim_token",
+        "revision",
+        "idempotency_key",
+        "admission_hash",
+        "coalesce_key",
+        "started_at",
+    ):
         assert c in cols, f"migration 34 missing column {c}"
 
 
@@ -151,8 +161,9 @@ def test_DB02b_legacy_rows_do_not_trip_the_managed_slot_index(tmp_path):
 def test_DB03_managed_row_carries_required_fields(tmp_path):
     db = _db(tmp_path)
     _session(db)
-    _enqueue(db, "m1", idempotency_scope="web:sess-1:resume", idempotency_key="op-1",
-             admission_hash="h1")
+    _enqueue(
+        db, "m1", idempotency_scope="web:sess-1:resume", idempotency_key="op-1", admission_hash="h1"
+    )
     row = db.get_task("m1")
     assert row["queue_protocol"] == QUEUE_PROTOCOL_MANAGED
     assert row["queue_sequence"] == 1
@@ -196,19 +207,26 @@ def test_DB04_monotonic_per_session_sequence(tmp_path):
 def test_DB05_idempotent_admission_by_scope_key_hash(tmp_path):
     db = _db(tmp_path)
     _session(db)
-    r1 = _enqueue(db, "m1", idempotency_scope="web:sess-1", idempotency_key="op-1",
-                  admission_hash="hash-A")
+    r1 = _enqueue(
+        db, "m1", idempotency_scope="web:sess-1", idempotency_key="op-1", admission_hash="hash-A"
+    )
     assert r1["idempotent_replay"] is False
     # Same scope/key/hash under a NEW task_id ⇒ returns the EXISTING id, no new row.
-    r2 = _enqueue(db, "m2", idempotency_scope="web:sess-1", idempotency_key="op-1",
-                  admission_hash="hash-A")
+    r2 = _enqueue(
+        db, "m2", idempotency_scope="web:sess-1", idempotency_key="op-1", admission_hash="hash-A"
+    )
     assert r2["idempotent_replay"] is True
     assert r2["id"] == "m1"
     assert db.get_task("m2") is None, "a duplicate admission created a second row"
     # Same key, DIFFERENT original hash ⇒ 409.
     with pytest.raises(OwnershipConflictError):
-        _enqueue(db, "m3", idempotency_scope="web:sess-1", idempotency_key="op-1",
-                 admission_hash="hash-B")
+        _enqueue(
+            db,
+            "m3",
+            idempotency_scope="web:sess-1",
+            idempotency_key="op-1",
+            admission_hash="hash-B",
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -217,13 +235,20 @@ def test_DB05_idempotent_admission_by_scope_key_hash(tmp_path):
 def test_DB06_replay_after_edit_returns_revised_not_original(tmp_path):
     db = _db(tmp_path)
     _session(db)
-    _enqueue(db, "m1", idempotency_scope="web:sess-1", idempotency_key="op-1",
-             admission_hash="hash-A", prompt="original text")
+    _enqueue(
+        db,
+        "m1",
+        idempotency_scope="web:sess-1",
+        idempotency_key="op-1",
+        admission_hash="hash-A",
+        prompt="original text",
+    )
     db.revise_turn("m1", expected_revision=1, body="edited text", actor="op")
     # Replaying the ORIGINAL admission returns the same id + CURRENT status/
     # revision — never the original text (design §4).
-    replay = _enqueue(db, "m1b", idempotency_scope="web:sess-1", idempotency_key="op-1",
-                      admission_hash="hash-A")
+    replay = _enqueue(
+        db, "m1b", idempotency_scope="web:sess-1", idempotency_key="op-1", admission_hash="hash-A"
+    )
     assert replay["id"] == "m1"
     assert replay["idempotent_replay"] is True
     assert replay["revision"] == 2
@@ -237,8 +262,7 @@ def test_DB06b_replay_after_withdraw_and_after_terminal_close(tmp_path):
     _enqueue(db, "w1", idempotency_scope="s", idempotency_key="k1", admission_hash="h")
     assert db.withdraw_turn("w1", expected_revision=1, actor="op") is True
     # Replay after withdrawal returns the withdrawn (terminal) row, not a re-admit.
-    replay = _enqueue(db, "w1b", idempotency_scope="s", idempotency_key="k1",
-                      admission_hash="h")
+    replay = _enqueue(db, "w1b", idempotency_scope="s", idempotency_key="k1", admission_hash="h")
     assert replay["id"] == "w1" and replay["status"] == "withdrawn"
 
 
@@ -307,17 +331,25 @@ def test_DB08b_full_claim_start_complete_lifecycle_commits_native_id_atomically(
     (design §6 / OWN08)."""
     db = _db(tmp_path)
     _session(db)
-    db.upsert_node(node_id="worker-a", tailscale_ip="100.64.0.10", api_port=9001,
-                   backends=["claude"], max_concurrent=2, incarnation_id="inc-a")
+    db.upsert_node(
+        node_id="worker-a",
+        tailscale_ip="100.64.0.10",
+        api_port=9001,
+        backends=["claude"],
+        max_concurrent=2,
+        incarnation_id="inc-a",
+    )
     _enqueue(db, "m1")
     db.activate_turn("m1")
-    token = db.claim_turn("m1", node_id="worker-a", carrier_kind="gateway_local",
-                          incarnation_id="inc-a")
+    token = db.claim_turn(
+        "m1", node_id="worker-a", carrier_kind="gateway_local", incarnation_id="inc-a"
+    )
     assert token and db.get_task("m1")["claim_token"] == token
     auth = db.start_turn("m1", claim_token=token, incarnation_id="inc-a")
     assert auth.status == "running"
-    res = db.complete_turn("m1", claim_token=token, result={"output": "done"},
-                           native_session_id="native-XYZ")
+    res = db.complete_turn(
+        "m1", claim_token=token, result={"output": "done"}, native_session_id="native-XYZ"
+    )
     assert res.status == "completed"
     assert db.get_task("m1")["status"] == "completed"
     sess = db.get_session("sess-1")

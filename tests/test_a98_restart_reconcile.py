@@ -4,12 +4,13 @@ O2: a Manager left ERROR+driver_lost by a restart is crash-respawn-eligible.
 O5: the orchestrator notifies the operator once per detected node incarnation flip.
 O7: the worker memory watchdog samples RSS and flags pressure past a threshold.
 """
+
 import types
 
 import pytest
 
-from src.orchestrator import TaskOrchestrator
 from src.core import SessionStatus
+from src.orchestrator import TaskOrchestrator
 
 
 # ----------------------------- O2 --------------------------------------------
@@ -50,12 +51,11 @@ def _orch(notifier):
 
 
 def _patch_nodes(monkeypatch, nodes, lost=2):
-    import src.orchestrator as orch_mod
     db = types.SimpleNamespace(
         list_nodes=lambda status=None: nodes,
         count_lost_sessions_for_node=lambda nid: lost,
     )
-    monkeypatch.setattr(orch_mod, "get_db", lambda: db, raising=False)
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
 
 
 @pytest.mark.asyncio
@@ -72,10 +72,10 @@ async def test_o5_incarnation_flip_notifies_once(monkeypatch):
     n = _Notifier()
     o = _orch(n)
     _patch_nodes(monkeypatch, [{"node_id": "Horse", "incarnation_id": "inc1"}])
-    await o._detect_node_restarts_once()                      # baseline
+    await o._detect_node_restarts_once()  # baseline
     _patch_nodes(monkeypatch, [{"node_id": "Horse", "incarnation_id": "inc2"}])
-    await o._detect_node_restarts_once()                      # flip -> notify
-    await o._detect_node_restarts_once()                      # unchanged -> no 2nd notify
+    await o._detect_node_restarts_once()  # flip -> notify
+    await o._detect_node_restarts_once()  # unchanged -> no 2nd notify
     assert len(n.calls) == 1
     assert n.calls[0]["node_id"] == "Horse"
     assert n.calls[0]["lost_sessions"] == 2
@@ -86,6 +86,7 @@ async def test_o5_incarnation_flip_notifies_once(monkeypatch):
 # ----------------------------- O7 --------------------------------------------
 def _worker_stub():
     from src.worker.agent import WorkerAgent  # noqa: F401 — ensure import path valid
+
     w = object.__new__(WorkerAgent)
     w.cfg = types.SimpleNamespace(node_id="drill", max_concurrent=2)
     w._backends = {}

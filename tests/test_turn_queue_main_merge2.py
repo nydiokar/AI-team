@@ -8,22 +8,30 @@
 Real file-backed ``MeshDB`` and the REAL task-server reaper entry point. No
 CLI is spawned (test cost guard).
 """
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
 
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
-NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC)
 GRACE = 1800
 MAX_AGE = 604800
 TS = "2026-10-02T00:00:00+00:00"
 
 
 def _session(db: MeshDB, sid: str, node: str) -> None:
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=TS, updated_at=TS, machine_id=node,
-    ))
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=TS,
+            updated_at=TS,
+            machine_id=node,
+        )
+    )
     db.enroll_session(sid)
 
 
@@ -39,9 +47,14 @@ def _managed_world(tmp_path):
     _session(db, "s-busy", "Horse")
     for tid, body in (("m-head", "first"), ("m-wait", "second")):
         db.enqueue_turn(
-            task_id=tid, session_id="s-busy", backend="claude", action="resume_session",
-            payload={"task_id": tid, "prompt": body}, turn_source="human",
-            turn_kind="instruction", machine_id="Horse",
+            task_id=tid,
+            session_id="s-busy",
+            backend="claude",
+            action="resume_session",
+            payload={"task_id": tid, "prompt": body},
+            turn_source="human",
+            turn_kind="instruction",
+            machine_id="Horse",
         )
     assert db.activate_turn("m-head")
     # Legacy orphans pinned to the same node and to an unknown node.
@@ -59,7 +72,9 @@ def _status(db: MeshDB, tid: str) -> str:
 def test_pending_reaper_never_classifies_managed_rows(tmp_path):
     db = _managed_world(tmp_path)
     assert (_status(db, "m-head"), _status(db, "m-wait")) == ("pending", "queued")
-    stale = {r["id"] for r in db.list_stale_pending_tasks(grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW)}
+    stale = {
+        r["id"] for r in db.list_stale_pending_tasks(grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW)
+    }
     assert stale == {"legacy-off", "legacy-unknown"}
     assert db.stats()["tasks_stale_pending"] == 2
 
@@ -91,7 +106,9 @@ def test_reaper_leaves_managed_rows_of_a_closed_session_to_close_session_turns(t
     db = _managed_world(tmp_path)
     with db._write() as conn:
         conn.execute("UPDATE sessions SET status = 'closed' WHERE session_id = 's-busy'")
-    stale = {r["id"] for r in db.list_stale_pending_tasks(grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW)}
+    stale = {
+        r["id"] for r in db.list_stale_pending_tasks(grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW)
+    }
     assert "m-head" not in stale and "m-wait" not in stale
 
 
@@ -105,7 +122,9 @@ from tests.test_turn_queue_sender import ADMIN, SOLO, _mk_world  # noqa: E402
 
 
 @pytest.mark.parametrize("pinned", [True, False])
-def test_enrolled_admission_never_reaches_legacy_unknown_node_rejection(tmp_path, monkeypatch, pinned):
+def test_enrolled_admission_never_reaches_legacy_unknown_node_rejection(
+    tmp_path, monkeypatch, pinned
+):
     """Enrolled sessions (pinned, or unpinned routed via MESH_LOCAL_CARRIER_NODE_ID)
     are admitted on the managed path — #177's legacy ``_mesh_enqueue_task``
     unknown-node rejection is never consulted. Once the pinned carrier goes
@@ -122,9 +141,11 @@ def test_enrolled_admission_never_reaches_legacy_unknown_node_rejection(tmp_path
 
     monkeypatch.setattr(TaskOrchestrator, "_mesh_enqueue_task", _legacy, raising=True)
     w = _mk_world(tmp_path, monkeypatch, pinned=pinned)
-    r = w.api.post(f"/api/sessions/{SOLO}/turn-requests",
-                   json={"body": "operator turn", "operation_id": "op-aff"},
-                   headers={"Authorization": f"Bearer {ADMIN}", "Idempotency-Key": "op-aff"})
+    r = w.api.post(
+        f"/api/sessions/{SOLO}/turn-requests",
+        json={"body": "operator turn", "operation_id": "op-aff"},
+        headers={"Authorization": f"Bearer {ADMIN}", "Idempotency-Key": "op-aff"},
+    )
     assert r.status_code == 202, r.text
     tid = r.json()["turn_id"]
     row = w.db.get_task(tid)
@@ -151,8 +172,7 @@ def test_enrolled_admission_never_reaches_legacy_unknown_node_rejection(tmp_path
 class _RecHTTP:
     def __init__(self) -> None:
         self.calls: list = []
-        self.flag_responses: list = [OSError("controller down"),
-                                     {"revision": "r1", "flags": []}]
+        self.flag_responses: list = [OSError("controller down"), {"revision": "r1", "flags": []}]
 
     def get(self, path, params=None, timeout=10):
         self.calls.append(("GET", path))
@@ -182,8 +202,13 @@ def test_managed_carrier_claims_nothing_before_controller_snapshot(monkeypatch):
     try:
         w = WorkerAgent.__new__(WorkerAgent)
         w._http = http
-        w.cfg = SimpleNamespace(node_id="Horse", backends=["claude"], max_concurrent=1,
-                                accept_unpinned=True, managed_turns=True)
+        w.cfg = SimpleNamespace(
+            node_id="Horse",
+            backends=["claude"],
+            max_concurrent=1,
+            accept_unpinned=True,
+            managed_turns=True,
+        )
         w._backends = {"claude": SimpleNamespace()}
         w._managed_claims_blocked = None
         assert w._managed_backends() == ["claude"]

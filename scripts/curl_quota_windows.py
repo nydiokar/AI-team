@@ -5,6 +5,7 @@ Consumes the credential directly from the project .env file (the same source
 pm2 feeds the gateway via AI_TEAM_ENV_FILE) instead of relying on any shell
 environment being populated. Stdlib only; never prints the token.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,8 +41,9 @@ def load_env_token(env_path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default=DEFAULT_BASE, help="gateway base URL")
-    parser.add_argument("--env-file", type=Path, default=None,
-                        help="explicit .env path (default: repo root .env)")
+    parser.add_argument(
+        "--env-file", type=Path, default=None, help="explicit .env path (default: repo root .env)"
+    )
     args = parser.parse_args()
 
     env_file = args.env_file or REPO_ROOT / ".env"

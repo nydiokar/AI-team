@@ -9,6 +9,7 @@ Covers, without any live/paid backend:
   * `orchestrator.invoke_manager` gating + happy path;
   * `POST /api/manager` refusal when the role path is disabled.
 """
+
 import types
 
 import pytest
@@ -17,10 +18,10 @@ from fastapi.routing import iter_route_contexts
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
 
-
 # ---------------------------------------------------------------------------
 # Shared helpers (mirror test_case_admission's bare-orchestrator pattern)
 # ---------------------------------------------------------------------------
+
 
 def _db(tmp_path) -> MeshDB:
     return MeshDB(str(tmp_path / "mesh.db"))
@@ -51,6 +52,7 @@ def _session(session_id):
 
 def _patch_db(monkeypatch, db):
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
@@ -58,8 +60,10 @@ def _patch_db(monkeypatch, db):
 # Layer 1/6 — provider-neutral role seam + Claude adapter
 # ---------------------------------------------------------------------------
 
+
 def test_load_manager_role_is_neutral_and_stable():
-    from src.core.roles import load_manager_role, MANAGER_TOOL_PROFILE
+    from src.core.roles import MANAGER_TOOL_PROFILE, load_manager_role
+
     role = load_manager_role()
     assert role.role_id == "manager"
     assert role.tool_profile == MANAGER_TOOL_PROFILE
@@ -74,8 +78,9 @@ def test_load_manager_role_is_neutral_and_stable():
 
 
 def test_claude_adapter_appends_to_preset():
-    from src.core.roles import load_manager_role
     from src.backends.claude_role_adapter import claude_system_prompt, manager_tool_names
+    from src.core.roles import load_manager_role
+
     role = load_manager_role()
     sp = claude_system_prompt(role)
     assert sp == {"type": "preset", "preset": "claude_code", "append": role.system_instructions}
@@ -105,6 +110,7 @@ def test_claude_adapter_appends_to_preset():
 
 def test_render_first_assignment_carries_dynamic_data():
     from src.core.roles import ManagerInvocation, render_first_assignment
+
     txt = render_first_assignment(
         ManagerInvocation(case_id="c1", objective="ship X", branch="feat/y")
     )
@@ -115,9 +121,11 @@ def test_render_first_assignment_carries_dynamic_data():
 # Layer 6 — driver role-boot + per-session tool scoping
 # ---------------------------------------------------------------------------
 
+
 def test_tool_scoping_manager_only_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
     from src.backends.claude_role_adapter import manager_tool_names
+
     monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     mgr = d._session_allowed_tools(role="manager")
     other = d._session_allowed_tools(role=None)
@@ -128,18 +136,23 @@ def test_tool_scoping_manager_only_when_flag_on(monkeypatch):
 def test_role_boot_manager_session_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
     from src.backends.claude_role_adapter import manager_tool_names
+
     monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = d.ClaudeSDKClientDriver.__new__(d.ClaudeSDKClientDriver)
     sp, tools = inst._role_boot(types.SimpleNamespace(session_id="m1", case_role="manager"))
     assert sp["type"] == "preset" and sp["preset"] == "claude_code" and sp["append"]
     assert all(t in tools for t in manager_tool_names())
     # A non-manager session on the same (ON) flag ⇒ default path.
-    assert inst._role_boot(types.SimpleNamespace(session_id="w1", case_role="worker")) == (None, None)
+    assert inst._role_boot(types.SimpleNamespace(session_id="w1", case_role="worker")) == (
+        None,
+        None,
+    )
 
 
 # ---------------------------------------------------------------------------
 # Layer 3/4 — admission JOIN branch (worker joins the Manager's Case)
 # ---------------------------------------------------------------------------
+
 
 def test_join_attaches_worker_to_case_no_child(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -151,8 +164,8 @@ def test_join_attaches_worker_to_case_no_child(tmp_path, monkeypatch):
     case_id = db.open_case("ship the case", "mgr-sess", role="manager")
     task = _task("wt-1", {"session_id": "w1", TaskOrchestrator._JOIN_CASE_META_KEY: case_id})
 
-    assert orch._record_flow_run_start(task) is None          # no birth
-    assert len(db.list_flow_runs()) == 1                       # still ONE Case (no child)
+    assert orch._record_flow_run_start(task) is None  # no birth
+    assert len(db.list_flow_runs()) == 1  # still ONE Case (no child)
 
     task_links = db.list_flow_links(flow_run_id=case_id, entity_type="task", role="task")
     assert [l["entity_id"] for l in task_links] == ["wt-1"]
@@ -196,9 +209,11 @@ def test_join_absent_or_closed_case_falls_through(tmp_path, monkeypatch):
 # Layer 4 — orchestrator.invoke_manager (boot seam)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_invoke_manager_opens_case_and_boots(monkeypatch):
     from src.services.session_service import CommandResult
+
     orch = _orch()
 
     session = types.SimpleNamespace(session_id="mgr-1", repo_path="/x")
@@ -206,7 +221,9 @@ async def test_invoke_manager_opens_case_and_boots(monkeypatch):
         create_session=lambda **kw: CommandResult(True, session=session)
     )
     opened = {}
-    orch.open_case = lambda objective, sid, role="manager", completion_criteria=None: opened.setdefault("case", "case-1") or opened["case"]
+    orch.open_case = lambda objective, sid, role="manager", completion_criteria=None: (
+        opened.setdefault("case", "case-1") or opened["case"]
+    )
     submitted = {}
 
     async def _submit(description, session_id=None, cwd=None, source="runtime", **_):
@@ -257,8 +274,10 @@ async def test_invoke_manager_autopins_unpinned_repo_before_create(monkeypatch):
 # Layer surface — POST /api/manager refuses when the role path is disabled
 # ---------------------------------------------------------------------------
 
+
 def _manager_client(monkeypatch, invoke_result):
     from fastapi.testclient import TestClient
+
     from src.control import control_api
 
     async def _invoke(**kw):
@@ -273,22 +292,29 @@ def test_api_agent_inbox_route(monkeypatch):
     """GET /api/agent/inbox is a session-keyed passthrough to agent_inbox_view
     (the seam behind the whoami/check_inbox MCP tools) and requires session_id."""
     from fastapi.testclient import TestClient
+
     from src.control import control_api
 
     seen = {}
 
     def _view(session_id):
         seen["sid"] = session_id
-        return {"ok": True, "session_id": session_id,
-                "resolved": [{"task_id": "t1", "outcome": "success", "case_id": "c-1"}],
-                "pending": []}
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "resolved": [{"task_id": "t1", "outcome": "success", "case_id": "c-1"}],
+            "pending": [],
+        }
 
     orch = types.SimpleNamespace(agent_inbox_view=_view)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "tok")
     client = TestClient(control_api.build_control_api(orch))
 
-    r = client.get("/api/agent/inbox", params={"session_id": "mgr-self"},
-                   headers={"Authorization": "Bearer tok"})
+    r = client.get(
+        "/api/agent/inbox",
+        params={"session_id": "mgr-self"},
+        headers={"Authorization": "Bearer tok"},
+    )
     assert r.status_code == 200
     assert seen["sid"] == "mgr-self"
     assert r.json()["resolved"][0]["task_id"] == "t1"
@@ -303,8 +329,11 @@ def test_api_manager_ok(monkeypatch):
         monkeypatch,
         {"ok": True, "session_id": "s1", "case_id": "c1", "task_id": "t1"},
     )
-    r = client.post("/api/manager", headers={"Authorization": "Bearer tok"},
-                    json={"objective": "x", "repo_path": "/x"})
+    r = client.post(
+        "/api/manager",
+        headers={"Authorization": "Bearer tok"},
+        json={"objective": "x", "repo_path": "/x"},
+    )
     assert r.status_code == 200
     assert r.json() == {"ok": True, "session_id": "s1", "case_id": "c1", "task_id": "t1"}
 
@@ -320,8 +349,10 @@ def test_manager_invoke_body_keeps_its_unpinned_model_default():
 # Tool: dispatch_worker JOIN hint + wait_for_worker resolution for a joined worker
 # ---------------------------------------------------------------------------
 
+
 def test_dispatch_worker_join_hint_points_wait_at_case(monkeypatch):
     import scripts.mcp_manager as m
+
     monkeypatch.setattr(m, "_api_request", lambda *a, **k: {"task_id": "wt-9", "session": {}})
     out = m._dispatch_worker(
         {"objective": "do a bounded thing", "case_id": "case-7", "session_id": "warm-w"}
@@ -338,11 +369,16 @@ def test_wait_for_worker_resolves_joined_worker_via_case_timeline(monkeypatch):
         if path.startswith("/api/flows/"):
             return {"flow": {"status": None, "current_stage": "execution"}}  # Case OPEN
         if "/timeline" in path:
-            return {"events": [
-                {"event_type": "task.attached", "entity_id": "wt-9"},
-                {"event_type": "task.finished", "entity_id": "wt-9",
-                 "payload_json": {"outcome": "success"}},
-            ]}
+            return {
+                "events": [
+                    {"event_type": "task.attached", "entity_id": "wt-9"},
+                    {
+                        "event_type": "task.finished",
+                        "entity_id": "wt-9",
+                        "payload_json": {"outcome": "success"},
+                    },
+                ]
+            }
         raise AssertionError(f"unexpected path {path}")
 
     monkeypatch.setattr(m, "_api_request", fake)
@@ -354,6 +390,7 @@ def test_wait_for_worker_ignores_other_tasks_finished_on_case(monkeypatch):
     """The Manager's own turn also emits task.finished on the Case — wait must
     filter by the worker's task_id and NOT return on the manager's event."""
     import scripts.mcp_manager as m
+
     state = {"polls": 0}
 
     def fake(method, path, *a, **k):
@@ -361,11 +398,21 @@ def test_wait_for_worker_ignores_other_tasks_finished_on_case(monkeypatch):
             return {"flow": {"status": None}}
         if "/timeline" in path:
             state["polls"] += 1
-            events = [{"event_type": "task.finished", "entity_id": "mgr-turn-1",
-                       "payload_json": {"outcome": "success"}}]
+            events = [
+                {
+                    "event_type": "task.finished",
+                    "entity_id": "mgr-turn-1",
+                    "payload_json": {"outcome": "success"},
+                }
+            ]
             if state["polls"] >= 2:  # worker finishes on the 2nd poll
-                events.append({"event_type": "task.finished", "entity_id": "wt-9",
-                               "payload_json": {"outcome": "success"}})
+                events.append(
+                    {
+                        "event_type": "task.finished",
+                        "entity_id": "wt-9",
+                        "payload_json": {"outcome": "success"},
+                    }
+                )
             return {"events": events}
         raise AssertionError(path)
 
@@ -379,44 +426,73 @@ def test_wait_for_worker_ignores_other_tasks_finished_on_case(monkeypatch):
 # Tool: close_case + POST /api/cases/{id}/close (the Decision surface)
 # ---------------------------------------------------------------------------
 
+
 def test_close_case_tool_success_and_refusal(monkeypatch):
     import scripts.mcp_manager as m
 
-    monkeypatch.setattr(m, "_api_request", lambda *a, **k: {"ok": True, "closed": True, "reason": None})
-    assert "CLOSED" in m._close_case({"case_id": "c1", "continuation_plan": "Next: prioritize A65 review."})
+    monkeypatch.setattr(
+        m, "_api_request", lambda *a, **k: {"ok": True, "closed": True, "reason": None}
+    )
+    assert "CLOSED" in m._close_case(
+        {"case_id": "c1", "continuation_plan": "Next: prioritize A65 review."}
+    )
     with pytest.raises(ValueError, match="continuation_plan"):
         m._close_case({"case_id": "c1"})
 
     monkeypatch.setattr(
-        m, "_api_request",
-        lambda *a, **k: {"ok": False, "closed": False, "reason": "completion_criteria not reconciled: ['tests green']"},
+        m,
+        "_api_request",
+        lambda *a, **k: {
+            "ok": False,
+            "closed": False,
+            "reason": "completion_criteria not reconciled: ['tests green']",
+        },
     )
-    refused = m._close_case({"case_id": "c1", "continuation_plan": "Next: keep existing A54 first."})
+    refused = m._close_case(
+        {"case_id": "c1", "continuation_plan": "Next: keep existing A54 first."}
+    )
     assert "REFUSED" in refused and "completion_criteria" in refused
 
 
 def test_api_close_case_returns_result_dict(monkeypatch):
-    from src.control import control_api
     import src.control.db as db_module
+    from src.control import control_api
 
     calls = {}
 
-    def _close(case_id, *, outcome="closed", actor="operator", criteria_reconciliation=None,
-               continuation_plan=None,
-               resolve_pending_approvals=False, force=False):
-        calls.update(case_id=case_id, actor=actor, outcome=outcome, continuation_plan=continuation_plan,
-                     resolve_pending_approvals=resolve_pending_approvals)
+    def _close(
+        case_id,
+        *,
+        outcome="closed",
+        actor="operator",
+        criteria_reconciliation=None,
+        continuation_plan=None,
+        resolve_pending_approvals=False,
+        force=False,
+    ):
+        calls.update(
+            case_id=case_id,
+            actor=actor,
+            outcome=outcome,
+            continuation_plan=continuation_plan,
+            resolve_pending_approvals=resolve_pending_approvals,
+        )
         return {"ok": False, "closed": False, "reason": "case has 1 open child flow(s)"}
 
     orch = types.SimpleNamespace(close_case=_close)
     monkeypatch.setattr(
-        db_module, "get_db", lambda: types.SimpleNamespace(get_flow_run=lambda _case_id: None),
+        db_module,
+        "get_db",
+        lambda: types.SimpleNamespace(get_flow_run=lambda _case_id: None),
     )
     app = control_api.build_control_api(orch)
     body = control_api.CaseCloseBody(continuation_plan="Next: resolve the open child flow.")
     # Routes live in included APIRouters (src/control/routes/); iterate the effective routes.
-    route = next(r for r in iter_route_contexts(app.routes)
-                 if getattr(r, "path", None) == "/api/cases/{case_id}/close")
+    route = next(
+        r
+        for r in iter_route_contexts(app.routes)
+        if getattr(r, "path", None) == "/api/cases/{case_id}/close"
+    )
     result = route.endpoint("c1", body, None).body
     # A blocked close is a normal 200 decision signal, not an HTTP error.
     assert b"case has 1 open child flow(s)" in result
@@ -430,10 +506,12 @@ def test_api_close_case_returns_result_dict(monkeypatch):
 #   -> first-turn extra_metadata (consumed by the proven compact-context injector).
 # ---------------------------------------------------------------------------
 
+
 def _wire_manager_orch(monkeypatch, session_id="mgr-1"):
     """Bare orchestrator with create_session/open_case/submit_instruction stubbed,
     capturing the kwargs invoke_manager forwards to each seam."""
     from src.services.session_service import CommandResult
+
     orch = _orch()
     session = types.SimpleNamespace(session_id=session_id, repo_path="/x")
     cap = {"create_kw": None, "submit_kw": None}
@@ -445,10 +523,14 @@ def _wire_manager_orch(monkeypatch, session_id="mgr-1"):
     orch.session_service = types.SimpleNamespace(create_session=_create)
     orch.open_case = lambda objective, sid, role="manager", completion_criteria=None: "case-1"
 
-    async def _submit(description, session_id=None, cwd=None, source="runtime",
-                      extra_metadata=None, **_):
-        cap["submit_kw"] = {"session_id": session_id, "extra_metadata": extra_metadata,
-                            "description": description}
+    async def _submit(
+        description, session_id=None, cwd=None, source="runtime", extra_metadata=None, **_
+    ):
+        cap["submit_kw"] = {
+            "session_id": session_id,
+            "extra_metadata": extra_metadata,
+            "description": description,
+        }
         return "task-1"
 
     orch.submit_instruction = _submit
@@ -459,8 +541,10 @@ def _wire_manager_orch(monkeypatch, session_id="mgr-1"):
 async def test_invoke_manager_threads_continued_from_and_inline(monkeypatch):
     orch, cap = _wire_manager_orch(monkeypatch)
     res = await orch.invoke_manager(
-        "ship X", repo_path="/x",
-        continued_from="prior-sess", continue_inline="You: hi\n\nAgent: done",
+        "ship X",
+        repo_path="/x",
+        continued_from="prior-sess",
+        continue_inline="You: hi\n\nAgent: done",
     )
     assert res["ok"] is True
     # Lineage pointer reaches create_session.
@@ -481,7 +565,10 @@ async def test_invoke_manager_continues_used_when_no_inline(monkeypatch):
 async def test_invoke_manager_inline_precedes_continues(monkeypatch):
     orch, cap = _wire_manager_orch(monkeypatch)
     await orch.invoke_manager(
-        "ship X", repo_path="/x", continue_inline="digest", continues="task-42",
+        "ship X",
+        repo_path="/x",
+        continue_inline="digest",
+        continues="task-42",
     )
     # Inline wins (a fork never also references a parent task) — matches the injector's
     # own precedence in _maybe_inject_compact_context.
@@ -517,6 +604,7 @@ async def test_manager_fork_meta_injects_prior_context_end_to_end(monkeypatch):
 
 def test_api_manager_forwards_fork_fields(monkeypatch):
     from fastapi.testclient import TestClient
+
     from src.control import control_api
 
     captured = {}
@@ -529,9 +617,15 @@ def test_api_manager_forwards_fork_fields(monkeypatch):
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "tok")
     client = TestClient(control_api.build_control_api(orch))
     r = client.post(
-        "/api/manager", headers={"Authorization": "Bearer tok"},
-        json={"objective": "x", "repo_path": "/x", "continued_from": "sess-9",
-              "continue_inline": "You: a\n\nAgent: b", "continues": "task-7"},
+        "/api/manager",
+        headers={"Authorization": "Bearer tok"},
+        json={
+            "objective": "x",
+            "repo_path": "/x",
+            "continued_from": "sess-9",
+            "continue_inline": "You: a\n\nAgent: b",
+            "continues": "task-7",
+        },
     )
     assert r.status_code == 200
     assert captured["continued_from"] == "sess-9"
@@ -541,6 +635,7 @@ def test_api_manager_forwards_fork_fields(monkeypatch):
 
 def test_api_manager_rejects_oversize_inline(monkeypatch):
     from fastapi.testclient import TestClient
+
     from src.control import control_api
 
     async def _invoke(**kw):
@@ -550,7 +645,8 @@ def test_api_manager_rejects_oversize_inline(monkeypatch):
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "tok")
     client = TestClient(control_api.build_control_api(orch))
     r = client.post(
-        "/api/manager", headers={"Authorization": "Bearer tok"},
+        "/api/manager",
+        headers={"Authorization": "Bearer tok"},
         json={"objective": "x", "repo_path": "/x", "continue_inline": "z" * 48001},
     )
     assert r.status_code == 422
@@ -564,16 +660,30 @@ async def test_remote_manager_payload_carries_injected_prior_context(monkeypatch
     freezes payload['prompt'] — otherwise the node worker (which never runs the
     injector itself) executes the first turn with no prior line of work."""
     import socket
+
     orch = _orch()
     orch._compact_injected_ids = set()
     remote = "some-remote-node"
     assert remote != socket.gethostname()  # a true remote pin
     session = types.SimpleNamespace(
-        session_id="mgr-1", machine_id=remote, backend_session_id=None, repo_path="/x",
-        backend="claude", model=None, telegram_chat_id=None, telegram_thread_id=None,
-        owner_user_id=None, last_user_message=None, driver_type=None, driver_status=None,
-        cache_health=None, cache_unhealthy_count=0, previous_backend_session_ids=[],
-        case_role="manager", current_case_id="case-1", role_boot=None,
+        session_id="mgr-1",
+        machine_id=remote,
+        backend_session_id=None,
+        repo_path="/x",
+        backend="claude",
+        model=None,
+        telegram_chat_id=None,
+        telegram_thread_id=None,
+        owner_user_id=None,
+        last_user_message=None,
+        driver_type=None,
+        driver_status=None,
+        cache_health=None,
+        cache_unhealthy_count=0,
+        previous_backend_session_ids=[],
+        case_role="manager",
+        current_case_id="case-1",
+        role_boot=None,
     )
     orch.session_store = types.SimpleNamespace(get=lambda sid: session)
 
@@ -587,12 +697,16 @@ async def test_remote_manager_payload_carries_injected_prior_context(monkeypatch
             return True
 
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: _FakeDB())
 
     task = types.SimpleNamespace(
-        id="task-boot", prompt="Continue the work.",
-        metadata={"session_id": "mgr-1",
-                  "continue_inline": "You: fix gauge\n\nAgent: edited ContextFillGauge.tsx"},
+        id="task-boot",
+        prompt="Continue the work.",
+        metadata={
+            "session_id": "mgr-1",
+            "continue_inline": "You: fix gauge\n\nAgent: edited ContextFillGauge.tsx",
+        },
     )
     # Mirror _task_worker's order: inject, THEN enqueue the mesh row.
     await orch._maybe_inject_compact_context(task)
@@ -601,7 +715,10 @@ async def test_remote_manager_payload_carries_injected_prior_context(monkeypatch
     assert "payload" in captured, "remote row must be enqueued"
     assert "<prior_context" in captured["payload"]["prompt"]
     assert "edited ContextFillGauge.tsx" in captured["payload"]["prompt"]
-    assert "<current_instruction>\nContinue the work.\n</current_instruction>" in captured["payload"]["prompt"]
+    assert (
+        "<current_instruction>\nContinue the work.\n</current_instruction>"
+        in captured["payload"]["prompt"]
+    )
 
 
 @pytest.mark.asyncio
@@ -613,16 +730,30 @@ async def test_remote_create_session_first_message_carries_prompt(monkeypatch):
     snapshot must carry THIS turn's prompt as last_user_message or the remote
     Manager boots with an empty first turn and drops the objective."""
     import socket
+
     orch = _orch()
     orch._compact_injected_ids = set()
     remote = "Horse"
     assert remote != socket.gethostname()
     session = types.SimpleNamespace(
-        session_id="mgr-remote", machine_id=remote, backend_session_id=None, repo_path="/x",
-        backend="claude", model=None, telegram_chat_id=None, telegram_thread_id=None,
-        owner_user_id=None, last_user_message="", driver_type=None, driver_status=None,
-        cache_health=None, cache_unhealthy_count=0, previous_backend_session_ids=[],
-        case_role="manager", current_case_id="case-1", role_boot=None,
+        session_id="mgr-remote",
+        machine_id=remote,
+        backend_session_id=None,
+        repo_path="/x",
+        backend="claude",
+        model=None,
+        telegram_chat_id=None,
+        telegram_thread_id=None,
+        owner_user_id=None,
+        last_user_message="",
+        driver_type=None,
+        driver_status=None,
+        cache_health=None,
+        cache_unhealthy_count=0,
+        previous_backend_session_ids=[],
+        case_role="manager",
+        current_case_id="case-1",
+        role_boot=None,
     )
     orch.session_store = types.SimpleNamespace(get=lambda sid: session)
 
@@ -636,11 +767,15 @@ async def test_remote_create_session_first_message_carries_prompt(monkeypatch):
             return True
 
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: _FakeDB())
 
-    objective = "You are being invoked as the Manager for a new objective. Objective: ship the thing."
-    task = types.SimpleNamespace(id="task-boot", prompt=objective,
-                                 metadata={"session_id": "mgr-remote"})
+    objective = (
+        "You are being invoked as the Manager for a new objective. Objective: ship the thing."
+    )
+    task = types.SimpleNamespace(
+        id="task-boot", prompt=objective, metadata={"session_id": "mgr-remote"}
+    )
     orch._mesh_enqueue_task(task, "claude")
 
     sess_payload = captured["payload"]["session"]
@@ -657,8 +792,10 @@ async def test_invoke_manager_forked_assignment_points_at_source_session(monkeyp
     the bounded boot excerpt."""
     orch, cap = _wire_manager_orch(monkeypatch)
     await orch.invoke_manager(
-        "ship X", repo_path="/x",
-        continued_from="src-sess-9", continue_inline="You: hi\n\nAgent: done",
+        "ship X",
+        repo_path="/x",
+        continued_from="src-sess-9",
+        continue_inline="You: hi\n\nAgent: done",
     )
     desc = cap["submit_kw"]["description"]
     assert "src-sess-9" in desc

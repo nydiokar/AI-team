@@ -1,4 +1,5 @@
 """Read-only inventory and deterministic holdout selection for a restored snapshot."""
+
 import argparse
 import hashlib
 import json
@@ -14,7 +15,9 @@ from src.services.session_metadata import _source
 from src.services.session_metadata_provider import MetadataFailure
 
 
-def inventory(snapshot: Path, archive: Path, prior_reviews: tuple[Path, ...] = ()) -> tuple[dict, list[dict]]:
+def inventory(
+    snapshot: Path, archive: Path, prior_reviews: tuple[Path, ...] = ()
+) -> tuple[dict, list[dict]]:
     prior_ids: set[str] = set()
     prior_hashes: set[str] = set()
     for folder in (archive / "results").glob("intent_v2_*"):
@@ -50,8 +53,10 @@ def inventory(snapshot: Path, archive: Path, prior_reviews: tuple[Path, ...] = (
         )
         for row in rows:
             sid = row["session_id"]
-            category = "fork" if row["continued_from"] else (
-                "worker" if row["delegated"] else row["case_role"] or "ordinary"
+            category = (
+                "fork"
+                if row["continued_from"]
+                else ("worker" if row["delegated"] else row["case_role"] or "ordinary")
             )
             try:
                 source = _source(conn, sid)
@@ -66,16 +71,30 @@ def inventory(snapshot: Path, archive: Path, prior_reviews: tuple[Path, ...] = (
             digest = hashlib.sha256(source.text.encode()).hexdigest()
             if sid in prior_sessions or source.ref in prior_ids or digest in prior_hashes:
                 continue
-            band = "short" if len(source.text) <= 80 else "long" if len(source.text) >= 3000 else "medium"
-            groups[(category, band)].append({
-                "session_id": sid, "source_id": source.ref, "source_hash": digest,
-                "type": category, "length_band": band,
-            })
+            band = (
+                "short"
+                if len(source.text) <= 80
+                else "long"
+                if len(source.text) >= 3000
+                else "medium"
+            )
+            groups[(category, band)].append(
+                {
+                    "session_id": sid,
+                    "source_id": source.ref,
+                    "source_hash": digest,
+                    "type": category,
+                    "length_band": band,
+                }
+            )
     populations = {"/".join(key): len(value) for key, value in sorted(groups.items())}
     ordered = [
-        sorted(group, key=lambda case: hashlib.sha256(
-            ("session-metadata-holdout-v1:" + case["session_id"]).encode(),
-        ).digest())
+        sorted(
+            group,
+            key=lambda case: hashlib.sha256(
+                ("session-metadata-holdout-v1:" + case["session_id"]).encode(),
+            ).digest(),
+        )
         for _, group in sorted(groups.items())
     ]
     candidates = [case for round_ in zip_longest(*ordered) for case in round_ if case is not None]

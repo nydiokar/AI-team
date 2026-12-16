@@ -25,12 +25,13 @@ Never deletes; ``flow_events`` is append-only; the ``sessions`` table is never t
     python scripts/backfill_stale_cases.py --dry-run   # read-only: counts + sample
     python scripts/backfill_stale_cases.py --apply      # single-transaction writes
 """
+
 from __future__ import annotations
 
 import argparse
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 DB_PATH = "state/mesh.db"
 TERMINAL = ("closed", "cancelled")  # matches db._CLOSED_STATUSES (idempotency skip)
@@ -38,11 +39,11 @@ RECENT_WINDOW_MIN = 30
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _cutoff() -> str:
-    return (datetime.now(tz=timezone.utc) - timedelta(minutes=RECENT_WINDOW_MIN)).isoformat()
+    return (datetime.now(tz=UTC) - timedelta(minutes=RECENT_WINDOW_MIN)).isoformat()
 
 
 def _connect() -> sqlite3.Connection:
@@ -153,10 +154,12 @@ def main() -> None:
 
         # ---- single atomic transaction ----
         now = _now()
-        payload = json.dumps({
-            "outcome": "cancelled",
-            "reason": "backfill: spurious pre-A36 per-turn case; owning session closed or orphan",
-        })
+        payload = json.dumps(
+            {
+                "outcome": "cancelled",
+                "reason": "backfill: spurious pre-A36 per-turn case; owning session closed or orphan",
+            }
+        )
         conn.execute("BEGIN IMMEDIATE;")
         try:
             for r in clean:

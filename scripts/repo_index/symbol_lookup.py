@@ -37,6 +37,7 @@ Requirements
   apt install universal-ctags        # provides `ctags` and `readtags`
   No Python packages beyond stdlib.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -52,7 +53,9 @@ def _repo_root() -> Path:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         )
         return Path(out.stdout.strip())
     except Exception:
@@ -65,24 +68,86 @@ DIRS_FILE: Path = REPO_ROOT / ".ctags_dirs"
 
 # Common source roots across languages; only those that exist are indexed.
 _CANDIDATE_DIRS: list[str] = [
-    "src", "lib", "app", "apps", "pkg", "cmd", "internal",
-    "scripts", "packages", "server", "backend", "web/src", "frontend/src",
+    "src",
+    "lib",
+    "app",
+    "apps",
+    "pkg",
+    "cmd",
+    "internal",
+    "scripts",
+    "packages",
+    "server",
+    "backend",
+    "web/src",
+    "frontend/src",
 ]
 
 # Directories never worth walking (heavy, generated, or VCS). Skipped for both
 # staleness scanning and directory auto-detection.
 _PRUNE_DIRS: frozenset[str] = frozenset(
-    {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
-     ".pytest_cache", ".tox", ".cache", "dist", "build", ".next", "target",
-     "vendor", "coverage", ".idea", ".vscode"}
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".tox",
+        ".cache",
+        "dist",
+        "build",
+        ".next",
+        "target",
+        "vendor",
+        "coverage",
+        ".idea",
+        ".vscode",
+    }
 )
 
 # Extensions that mark a directory as "source" for auto-detection.
 _SOURCE_EXTS: frozenset[str] = frozenset(
-    {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go",
-     ".rs", ".java", ".kt", ".kts", ".c", ".h", ".cc", ".cpp", ".hpp", ".hh",
-     ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".bash", ".lua", ".ex",
-     ".exs", ".vue", ".svelte", ".m", ".mm", ".pl", ".pm", ".r", ".jl"}
+    {
+        ".py",
+        ".pyi",
+        ".js",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".kts",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".hh",
+        ".cs",
+        ".rb",
+        ".php",
+        ".swift",
+        ".scala",
+        ".sh",
+        ".bash",
+        ".lua",
+        ".ex",
+        ".exs",
+        ".vue",
+        ".svelte",
+        ".m",
+        ".mm",
+        ".pl",
+        ".pm",
+        ".r",
+        ".jl",
+    }
 )
 
 # Bound the per-directory scan during auto-detection so a pathological asset/data
@@ -111,10 +176,7 @@ def _dir_has_source(path: Path) -> bool:
     """True if *path* contains any source file (bounded, prune-aware, short-circuits)."""
     scanned: int = 0
     for root, dirnames, filenames in os.walk(path):
-        dirnames[:] = [
-            dn for dn in dirnames
-            if dn not in _PRUNE_DIRS and not dn.startswith(".")
-        ]
+        dirnames[:] = [dn for dn in dirnames if dn not in _PRUNE_DIRS and not dn.startswith(".")]
         for fn in filenames:
             if os.path.splitext(fn)[1] in _SOURCE_EXTS:
                 return True
@@ -135,7 +197,8 @@ def _source_dirs() -> list[str]:
     """
     if DIRS_FILE.is_file():
         pinned: list[str] = [
-            ln.strip() for ln in DIRS_FILE.read_text().splitlines()
+            ln.strip()
+            for ln in DIRS_FILE.read_text().splitlines()
             if ln.strip() and not ln.strip().startswith("#")
         ]
         dirs = [d for d in pinned if (REPO_ROOT / d).is_dir()]
@@ -164,10 +227,7 @@ def _collapse_nested(dirs: set[str]) -> list[str]:
     kept: list[str] = []
     for d in sorted(dirs, key=lambda x: len(parts[x])):
         pd = parts[d]
-        if any(
-            len(parts[k]) < len(pd) and pd[: len(parts[k])] == parts[k]
-            for k in kept
-        ):
+        if any(len(parts[k]) < len(pd) and pd[: len(parts[k])] == parts[k] for k in kept):
             continue
         kept.append(d)
     return sorted(kept)
@@ -220,12 +280,13 @@ def build_index(verbose: bool = True) -> None:
     excludes: list[str] = [f"--exclude={d}" for d in sorted(_PRUNE_DIRS)]
     cmd: list[str] = [
         "ctags",
-        "--fields=+n",                 # add line: field to every tag
-        "--extras=+r",                 # include reference tags
-        "-R",                          # recursive
+        "--fields=+n",  # add line: field to every tag
+        "--extras=+r",  # include reference tags
+        "-R",  # recursive
         "--output-format=u-ctags",
         *excludes,
-        "-f", str(tmp),
+        "-f",
+        str(tmp),
         *dirs,
     ]
     try:
@@ -233,7 +294,7 @@ def build_index(verbose: bool = True) -> None:
         if result.returncode != 0:
             print(f"ctags error:\n{result.stderr}", file=sys.stderr)
             sys.exit(result.returncode)
-        os.replace(tmp, INDEX_FILE)   # atomic: readers see old-or-new, never a torn file
+        os.replace(tmp, INDEX_FILE)  # atomic: readers see old-or-new, never a torn file
     finally:
         if tmp.exists():
             try:
@@ -252,7 +313,9 @@ def _all_names() -> list[str]:
     """Every distinct tag name in the index (for fuzzy suggestions)."""
     result = subprocess.run(
         ["readtags", "-t", str(INDEX_FILE), "-l"],
-        capture_output=True, text=True, cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
     )
     if result.returncode != 0:
         return []
@@ -331,10 +394,7 @@ def _format(matches: list[dict[str, str]], symbol: str) -> str:
         )
     hints: list[str] = suggest(symbol)
     if hints:
-        return (
-            "  (no exact match — did you mean:)\n"
-            + "\n".join(f"    {h}" for h in hints)
-        )
+        return "  (no exact match — did you mean:)\n" + "\n".join(f"    {h}" for h in hints)
     return "  (no matches — try Grep for a concept, or --build if the tree changed)"
 
 
@@ -355,19 +415,23 @@ def main() -> None:
     p.add_argument("symbol", nargs="?", help="Symbol name to look up.")
     p.add_argument("--build", action="store_true", help="(Re)build the index before lookup.")
     p.add_argument(
-        "--defs-only", action="store_true",
+        "--defs-only",
+        action="store_true",
         help="Return only definition kinds, omitting import re-exports.",
     )
     p.add_argument(
-        "--no-auto", action="store_true",
+        "--no-auto",
+        action="store_true",
         help="Skip the auto-staleness check (assume the index is current).",
     )
     p.add_argument(
-        "--stale", action="store_true",
+        "--stale",
+        action="store_true",
         help="Report whether the index is stale, then exit (no lookup).",
     )
     p.add_argument(
-        "--dirs", action="store_true",
+        "--dirs",
+        action="store_true",
         help="Print the directories that would be indexed, then exit.",
     )
     args = p.parse_args()

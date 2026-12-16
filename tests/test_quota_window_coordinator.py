@@ -1,8 +1,8 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,7 +12,6 @@ from src.services.quota_window_coordinator import (
     CodexRateLimitsQuotaAdapter,
     FakeQuotaAdapter,
     QuotaBucket,
-    QuotaAdapterError,
     QuotaPrincipal,
     QuotaSnapshot,
     QuotaWindowCoordinator,
@@ -31,15 +30,24 @@ def _store(tmp_path):
     return QuotaWindowStore(tmp_path / "quota.db")
 
 
-def _snapshot(*, provider="fake", bucket="five-hour", principal="fake-principal", observed=None, used=12.5, reset=None, quality=TelemetryQuality.AUTHORITATIVE):
+def _snapshot(
+    *,
+    provider="fake",
+    bucket="five-hour",
+    principal="fake-principal",
+    observed=None,
+    used=12.5,
+    reset=None,
+    quality=TelemetryQuality.AUTHORITATIVE,
+):
     return QuotaSnapshot(
         provider=provider,
         bucket_id=bucket,
         principal_hash=principal,
-        observed_at=observed or datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc),
+        observed_at=observed or datetime(2026, 6, 23, 8, 0, tzinfo=UTC),
         telemetry_quality=quality,
         used_percent=used,
-        reset_at=reset or datetime(2026, 6, 23, 13, 0, tzinfo=timezone.utc),
+        reset_at=reset or datetime(2026, 6, 23, 13, 0, tzinfo=UTC),
         limit_reached=False,
         raw_status="observed",
     )
@@ -114,14 +122,16 @@ async def test_duplicate_snapshot_handling_is_idempotent(tmp_path):
     await coord.observe_once()
 
     rows = store._conn().execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
-    events = [r[0] for r in store._conn().execute("SELECT event_name FROM coordinator_events").fetchall()]
+    events = [
+        r[0] for r in store._conn().execute("SELECT event_name FROM coordinator_events").fetchall()
+    ]
     assert rows == 1
     assert "quota.duplicate_snapshot" in events
 
 
 def test_concurrent_reads_and_writes(tmp_path):
     store = _store(tmp_path)
-    base = datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 6, 23, 8, 0, tzinfo=UTC)
     snaps = [_snapshot(observed=base + timedelta(seconds=i), used=float(i)) for i in range(20)]
     adapter = FakeQuotaAdapter(snapshots={"five-hour": snaps})
     coord = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True)
@@ -161,7 +171,9 @@ async def test_restart_recovery_reads_persisted_state(tmp_path):
 @pytest.mark.asyncio
 async def test_unavailable_telemetry_is_explicit(tmp_path):
     store = _store(tmp_path)
-    adapter = UnsupportedQuotaAdapter("opencode", "opencode_is_provider_router_no_phase1_quota_owner")
+    adapter = UnsupportedQuotaAdapter(
+        "opencode", "opencode_is_provider_router_no_phase1_quota_owner"
+    )
     coord = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True)
 
     await coord.observe_once()
@@ -221,14 +233,18 @@ def test_timezone_conversion_stores_utc(tmp_path):
     row = store.status()["latest_snapshots"][0]
     assert row["observed_at"] == "2026-06-23T08:00:00Z"
     assert row["reset_at"] == "2026-06-23T13:00:00Z"
-    assert utc_iso(datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc)) == row["observed_at"]
+    assert utc_iso(datetime(2026, 6, 23, 8, 0, tzinfo=UTC)) == row["observed_at"]
 
 
 def test_status_returns_single_latest_snapshot_per_bucket_when_observed_at_ties(tmp_path):
     store = _store(tmp_path)
-    observed = datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc)
-    assert store.insert_snapshot(_snapshot(observed=observed, used=10.0, reset=datetime(2026, 6, 23, 13, 0, tzinfo=timezone.utc)))
-    assert store.insert_snapshot(_snapshot(observed=observed, used=11.0, reset=datetime(2026, 6, 23, 14, 0, tzinfo=timezone.utc)))
+    observed = datetime(2026, 6, 23, 8, 0, tzinfo=UTC)
+    assert store.insert_snapshot(
+        _snapshot(observed=observed, used=10.0, reset=datetime(2026, 6, 23, 13, 0, tzinfo=UTC))
+    )
+    assert store.insert_snapshot(
+        _snapshot(observed=observed, used=11.0, reset=datetime(2026, 6, 23, 14, 0, tzinfo=UTC))
+    )
 
     snapshots = store.status()["latest_snapshots"]
 
@@ -240,23 +256,29 @@ def test_status_returns_single_latest_snapshot_per_bucket_when_observed_at_ties(
 async def test_clock_rollback_records_event_without_inferring_reset(tmp_path):
     store = _store(tmp_path)
     clock_values = [
-        datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc),
-        datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc),
-        datetime(2026, 6, 23, 7, 59, tzinfo=timezone.utc),
+        datetime(2026, 6, 23, 8, 0, tzinfo=UTC),
+        datetime(2026, 6, 23, 8, 0, tzinfo=UTC),
+        datetime(2026, 6, 23, 7, 59, tzinfo=UTC),
     ]
 
     def fake_now():
         if clock_values:
             return clock_values.pop(0)
-        return datetime(2026, 6, 23, 7, 59, tzinfo=timezone.utc)
+        return datetime(2026, 6, 23, 7, 59, tzinfo=UTC)
 
-    adapter = FakeQuotaAdapter(snapshots={"five-hour": [_snapshot(), _snapshot(observed=datetime(2026, 6, 23, 8, 1, tzinfo=timezone.utc))]})
+    adapter = FakeQuotaAdapter(
+        snapshots={
+            "five-hour": [_snapshot(), _snapshot(observed=datetime(2026, 6, 23, 8, 1, tzinfo=UTC))]
+        }
+    )
     coord = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True, now=fake_now)
 
     await coord.observe_once()
     await coord.observe_once()
 
-    events = [r[0] for r in store._conn().execute("SELECT event_name FROM coordinator_events").fetchall()]
+    events = [
+        r[0] for r in store._conn().execute("SELECT event_name FROM coordinator_events").fetchall()
+    ]
     assert "quota.clock_rollback" in events
 
 
@@ -286,7 +308,7 @@ async def test_observation_never_invokes_model(tmp_path):
 
 @pytest.mark.asyncio
 async def test_claude_get_usage_adapter_records_canonical_buckets_and_scoped_limits(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
     calls = 0
 
     async def read_usage():
@@ -317,7 +339,7 @@ async def test_claude_get_usage_adapter_records_canonical_buckets_and_scoped_lim
 
 @pytest.mark.asyncio
 async def test_claude_get_usage_adapter_preserves_zero_and_unknown_distinctly(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
 
     async def read_usage():
         return _get_usage_response(five=0.0, five_reset=None, seven=None)
@@ -340,7 +362,7 @@ async def test_claude_get_usage_adapter_preserves_zero_and_unknown_distinctly(tm
 
 @pytest.mark.asyncio
 async def test_claude_get_usage_adapter_failure_is_unavailable_not_zero(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
 
     async def read_usage():
         raise RuntimeError("boom")
@@ -361,7 +383,7 @@ async def test_claude_get_usage_adapter_failure_is_unavailable_not_zero(tmp_path
 
 @pytest.mark.asyncio
 async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_failure(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
     fail = False
 
     async def read_usage():
@@ -405,8 +427,10 @@ async def test_claude_stale_inactive_window_keeps_failure_reason():
 
 
 @pytest.mark.asyncio
-async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_empty_rate_limits(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_empty_rate_limits(
+    tmp_path,
+):
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
     empty = False
 
     async def read_usage():
@@ -438,7 +462,7 @@ async def test_claude_get_usage_adapter_returns_last_success_as_stale_after_empt
 
 @pytest.mark.asyncio
 async def test_claude_get_usage_adapter_rate_limits_unavailable_is_not_zero(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
 
     async def read_usage():
         return _get_usage_response(available=False)
@@ -458,7 +482,7 @@ async def test_claude_get_usage_adapter_rate_limits_unavailable_is_not_zero(tmp_
 
 
 def _codex_limits(*, five=36.0, seven=21.0, now=None):
-    now = now or datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    now = now or datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
     result = {
         "plan_type": "plus",
         "primary": {
@@ -478,7 +502,7 @@ def _codex_limits(*, five=36.0, seven=21.0, now=None):
 
 @pytest.mark.asyncio
 async def test_codex_rate_limits_adapter_maps_primary_and_secondary():
-    now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
     limits = _codex_limits(now=now)
 
     async def read_limits():
@@ -505,7 +529,7 @@ async def test_codex_rate_limits_adapter_maps_primary_and_secondary():
 
 @pytest.mark.asyncio
 async def test_codex_rate_limits_adapter_unknown_is_not_zero():
-    now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
     limits = _codex_limits(seven=None, now=now)
 
     async def read_limits():
@@ -520,7 +544,7 @@ async def test_codex_rate_limits_adapter_unknown_is_not_zero():
 
 @pytest.mark.asyncio
 async def test_codex_rate_limits_adapter_flags_stale_reset():
-    now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
     limits = _codex_limits(now=now)
     limits["primary"]["resets_at"] = int((now - timedelta(hours=1)).timestamp())
 
@@ -586,21 +610,32 @@ async def test_codex_worker_error_does_not_overwrite_last_good_snapshot(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field,value", [
-    ("resets_at", 10**30), ("resets_at", True),
-    ("window_minutes", "300"), ("used_percent", True),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("resets_at", 10**30),
+        ("resets_at", True),
+        ("window_minutes", "300"),
+        ("used_percent", True),
+    ],
+)
 async def test_codex_malformed_window_preserves_last_good_snapshot(tmp_path, field, value):
     db_path = str(tmp_path / "quota.db")
     await ingest_worker_quota_observation(
-        provider="codex", node_id="n", limits=_codex_limits(), db_path=db_path,
+        provider="codex",
+        node_id="n",
+        limits=_codex_limits(),
+        db_path=db_path,
     )
     store = QuotaWindowStore(db_path)
     before = store.latest_snapshots()
     limits = _codex_limits()
     limits["primary"][field] = value
     result = await ingest_worker_quota_observation(
-        provider="codex", node_id="n", limits=limits, db_path=db_path,
+        provider="codex",
+        node_id="n",
+        limits=limits,
+        db_path=db_path,
     )
     assert result["accepted"] is False
     assert result["reason"] == "invalid_limits"
@@ -609,14 +644,19 @@ async def test_codex_malformed_window_preserves_last_good_snapshot(tmp_path, fie
 
 @pytest.mark.asyncio
 async def test_codex_worker_readings_expire_despite_local_adaptive_schedule(tmp_path):
-    now = datetime(2026, 11, 18, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 18, 0, 0, tzinfo=UTC)
     db_path = str(tmp_path / "quota.db")
     await ingest_worker_quota_observation(
-        provider="codex", node_id="n", limits=_codex_limits(now=now),
-        observed_at=utc_iso(now), db_path=db_path,
+        provider="codex",
+        node_id="n",
+        limits=_codex_limits(now=now),
+        observed_at=utc_iso(now),
+        db_path=db_path,
     )
     coordinator = QuotaWindowCoordinator(
-        store=QuotaWindowStore(db_path), adapters=[], enabled=True,
+        store=QuotaWindowStore(db_path),
+        adapters=[],
+        enabled=True,
         now=lambda: now + timedelta(hours=1),
     )
     states = coordinator.read_status()["window_states"]
@@ -625,13 +665,19 @@ async def test_codex_worker_readings_expire_despite_local_adaptive_schedule(tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("principal_key", ["", "test-account"])
-async def test_codex_read_model_preserves_unknown_principal_blocker(tmp_path, monkeypatch, principal_key):
+async def test_codex_read_model_preserves_unknown_principal_blocker(
+    tmp_path, monkeypatch, principal_key
+):
     monkeypatch.setenv("CODEX_QUOTA_PRINCIPAL_KEY", "controller-account")
-    now = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
     db_path = str(tmp_path / "quota.db")
     await ingest_worker_quota_observation(
-        provider="codex", node_id="n", principal_key=principal_key,
-        limits=_codex_limits(now=now), observed_at=utc_iso(now), db_path=db_path,
+        provider="codex",
+        node_id="n",
+        principal_key=principal_key,
+        limits=_codex_limits(now=now),
+        observed_at=utc_iso(now),
+        db_path=db_path,
     )
     states = QuotaWindowStore(db_path).status(now=now)["window_states"]
     assert len(states) == 2
@@ -688,9 +734,16 @@ def test_default_claude_quota_adapter_is_get_usage_not_statusline(monkeypatch):
 
 
 def test_old_statusline_snapshot_cannot_override_canonical_get_usage(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
     store = _store(tmp_path)
-    store.upsert_principal(QuotaPrincipal(provider="claude", principal_hash="principal", label="principal", authentication_mode="test"))
+    store.upsert_principal(
+        QuotaPrincipal(
+            provider="claude",
+            principal_hash="principal",
+            label="principal",
+            authentication_mode="test",
+        )
+    )
     store.upsert_bucket(
         QuotaBucket(
             provider="claude",
@@ -711,7 +764,7 @@ def test_old_statusline_snapshot_cannot_override_canonical_get_usage(tmp_path):
             observed_at=now - timedelta(minutes=2),
             telemetry_quality=TelemetryQuality.AUTHORITATIVE,
             used_percent=88.0,
-            reset_at=datetime(2026, 8, 17, 1, 20, tzinfo=timezone.utc),
+            reset_at=datetime(2026, 8, 17, 1, 20, tzinfo=UTC),
             raw_status="claude_status_line",
         )
     )
@@ -723,7 +776,7 @@ def test_old_statusline_snapshot_cannot_override_canonical_get_usage(tmp_path):
             observed_at=now,
             telemetry_quality=TelemetryQuality.AUTHORITATIVE,
             used_percent=2.0,
-            reset_at=datetime(2026, 8, 17, 2, 20, tzinfo=timezone.utc),
+            reset_at=datetime(2026, 8, 17, 2, 20, tzinfo=UTC),
             raw_status="claude_get_usage sdk=0.2.110 claude_code=2.1.191",
         )
     )
@@ -737,9 +790,11 @@ def test_old_statusline_snapshot_cannot_override_canonical_get_usage(tmp_path):
 
 @pytest.mark.asyncio
 async def test_coordinator_retains_persisted_get_usage_success_as_stale(tmp_path):
-    now = datetime(2026, 8, 16, 22, 51, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 16, 22, 51, tzinfo=UTC)
     store = _store(tmp_path)
-    principal = QuotaPrincipal(provider="claude", principal_hash="principal", label="principal", authentication_mode="test")
+    principal = QuotaPrincipal(
+        provider="claude", principal_hash="principal", label="principal", authentication_mode="test"
+    )
     store.upsert_principal(principal)
     store.upsert_bucket(
         QuotaBucket(
@@ -761,7 +816,7 @@ async def test_coordinator_retains_persisted_get_usage_success_as_stale(tmp_path
             observed_at=now - timedelta(minutes=20),
             telemetry_quality=TelemetryQuality.AUTHORITATIVE,
             used_percent=12.0,
-            reset_at=datetime(2026, 8, 17, 2, 20, tzinfo=timezone.utc),
+            reset_at=datetime(2026, 8, 17, 2, 20, tzinfo=UTC),
             raw_status="claude_get_usage sdk=0.2.110 claude_code=2.1.191",
         )
     )
@@ -806,7 +861,9 @@ async def test_coordinator_retains_persisted_get_usage_success_as_stale(tmp_path
         async def detect_active_user_session(self):
             return None
 
-    coord = QuotaWindowCoordinator(store=store, adapters=[EmptyGetUsageAdapter()], enabled=True, now=lambda: now)
+    coord = QuotaWindowCoordinator(
+        store=store, adapters=[EmptyGetUsageAdapter()], enabled=True, now=lambda: now
+    )
 
     await coord.observe_once()
 
@@ -821,11 +878,11 @@ async def test_coordinator_retains_persisted_get_usage_success_as_stale(tmp_path
 
 def test_adaptive_cadence_backs_off_until_reset_probe_window(tmp_path):
     store = _store(tmp_path)
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store.insert_snapshot(
         _snapshot(
             observed=now,
-            reset=datetime(2026, 7, 29, 13, 0, tzinfo=timezone.utc),
+            reset=datetime(2026, 7, 29, 13, 0, tzinfo=UTC),
             used=12.0,
         )
     )
@@ -846,7 +903,7 @@ def test_adaptive_cadence_uses_tight_polling_when_limit_reached(tmp_path):
     """Spent, and the boundary it names has already passed: nothing tells us when
     the window reopens, so poll at the base interval."""
     store = _store(tmp_path)
-    snap = _snapshot(used=100.0, reset=datetime(2026, 7, 29, 13, 0, tzinfo=timezone.utc))
+    snap = _snapshot(used=100.0, reset=datetime(2026, 7, 29, 13, 0, tzinfo=UTC))
     store.insert_snapshot(QuotaSnapshot(**{**snap.__dict__, "limit_reached": True}))
     coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True, observe_interval_sec=300)
 
@@ -860,16 +917,20 @@ def test_spent_window_sleeps_to_its_own_reset_instead_of_re_asking(tmp_path):
     re-learn an instant it already had. The provider named the boundary; sleep to
     it (plus a settle margin, since the read ON the boundary still shows the old
     window)."""
-    now = datetime(2026, 8, 19, 17, 5, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 19, 17, 5, tzinfo=UTC)
     store = _store(tmp_path)
     snap = _snapshot(
-        observed=now, used=100.0,
-        reset=datetime(2026, 8, 19, 17, 20, tzinfo=timezone.utc),
+        observed=now,
+        used=100.0,
+        reset=datetime(2026, 8, 19, 17, 20, tzinfo=UTC),
     )
     store.insert_snapshot(QuotaSnapshot(**{**snap.__dict__, "limit_reached": True}))
     coord = QuotaWindowCoordinator(
-        store=store, adapters=[], enabled=True,
-        observe_interval_sec=60, now=lambda: now,
+        store=store,
+        adapters=[],
+        enabled=True,
+        observe_interval_sec=60,
+        now=lambda: now,
     )
 
     assert coord.next_observe_delay_sec() == 15 * 60 + 30
@@ -879,14 +940,17 @@ def test_spent_window_with_no_known_reset_still_polls(tmp_path):
     """No boundary on record ⇒ the only way to learn the window reopened is to
     ask; the base interval stays."""
     store = _store(tmp_path)
-    now = datetime(2026, 8, 19, 17, 5, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 19, 17, 5, tzinfo=UTC)
     snap = _snapshot(observed=now, used=100.0)
     store.insert_snapshot(
         QuotaSnapshot(**{**snap.__dict__, "limit_reached": True, "reset_at": None})
     )
     coord = QuotaWindowCoordinator(
-        store=store, adapters=[], enabled=True,
-        observe_interval_sec=60, now=lambda: now,
+        store=store,
+        adapters=[],
+        enabled=True,
+        observe_interval_sec=60,
+        now=lambda: now,
     )
 
     assert coord.next_observe_delay_sec() == 60
@@ -894,7 +958,7 @@ def test_spent_window_with_no_known_reset_still_polls(tmp_path):
 
 @pytest.mark.asyncio
 async def test_read_status_blocks_current_unclassified_window_from_automation(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     adapter = FakeQuotaAdapter(
         provider="claude",
@@ -907,7 +971,7 @@ async def test_read_status_blocks_current_unclassified_window_from_automation(tm
                     principal="principal",
                     observed=now,
                     used=12.0,
-                    reset=datetime(2026, 7, 29, 13, 0, tzinfo=timezone.utc),
+                    reset=datetime(2026, 7, 29, 13, 0, tzinfo=UTC),
                 )
             ]
         },
@@ -926,7 +990,7 @@ async def test_read_status_blocks_current_unclassified_window_from_automation(tm
 
 
 def test_read_status_marks_stale_reset_state_not_actionable(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     adapter = FakeQuotaAdapter(
         provider="claude",
@@ -960,9 +1024,16 @@ def test_read_status_marks_stale_reset_state_not_actionable(tmp_path):
 
 
 def test_read_status_marks_old_observation_stale_not_actionable(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
-    store.upsert_principal(QuotaPrincipal(provider="claude", principal_hash="principal", label="principal", authentication_mode="test"))
+    store.upsert_principal(
+        QuotaPrincipal(
+            provider="claude",
+            principal_hash="principal",
+            label="principal",
+            authentication_mode="test",
+        )
+    )
     store.upsert_bucket(
         QuotaBucket(
             provider="claude",
@@ -983,7 +1054,7 @@ def test_read_status_marks_old_observation_stale_not_actionable(tmp_path):
             observed_at=now - timedelta(minutes=16),
             telemetry_quality=TelemetryQuality.AUTHORITATIVE,
             used_percent=18.0,
-            reset_at=datetime(2026, 7, 29, 13, 0, tzinfo=timezone.utc),
+            reset_at=datetime(2026, 7, 29, 13, 0, tzinfo=UTC),
             raw_status="claude_get_usage sdk=0.2.110 claude_code=2.1.191",
         )
     )
@@ -997,26 +1068,26 @@ def test_read_status_marks_old_observation_stale_not_actionable(tmp_path):
 
 
 def test_read_status_tracks_reset_boundary_history(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     store.insert_snapshot(
         _snapshot(
-            observed=datetime(2026, 7, 29, 1, 0, tzinfo=timezone.utc),
-            reset=datetime(2026, 7, 29, 6, 0, tzinfo=timezone.utc),
+            observed=datetime(2026, 7, 29, 1, 0, tzinfo=UTC),
+            reset=datetime(2026, 7, 29, 6, 0, tzinfo=UTC),
             used=10.0,
         )
     )
     store.insert_snapshot(
         _snapshot(
-            observed=datetime(2026, 7, 29, 7, 0, tzinfo=timezone.utc),
-            reset=datetime(2026, 7, 29, 12, 0, tzinfo=timezone.utc),
+            observed=datetime(2026, 7, 29, 7, 0, tzinfo=UTC),
+            reset=datetime(2026, 7, 29, 12, 0, tzinfo=UTC),
             used=1.0,
         )
     )
     store.insert_snapshot(
         _snapshot(
-            observed=datetime(2026, 7, 29, 7, 30, tzinfo=timezone.utc),
-            reset=datetime(2026, 7, 29, 12, 0, tzinfo=timezone.utc),
+            observed=datetime(2026, 7, 29, 7, 30, tzinfo=UTC),
+            reset=datetime(2026, 7, 29, 12, 0, tzinfo=UTC),
             used=2.0,
         )
     )
@@ -1033,12 +1104,12 @@ def test_read_status_tracks_reset_boundary_history(tmp_path):
 
 
 def test_single_reset_timestamp_cannot_classify_anchored(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     store.insert_snapshot(
         _snapshot(
-            observed=datetime(2026, 7, 29, 7, 0, tzinfo=timezone.utc),
-            reset=datetime(2026, 7, 29, 12, 0, tzinfo=timezone.utc),
+            observed=datetime(2026, 7, 29, 7, 0, tzinfo=UTC),
+            reset=datetime(2026, 7, 29, 12, 0, tzinfo=UTC),
             used=1.0,
         )
     )
@@ -1053,7 +1124,7 @@ def test_single_reset_timestamp_cannot_classify_anchored(tmp_path):
 
 @pytest.mark.asyncio
 async def test_read_status_marks_anchored_current_window_as_preautomation_candidate(tmp_path):
-    now = datetime(2026, 7, 29, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 29, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     adapter = FakeQuotaAdapter(
         provider="claude",
@@ -1077,7 +1148,7 @@ async def test_read_status_marks_anchored_current_window_as_preautomation_candid
                     principal="principal",
                     observed=now,
                     used=12.0,
-                    reset=datetime(2026, 7, 29, 13, 0, tzinfo=timezone.utc),
+                    reset=datetime(2026, 7, 29, 13, 0, tzinfo=UTC),
                 )
             ]
         },
@@ -1097,9 +1168,11 @@ async def test_read_status_marks_anchored_current_window_as_preautomation_candid
     assert state["automation_ready"] is False
     assert state["blockers"] == ["active_session_state_unknown"]
 
+
 # ---------------------------------------------------------------------------
 # A78 — quota telemetry truthfulness
 # ---------------------------------------------------------------------------
+
 
 def _anchored_bucket(provider="fake", principal="fake-principal", bucket_id="five-hour"):
     return QuotaBucket(
@@ -1116,7 +1189,7 @@ def _anchored_bucket(provider="fake", principal="fake-principal", bucket_id="fiv
 @pytest.mark.asyncio
 async def test_active_session_state_threaded_into_read_model(tmp_path):
     """A78 §1: the adapter's live active-session reading reaches the read model."""
-    now = datetime(2026, 8, 21, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 8, 0, tzinfo=UTC)
     for active, expected in ((False, "false"), (True, "true"), (None, "unknown")):
         store = _store(tmp_path.joinpath(f"db-{expected}.sqlite"))
         adapter = FakeQuotaAdapter(
@@ -1126,7 +1199,9 @@ async def test_active_session_state_threaded_into_read_model(tmp_path):
             snapshots={"five-hour": [_snapshot(principal="principal", observed=now)]},
             active_user_session=active,
         )
-        coord = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True, now=lambda n=now: n)
+        coord = QuotaWindowCoordinator(
+            store=store, adapters=[adapter], enabled=True, now=lambda n=now: n
+        )
         await coord.observe_once()
         state = coord.read_status()["window_states"][0]
         assert state["active_session_state"] == expected
@@ -1142,9 +1217,11 @@ async def test_active_session_state_threaded_into_read_model(tmp_path):
     ],
 )
 async def test_automation_readiness_requires_known_principal(
-    tmp_path, principal: str, expected_blockers: list[str],
+    tmp_path,
+    principal: str,
+    expected_blockers: list[str],
 ) -> None:
-    now = datetime(2026, 8, 21, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     adapter = FakeQuotaAdapter(
         provider="fake",
@@ -1156,7 +1233,7 @@ async def test_automation_readiness_requires_known_principal(
                     principal=principal,
                     observed=now,
                     used=12.0,
-                    reset=datetime(2026, 8, 21, 13, 0, tzinfo=timezone.utc),
+                    reset=datetime(2026, 8, 21, 13, 0, tzinfo=UTC),
                 )
             ]
         },
@@ -1176,7 +1253,7 @@ def test_schedule_aware_staleness_current_until_next_probe_overdue(tmp_path):
     is still ahead of itself; only an overdue poll (+grace) reads stale."""
     from src.services.quota_window_coordinator import _STALE_SCHEDULE_GRACE
 
-    now = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 12, 0, tzinfo=UTC)
     observed = now - timedelta(hours=4)
     reset = now + timedelta(hours=1)
     store = _store(tmp_path)
@@ -1202,7 +1279,7 @@ def test_schedule_aware_staleness_current_until_next_probe_overdue(tmp_path):
 
 def test_spent_reading_stays_current_until_its_reset_passes(tmp_path):
     """A78 §2: 'exhausted until T' does not decay into 'unknown' with age."""
-    now = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     spent = QuotaSnapshot(
         provider="fake",
@@ -1233,7 +1310,7 @@ def test_reset_history_clusters_jitter_and_bounds_evidence(tmp_path, monkeypatch
     import src.services.quota_window_coordinator as mod
 
     monkeypatch.setattr(mod, "_EVIDENCE_LIMIT", 3)
-    base = datetime(2026, 8, 1, 0, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 8, 1, 0, 0, tzinfo=UTC)
     store = _store(tmp_path)
 
     def insert_boundary(index: int, used: float, jitter: timedelta):
@@ -1241,7 +1318,7 @@ def test_reset_history_clusters_jitter_and_bounds_evidence(tmp_path, monkeypatch
             _snapshot(
                 observed=base + timedelta(days=index),
                 used=used,
-                reset=datetime(2026, 8, 20, 22, 0, tzinfo=timezone.utc) + jitter,
+                reset=datetime(2026, 8, 20, 22, 0, tzinfo=UTC) + jitter,
             )
         )
 
@@ -1253,9 +1330,11 @@ def test_reset_history_clusters_jitter_and_bounds_evidence(tmp_path, monkeypatch
     insert_boundary(3, 40.0, timedelta(days=7, seconds=0.3))
 
     history = mod._reset_history(
-        store._conn(), provider="fake", principal_hash="fake-principal",
+        store._conn(),
+        provider="fake",
+        principal_hash="fake-principal",
         bucket_id="five-hour",
-        reset_at=utc_iso(datetime(2026, 8, 27, 22, 0, tzinfo=timezone.utc) + timedelta(seconds=0.3)),
+        reset_at=utc_iso(datetime(2026, 8, 27, 22, 0, tzinfo=UTC) + timedelta(seconds=0.3)),
     )
     assert history["observed_reset_count"] == 2  # jitter pairs collapsed
     assert len(history["reset_boundary_evidence"]) <= 3
@@ -1289,7 +1368,9 @@ def test_v1_database_migration_adds_active_session_column(tmp_path):
     );
     """
     conn.executescript(v1_ddl)
-    conn.execute("INSERT INTO schema_version(version, applied_at) VALUES (1, '2026-08-01T00:00:00Z')")
+    conn.execute(
+        "INSERT INTO schema_version(version, applied_at) VALUES (1, '2026-08-01T00:00:00Z')"
+    )
     conn.execute(
         "INSERT INTO snapshots(snapshot_id, provider, principal_hash, bucket_id, observed_at,"
         " telemetry_quality, created_at) VALUES ('legacy', 'claude', 'p', 'five_hour',"
@@ -1311,7 +1392,7 @@ def test_v1_database_migration_adds_active_session_column(tmp_path):
 async def test_record_refusal_snapshot_attributed_idempotent_and_schedules(tmp_path):
     """A78 §3: a refusal teaches the store the exact boundary once; repeats are
     idempotent per boundary; the observer then sleeps to that boundary."""
-    now = datetime(2026, 8, 21, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 8, 0, tzinfo=UTC)
     store = _store(tmp_path)
     adapter = FakeQuotaAdapter(
         provider="claude",
@@ -1333,10 +1414,17 @@ async def test_record_refusal_snapshot_attributed_idempotent_and_schedules(tmp_p
     coord = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True, now=lambda: now)
     await coord.observe_once()
 
-    reset_at = datetime(2026, 8, 21, 13, 30, tzinfo=timezone.utc)
-    assert store.record_refusal_snapshot(provider="claude", reset_at=reset_at, observed_at=now) is True
+    reset_at = datetime(2026, 8, 21, 13, 30, tzinfo=UTC)
+    assert (
+        store.record_refusal_snapshot(provider="claude", reset_at=reset_at, observed_at=now) is True
+    )
     # Same boundary again → no duplicate row.
-    assert store.record_refusal_snapshot(provider="claude", reset_at=reset_at, observed_at=now + timedelta(seconds=5)) is False
+    assert (
+        store.record_refusal_snapshot(
+            provider="claude", reset_at=reset_at, observed_at=now + timedelta(seconds=5)
+        )
+        is False
+    )
 
     snap = store.latest_snapshot("claude", "principal", "five_hour")
     assert snap["telemetry_quality"] == TelemetryQuality.EVENT_DERIVED.value
@@ -1354,7 +1442,7 @@ async def test_refusal_without_known_principal_records_event_only(tmp_path):
     store = _store(tmp_path)
     stored = store.record_refusal_snapshot(
         provider="codex",
-        reset_at=datetime(2026, 8, 21, 13, 30, tzinfo=timezone.utc),
+        reset_at=datetime(2026, 8, 21, 13, 30, tzinfo=UTC),
     )
     assert stored is False
     events = store._conn().execute("SELECT event_name FROM coordinator_events").fetchall()
@@ -1363,16 +1451,21 @@ async def test_refusal_without_known_principal_records_event_only(tmp_path):
 
 def test_prune_keeps_first_sightings_recent_rows_and_honours_zero(tmp_path):
     """A78 §4 anti-goal: retention must never delete boundary evidence."""
-    now = datetime(2026, 8, 21, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 8, 0, tzinfo=UTC)
     old = now - timedelta(days=30)
     store = _store(tmp_path)
 
     def snap(at, used, sid):
         return QuotaSnapshot(
-            provider="fake", bucket_id="five-hour", principal_hash="fake-principal",
-            observed_at=at, telemetry_quality=TelemetryQuality.AUTHORITATIVE,
-            used_percent=used, reset_at=datetime(2026, 8, 20, 22, 0, tzinfo=timezone.utc),
-            limit_reached=False, raw_status=sid,
+            provider="fake",
+            bucket_id="five-hour",
+            principal_hash="fake-principal",
+            observed_at=at,
+            telemetry_quality=TelemetryQuality.AUTHORITATIVE,
+            used_percent=used,
+            reset_at=datetime(2026, 8, 20, 22, 0, tzinfo=UTC),
+            limit_reached=False,
+            raw_status=sid,
         )
 
     store.insert_snapshot(snap(old, 10.0, "first-sighting-old"))
@@ -1381,7 +1474,9 @@ def test_prune_keeps_first_sightings_recent_rows_and_honours_zero(tmp_path):
 
     pruned = store.prune_snapshots(retention_days=14, now=now)
     assert pruned == 1  # only the redundant old confirmation dies
-    remaining = {row["raw_status"] for row in store._conn().execute("SELECT raw_status FROM snapshots")}
+    remaining = {
+        row["raw_status"] for row in store._conn().execute("SELECT raw_status FROM snapshots")
+    }
     assert {"first-sighting-old", "recent"} == remaining
 
     # 0 disables pruning entirely.
@@ -1396,18 +1491,24 @@ def test_prune_treats_jittered_reset_at_as_one_boundary(tmp_path):
     11:20:00.5 for one window). Retention must cluster within _BOUNDARY_JITTER
     like the evidence reader does — exact-string anchors kept ~98% of old rows
     on the live controller — while boundaries farther apart stay distinct."""
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     old = now - timedelta(days=30)
     store = _store(tmp_path)
-    boundary_a = datetime(2026, 9, 22, 11, 20, tzinfo=timezone.utc)
-    boundary_b = boundary_a + timedelta(seconds=3)   # > jitter: a different window
+    boundary_a = datetime(2026, 9, 22, 11, 20, tzinfo=UTC)
+    boundary_b = boundary_a + timedelta(seconds=3)  # > jitter: a different window
     drifts = (0.106364, -0.373754, 0.375913, -0.169618, 0.48447, -0.405295)
 
     def snap(i, reset, tag):
         return QuotaSnapshot(
-            provider="fake", bucket_id="five-hour", principal_hash="fake-principal",
-            observed_at=old + timedelta(minutes=2 * i), telemetry_quality=TelemetryQuality.AUTHORITATIVE,
-            used_percent=10.0 + i, reset_at=reset, limit_reached=False, raw_status=tag,
+            provider="fake",
+            bucket_id="five-hour",
+            principal_hash="fake-principal",
+            observed_at=old + timedelta(minutes=2 * i),
+            telemetry_quality=TelemetryQuality.AUTHORITATIVE,
+            used_percent=10.0 + i,
+            reset_at=reset,
+            limit_reached=False,
+            raw_status=tag,
         )
 
     for i, d in enumerate(drifts):
@@ -1416,7 +1517,9 @@ def test_prune_treats_jittered_reset_at_as_one_boundary(tmp_path):
         store.insert_snapshot(snap(10 + i, boundary_b + timedelta(seconds=d), f"b{i}"))
 
     assert store.prune_snapshots(retention_days=14, now=now) == 7
-    remaining = {row["raw_status"] for row in store._conn().execute("SELECT raw_status FROM snapshots")}
+    remaining = {
+        row["raw_status"] for row in store._conn().execute("SELECT raw_status FROM snapshots")
+    }
     assert remaining == {"a0", "b0"}
 
 
@@ -1429,11 +1532,27 @@ def test_latest_snapshots_stays_indexed_on_volume(tmp_path):
     store = _store(tmp_path)
     conn = sqlite3.connect(str(store._path))
     rows = []
-    base = datetime(2026, 8, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 8, 1, tzinfo=UTC)
     for bucket in ("a", "b", "c", "d"):
         for i in range(5000):
             at = utc_iso(base + timedelta(seconds=i * 30))
-            rows.append((f"{bucket}-{i}", "fake", f"p-{bucket}", bucket, at, "authoritative", 50.0, None, None, None, "observed", "", at))
+            rows.append(
+                (
+                    f"{bucket}-{i}",
+                    "fake",
+                    f"p-{bucket}",
+                    bucket,
+                    at,
+                    "authoritative",
+                    50.0,
+                    None,
+                    None,
+                    None,
+                    "observed",
+                    "",
+                    at,
+                )
+            )
     conn.executemany(
         "INSERT OR IGNORE INTO snapshots(snapshot_id, provider, principal_hash, bucket_id,"
         " observed_at, telemetry_quality, used_percent, reset_at, limit_reached,"
@@ -1452,13 +1571,17 @@ def test_latest_snapshots_stays_indexed_on_volume(tmp_path):
 
     plan = " ".join(
         str(row[-1])
-        for row in store._conn().execute(
+        for row in store._conn()
+        .execute(
             "EXPLAIN QUERY PLAN SELECT * FROM snapshots WHERE provider = ? AND principal_hash = ?"
             " AND bucket_id = ? ORDER BY observed_at DESC, created_at DESC LIMIT 1",
             ("fake", "p-a", "a"),
-        ).fetchall()
+        )
+        .fetchall()
     )
-    assert "USING INDEX" in plan and "SCAN" not in plan.replace("SEARCH", "").replace("USING INDEX", "")
+    assert "USING INDEX" in plan and "SCAN" not in plan.replace("SEARCH", "").replace(
+        "USING INDEX", ""
+    )
 
 
 def test_prune_snapshots_stays_fast_on_volume(tmp_path):
@@ -1476,23 +1599,49 @@ def test_prune_snapshots_stays_fast_on_volume(tmp_path):
 
     store = _store(tmp_path)
     conn = sqlite3.connect(str(store._path))
-    now = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 21, 12, 0, tzinfo=UTC)
     old_base = now - timedelta(days=30)
     rows = []
     for bucket in range(10):
-        reset_at = utc_iso(datetime(2026, 8, 20, 22, 0, tzinfo=timezone.utc))
+        reset_at = utc_iso(datetime(2026, 8, 20, 22, 0, tzinfo=UTC))
         for i in range(2000):  # first sighting (i=0) + 1999 redundant old confirmations
             at = utc_iso(old_base + timedelta(minutes=i))
-            rows.append((
-                f"b{bucket}-{i}", "fake", f"p-{bucket}", "five-hour", at,
-                "authoritative", 50.0, reset_at, 0, None, "observed", "", at,
-            ))
+            rows.append(
+                (
+                    f"b{bucket}-{i}",
+                    "fake",
+                    f"p-{bucket}",
+                    "five-hour",
+                    at,
+                    "authoritative",
+                    50.0,
+                    reset_at,
+                    0,
+                    None,
+                    "observed",
+                    "",
+                    at,
+                )
+            )
         # one recent row per bucket — must always survive pruning.
         recent_at = utc_iso(now - timedelta(hours=1))
-        rows.append((
-            f"b{bucket}-recent", "fake", f"p-{bucket}", "five-hour", recent_at,
-            "authoritative", 50.0, reset_at, 0, None, "observed", "", recent_at,
-        ))
+        rows.append(
+            (
+                f"b{bucket}-recent",
+                "fake",
+                f"p-{bucket}",
+                "five-hour",
+                recent_at,
+                "authoritative",
+                50.0,
+                reset_at,
+                0,
+                None,
+                "observed",
+                "",
+                recent_at,
+            )
+        )
     conn.executemany(
         "INSERT OR IGNORE INTO snapshots(snapshot_id, provider, principal_hash, bucket_id,"
         " observed_at, telemetry_quality, used_percent, reset_at, limit_reached,"
@@ -1523,6 +1672,7 @@ def test_prune_snapshots_stays_fast_on_volume(tmp_path):
 # A93 — bounded quota store: events + snapshots, batched, worker-path, reclaim #
 # --------------------------------------------------------------------------- #
 
+
 def _seed_events(store, stamps):
     import sqlite3
 
@@ -1546,9 +1696,41 @@ def _seed_old_snapshots(store, *, now, count, buckets=1):
     for b in range(buckets):
         for i in range(count):
             at = utc_iso(now - timedelta(days=30) + timedelta(minutes=i))
-            rows.append((f"b{b}-{i}", "fake", f"p-{b}", "five-hour", at, "authoritative", 50.0, reset_at, 0, None, "observed", "", at))
+            rows.append(
+                (
+                    f"b{b}-{i}",
+                    "fake",
+                    f"p-{b}",
+                    "five-hour",
+                    at,
+                    "authoritative",
+                    50.0,
+                    reset_at,
+                    0,
+                    None,
+                    "observed",
+                    "",
+                    at,
+                )
+            )
         recent = utc_iso(now - timedelta(hours=1))
-        rows.append((f"b{b}-recent", "fake", f"p-{b}", "five-hour", recent, "authoritative", 50.0, reset_at, 0, None, "observed", "", recent))
+        rows.append(
+            (
+                f"b{b}-recent",
+                "fake",
+                f"p-{b}",
+                "five-hour",
+                recent,
+                "authoritative",
+                50.0,
+                reset_at,
+                0,
+                None,
+                "observed",
+                "",
+                recent,
+            )
+        )
     conn.executemany(
         "INSERT INTO snapshots(snapshot_id, provider, principal_hash, bucket_id,"
         " observed_at, telemetry_quality, used_percent, reset_at, limit_reached,"
@@ -1565,15 +1747,18 @@ def _count(store, table):
 
 
 def test_prune_events_removes_old_keeps_fresh_skewed_and_honours_zero(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
-    _seed_events(store, [
-        ("old-z", utc_iso(now - timedelta(days=30))),
-        ("old-naive", "2026-08-01T00:00:00"),       # naive, pre-Z writer
-        ("old-space", "2026-08-01 00:00:00"),       # naive, sqlite datetime() shape
-        ("fresh", utc_iso(now - timedelta(days=1))),
-        ("future-skew", utc_iso(now + timedelta(days=3))),  # clock ran ahead
-    ])
+    _seed_events(
+        store,
+        [
+            ("old-z", utc_iso(now - timedelta(days=30))),
+            ("old-naive", "2026-08-01T00:00:00"),  # naive, pre-Z writer
+            ("old-space", "2026-08-01 00:00:00"),  # naive, sqlite datetime() shape
+            ("fresh", utc_iso(now - timedelta(days=1))),
+            ("future-skew", utc_iso(now + timedelta(days=3))),  # clock ran ahead
+        ],
+    )
 
     assert store.prune_events(retention_days=0, now=now) == 0
     assert _count(store, "coordinator_events") == 5
@@ -1588,9 +1773,11 @@ def test_prune_batches_bound_rows_per_write_transaction(tmp_path):
     lock only for bounded batches, never one giant DELETE."""
     from contextlib import contextmanager
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
-    _seed_events(store, [(f"e{i}", utc_iso(now - timedelta(days=20, seconds=i))) for i in range(1050)])
+    _seed_events(
+        store, [(f"e{i}", utc_iso(now - timedelta(days=20, seconds=i))) for i in range(1050)]
+    )
     _seed_old_snapshots(store, now=now, count=530, buckets=2)
 
     per_tx: list[int] = []
@@ -1621,9 +1808,15 @@ def test_first_run_backlog_prune_keeps_each_batch_short(tmp_path):
     import time
     from contextlib import contextmanager
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
-    _seed_events(store, [(f"e{i}", utc_iso(now - timedelta(days=60) + timedelta(seconds=i * 10))) for i in range(225_000)])
+    _seed_events(
+        store,
+        [
+            (f"e{i}", utc_iso(now - timedelta(days=60) + timedelta(seconds=i * 10)))
+            for i in range(225_000)
+        ],
+    )
     durations: list[float] = []
     real_write = store._write
 
@@ -1645,11 +1838,14 @@ def test_first_run_backlog_prune_keeps_each_batch_short(tmp_path):
 def test_concurrent_pruners_on_one_file_converge(tmp_path):
     """Two controller processes (gateway + task-server) pruning the same file:
     no error, no row deleted twice, and the result equals a single prune."""
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     path = tmp_path / "quota.db"
     a, b = QuotaWindowStore(path), QuotaWindowStore(path)
-    _seed_events(a, [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(3000)]
-                 + [("fresh", utc_iso(now))])
+    _seed_events(
+        a,
+        [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(3000)]
+        + [("fresh", utc_iso(now))],
+    )
     _seed_old_snapshots(a, now=now, count=1500)
 
     def prune(store):
@@ -1663,12 +1859,15 @@ def test_concurrent_pruners_on_one_file_converge(tmp_path):
     assert sum(r[0] for r in results) == 3000
     assert sum(r[1] for r in results) == 1499
     assert _count(a, "coordinator_events") == 1
-    assert {r[0] for r in a._conn().execute("SELECT snapshot_id FROM snapshots")} == {"b0-0", "b0-recent"}
+    assert {r[0] for r in a._conn().execute("SELECT snapshot_id FROM snapshots")} == {
+        "b0-0",
+        "b0-recent",
+    }
 
 
 @pytest.mark.asyncio
 async def test_prune_once_daily_prunes_both_tables_once_per_utc_day(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     clock = {"now": now}
     store = _store(tmp_path)
     _seed_events(store, [("old", utc_iso(now - timedelta(days=20)))])
@@ -1680,10 +1879,10 @@ async def test_prune_once_daily_prunes_both_tables_once_per_utc_day(tmp_path):
     assert _count(store, "snapshots") == 2
 
     _seed_events(store, [("old-2", utc_iso(now - timedelta(days=20)))])
-    await coord.prune_once_daily()              # same UTC day: no second pass
+    await coord.prune_once_daily()  # same UTC day: no second pass
     assert _count(store, "coordinator_events") == 1
     clock["now"] = now + timedelta(days=1)
-    await coord.prune_once_daily()              # next day: prunes again
+    await coord.prune_once_daily()  # next day: prunes again
     assert _count(store, "coordinator_events") == 0
 
 
@@ -1696,8 +1895,8 @@ async def test_prune_failure_never_escapes_or_stops_the_observe_loop(tmp_path, m
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(store, "prune_events", boom)
-    await coord.prune_once_daily()              # swallowed, not raised
-    assert coord._last_prune_day is None        # retried on a later tick
+    await coord.prune_once_daily()  # swallowed, not raised
+    assert coord._last_prune_day is None  # retried on a later tick
 
     observed = {"n": 0}
 
@@ -1710,7 +1909,7 @@ async def test_prune_failure_never_escapes_or_stops_the_observe_loop(tmp_path, m
     monkeypatch.setattr(coord, "next_observe_delay_sec", lambda **_kw: 0)
     with pytest.raises(asyncio.CancelledError):
         await coord._observe_loop()
-    assert observed["n"] == 3                   # loop kept observing past failed prunes
+    assert observed["n"] == 3  # loop kept observing past failed prunes
 
 
 @pytest.mark.asyncio
@@ -1719,10 +1918,13 @@ async def test_retention_runs_from_the_worker_prewarmer_path(tmp_path):
     must drive the same daily retention (and reclaim space on its own cache)."""
     from src.services.quota_window_prewarmer import QuotaWindowPrewarmer
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     store = _store(tmp_path)
-    _seed_events(store, [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(2000)]
-                 + [("fresh", utc_iso(now))])
+    _seed_events(
+        store,
+        [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(2000)]
+        + [("fresh", utc_iso(now))],
+    )
     _seed_old_snapshots(store, now=now, count=2000)
     coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True, reclaim_space=True)
     warmer = QuotaWindowPrewarmer(coordinator=coord, enabled=True)
@@ -1733,15 +1935,18 @@ async def test_retention_runs_from_the_worker_prewarmer_path(tmp_path):
 
     assert decision.action != "activate"
     assert _count(store, "coordinator_events") == 1
-    assert {r[0] for r in store._conn().execute("SELECT snapshot_id FROM snapshots")} == {"b0-0", "b0-recent"}
+    assert {r[0] for r in store._conn().execute("SELECT snapshot_id FROM snapshots")} == {
+        "b0-0",
+        "b0-recent",
+    }
     conn = store._conn()
-    assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2      # INCREMENTAL
+    assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # INCREMENTAL
     assert conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
     assert store._path.stat().st_size < size_before
 
 
 def test_reclaim_space_converts_once_then_goes_incremental(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     _seed_events(store, [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(3000)])
     store.prune_events(retention_days=14, now=now)
@@ -1760,7 +1965,7 @@ def test_reclaim_space_converts_once_then_goes_incremental(tmp_path):
 async def test_shared_controller_store_is_never_vacuumed(tmp_path):
     """reclaim_space defaults OFF: the controller store (gateway + task-server)
     is pruned but never rewritten."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     store = _store(tmp_path)
     _seed_events(store, [(f"e{i}", utc_iso(now - timedelta(days=20))) for i in range(500)])
     coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True)
@@ -1774,6 +1979,7 @@ async def test_shared_controller_store_is_never_vacuumed(tmp_path):
 # --------------------------------------------------------------------------- #
 # A93 amendment — archive before delete (quota_archive.db)                     #
 # --------------------------------------------------------------------------- #
+
 
 def _seed_event_rows(store, rows):
     """rows: (event_name, reason, payload, created_at) in id order."""
@@ -1798,11 +2004,27 @@ def _eighty_days(store, now):
     for day in range(80):
         base = start + timedelta(days=day)
         for i in range(40):
-            events.append(("quota.adapter_unavailable", "timeout", "{}", utc_iso(base + timedelta(minutes=i))))
+            events.append(
+                ("quota.adapter_unavailable", "timeout", "{}", utc_iso(base + timedelta(minutes=i)))
+            )
         if day % 9 == 0:
-            events.append(("quota.refusal_recorded", "rate_limit_event", f'{{"reset_at": "day-{day}"}}', utc_iso(base + timedelta(hours=2))))
+            events.append(
+                (
+                    "quota.refusal_recorded",
+                    "rate_limit_event",
+                    f'{{"reset_at": "day-{day}"}}',
+                    utc_iso(base + timedelta(hours=2)),
+                )
+            )
         for i in range(25):
-            events.append(("quota.duplicate_snapshot", "", "{}", utc_iso(base + timedelta(hours=3, minutes=i))))
+            events.append(
+                (
+                    "quota.duplicate_snapshot",
+                    "",
+                    "{}",
+                    utc_iso(base + timedelta(hours=3, minutes=i)),
+                )
+            )
     _seed_event_rows(store, events)
 
     snaps = []
@@ -1810,8 +2032,24 @@ def _eighty_days(store, now):
         for hour in range(80 * 24):
             at = start + timedelta(hours=hour)
             reset = utc_iso(start + timedelta(hours=(hour // 5 + 1) * 5))
-            snaps.append((f"{bucket}-{hour}", "claude", "p", bucket, utc_iso(at), "authoritative",
-                          float(hour % 5) * 10, reset, 0, None, "observed", "", None, utc_iso(at)))
+            snaps.append(
+                (
+                    f"{bucket}-{hour}",
+                    "claude",
+                    "p",
+                    bucket,
+                    utc_iso(at),
+                    "authoritative",
+                    float(hour % 5) * 10,
+                    reset,
+                    0,
+                    None,
+                    "observed",
+                    "",
+                    None,
+                    utc_iso(at),
+                )
+            )
     conn = sqlite3.connect(str(store._path))
     conn.executemany(
         "INSERT INTO snapshots(snapshot_id, provider, principal_hash, bucket_id, observed_at,"
@@ -1835,7 +2073,7 @@ def _archive_conn(store):
 
 @pytest.mark.asyncio
 async def test_first_pass_archives_the_whole_backlog_before_deleting_it(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     events = _eighty_days(store, now)
     cols = "snapshot_id, provider, principal_hash, bucket_id, observed_at, telemetry_quality, used_percent, reset_at, limit_reached, raw_status, created_at"
@@ -1843,7 +2081,7 @@ async def test_first_pass_archives_the_whole_backlog_before_deleting_it(tmp_path
     cutoff = utc_iso(now - timedelta(days=14))
     old_events = [e for e in events if e[3] < cutoff]
     coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True, now=lambda: now)
-    assert coord.archive_enabled is True                       # default ON
+    assert coord.archive_enabled is True  # default ON
 
     await coord.prune_once_daily()
 
@@ -1851,45 +2089,64 @@ async def test_first_pass_archives_the_whole_backlog_before_deleting_it(tmp_path
     after = {r[0] for r in store._conn().execute("SELECT snapshot_id FROM snapshots")}
     pruned = set(before) - after
     assert len(pruned) > 2000
-    archived = {r[0]: tuple(r) for r in _archive_conn(store).execute(f"SELECT {cols} FROM snapshots_archive")}
+    archived = {
+        r[0]: tuple(r)
+        for r in _archive_conn(store).execute(f"SELECT {cols} FROM snapshots_archive")
+    }
     assert set(archived) == pruned
     assert all(archived[sid] == before[sid] for sid in pruned)
 
     # Events: deleted, compacted, counts per name preserved exactly.
     assert _count(store, "coordinator_events") == len(events) - len(old_events)
     arch = _archive_conn(store)
-    per_name = {r[0]: r[1] for r in arch.execute("SELECT event_name, SUM(count) FROM event_runs GROUP BY event_name")}
+    per_name = {
+        r[0]: r[1]
+        for r in arch.execute("SELECT event_name, SUM(count) FROM event_runs GROUP BY event_name")
+    }
     expected: dict = {}
     for e in old_events:
         expected[e[0]] = expected.get(e[0], 0) + 1
     assert per_name == expected
     runs = arch.execute("SELECT COUNT(*) FROM event_runs").fetchone()[0]
-    assert runs < len(old_events) / 15                         # noise collapses
-    refusals = [r["first_payload"] for r in arch.execute(
-        "SELECT first_payload FROM event_runs WHERE event_name = 'quota.refusal_recorded' ORDER BY first_id")]
+    assert runs < len(old_events) / 15  # noise collapses
+    refusals = [
+        r["first_payload"]
+        for r in arch.execute(
+            "SELECT first_payload FROM event_runs WHERE event_name = 'quota.refusal_recorded' ORDER BY first_id"
+        )
+    ]
     assert refusals == [e[2] for e in old_events if e[0] == "quota.refusal_recorded"]
     # Runs tile the pruned id range with no gap or overlap.
-    spans = arch.execute("SELECT first_id, last_id, count FROM event_runs ORDER BY first_id").fetchall()
+    spans = arch.execute(
+        "SELECT first_id, last_id, count FROM event_runs ORDER BY first_id"
+    ).fetchall()
     assert spans[0][0] == 1 and spans[-1][1] == len(old_events)
     assert all(a[1] + 1 == b[0] for a, b in zip(spans, spans[1:]))
     assert all(last - first + 1 == n for first, last, n in spans)
 
 
 def test_event_runs_are_identical_however_the_backlog_is_batched(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
-    a, b = QuotaWindowStore(tmp_path / "a" / "quota.db"), QuotaWindowStore(tmp_path / "b" / "quota.db")
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
+    a, b = (
+        QuotaWindowStore(tmp_path / "a" / "quota.db"),
+        QuotaWindowStore(tmp_path / "b" / "quota.db"),
+    )
     for store in (a, b):
         _eighty_days(store, now)
     a.prune_events(retention_days=14, now=now, archive=True)
-    b.prune_events(retention_days=14, now=now, archive=True, batch_rows=37)   # runs split across batches
+    b.prune_events(
+        retention_days=14, now=now, archive=True, batch_rows=37
+    )  # runs split across batches
     q = "SELECT first_id, last_id, event_name, count, first_at, last_at, first_payload, last_payload FROM event_runs ORDER BY first_id"
-    assert [tuple(r) for r in _archive_conn(a).execute(q)] == [tuple(r) for r in _archive_conn(b).execute(q)]
+    assert [tuple(r) for r in _archive_conn(a).execute(q)] == [
+        tuple(r) for r in _archive_conn(b).execute(q)
+    ]
 
 
 def test_archive_is_idempotent_when_a_delete_fails_and_the_pass_retries(tmp_path, monkeypatch):
     import sqlite3
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     events = _eighty_days(store, now)
     real_write = store._write
@@ -1897,7 +2154,7 @@ def test_archive_is_idempotent_when_a_delete_fails_and_the_pass_retries(tmp_path
 
     def flaky_write():
         calls["n"] += 1
-        if calls["n"] == 2:                                    # the 2nd batch's DELETE, after its archive
+        if calls["n"] == 2:  # the 2nd batch's DELETE, after its archive
             raise sqlite3.OperationalError("database is locked")
         return real_write()
 
@@ -1909,7 +2166,7 @@ def test_archive_is_idempotent_when_a_delete_fails_and_the_pass_retries(tmp_path
 
     cutoff = utc_iso(now - timedelta(days=14))
     total = _archive_conn(store).execute("SELECT SUM(count) FROM event_runs").fetchone()[0]
-    assert total == sum(1 for e in events if e[3] < cutoff)    # nothing counted twice
+    assert total == sum(1 for e in events if e[3] < cutoff)  # nothing counted twice
 
 
 @pytest.mark.asyncio
@@ -1917,10 +2174,12 @@ def test_archive_is_idempotent_when_a_delete_fails_and_the_pass_retries(tmp_path
 async def test_archive_failure_deletes_nothing_and_retries(tmp_path, monkeypatch, method):
     from src.services import quota_window_coordinator as qwc
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     _eighty_days(store, now)
-    coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True, now=lambda: now, reclaim_space=True)
+    coord = QuotaWindowCoordinator(
+        store=store, adapters=[], enabled=True, now=lambda: now, reclaim_space=True
+    )
     if method == "archive_events":
         await asyncio.to_thread(store.prune_snapshots, retention_days=14, now=now, archive=True)
     snaps, evs = _count(store, "snapshots"), _count(store, "coordinator_events")
@@ -1935,32 +2194,44 @@ async def test_archive_failure_deletes_nothing_and_retries(tmp_path, monkeypatch
 
     assert any(w.startswith("event=quota_archive_failed") for w in warnings)
     assert (_count(store, "snapshots"), _count(store, "coordinator_events")) == (snaps, evs)
-    assert coord._last_prune_day is None                       # next tick retries
-    assert store._conn().execute("PRAGMA auto_vacuum").fetchone()[0] == 0   # no reclaim either
+    assert coord._last_prune_day is None  # next tick retries
+    assert store._conn().execute("PRAGMA auto_vacuum").fetchone()[0] == 0  # no reclaim either
 
     monkeypatch.undo()
-    await coord.prune_once_daily()                             # archive healthy again
+    await coord.prune_once_daily()  # archive healthy again
     assert coord._last_prune_day == "2026-10-22"
     cutoff = utc_iso(now - timedelta(days=14))
-    assert store._conn().execute("SELECT COUNT(*) FROM coordinator_events WHERE created_at < ?", (cutoff,)).fetchone()[0] == 0
+    assert (
+        store._conn()
+        .execute("SELECT COUNT(*) FROM coordinator_events WHERE created_at < ?", (cutoff,))
+        .fetchone()[0]
+        == 0
+    )
 
 
 @pytest.mark.asyncio
 async def test_archive_flag_off_is_this_prs_prior_behaviour(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     _eighty_days(store, now)
-    coord = QuotaWindowCoordinator(store=store, adapters=[], enabled=True, now=lambda: now, archive_enabled=False)
+    coord = QuotaWindowCoordinator(
+        store=store, adapters=[], enabled=True, now=lambda: now, archive_enabled=False
+    )
 
     await coord.prune_once_daily()
 
     assert not store.archive_path.exists()
     cutoff = utc_iso(now - timedelta(days=14))
-    assert store._conn().execute("SELECT COUNT(*) FROM coordinator_events WHERE created_at < ?", (cutoff,)).fetchone()[0] == 0
+    assert (
+        store._conn()
+        .execute("SELECT COUNT(*) FROM coordinator_events WHERE created_at < ?", (cutoff,))
+        .fetchone()[0]
+        == 0
+    )
 
 
 def test_concurrent_archiving_pruners_count_each_event_once(tmp_path):
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     path = tmp_path / "quota.db"
     a, b = QuotaWindowStore(path), QuotaWindowStore(path)
     events = _eighty_days(a, now)
@@ -1973,32 +2244,42 @@ def test_concurrent_archiving_pruners_count_each_event_once(tmp_path):
         list(pool.map(prune, [a, b]))
     cutoff = utc_iso(now - timedelta(days=14))
     arch = _archive_conn(a)
-    assert arch.execute("SELECT SUM(count) FROM event_runs").fetchone()[0] == sum(1 for e in events if e[3] < cutoff)
+    assert arch.execute("SELECT SUM(count) FROM event_runs").fetchone()[0] == sum(
+        1 for e in events if e[3] < cutoff
+    )
     assert _count(a, "coordinator_events") == sum(1 for e in events if e[3] >= cutoff)
     archived = arch.execute("SELECT COUNT(*) FROM snapshots_archive").fetchone()[0]
     assert archived + _count(a, "snapshots") == 2 * 80 * 24
 
 
 def _old_events(store, n, *, name, now, days=20):
-    _seed_event_rows(store, [(name, "", f'{{"n": {i}}}', utc_iso(now - timedelta(days=days, seconds=-i))) for i in range(n)])
+    _seed_event_rows(
+        store,
+        [
+            (name, "", f'{{"n": {i}}}', utc_iso(now - timedelta(days=days, seconds=-i)))
+            for i in range(n)
+        ],
+    )
 
 
 def _archived_total(store, name=None):
-    sql = "SELECT COALESCE(SUM(count), 0) FROM event_runs" + (" WHERE event_name = ?" if name else "")
+    sql = "SELECT COALESCE(SUM(count), 0) FROM event_runs" + (
+        " WHERE event_name = ?" if name else ""
+    )
     return _archive_conn(store).execute(sql, (name,) if name else ()).fetchone()[0]
 
 
 def test_recreated_store_under_a_surviving_archive_loses_nothing(tmp_path):
     """Round-2 blocker: a rebuilt store restarts its ids at 1; they must not be
     mistaken for ids the archive already holds for the OLD store."""
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     path = tmp_path / "quota.db"
     old = QuotaWindowStore(path)
     _old_events(old, 100, name="quota.adapter_unavailable", now=now)
     assert old.prune_events(retention_days=14, now=now, archive=True) == 100
     old.close()
     for f in tmp_path.glob("quota.db*"):
-        f.unlink()                                              # archive survives
+        f.unlink()  # archive survives
 
     new = QuotaWindowStore(path)
     _old_events(new, 50, name="quota.refusal_recorded", now=now)
@@ -2006,7 +2287,9 @@ def test_recreated_store_under_a_surviving_archive_loses_nothing(tmp_path):
 
     assert _archived_total(new, "quota.refusal_recorded") == 50
     assert _archived_total(new) == 150
-    stores = _archive_conn(new).execute("SELECT COUNT(DISTINCT store_id) FROM event_runs").fetchone()[0]
+    stores = (
+        _archive_conn(new).execute("SELECT COUNT(DISTINCT store_id) FROM event_runs").fetchone()[0]
+    )
     assert stores == 2
 
 
@@ -2016,43 +2299,50 @@ def test_restored_older_store_copy_rotates_identity_instead_of_losing_rows(tmp_p
     import shutil
     import sqlite3
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     path = tmp_path / "quota.db"
     store = QuotaWindowStore(path)
     _old_events(store, 100, name="quota.adapter_unavailable", now=now, days=30)
     store.store_id()
     backup = tmp_path / "backup.db"
-    src = sqlite3.connect(str(path)); dst = sqlite3.connect(str(backup))
-    src.backup(dst); src.close(); dst.close()
+    src = sqlite3.connect(str(path))
+    dst = sqlite3.connect(str(backup))
+    src.backup(dst)
+    src.close()
+    dst.close()
 
-    store.prune_events(retention_days=14, now=now, archive=True)            # archives ids 1..100
+    store.prune_events(retention_days=14, now=now, archive=True)  # archives ids 1..100
     _old_events(store, 60, name="quota.duplicate_snapshot", now=now, days=25)
-    store.prune_events(retention_days=14, now=now, archive=True)            # archives ids 101..160
+    store.prune_events(retention_days=14, now=now, archive=True)  # archives ids 101..160
     store.close()
     for f in tmp_path.glob("quota.db*"):
         f.unlink()
-    shutil.copy(backup, path)                                               # ids 1..100 again, seq 100
+    shutil.copy(backup, path)  # ids 1..100 again, seq 100
 
     restored = QuotaWindowStore(path)
-    _old_events(restored, 30, name="quota.refusal_recorded", now=now)        # ids 101..130 reused
+    _old_events(restored, 30, name="quota.refusal_recorded", now=now)  # ids 101..130 reused
     restored.prune_events(retention_days=14, now=now, archive=True)
 
     assert _count(restored, "coordinator_events") == 0
-    assert _archived_total(restored, "quota.refusal_recorded") == 30        # nothing lost
+    assert _archived_total(restored, "quota.refusal_recorded") == 30  # nothing lost
     assert _archived_total(restored, "quota.duplicate_snapshot") == 60
 
 
 def test_event_inserted_mid_pass_survives(tmp_path, monkeypatch):
     from src.services import quota_window_coordinator as qwc
 
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     _old_events(store, 4, name="quota.adapter_unavailable", now=now)
     real = qwc.QuotaArchive.archive_events
 
     def archive_then_new_event(self, rows, **kw):
         real(self, rows, **kw)
-        if not store._conn().execute("SELECT 1 FROM coordinator_events WHERE event_name = 'fresh'").fetchone():
+        if (
+            not store._conn()
+            .execute("SELECT 1 FROM coordinator_events WHERE event_name = 'fresh'")
+            .fetchone()
+        ):
             store.add_event("fresh")
 
     monkeypatch.setattr(qwc.QuotaArchive, "archive_events", archive_then_new_event)
@@ -2065,16 +2355,24 @@ def test_singleton_event_run_stores_its_payload_once(tmp_path):
     """Live events interleave, so ~95-99% of runs are singletons; storing the
     payload as both first and last doubled the archive. A singleton keeps it in
     first_payload only; a run that grows (even across passes) gets last_payload."""
-    now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
     store = _store(tmp_path)
     old = now - timedelta(days=30)
-    for i, (name, payload) in enumerate([("quota.a", '{"n": 1}'), ("quota.b", '{"n": 2}'), ("quota.b", '{"n": 3}')]):
+    for i, (name, payload) in enumerate(
+        [("quota.a", '{"n": 1}'), ("quota.b", '{"n": 2}'), ("quota.b", '{"n": 3}')]
+    ):
         store._conn().execute(
             "INSERT INTO coordinator_events(event_name, reason, payload, created_at) VALUES (?, '', ?, ?)",
             (name, payload, utc_iso(old + timedelta(minutes=i))),
         )
     store._conn().commit()
-    store.prune_events(retention_days=14, now=now, archive=True, batch_rows=2)   # run b spans two batches
-    rows = [tuple(r) for r in _archive_conn(store).execute(
-        "SELECT event_name, count, first_payload, last_payload FROM event_runs ORDER BY first_id")]
+    store.prune_events(
+        retention_days=14, now=now, archive=True, batch_rows=2
+    )  # run b spans two batches
+    rows = [
+        tuple(r)
+        for r in _archive_conn(store).execute(
+            "SELECT event_name, count, first_payload, last_payload FROM event_runs ORDER BY first_id"
+        )
+    ]
     assert rows == [("quota.a", 1, '{"n": 1}', ""), ("quota.b", 2, '{"n": 2}', '{"n": 3}')]

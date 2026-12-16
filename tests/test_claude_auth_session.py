@@ -1,24 +1,27 @@
 from __future__ import annotations
 
-import time
 import os
+import time
 
 import pytest
 
 from src.worker.claude_auth import ClaudeAuthError, ClaudeAuthSession
 
 
-@pytest.mark.parametrize("backend,output,code,state", [
-    ("claude", '{"loggedIn":true}', 0, "signed_in"),
-    ("claude", '{"loggedIn":false}', 1, "signed_out"),
-    ("claude", '{"loggedIn":"false"}', 0, "unavailable"),
-    ("claude", '[]', 0, "unavailable"),
-    ("claude", 'broken', 1, "unavailable"),
-    ("codex", 'Logged in using ChatGPT', 0, "signed_in"),
-    ("codex", 'Not logged in', 1, "signed_out"),
-    ("codex", 'network failure', 1, "unavailable"),
-    ("codex", '', 0, "unavailable"),
-])
+@pytest.mark.parametrize(
+    "backend,output,code,state",
+    [
+        ("claude", '{"loggedIn":true}', 0, "signed_in"),
+        ("claude", '{"loggedIn":false}', 1, "signed_out"),
+        ("claude", '{"loggedIn":"false"}', 0, "unavailable"),
+        ("claude", "[]", 0, "unavailable"),
+        ("claude", "broken", 1, "unavailable"),
+        ("codex", "Logged in using ChatGPT", 0, "signed_in"),
+        ("codex", "Not logged in", 1, "signed_out"),
+        ("codex", "network failure", 1, "unavailable"),
+        ("codex", "", 0, "unavailable"),
+    ],
+)
 def test_provider_status(tmp_path, monkeypatch, backend, output, code, state) -> None:
     cli = tmp_path / backend
     cli.write_text(f"#!/bin/sh\nprintf '%s' '{output}'\nexit {code}\n")
@@ -45,7 +48,9 @@ def test_status_missing_unknown_timeout_and_output_bound(tmp_path, monkeypatch) 
 
 def test_codex_device_flow_and_provider_binding(tmp_path, monkeypatch) -> None:
     cli = tmp_path / "codex"
-    cli.write_text('#!/bin/sh\nif [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; else test "$2" = "--device-auth" || exit 2; echo "https://auth.openai.com/codex/device DEVICE-CODE"; fi\n')
+    cli.write_text(
+        '#!/bin/sh\nif [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; else test "$2" = "--device-auth" || exit 2; echo "https://auth.openai.com/codex/device DEVICE-CODE"; fi\n'
+    )
     cli.chmod(0o755)
     monkeypatch.setattr("src.worker.claude_auth.shutil.which", lambda _: str(cli))
     session = ClaudeAuthSession()
@@ -89,11 +94,13 @@ def test_partial_and_blocked_writes_expiry_and_cleanup(tmp_path, monkeypatch) ->
         login_id = session.start()["login_id"]
         real_write = os.write
         calls = []
+
         def partial(fd, data):
             calls.append(len(data))
             if len(calls) == 1:
                 raise BlockingIOError()
             return real_write(fd, data[:2])
+
         monkeypatch.setattr("src.worker.claude_auth.os.write", partial)
         session.send(login_id, "hello\n")
         assert len(calls) == 4
@@ -137,7 +144,7 @@ def test_output_truncation_offsets_and_shutdown(tmp_path, monkeypatch) -> None:
 def test_claude_code_paste_completes_and_status_is_checked(tmp_path, monkeypatch) -> None:
     cli = tmp_path / "claude"
     marker = tmp_path / "authenticated"
-    cli.write_text(f'''#!/bin/sh
+    cli.write_text(f"""#!/bin/sh
 if [ "$2" = "status" ]; then
   if [ -f '{marker}' ]; then echo '{{"loggedIn":true}}'; else echo '{{"loggedIn":false}}'; fi
 else
@@ -145,7 +152,7 @@ else
   read code
   if [ "$code" = "TEST-CODE" ]; then touch '{marker}'; fi
 fi
-''')
+""")
     cli.chmod(0o755)
     monkeypatch.setattr("src.worker.claude_auth.shutil.which", lambda _: str(cli))
     session = ClaudeAuthSession()
@@ -157,7 +164,8 @@ fi
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             result = session.poll(login_id, 0)
-            if result["status"] == "exited": break
+            if result["status"] == "exited":
+                break
             time.sleep(0.01)
         assert result["authenticated"] is True
         assert session.status("claude")["state"] == "signed_in"
@@ -177,15 +185,17 @@ def _wait_for_text(session: ClaudeAuthSession, login_id: str, needle: str) -> di
         if needle in received:
             return {**result, "output": received}
         time.sleep(0.02)
-    raise AssertionError(f"Timed out waiting for fake CLI output: {needle}; last={result!r}; received={received!r}")
+    raise AssertionError(
+        f"Timed out waiting for fake CLI output: {needle}; last={result!r}; received={received!r}"
+    )
 
 
-def test_claude_auth_session_relays_remote_code_without_general_shell(tmp_path, monkeypatch) -> None:
+def test_claude_auth_session_relays_remote_code_without_general_shell(
+    tmp_path, monkeypatch
+) -> None:
     fake_cli = tmp_path / "claude"
     fake_cli.write_text(
-        "#!/bin/sh\n"
-        "printf 'Open https://claude.example.test/login\\nPaste code: '\n"
-        "exec cat\n",
+        "#!/bin/sh\nprintf 'Open https://claude.example.test/login\\nPaste code: '\nexec cat\n",
         encoding="utf-8",
     )
     fake_cli.chmod(0o755)
@@ -222,7 +232,10 @@ def test_claude_auth_session_rejects_invalid_inputs(tmp_path, monkeypatch) -> No
 
 def test_completed_login_reports_authenticated_state(tmp_path, monkeypatch) -> None:
     fake_cli = tmp_path / "claude"
-    fake_cli.write_text('#!/bin/sh\nif [ "$2" = "status" ]; then echo \'{"loggedIn":true}\'; fi\nexit 0\n', encoding="utf-8")
+    fake_cli.write_text(
+        '#!/bin/sh\nif [ "$2" = "status" ]; then echo \'{"loggedIn":true}\'; fi\nexit 0\n',
+        encoding="utf-8",
+    )
     fake_cli.chmod(0o755)
     monkeypatch.setattr("src.worker.claude_auth.shutil.which", lambda _name: str(fake_cli))
     session = ClaudeAuthSession()

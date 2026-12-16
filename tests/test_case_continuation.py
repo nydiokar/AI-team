@@ -24,20 +24,23 @@ for other suites.
 
 import asyncio
 
-from src.core import SessionStatus
 from src.control.db import MeshDB
+from src.core import SessionStatus
 from src.orchestrator import TaskOrchestrator
 from tests.inbox_seed import finish_child, seed_child, seed_finished_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401 — autouse fixtures
-    _drive, _env, _fresh_allowance, _wakes,
+    _drive,
+    _env,
+    _fresh_allowance,
+    _wakes,
 )
 from tests.test_turn_queue_4b import _pass, _run
 from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401
 
-
 # --------------------------------------------------------------------------- #
 # Fixtures / helpers                                                           #
 # --------------------------------------------------------------------------- #
+
 
 def _db(tmp_path) -> MeshDB:
     return MeshDB(str(tmp_path / "mesh.db"))
@@ -51,8 +54,11 @@ def _on(monkeypatch) -> None:
 
 def _finished(db: MeshDB, case_id: str, task_id: str, outcome: str = "success") -> None:
     db.append_flow_event(
-        case_id, "task.finished", "worker",
-        entity_type="task", entity_id=task_id,
+        case_id,
+        "task.finished",
+        "worker",
+        entity_type="task",
+        entity_id=task_id,
         payload={"outcome": outcome},
     )
 
@@ -61,8 +67,11 @@ def _reviewed(db: MeshDB, case_id: str, task_id: str, verdict: str = "accepted")
     """A Manager review verdict TAGGED to a worker task (entity_type='task') — the
     out-of-band consumption signal the Wake-Dispatcher reads."""
     db.append_flow_event(
-        case_id, f"review.{verdict}", "manager",
-        entity_type="task", entity_id=task_id,
+        case_id,
+        f"review.{verdict}",
+        "manager",
+        entity_type="task",
+        entity_id=task_id,
         payload={"verdict": verdict, "reason": "ok"},
     )
 
@@ -115,8 +124,9 @@ class _FakeSessionService:
 
     def create_session(self, *, backend, repo_path, node_id, origin, bind_chat):
         sid = f"respawned-{len(self.created) + 1}"
-        sess = _FakeSession(sid, status=SessionStatus.AWAITING_INPUT,
-                            backend=backend, repo=repo_path)
+        sess = _FakeSession(
+            sid, status=SessionStatus.AWAITING_INPUT, backend=backend, repo=repo_path
+        )
         self.store.add(sess)
         self.created.append(sid)
         return _CreateResult(sess)
@@ -155,17 +165,37 @@ class _FakeOrch:
 
     async def interrupt_case(self, case_id, *, actor="operator", reason="operator_kill"):
         return await TaskOrchestrator.interrupt_case(
-            self, case_id, actor=actor, reason=reason,
+            self,
+            case_id,
+            actor=actor,
+            reason=reason,
         )
 
-    async def sweep_orphaned_cases(self, *, limit=200, dry_run=False, reason="manager_session_unavailable", close_terminal_orphans=True):
+    async def sweep_orphaned_cases(
+        self,
+        *,
+        limit=200,
+        dry_run=False,
+        reason="manager_session_unavailable",
+        close_terminal_orphans=True,
+    ):
         return await TaskOrchestrator.sweep_orphaned_cases(
-            self, limit=limit, dry_run=dry_run, reason=reason, close_terminal_orphans=close_terminal_orphans,
+            self,
+            limit=limit,
+            dry_run=dry_run,
+            reason=reason,
+            close_terminal_orphans=close_terminal_orphans,
         )
 
-    async def set_case_state(self, case_id, *, state, actor="operator", reason="operator_state_change"):
+    async def set_case_state(
+        self, case_id, *, state, actor="operator", reason="operator_state_change"
+    ):
         return await TaskOrchestrator.set_case_state(
-            self, case_id, state=state, actor=actor, reason=reason,
+            self,
+            case_id,
+            state=state,
+            actor=actor,
+            reason=reason,
         )
 
     def _set_session_case_affiliation(self, sid, case_id, role=None):
@@ -177,7 +207,11 @@ class _FakeOrch:
 
     async def _do_respawn_manager_for_case(self, db, case_id, generation, dead_sid):
         return await TaskOrchestrator._do_respawn_manager_for_case(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     async def _respawn_manager_managed(self, db, case_id, generation, dead_sid, objective):
@@ -193,7 +227,11 @@ class _FakeOrch:
         # dead-session BRANCH of the tick, so they run it with the gate OFF
         # (see _on) — the gate itself is covered in test_case_respawn.py.
         return await TaskOrchestrator._handle_dead_manager_session(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     async def _handle_quota_paused_case(self, db, case_id):
@@ -221,7 +259,10 @@ class _FakeOrch:
 
     def _render_respawn_turn(self, case_id, objective, dead_session_id=None):
         return TaskOrchestrator._render_respawn_turn(
-            self, case_id, objective, dead_session_id,
+            self,
+            case_id,
+            objective,
+            dead_session_id,
         )
 
     def _render_wake_turn(self, case_id, presented):
@@ -235,12 +276,18 @@ class _FakeOrch:
 
     async def _escalate_case_continuation_cap(self, case_id, cap, generation):
         return await TaskOrchestrator._escalate_case_continuation_cap(
-            self, case_id, cap, generation,
+            self,
+            case_id,
+            cap,
+            generation,
         )
 
     async def _escalate_headless_case(self, db, case_id, session_id):
         return await TaskOrchestrator._escalate_headless_case(
-            self, db, case_id, session_id,
+            self,
+            db,
+            case_id,
+            session_id,
         )
 
 
@@ -253,7 +300,6 @@ def _open_case(db, session_id="mgr-sess", round_cap=None):
     return db.open_case("obj", session_id, role="manager", completion_criteria=crit)
 
 
-
 # --------------------------------------------------------------------------- #
 # [A104] The wake contract now runs on the agent inbox. Positive-delivery tests #
 # drive the REAL managed admission (the H3 harness of                          #
@@ -262,6 +308,7 @@ def _open_case(db, session_id="mgr-sess", round_cap=None):
 # Tests whose path never reaches admission (dead Manager, blocked Case) keep   #
 # the duck ``_FakeOrch`` above, re-seeded through the inbox.                   #
 # --------------------------------------------------------------------------- #
+
 
 def _h3_case(db, round_cap=None, session_id="sess-1"):
     return _open_case(db, session_id=session_id, round_cap=round_cap)
@@ -282,6 +329,7 @@ def _msg_states(db) -> dict:
 # --------------------------------------------------------------------------- #
 # Step 1 — not-yet-satisfied (ALL unmet)                                       #
 # --------------------------------------------------------------------------- #
+
 
 def test_all_condition_unsatisfied_until_every_member_finished(tmp_path, monkeypatch):
     """[A104] An ALL wait filter HOLDS its members' messages until every member
@@ -304,6 +352,7 @@ def test_all_condition_unsatisfied_until_every_member_finished(tmp_path, monkeyp
 # --------------------------------------------------------------------------- #
 # Step 2 — satisfy → exactly one admitted, coalesced wake turn                 #
 # --------------------------------------------------------------------------- #
+
 
 def test_satisfy_schedules_one_row_single_claim_coalesced_turn(tmp_path, monkeypatch):
     """[A104] Three finished requested children ⇒ ONE coalesced wake turn
@@ -336,6 +385,7 @@ def test_satisfy_schedules_one_row_single_claim_coalesced_turn(tmp_path, monkeyp
 # feature inert against every real (in-gateway OR node-carried) Manager.        #
 # --------------------------------------------------------------------------- #
 
+
 def test_awaiting_input_manager_is_woken(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)  # sess-1 is AWAITING_INPUT (post-turn state)
     assert o.session_store.get("sess-1").status == SessionStatus.AWAITING_INPUT
@@ -356,6 +406,7 @@ def test_awaiting_input_manager_is_woken(tmp_path, monkeypatch):
 # reviewed during an operator poke was re-woken as a "stale re-notification".   #
 # --------------------------------------------------------------------------- #
 
+
 def test_reviewed_finish_is_not_re_woken_and_group_retires(tmp_path, monkeypatch):
     """[A104] A tagged review before the wake acks t1's message: no wake, and a
     later tick stays quiet (the legacy group-retire markers are gone)."""
@@ -370,7 +421,7 @@ def test_reviewed_finish_is_not_re_woken_and_group_retires(tmp_path, monkeypatch
     assert _msg_states(db) == {"t1": "acked"}
     assert db.pending_for("sess-1", case_id=fid).messages == []
     assert _cont(o, db, fid) == 0
-    assert _wakes(db) == []                    # no redundant paid turn
+    assert _wakes(db) == []  # no redundant paid turn
 
     # Idempotent: a second pass neither wakes nor resurrects the message.
     assert _drive(db, o) == []
@@ -383,8 +434,9 @@ def test_untagged_case_level_review_does_not_suppress_wake(tmp_path, monkeypatch
     db, o = _env(tmp_path, monkeypatch)
     fid = _h3_case(db, round_cap=3)
     seed_finished_child(db, fid, "t1", requester="sess-1")
-    db.append_flow_event(fid, "review.accepted", "manager",
-                         payload={"verdict": "accepted"})  # untagged
+    db.append_flow_event(
+        fid, "review.accepted", "manager", payload={"verdict": "accepted"}
+    )  # untagged
 
     assert [m.state for m in db.pending_for("sess-1", case_id=fid).messages] == ["pending"]
     assert _cont(o, db, fid) == 1
@@ -454,6 +506,7 @@ def test_missing_manager_session_respawns_when_role_on(tmp_path, monkeypatch):
 # Step 3 — no concurrent duplicate while a wake is in flight                   #
 # --------------------------------------------------------------------------- #
 
+
 def test_no_duplicate_while_turn_in_flight(tmp_path, monkeypatch):
     """[A104] One wake in flight per (recipient, Case): while it runs, a further
     pass — even with a NEW completion arriving — admits nothing; the new message
@@ -466,7 +519,7 @@ def test_no_duplicate_while_turn_in_flight(tmp_path, monkeypatch):
     assert _cont(o, db, fid) == 1
     _pass(db, o)
     (wake,) = _wakes(db)
-    tok = _run(db, wake["id"])                 # the wake is RUNNING on the session
+    tok = _run(db, wake["id"])  # the wake is RUNNING on the session
     seed_finished_child(db, fid, "t4", requester="sess-1")
     assert _cont(o, db, fid) == 0
     assert len(_wakes(db)) == 1
@@ -481,6 +534,7 @@ def test_no_duplicate_while_turn_in_flight(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # Step 4 — HARNESS-recorded consumption (not the LLM)                          #
 # --------------------------------------------------------------------------- #
+
 
 def test_harness_records_consumption_and_watermark_advances(tmp_path, monkeypatch):
     """[A104] The wake's own terminal transition (the harness, not the LLM) acks
@@ -507,6 +561,7 @@ def test_harness_records_consumption_and_watermark_advances(tmp_path, monkeypatc
 # Step 5 — redelivery ONLY after the wake is released (at-least-once)          #
 # --------------------------------------------------------------------------- #
 
+
 def test_redelivery_after_incarnation_bump_reaps_claim(tmp_path, monkeypatch):
     """[A104] A wake that never completes (failed before consumption) does NOT ack:
     its message returns to pending with backoff, and once the backoff elapses the
@@ -523,11 +578,13 @@ def test_redelivery_after_incarnation_bump_reaps_claim(tmp_path, monkeypatch):
     assert db.complete_turn(wake1["id"], tok, {"success": False, "output": ""}, status="failed")
     (m,) = db.pending_for("sess-1", case_id=fid).messages
     assert m.state == "pending" and m.attempts == 1
-    assert _cont(o, db, fid) == 0              # backoff holds the redelivery
+    assert _cont(o, db, fid) == 0  # backoff holds the redelivery
 
     with db._write() as conn:
-        conn.execute("UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
-                     "WHERE state = 'pending'")
+        conn.execute(
+            "UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
+            "WHERE state = 'pending'"
+        )
     assert _cont(o, db, fid) == 1
     wakes = _wakes(db)
     assert len(wakes) == 2 and wakes[1]["id"] != wake1["id"]
@@ -538,6 +595,7 @@ def test_redelivery_after_incarnation_bump_reaps_claim(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # Step 6 — round cap → escalation instead of scheduling                       #
 # --------------------------------------------------------------------------- #
+
 
 def test_round_cap_exhaustion_interrupts_and_escalates(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
@@ -557,9 +615,9 @@ def test_round_cap_exhaustion_interrupts_and_escalates(tmp_path, monkeypatch):
     interrupts = _events(db, fid, "flow.interrupted")
     assert len(interrupts) == 1
     assert '"round_cap_exhausted"' in interrupts[0]["payload_json"]
-    assert len(_wakes(db)) == 2                # no third wake
+    assert len(_wakes(db)) == 2  # no third wake
     assert "case_continuation_interrupted" in o.events
-    assert o.notifier.errors                   # operator escalation fired
+    assert o.notifier.errors  # operator escalation fired
 
     # idempotent: another pass does NOT emit a second interrupt
     assert _cont(o, db, fid) == 0
@@ -570,6 +628,7 @@ def test_round_cap_exhaustion_interrupts_and_escalates(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # ANY condition — edge-triggered, repeating                                    #
 # --------------------------------------------------------------------------- #
+
 
 def test_any_condition_repeats_on_each_new_completion(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
@@ -596,6 +655,7 @@ def test_any_condition_repeats_on_each_new_completion(tmp_path, monkeypatch):
 # [A53] A killed (blocked) Case is NOT auto-resumed by the Wake-Dispatcher     #
 # --------------------------------------------------------------------------- #
 
+
 def test_blocked_case_is_not_continued(tmp_path, monkeypatch):
     _on(monkeypatch)
     db = _db(tmp_path)
@@ -616,6 +676,7 @@ def test_blocked_case_is_not_continued(tmp_path, monkeypatch):
 # Operator orphan cleanup                                                     #
 # --------------------------------------------------------------------------- #
 
+
 def test_sweep_orphaned_cases_blocks_missing_manager_case(tmp_path, monkeypatch):
     monkeypatch.setattr("src.control.db._db_instance", _db(tmp_path))
     from src.control.db import get_db
@@ -634,7 +695,9 @@ def test_sweep_orphaned_cases_blocks_missing_manager_case(tmp_path, monkeypatch)
     assert len(interrupts) == 1
 
 
-def test_sweep_orphaned_cases_skips_active_manager_and_dry_run_does_not_block(tmp_path, monkeypatch):
+def test_sweep_orphaned_cases_skips_active_manager_and_dry_run_does_not_block(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr("src.control.db._db_instance", _db(tmp_path))
     from src.control.db import get_db
 
@@ -692,11 +755,13 @@ def test_manager_unavailable_interrupt_refuses_active_manager(tmp_path, monkeypa
     fid = _open_case(db, session_id=manager.session_id)
     orch = _FakeOrch(_FakeStore(manager))
 
-    result = asyncio.run(orch.interrupt_case(
-        fid,
-        actor="operator",
-        reason="manager_session_unavailable",
-    ))
+    result = asyncio.run(
+        orch.interrupt_case(
+            fid,
+            actor="operator",
+            reason="manager_session_unavailable",
+        )
+    )
 
     assert result["ok"] is False
     assert result["reason"] == "manager_session_active"
@@ -713,11 +778,13 @@ def test_set_case_state_open_unblocks_case(tmp_path, monkeypatch):
     db.update_flow_run(fid, status="blocked")
     orch = _FakeOrch(_FakeStore())
 
-    result = asyncio.run(orch.set_case_state(
-        fid,
-        state="open",
-        reason="manager_session_active_recovered",
-    ))
+    result = asyncio.run(
+        orch.set_case_state(
+            fid,
+            state="open",
+            reason="manager_session_active_recovered",
+        )
+    )
 
     assert result == {"ok": True, "changed": True, "status": "open"}
     assert db.get_flow_run(fid)["status"] is None

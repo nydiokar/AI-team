@@ -22,18 +22,18 @@ the Case's bound Manager seat).
 import asyncio
 import socket
 
-from src.core import SessionStatus
 from src.control.db import (
     MeshDB,
     respawn_task_id,
 )
+from src.core import SessionStatus
 from src.orchestrator import TaskOrchestrator
 from tests.inbox_seed import seed_finished_child
-
 
 # --------------------------------------------------------------------------- #
 # Fixtures / helpers                                                           #
 # --------------------------------------------------------------------------- #
+
 
 def _db(tmp_path) -> MeshDB:
     return MeshDB(str(tmp_path / "mesh.db"))
@@ -56,8 +56,14 @@ def _events(db: MeshDB, case_id: str, event_type: str) -> list:
 
 
 class _FakeSession:
-    def __init__(self, sid, status=SessionStatus.AWAITING_INPUT, backend="claude",
-                 repo="/repo", machine_id="__local__"):
+    def __init__(
+        self,
+        sid,
+        status=SessionStatus.AWAITING_INPUT,
+        backend="claude",
+        repo="/repo",
+        machine_id="__local__",
+    ):
         self.session_id = sid
         self.status = status
         self.backend = backend
@@ -112,11 +118,17 @@ class _FakeSessionService:
             return _CreateResult(None)
         self._n += 1
         sid = f"respawned-mgr-{self._n}"
-        sess = _FakeSession(sid, status=SessionStatus.AWAITING_INPUT,
-                            backend=backend, repo=repo_path, machine_id=node_id)
+        sess = _FakeSession(
+            sid,
+            status=SessionStatus.AWAITING_INPUT,
+            backend=backend,
+            repo=repo_path,
+            machine_id=node_id,
+        )
         self.store.add(sess)
-        self.created.append({"session_id": sid, "node_id": node_id,
-                             "backend": backend, "repo_path": repo_path})
+        self.created.append(
+            {"session_id": sid, "node_id": node_id, "backend": backend, "repo_path": repo_path}
+        )
         return _CreateResult(sess)
 
 
@@ -143,7 +155,10 @@ class _FakeOrch:
 
     def _render_respawn_turn(self, case_id, objective, dead_session_id=None):
         return TaskOrchestrator._render_respawn_turn(
-            self, case_id, objective, dead_session_id,
+            self,
+            case_id,
+            objective,
+            dead_session_id,
         )
 
     def _set_session_case_affiliation(self, sid, case_id, role=None):
@@ -165,16 +180,26 @@ class _FakeOrch:
         return await TaskOrchestrator._escalate_headless_case(self, db, case_id, session_id)
 
     async def _escalate_case_continuation_cap(self, case_id, cap, generation):
-        return await TaskOrchestrator._escalate_case_continuation_cap(self, case_id, cap, generation)
+        return await TaskOrchestrator._escalate_case_continuation_cap(
+            self, case_id, cap, generation
+        )
 
     async def _do_respawn_manager_for_case(self, db, case_id, generation, dead_sid):
         return await TaskOrchestrator._do_respawn_manager_for_case(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     async def _handle_dead_manager_session(self, db, case_id, generation, dead_sid):
         return await TaskOrchestrator._handle_dead_manager_session(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     async def _deliver_inbox(self, db, recipient, case_id, **kw):
@@ -212,8 +237,7 @@ def _continue(orch, db, case_id) -> int:
     return asyncio.run(TaskOrchestrator._continue_case_once(orch, db, case_id))
 
 
-def _open_case_with_dead_manager(db, dead_sid="dead-mgr", round_cap=5,
-                                 objective="ship feature X"):
+def _open_case_with_dead_manager(db, dead_sid="dead-mgr", round_cap=5, objective="ship feature X"):
     """Open a Case whose bound Manager session link exists but whose session row
     is dead (not in the store / closed). Returns (case_id, dead_sid)."""
     crit = f'{{"round_cap": {round_cap}}}'
@@ -224,6 +248,7 @@ def _open_case_with_dead_manager(db, dead_sid="dead-mgr", round_cap=5,
 # --------------------------------------------------------------------------- #
 # Acceptance 1 — dead + satisfied → exactly ONE role-full Manager respawned    #
 # --------------------------------------------------------------------------- #
+
 
 def test_dead_satisfied_case_respawns_exactly_one_manager(tmp_path, monkeypatch):
     _on(monkeypatch)
@@ -260,8 +285,9 @@ def test_closed_manager_session_is_respawned(tmp_path, monkeypatch):
     db.arm_wait_group(case_id, "g1", "ANY", ["t1"])
     _finished(db, case_id, "t1", dead_sid)
 
-    dead = _FakeSession(dead_sid, status=SessionStatus.CLOSED,
-                        repo="/repo-dead", machine_id="__local__")
+    dead = _FakeSession(
+        dead_sid, status=SessionStatus.CLOSED, repo="/repo-dead", machine_id="__local__"
+    )
     store = _FakeStore(dead)
     svc = _FakeSessionService(store)
     orch = _FakeOrch(store, svc)
@@ -299,6 +325,7 @@ def test_respawn_turn_offers_prior_session_readback():
 # --------------------------------------------------------------------------- #
 # Acceptance 4 — REFUSE blocked / interrupted (operator-halted) Cases          #
 # --------------------------------------------------------------------------- #
+
 
 def test_blocked_case_with_dead_manager_is_not_respawned(tmp_path, monkeypatch):
     _on(monkeypatch)

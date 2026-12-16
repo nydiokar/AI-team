@@ -37,7 +37,9 @@ def test_statusline_sync_writes_expected_command_and_preserves_settings(tmp_path
 def test_statusline_check_detects_drift_without_writing(tmp_path, monkeypatch):
     capture = _load_capture_module()
     settings_path = tmp_path / "settings.json"
-    settings_path.write_text(json.dumps({"statusLine": {"type": "command", "command": "old"}}), encoding="utf-8")
+    settings_path.write_text(
+        json.dumps({"statusLine": {"type": "command", "command": "old"}}), encoding="utf-8"
+    )
     original = settings_path.read_text(encoding="utf-8")
     monkeypatch.setenv("CLAUDE_SETTINGS_JSON_PATH", str(settings_path))
     monkeypatch.setenv("CLAUDE_STATUS_LINE_JSON_PATH", str(tmp_path / "latest.json"))

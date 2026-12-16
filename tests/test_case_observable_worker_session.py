@@ -14,10 +14,8 @@ Mirrors the ``tests/test_case_admission.py`` harness.
 
 import types
 
-import pytest
-
-from src.control.db import MeshDB
 from src.control import work_read_model as wrm
+from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
 
 
@@ -44,7 +42,9 @@ class _StubStore:
 
 def _session(session_id):
     return types.SimpleNamespace(
-        session_id=session_id, current_case_id=None, case_role=None,
+        session_id=session_id,
+        current_case_id=None,
+        case_role=None,
     )
 
 
@@ -66,6 +66,7 @@ def _turn(task_id, session_id):
 
 def _patch_db(monkeypatch, db) -> None:
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
@@ -82,6 +83,7 @@ def _wired_orch(monkeypatch, db, *session_ids):
 # ---------------------------------------------------------------------------
 # (a) a worker JOIN writes the durable flow_links(session, role='worker') row
 # ---------------------------------------------------------------------------
+
 
 def test_worker_join_writes_session_link(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -114,6 +116,7 @@ def test_worker_join_writes_session_link(tmp_path, monkeypatch):
 # (b) a repeated JOIN of the same worker session is idempotent (no dup row)
 # ---------------------------------------------------------------------------
 
+
 def test_worker_join_session_link_is_idempotent(tmp_path, monkeypatch):
     db = _db(tmp_path)
     orch = _wired_orch(monkeypatch, db, "mgr-sess", "wrk-sess")
@@ -124,15 +127,14 @@ def test_worker_join_session_link_is_idempotent(tmp_path, monkeypatch):
     orch._record_flow_run_start(_join_task("wt-2", "wrk-sess", fid))
 
     worker_sess_links = db.list_flow_links(
-        flow_run_id=fid, entity_type="session", role="worker",
+        flow_run_id=fid,
+        entity_type="session",
+        role="worker",
     )
     assert len(worker_sess_links) == 1  # NOT duplicated on the second join
 
     # Each join is still its own distinct task link (2 tasks, one session).
-    task_ids = {
-        l["entity_id"]
-        for l in db.list_flow_links(flow_run_id=fid, entity_type="task")
-    }
+    task_ids = {l["entity_id"] for l in db.list_flow_links(flow_run_id=fid, entity_type="task")}
     assert task_ids == {"wt-1", "wt-2"}
 
 
@@ -141,6 +143,7 @@ def test_worker_join_session_link_is_idempotent(tmp_path, monkeypatch):
 #     Manager's own turn — end-to-end through build_case_detail (what /api/work
 #     /{case} feeds), not just the raw link rows.
 # ---------------------------------------------------------------------------
+
 
 def test_case_view_distinguishes_worker_from_manager(tmp_path, monkeypatch):
     db = _db(tmp_path)

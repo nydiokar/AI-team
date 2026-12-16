@@ -6,14 +6,14 @@ inject an isolated on-disk MeshDB, drive with TestClient. Proves list/detail/
 timeline/graph shapes, honest 404s, bucket filtering, and that the Work surface
 is READ-ONLY (no mutation routes).
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
 from src.control.db import MeshDB
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
-
+from src.services.session_store import SessionStore
 
 TOKEN = "test-control-token"
 
@@ -50,6 +50,7 @@ def _auth(token=TOKEN):
 
 
 # --- auth + read-only ------------------------------------------------------
+
 
 def test_work_requires_token(client):
     assert client.get("/api/work").status_code in (401, 403)
@@ -124,6 +125,7 @@ def test_operator_cleanup_has_non_success_outcome(client, db, orch, monkeypatch)
 
 # --- list ------------------------------------------------------------------
 
+
 def test_work_list_with_buckets(client, db):
     a = db.create_flow_run("t-a", "execution")
     b = db.create_flow_run("t-b", "intent")
@@ -140,9 +142,9 @@ def test_work_list_with_buckets(client, db):
 
 
 def test_work_list_bucket_filter(client, db):
-    a = db.create_flow_run("t-a", "execution")            # active
+    a = db.create_flow_run("t-a", "execution")  # active
     b = db.create_flow_run("t-b", "intent")
-    db.update_flow_run(b, status="blocked")               # blocked
+    db.update_flow_run(b, status="blocked")  # blocked
 
     r = client.get("/api/work?bucket=blocked", headers=_auth())
     assert r.status_code == 200
@@ -156,6 +158,7 @@ def test_work_list_limit_validation(client):
 
 
 # --- detail ----------------------------------------------------------------
+
 
 def test_work_detail_ledger_and_lineage(client, db):
     parent = db.create_flow_run("t-parent", "execution")
@@ -186,6 +189,7 @@ def test_work_detail_unknown_is_404(client):
 
 # --- timeline --------------------------------------------------------------
 
+
 def test_work_timeline_orders_events(client, db):
     fid = db.create_flow_run("t-a", "intent")
     db.append_flow_event(fid, "flow.created", "system")
@@ -203,6 +207,7 @@ def test_work_timeline_unknown_is_404(client):
 
 
 # --- graph -----------------------------------------------------------------
+
 
 def test_work_graph_lineage(client, db):
     parent = db.create_flow_run("t-parent", "execution")
@@ -222,6 +227,7 @@ def test_work_graph_unknown_is_404(client):
 
 # --- [Cockpit] roster endpoint ---------------------------------------------
 
+
 def test_work_roster_requires_token(client):
     assert client.get("/api/work/x/roster").status_code in (401, 403)
 
@@ -236,8 +242,13 @@ def test_work_roster_joins_sessions_and_jobs(client, db):
     db.create_flow_link(case, "session", "mgr_sess", "manager")
     # A non-session link must NOT leak into the roster's session join.
     db.create_flow_link(case, "task", "task_1", "root_task")
-    db.register_job("job_x", "gateway-host", "IGNITION_1", session_id="mgr_sess",
-                    command="claude -p --model opus 'do x'")
+    db.register_job(
+        "job_x",
+        "gateway-host",
+        "IGNITION_1",
+        session_id="mgr_sess",
+        command="claude -p --model opus 'do x'",
+    )
 
     r = client.get(f"/api/work/{case}/roster", headers=_auth())
     assert r.status_code == 200

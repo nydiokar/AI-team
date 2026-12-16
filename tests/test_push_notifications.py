@@ -4,6 +4,7 @@ No network, no paid backend, no pywebpush required: the delivery send is monkey-
 patched so we assert the fan-out contract (bounded, non-blocking, gone→disable,
 transient→error) without an outbound push service.
 """
+
 import asyncio
 import types
 
@@ -11,9 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-from src.control.db import MeshDB, _CURRENT_VERSION
+from src.control.db import _CURRENT_VERSION, MeshDB
 from src.services.push_service import PushService, build_task_payload, push_available
-
 
 TOKEN = "test-push-token"
 
@@ -21,6 +21,7 @@ TOKEN = "test-push-token"
 # ---------------------------------------------------------------------------
 # DB layer
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def db(tmp_path):
@@ -69,6 +70,7 @@ def test_mark_error_keeps_subscription(db):
 # Service boundary
 # ---------------------------------------------------------------------------
 
+
 def _push_cfg(configured=True):
     push = types.SimpleNamespace(
         vapid_public_key="pub" if configured else "",
@@ -111,6 +113,7 @@ def test_push_rejects_malformed_public_key(db):
 
 def test_valid_vapid_public_key_accepts_65_byte_point():
     import base64
+
     from src.services.push_service import _valid_vapid_public_key
 
     raw = bytes([0x04]) + bytes(64)  # 65 bytes, uncompressed point marker
@@ -144,7 +147,7 @@ def test_fanout_disables_gone_and_records_timeout(db):
             raise _Err(410)
         if ep.endswith("/slow"):
             time.sleep(0.6)  # exceeds the 0.3s per-send timeout below
-        return None
+        return
 
     svc._send_blocking = fake_send
     # Tight per-send timeout so the slow sender is cut off well before it returns.
@@ -159,8 +162,8 @@ def test_fanout_disables_gone_and_records_timeout(db):
     assert elapsed < 0.9
     remaining = db.list_push_subscriptions(enabled_only=True)
     endpoints = {s["endpoint"] for s in remaining}
-    assert "https://e/gone" not in endpoints          # 410 → disabled
-    assert "https://e/slow" in endpoints              # transient → kept
+    assert "https://e/gone" not in endpoints  # 410 → disabled
+    assert "https://e/slow" in endpoints  # transient → kept
     slow = next(s for s in remaining if s["endpoint"] == "https://e/slow")
     assert slow["last_error"] == "timeout"
 
@@ -203,6 +206,7 @@ def test_fanout_noop_when_unavailable(db):
 # Control API
 # ---------------------------------------------------------------------------
 
+
 class _StubOrchestrator:
     pass
 
@@ -223,7 +227,9 @@ def _auth():
 
 
 def test_subscribe_requires_auth(client):
-    r = client.post("/api/push/subscribe", json={"endpoint": "x", "keys": {"p256dh": "p", "auth": "a"}})
+    r = client.post(
+        "/api/push/subscribe", json={"endpoint": "x", "keys": {"p256dh": "p", "auth": "a"}}
+    )
     assert r.status_code in (401, 403)
 
 
@@ -280,6 +286,7 @@ def test_status_reports_unavailable_without_vapid(client, monkeypatch):
     # The status endpoint reads the real config.push (ambient .env), so make the
     # VAPID state deterministic: clear all three vars regardless of the environment.
     from config import config
+
     monkeypatch.setattr(config.push, "vapid_public_key", "")
     monkeypatch.setattr(config.push, "vapid_private_key", "")
     monkeypatch.setattr(config.push, "vapid_subject", "")
@@ -298,18 +305,24 @@ def test_fanout_warns_when_subscribers_exist_but_misconfigured(db, caplog):
     import logging
 
     db.upsert_push_subscription("https://e/1", "p", "a")  # a real subscriber
-    svc = PushService(_push_cfg(configured=False), db)     # but VAPID not configured
+    svc = PushService(_push_cfg(configured=False), db)  # but VAPID not configured
     # Give the config a missing_config() like the real PushConfig.
-    svc._cfg.push.missing_config = lambda: ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"]
+    svc._cfg.push.missing_config = lambda: [
+        "VAPID_PUBLIC_KEY",
+        "VAPID_PRIVATE_KEY",
+        "VAPID_SUBJECT",
+    ]
     with caplog.at_level(logging.WARNING):
         asyncio.run(svc.fanout({"title": "t", "body": "b", "url": "/"}))
-    assert any("push_fanout_skipped" in r.message and "subscribers=1" in r.message
-               for r in caplog.records)
+    assert any(
+        "push_fanout_skipped" in r.message and "subscribers=1" in r.message for r in caplog.records
+    )
 
 
 # ---------------------------------------------------------------------------
 # Case-resume proposal: two channels, one decision surface
 # ---------------------------------------------------------------------------
+
 
 class _FakeTelegram:
     def __init__(self):
@@ -331,7 +344,8 @@ def _notifier_with(monkeypatch, telegram):
     svc = ns.NotificationService(orchestrator=_OrchStub(telegram))
     captured: list = []
     monkeypatch.setattr(
-        svc, "_maybe_push_case_resume",
+        svc,
+        "_maybe_push_case_resume",
         lambda **kw: captured.append(kw),
     )
     return svc, captured
@@ -341,11 +355,17 @@ def test_resume_proposal_notifies_both_channels(monkeypatch):
     tg = _FakeTelegram()
     svc, pushes = _notifier_with(monkeypatch, tg)
 
-    asyncio.run(svc.notify_case_resume_proposal(
-        case_id="abcdef1234567890", mode="fresh_manager", estimate_usd=0.42,
-        estimate_known=True, reset_at="2026-08-19T17:20:00Z",
-        objective="Ship the thing", chat_id=42,
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(
+            case_id="abcdef1234567890",
+            mode="fresh_manager",
+            estimate_usd=0.42,
+            estimate_known=True,
+            reset_at="2026-08-19T17:20:00Z",
+            objective="Ship the thing",
+            chat_id=42,
+        )
+    )
 
     assert len(pushes) == 1 and len(tg.sent) == 1
     assert "abcdef12" in pushes[0]["body"]
@@ -358,10 +378,15 @@ def test_telegram_is_notification_only_and_points_at_the_web_ui(monkeypatch):
     tg = _FakeTelegram()
     svc, _ = _notifier_with(monkeypatch, tg)
 
-    asyncio.run(svc.notify_case_resume_proposal(
-        case_id="abcdef1234567890", mode="in_place", estimate_usd=None,
-        estimate_known=False, chat_id=42,
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(
+            case_id="abcdef1234567890",
+            mode="in_place",
+            estimate_usd=None,
+            estimate_known=False,
+            chat_id=42,
+        )
+    )
 
     text = tg.sent[0]["text"]
     assert "/work/abcdef1234567890" in text
@@ -375,13 +400,19 @@ def test_push_deep_links_to_the_case(monkeypatch):
     from src.services import notification_service as ns
 
     built: dict = {}
-    monkeypatch.setattr(ns.NotificationService, "_maybe_push_case_resume",
-                        lambda self, **kw: built.update(kw))
+    monkeypatch.setattr(
+        ns.NotificationService, "_maybe_push_case_resume", lambda self, **kw: built.update(kw)
+    )
     svc = ns.NotificationService(orchestrator=_OrchStub(None))
 
-    asyncio.run(svc.notify_case_resume_proposal(
-        case_id="case-xyz", mode="in_place", estimate_usd=1.0, estimate_known=True,
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(
+            case_id="case-xyz",
+            mode="in_place",
+            estimate_usd=1.0,
+            estimate_known=True,
+        )
+    )
 
     assert built["case_id"] == "case-xyz"
     assert "resume" in built["title"].lower()
@@ -394,10 +425,16 @@ def test_a101_push_and_telegram_deep_link_to_the_session(monkeypatch):
     tg = _FakeTelegram()
     svc, pushes = _notifier_with(monkeypatch, tg)
 
-    asyncio.run(svc.notify_case_resume_proposal(
-        case_id="case-xyz", mode="in_place", estimate_usd=1.0, estimate_known=True,
-        chat_id=42, session_id="sess-9",
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(
+            case_id="case-xyz",
+            mode="in_place",
+            estimate_usd=1.0,
+            estimate_known=True,
+            chat_id=42,
+            session_id="sess-9",
+        )
+    )
 
     # session_id is threaded to the push builder (which turns it into /sessions/..).
     assert pushes[0]["session_id"] == "sess-9"
@@ -418,6 +455,7 @@ def test_a101_push_builds_session_url(monkeypatch):
 
     monkeypatch.setattr(ns, "NotificationService", ns.NotificationService)
     import src.services.push_service as ps
+
     monkeypatch.setattr(ps, "build_task_payload", _fake_build)
 
     class _AvailablePush:
@@ -442,10 +480,16 @@ def test_auto_resume_notification_is_framed_as_already_done(monkeypatch):
     tg = _FakeTelegram()
     svc, pushes = _notifier_with(monkeypatch, tg)
 
-    asyncio.run(svc.notify_case_resume_proposal(
-        case_id="abcdef1234567890", mode="fresh_manager", estimate_usd=0.10,
-        estimate_known=True, auto=True, chat_id=42,
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(
+            case_id="abcdef1234567890",
+            mode="fresh_manager",
+            estimate_usd=0.10,
+            estimate_known=True,
+            auto=True,
+            chat_id=42,
+        )
+    )
 
     assert "automatically" in tg.sent[0]["text"]
     assert "CASE_QUOTA_RESUME_AUTO" in tg.sent[0]["text"]
@@ -459,9 +503,14 @@ def test_notification_is_best_effort_when_telegram_is_dead(monkeypatch):
 
     svc, pushes = _notifier_with(monkeypatch, _DeadTelegram())
 
-    asyncio.run(svc.notify_case_resume_proposal(       # must not raise
-        case_id="c1", mode="in_place", estimate_usd=None, estimate_known=False,
-        chat_id=42,
-    ))
+    asyncio.run(
+        svc.notify_case_resume_proposal(  # must not raise
+            case_id="c1",
+            mode="in_place",
+            estimate_usd=None,
+            estimate_known=False,
+            chat_id=42,
+        )
+    )
 
-    assert len(pushes) == 1                            # push still went out
+    assert len(pushes) == 1  # push still went out

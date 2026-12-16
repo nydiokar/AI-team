@@ -5,6 +5,7 @@ These exercise the real `universal-ctags` binary against throwaway repos in tmp_
 they do NOT touch the Claude CLI and cost nothing. Skipped entirely if ctags/readtags
 are not installed.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -15,14 +16,11 @@ from pathlib import Path
 import pytest
 
 SCRIPT: Path = (
-    Path(__file__).resolve().parent.parent
-    / "scripts" / "repo_index" / "symbol_lookup.py"
+    Path(__file__).resolve().parent.parent / "scripts" / "repo_index" / "symbol_lookup.py"
 )
 
 _HAVE_CTAGS: bool = bool(shutil.which("ctags")) and bool(shutil.which("readtags"))
-pytestmark = pytest.mark.skipif(
-    not _HAVE_CTAGS, reason="universal-ctags not installed"
-)
+pytestmark = pytest.mark.skipif(not _HAVE_CTAGS, reason="universal-ctags not installed")
 
 
 def _init_repo(root: Path) -> None:
@@ -34,7 +32,9 @@ def _init_repo(root: Path) -> None:
 def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
-        cwd=root, capture_output=True, text=True,
+        cwd=root,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -42,7 +42,9 @@ def test_exact_lookup_resolves_file_and_line(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    (src / "mod.py").write_text("class WidgetFactory:\n    def build_widget(self):\n        return 1\n")
+    (src / "mod.py").write_text(
+        "class WidgetFactory:\n    def build_widget(self):\n        return 1\n"
+    )
     out = _run(tmp_path, "--defs-only", "WidgetFactory").stdout
     assert "src/mod.py:1" in out
     assert "(c)" in out
@@ -68,6 +70,7 @@ def test_stale_detects_content_edit(tmp_path: Path) -> None:
     assert _run(tmp_path, "--stale").stdout.strip() == "FRESH"
     # Edit content -> file mtime advances -> STALE.
     import os
+
     future = f.stat().st_mtime + 10
     f.write_text("def alpha():\n    return 2\n")
     os.utime(f, (future, future))
@@ -84,8 +87,9 @@ def test_stale_detects_file_deletion(tmp_path: Path) -> None:
     _run(tmp_path, "--build")
     assert _run(tmp_path, "--stale").stdout.strip() == "FRESH"
     import os
+
     future = tmp_path.stat().st_mtime + 10
-    (src / "b.py").unlink()          # deletion bumps the directory mtime
+    (src / "b.py").unlink()  # deletion bumps the directory mtime
     os.utime(src, (future, future))
     assert _run(tmp_path, "--stale").stdout.strip() == "STALE"
 
@@ -93,7 +97,7 @@ def test_stale_detects_file_deletion(tmp_path: Path) -> None:
 def test_auto_detects_new_source_dir(tmp_path: Path) -> None:
     """A non-standard top-level source dir must be indexed without a .ctags_dirs pin."""
     _init_repo(tmp_path)
-    services = tmp_path / "services"      # not in the hardcoded candidate list
+    services = tmp_path / "services"  # not in the hardcoded candidate list
     services.mkdir()
     (services / "svc.py").write_text("def reconcile_ledger():\n    pass\n")
     dirs = _run(tmp_path, "--dirs").stdout
@@ -125,7 +129,7 @@ def test_vendored_dirs_excluded_from_index(tmp_path: Path) -> None:
     _run(tmp_path, "--build")
     assert "realBoot" in _run(tmp_path, "--no-auto", "realBoot").stdout
     ghost = _run(tmp_path, "--no-auto", "vendoredGhost").stdout
-    assert "web/node_modules" not in ghost   # not indexed at all
+    assert "web/node_modules" not in ghost  # not indexed at all
 
 
 def test_non_source_dir_not_indexed(tmp_path: Path) -> None:

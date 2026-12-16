@@ -7,9 +7,11 @@ never persisted. The DTO carries the raw ``backend`` string only — rendering
 
 See docs/COCKPIT_REFACTOR_SPEC.md §4 (Move C) and docs/backend/CONTROL_CONTRACT.md §6.
 """
+
 from __future__ import annotations
-from dataclasses import dataclass, asdict
-from typing import Any, Dict, List, Optional
+
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from src.core.interfaces import Session, SessionStatus
 from src.core.session_projection import SessionListProjection
@@ -22,11 +24,12 @@ class SessionTurnQueueState:
     from the ledger (never from ``status``): waiting count, the active slot
     holder and the operator pause/hold. Queued work is NOT busy — only an
     ``active_status`` means a turn is in flight (or held for recovery)."""
+
     queued: int
-    active_turn_id: Optional[str]
-    active_status: Optional[str]
+    active_turn_id: str | None
+    active_status: str | None
     paused: bool
-    hold: Optional[str]
+    hold: str | None
 
 
 @dataclass(frozen=True)
@@ -38,27 +41,28 @@ class SessionView:
     lists and a future Web UI consume this instead of re-deriving status logic
     from Session ad hoc.
     """
+
     session_id: str
-    backend: str                # raw name; surface decides how to display it
+    backend: str  # raw name; surface decides how to display it
     repo_path: str
-    status: str                 # SessionStatus value
+    status: str  # SessionStatus value
     machine_id: str
-    backend_session_id: str     # native session ID the backend returned (resume key)
+    backend_session_id: str  # native session ID the backend returned (resume key)
     last_backend_session_id: str  # backend_session_id, or the last known one after close
-    model: Optional[str]
-    effort: Optional[str]
-    default_model: Optional[str]  # the backend's default model (shown when model is None)
+    model: str | None
+    effort: str | None
+    default_model: str | None  # the backend's default model (shown when model is None)
     last_task_id: str
     last_summary: str
-    last_files_modified: List[str]
-    needs_input: bool           # status == AWAITING_INPUT
-    is_active: bool             # status not in {CLOSED, ERROR, PINNED_NODE_OFFLINE}
-    origin_channel: str         # where the session came from (SessionOrigin.channel)
-    origin_kind: str            # SessionOrigin.kind
+    last_files_modified: list[str]
+    needs_input: bool  # status == AWAITING_INPUT
+    is_active: bool  # status not in {CLOSED, ERROR, PINNED_NODE_OFFLINE}
+    origin_channel: str  # where the session came from (SessionOrigin.channel)
+    origin_kind: str  # SessionOrigin.kind
     updated_at: str
-    continued_from: Optional[str]  # [Session-fork] session this one continues, or None
-    keep_pinned: bool              # operator kept this session for later
-    keep_note: str                 # operator note explaining why it was kept
+    continued_from: str | None  # [Session-fork] session this one continues, or None
+    keep_pinned: bool  # operator kept this session for later
+    keep_note: str  # operator note explaining why it was kept
     # [A83] Derived, non-authoritative *secondary reason* refining the primary
     # `status` (spec docs/TBD/SESSION_WAIT_STATE_GRANULARITY.md). Computed on the
     # READ path, attached here as a sibling — the enum stays authoritative and
@@ -66,18 +70,19 @@ class SessionView:
     # terminal, or db unavailable); serializes to null. Populate via
     # `with_reason` from the batched `derive_session_reasons`; the plain
     # `from_session` leaves it None so every existing caller is byte-identical.
-    reason: Optional[SessionReason] = None
+    reason: SessionReason | None = None
     # [A82 Stage 6] Ledger-derived queue overlay; None ⇒ not enrolled (or no db).
-    turn_queue: Optional[SessionTurnQueueState] = None
+    turn_queue: SessionTurnQueueState | None = None
 
     @classmethod
-    def from_session(cls, s: Session | SessionListProjection) -> "SessionView":
+    def from_session(cls, s: Session | SessionListProjection) -> SessionView:
         origin = s.origin
         try:
             # The default the DRIVER will actually run (config default → catalog
             # default), not a static catalog guess — so the UI's "(default)"
             # label matches what really executes. Mirrors resolve_model().
             from config.models import resolved_default_model as _resolved_default_model
+
             resolved_default = _resolved_default_model(s.backend)
         except Exception:
             resolved_default = None
@@ -93,11 +98,7 @@ class SessionView:
             # the Info panel still shows the Claude Code session id.
             last_backend_session_id=(
                 s.backend_session_id
-                or (
-                    s.previous_backend_session_ids[-1]
-                    if s.previous_backend_session_ids
-                    else ""
-                )
+                or (s.previous_backend_session_ids[-1] if s.previous_backend_session_ids else "")
             ),
             model=s.model,
             effort=getattr(s, "effort", None),
@@ -110,7 +111,8 @@ class SessionView:
             # ERROR (a turn that did not complete) — inactive but still resumable
             # via the normal path. PAUSED_PINNED_NODE_OFFLINE is an in-flight hold,
             # so it stays active like BUSY.
-            is_active=s.status not in (
+            is_active=s.status
+            not in (
                 SessionStatus.CLOSED,
                 SessionStatus.ERROR,
                 SessionStatus.PINNED_NODE_OFFLINE,
@@ -123,22 +125,24 @@ class SessionView:
             keep_note=getattr(s, "keep_note", "") or "",
         )
 
-    def with_reason(self, reason: Optional["SessionReason"]) -> "SessionView":
+    def with_reason(self, reason: SessionReason | None) -> SessionView:
         """Return a copy carrying the derived secondary reason (A83).
 
         Frozen DTO ⇒ ``replace`` a fresh instance. Presentational only — no other
         field changes, so ``needs_input``/``is_active`` stay byte-identical."""
         from dataclasses import replace
+
         return replace(self, reason=reason)
 
-    def with_turn_queue(self, state: Optional[Dict[str, Any]]) -> "SessionView":
+    def with_turn_queue(self, state: dict[str, Any] | None) -> SessionView:
         """[A82 Stage 6] Copy carrying the managed queue overlay (presentational;
         ``status`` stays the persisted enum)."""
         from dataclasses import replace
+
         return replace(self, turn_queue=SessionTurnQueueState(**state) if state else None)
 
-    def to_dict(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = asdict(self)   # JSON-ready for a future Web UI / WebSocket
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = asdict(self)  # JSON-ready for a future Web UI / WebSocket
         if self.turn_queue is None:
             # [A82 Stage 6 F5a] unenrolled ⇒ the legacy payload stays byte-identical.
             del out["turn_queue"]

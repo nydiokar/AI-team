@@ -27,13 +27,13 @@ trip and reaches the Telegram handler unchanged.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 # Closed set of inspection operations. Adding one requires adding it here first.
 INSPECT_OPS = ("list_dirs", "git_status", "commit", "commit_all")
 
 
-def run_inspect_op(op: str, repo_path: str, params: Dict[str, Any] | None = None) -> Dict[str, Any]:
+def run_inspect_op(op: str, repo_path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute one inspection op against `repo_path` on the local filesystem.
 
     Returns a JSON-serialisable dict. Always returns — never raises — so the
@@ -56,8 +56,9 @@ def run_inspect_op(op: str, repo_path: str, params: Dict[str, Any] | None = None
     return {"error": f"Unhandled inspect op: {op!r}"}
 
 
-def _list_dirs(repo_path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+def _list_dirs(repo_path: str, params: dict[str, Any]) -> dict[str, Any]:
     import os
+
     from src.services.path_resolver import PathResolver
 
     limit = int(params.get("limit", 12))
@@ -88,13 +89,13 @@ def _list_dirs(repo_path: str, params: Dict[str, Any]) -> Dict[str, Any]:
     return {"dirs": dirs, "path": target}
 
 
-def _git_status(repo_path: str) -> Dict[str, Any]:
+def _git_status(repo_path: str) -> dict[str, Any]:
     from src.services.git_automation import GitAutomationService
 
     return GitAutomationService(repo_path).get_git_status_summary()
 
 
-def _commit(op: str, repo_path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+def _commit(op: str, repo_path: str, params: dict[str, Any]) -> dict[str, Any]:
     from src.services.git_automation import GitAutomationService
 
     git_service = GitAutomationService(repo_path)

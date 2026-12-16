@@ -4,11 +4,12 @@ Exercises the transport-neutral lifecycle seam independently of Telegram:
 create (with backend validation, node/model/origin pinning, bind) and
 bind_active. The conftest isolates the DB and forces test mode.
 """
+
 import pytest
 
 from src.core.interfaces import SessionOrigin, SessionStatus
+from src.services.session_service import CommandResult, SessionService
 from src.services.session_store import SessionStore
-from src.services.session_service import SessionService, CommandResult
 
 
 @pytest.fixture
@@ -58,6 +59,7 @@ def test_store_create_stamps_pin_atomically(tmp_path):
     applied by a later save(); a concurrent read in that window saw the local
     host and ran a remote-pinned task locally (the #9 gateway smoke failure)."""
     import socket
+
     store = SessionStore()
     s = store.create(backend="codex", repo_path=str(tmp_path), machine_id="Horse")
     # The returned object AND the immediately-reloaded row both say Horse,
@@ -72,6 +74,7 @@ def test_store_create_stamps_pin_atomically(tmp_path):
 def test_store_create_defaults_to_local_host_when_unpinned(tmp_path):
     """No machine_id arg → keep the legacy default (local hostname)."""
     import socket
+
     store = SessionStore()
     s = store.create(backend="codex", repo_path=str(tmp_path))
     assert s.machine_id == socket.gethostname()
@@ -86,7 +89,8 @@ def test_create_session_pins_model(service, tmp_path):
 
 def test_create_session_persists_origin(service, tmp_path):
     res = service.create_session(
-        backend="claude", repo_path=str(tmp_path),
+        backend="claude",
+        repo_path=str(tmp_path),
         origin=SessionOrigin("web", "user"),
     )
     assert res.ok
@@ -110,6 +114,7 @@ def test_create_session_unknown_backend_rejected_nothing_saved(service, tmp_path
 
 # --- Feature #38: fail early on a bad local working directory ----------------
 
+
 def test_create_session_invalid_repo_path_rejected_nothing_saved(tmp_path):
     """A LOCAL session with a nonexistent repo_path is rejected at create time
     (reason=invalid_repo_path, human detail), and nothing is persisted — instead
@@ -124,8 +129,11 @@ def test_create_session_invalid_repo_path_rejected_nothing_saved(tmp_path):
         resolution = resolver.resolve_session_path(p)
         if resolution.ok:
             return None
-        return CommandResult(False, reason="invalid_repo_path",
-                             detail=resolution.error or "Invalid working directory.")
+        return CommandResult(
+            False,
+            reason="invalid_repo_path",
+            detail=resolution.error or "Invalid working directory.",
+        )
 
     svc = SessionService(SessionStore(), repo_path_validator=validate)
     before = len(svc.store.list_all())
@@ -155,7 +163,9 @@ def test_create_session_remote_node_skips_local_path_validation(tmp_path):
 
     svc = SessionService(SessionStore(), repo_path_validator=validate)
     res = svc.create_session(
-        backend="claude", repo_path="/anything/on/the/worker", node_id="LP-1",
+        backend="claude",
+        repo_path="/anything/on/the/worker",
+        node_id="LP-1",
     )
     assert res.ok and res.session is not None
     assert consulted == []  # validator never called for a remote node
@@ -169,7 +179,9 @@ def test_bind_active_unknown_session(service):
 
 def test_bind_active_existing_session(service, tmp_path):
     created = service.create_session(
-        backend="claude", repo_path=str(tmp_path), bind_chat=False,
+        backend="claude",
+        repo_path=str(tmp_path),
+        bind_chat=False,
     )
     res = service.bind_active(chat_id=99, session_id=created.session.session_id)
     assert res.ok

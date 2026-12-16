@@ -12,9 +12,8 @@ tests pin the four acceptance criteria of issue #177:
 
 No paid Claude/Codex CLI is invoked (test cost guard).
 """
-from datetime import datetime, timedelta, timezone
 
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from src.control.db import (
     CONTINUATION_MACHINE_SENTINEL,
@@ -24,9 +23,9 @@ from src.control.db import (
 )
 from tests.stage8a_legacy import enqueue_pre_cutover
 
-NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc)
-GRACE = 1800          # 30 min
-MAX_AGE = 604800      # 7 days
+NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC)
+GRACE = 1800  # 30 min
+MAX_AGE = 604800  # 7 days
 
 
 def _iso(dt: datetime) -> str:
@@ -48,15 +47,11 @@ def _seed_session(db: MeshDB, session_id: str, status: str) -> None:
 
 def _backdate(db: MeshDB, task_id: str, created_at: str) -> None:
     with db._write() as conn:
-        conn.execute(
-            "UPDATE mesh_tasks SET created_at = ? WHERE id = ?", (created_at, task_id)
-        )
+        conn.execute("UPDATE mesh_tasks SET created_at = ? WHERE id = ?", (created_at, task_id))
 
 
 def _stale(db: MeshDB):
-    rows = db.list_stale_pending_tasks(
-        grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW
-    )
+    rows = db.list_stale_pending_tasks(grace_sec=GRACE, max_age_sec=MAX_AGE, now=NOW)
     return {r["id"]: r["_stale_reason"] for r in rows}
 
 
@@ -68,7 +63,9 @@ def _stale(db: MeshDB):
 def test_closed_session_pending_is_flagged_immediately(tmp_path):
     db = _db(tmp_path)
     _seed_session(db, "sess_closed", "closed")
-    enqueue_pre_cutover(db, "task_sc", "sess_closed", None, "claude", "resume_session", {"prompt": "x"})
+    enqueue_pre_cutover(
+        db, "task_sc", "sess_closed", None, "claude", "resume_session", {"prompt": "x"}
+    )
     # Freshly created (no grace) — a closed session never reopens.
     _backdate(db, "task_sc", _iso(NOW - timedelta(seconds=5)))
     assert _stale(db) == {"task_sc": "session_closed"}
@@ -92,7 +89,9 @@ def test_control_action_on_cancelled_session_is_exempt(tmp_path):
     _seed_session(db, "sess_stop", "cancelled")
     for action in ("cancel_managed", "cancel_turn", "cancel_codex", "close_session"):
         tid = f"ctl_{action}"
-        enqueue_pre_cutover(db, tid, "sess_stop", "Horse", "claude", action, {"target_task_id": "t"})
+        enqueue_pre_cutover(
+            db, tid, "sess_stop", "Horse", "claude", action, {"target_task_id": "t"}
+        )
         _backdate(db, tid, _iso(NOW - timedelta(seconds=5)))
     assert _stale(db) == {}  # none reaped by session_closed
 
@@ -104,7 +103,15 @@ def test_control_action_still_reaped_when_carrier_offline(tmp_path):
     db = _db(tmp_path)
     db.upsert_node("deadcarrier", "100.0.0.6", 9001, ["claude"], 2, status="offline")
     _seed_session(db, "sess_stop2", "cancelled")
-    enqueue_pre_cutover(db, "ctl_off", "sess_stop2", "deadcarrier", "claude", "cancel_managed", {"target_task_id": "t"})
+    enqueue_pre_cutover(
+        db,
+        "ctl_off",
+        "sess_stop2",
+        "deadcarrier",
+        "claude",
+        "cancel_managed",
+        {"target_task_id": "t"},
+    )
     _backdate(db, "ctl_off", _iso(NOW - timedelta(seconds=GRACE + 60)))
     assert _stale(db).get("ctl_off") == "node_offline"
 
@@ -112,7 +119,9 @@ def test_control_action_still_reaped_when_carrier_offline(tmp_path):
 def test_open_session_pending_is_not_flagged(tmp_path):
     db = _db(tmp_path)
     _seed_session(db, "sess_live", "awaiting_input")
-    enqueue_pre_cutover(db, "task_live", "sess_live", None, "claude", "resume_session", {"prompt": "x"})
+    enqueue_pre_cutover(
+        db, "task_live", "sess_live", None, "claude", "resume_session", {"prompt": "x"}
+    )
     _backdate(db, "task_live", _iso(NOW - timedelta(seconds=10)))
     assert _stale(db) == {}
 
@@ -123,7 +132,7 @@ def test_unknown_node_pending_flagged_only_past_grace(tmp_path):
     db.enqueue_task("task_young", None, "kanebra", "claude", "resume_session", {"prompt": "x"})
     db.enqueue_task("task_old", None, "kanebra", "claude", "resume_session", {"prompt": "x"})
     _backdate(db, "task_young", _iso(NOW - timedelta(seconds=GRACE - 60)))  # inside grace
-    _backdate(db, "task_old", _iso(NOW - timedelta(seconds=GRACE + 60)))    # past grace
+    _backdate(db, "task_old", _iso(NOW - timedelta(seconds=GRACE + 60)))  # past grace
     reasons = _stale(db)
     assert "task_young" not in reasons
     assert reasons.get("task_old") == "node_unknown"
@@ -215,8 +224,8 @@ def test_cancel_task_never_clobbers_a_completed_row(tmp_path):
 
 def test_reaper_cancels_closed_session_pending(tmp_path, monkeypatch):
     import src.control.db as db_mod
-    from src.control import task_server
     from config import config as cfg
+    from src.control import task_server
 
     db = _db(tmp_path)
     _seed_session(db, "sess_r", "closed")
@@ -241,8 +250,22 @@ def test_close_case_cancels_pending_continuation_tokens(tmp_path):
     case_id = db.create_flow_run(task_id="t_case", current_stage="execute")
     cont = continuation_task_id(case_id, 1)
     qresume = quota_resume_task_id(case_id, "task_paused")
-    db.enqueue_task(cont, None, CONTINUATION_MACHINE_SENTINEL, "claude", "manager_continuation", {"case_id": case_id})
-    db.enqueue_task(qresume, None, CONTINUATION_MACHINE_SENTINEL, "claude", "manager_quota_resume", {"case_id": case_id})
+    db.enqueue_task(
+        cont,
+        None,
+        CONTINUATION_MACHINE_SENTINEL,
+        "claude",
+        "manager_continuation",
+        {"case_id": case_id},
+    )
+    db.enqueue_task(
+        qresume,
+        None,
+        CONTINUATION_MACHINE_SENTINEL,
+        "claude",
+        "manager_quota_resume",
+        {"case_id": case_id},
+    )
 
     assert db.close_case(case_id) is True
 
@@ -256,7 +279,14 @@ def test_close_case_leaves_other_cases_tokens_alone(tmp_path):
     case_a = db.create_flow_run(task_id="t_a", current_stage="execute")
     case_b = db.create_flow_run(task_id="t_b", current_stage="execute")
     cont_b = continuation_task_id(case_b, 1)
-    db.enqueue_task(cont_b, None, CONTINUATION_MACHINE_SENTINEL, "claude", "manager_continuation", {"case_id": case_b})
+    db.enqueue_task(
+        cont_b,
+        None,
+        CONTINUATION_MACHINE_SENTINEL,
+        "claude",
+        "manager_continuation",
+        {"case_id": case_b},
+    )
 
     db.close_case(case_a)
 
@@ -271,10 +301,14 @@ def test_close_case_leaves_other_cases_tokens_alone(tmp_path):
 def test_stats_reports_stale_pending_separately(tmp_path):
     db = _db(tmp_path)
     _seed_session(db, "sess_s", "closed")
-    enqueue_pre_cutover(db, "task_orphan", "sess_s", None, "claude", "resume_session", {"prompt": "x"})
+    enqueue_pre_cutover(
+        db, "task_orphan", "sess_s", None, "claude", "resume_session", {"prompt": "x"}
+    )
     _seed_session(db, "sess_ok", "awaiting_input")
-    enqueue_pre_cutover(db, "task_live", "sess_ok", None, "claude", "resume_session", {"prompt": "x"})
+    enqueue_pre_cutover(
+        db, "task_live", "sess_ok", None, "claude", "resume_session", {"prompt": "x"}
+    )
 
     stats = db.stats()
-    assert stats["tasks_pending"] == 2       # both still pending rows
+    assert stats["tasks_pending"] == 2  # both still pending rows
     assert stats["tasks_stale_pending"] == 1  # only the closed-session orphan

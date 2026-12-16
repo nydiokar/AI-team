@@ -96,12 +96,17 @@ def test_stale_claims_when_online_live_state_missing_task(tmp_path):
     _enqueue_test_task(db, tid)
     db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online")
     db.claim_task(tid, "node-a")
-    db.heartbeat_node("node-a", live_state=json.dumps({
-        "v": 1,
-        "active_tasks": [],
-        "slots_used": 0,
-        "slots_total": 2,
-    }))
+    db.heartbeat_node(
+        "node-a",
+        live_state=json.dumps(
+            {
+                "v": 1,
+                "active_tasks": [],
+                "slots_used": 0,
+                "slots_total": 2,
+            }
+        ),
+    )
 
     stale = db.list_stale_claims(lease_sec=0)
     assert len(stale) == 1
@@ -115,19 +120,24 @@ def test_stale_claims_when_online_active_task_exceeds_runtime(tmp_path):
     _enqueue_test_task(db, tid)
     db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online")
     db.claim_task(tid, "node-a")
-    db.heartbeat_node("node-a", live_state=json.dumps({
-        "v": 1,
-        "active_tasks": [tid],
-        "active_task_details": {
-            tid: {
-                "task_id": tid,
-                "phase": "running",
-                "started_at": "2000-01-01T00:00:00+00:00",
+    db.heartbeat_node(
+        "node-a",
+        live_state=json.dumps(
+            {
+                "v": 1,
+                "active_tasks": [tid],
+                "active_task_details": {
+                    tid: {
+                        "task_id": tid,
+                        "phase": "running",
+                        "started_at": "2000-01-01T00:00:00+00:00",
+                    }
+                },
+                "slots_used": 1,
+                "slots_total": 2,
             }
-        },
-        "slots_used": 1,
-        "slots_total": 2,
-    }))
+        ),
+    )
 
     stale = db.list_stale_claims(lease_sec=0, active_task_max_runtime_sec=60)
     assert len(stale) == 1
@@ -175,6 +185,7 @@ def test_reaper_still_releases_strong_stale_reasons_after_lease():
 
 def test_stale_claim_reaper_runs_sqlite_sweep_off_event_loop(monkeypatch):
     import asyncio
+
     import src.control.task_server as task_server
 
     calls: list[str] = []
@@ -315,10 +326,14 @@ def test_no_stale_claims_when_worker_reregisters_same_process_incarnation(tmp_pa
     tid = _task_id()
     _enqueue_test_task(db, tid)
 
-    db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1")
+    db.upsert_node(
+        "node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1"
+    )
     db.claim_task(tid, "node-a")
 
-    db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1")
+    db.upsert_node(
+        "node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1"
+    )
 
     stale = db.list_stale_claims(lease_sec=0)
     assert stale == []
@@ -330,10 +345,14 @@ def test_stale_claims_when_worker_reregisters_new_process_incarnation(tmp_path):
     tid = _task_id()
     _enqueue_test_task(db, tid)
 
-    db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1")
+    db.upsert_node(
+        "node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-1"
+    )
     db.claim_task(tid, "node-a")
 
-    db.upsert_node("node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-2")
+    db.upsert_node(
+        "node-a", "127.0.0.1", 9001, ["claude"], 2, status="online", incarnation_id="proc-2"
+    )
 
     stale = db.list_stale_claims(lease_sec=0)
     assert [row["id"] for row in stale] == [tid]
@@ -341,8 +360,8 @@ def test_stale_claims_when_worker_reregisters_new_process_incarnation(tmp_path):
 
 
 def test_registry_reregister_same_incarnation_does_not_release_claim(tmp_path):
-    from config import config as cfg
     import src.control.db as db_mod
+    from config import config as cfg
 
     cfg.mesh.db_path = str(tmp_path / "mesh.db")
     old = db_mod._db_instance
@@ -352,25 +371,29 @@ def test_registry_reregister_same_incarnation_does_not_release_claim(tmp_path):
 
     try:
         registry = NodeRegistry()
-        registry.register(NodeInfo(
-            node_id="node-a",
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
-            incarnation_id="proc-1",
-        ))
+        registry.register(
+            NodeInfo(
+                node_id="node-a",
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
+                incarnation_id="proc-1",
+            )
+        )
         db = db_mod.get_db()
         tid = _task_id()
         _enqueue_test_task(db, tid)
         assert db.claim_task(tid, "node-a")
 
-        registry.register(NodeInfo(
-            node_id="node-a",
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
-            incarnation_id="proc-1",
-        ))
+        registry.register(
+            NodeInfo(
+                node_id="node-a",
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
+                incarnation_id="proc-1",
+            )
+        )
 
         row = db.get_task(tid)
         assert row["status"] == "claimed"
@@ -384,8 +407,8 @@ def test_registry_reregister_same_incarnation_does_not_release_claim(tmp_path):
 
 
 def test_registry_reregister_new_incarnation_releases_claim(tmp_path):
-    from config import config as cfg
     import src.control.db as db_mod
+    from config import config as cfg
 
     cfg.mesh.db_path = str(tmp_path / "mesh.db")
     old = db_mod._db_instance
@@ -395,25 +418,29 @@ def test_registry_reregister_new_incarnation_releases_claim(tmp_path):
 
     try:
         registry = NodeRegistry()
-        registry.register(NodeInfo(
-            node_id="node-a",
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
-            incarnation_id="proc-1",
-        ))
+        registry.register(
+            NodeInfo(
+                node_id="node-a",
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
+                incarnation_id="proc-1",
+            )
+        )
         db = db_mod.get_db()
         tid = _task_id()
         _enqueue_test_task(db, tid)
         assert db.claim_task(tid, "node-a")
 
-        registry.register(NodeInfo(
-            node_id="node-a",
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
-            incarnation_id="proc-2",
-        ))
+        registry.register(
+            NodeInfo(
+                node_id="node-a",
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2),
+                incarnation_id="proc-2",
+            )
+        )
 
         row = db.get_task(tid)
         assert row["status"] == "pending"
@@ -486,8 +513,10 @@ def test_release_endpoint_function(tmp_path):
     from fastapi import HTTPException
 
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "mesh_api.db")
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old is not None:
@@ -527,8 +556,10 @@ def test_release_endpoint_function(tmp_path):
 def test_submit_result_idempotency_endpoint_function(tmp_path):
     """Late result after task is already terminal is accepted without error."""
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "mesh_api_idem.db")
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old is not None:
@@ -544,19 +575,25 @@ def test_submit_result_idempotency_endpoint_function(tmp_path):
         db.claim_task(tid, "worker-a")
 
         # First result goes through
-        resp = submit_result(tid, ExecutionResultPayload(
-            node_id="worker-a",
-            success=True,
-            output="first result",
-        ))
+        resp = submit_result(
+            tid,
+            ExecutionResultPayload(
+                node_id="worker-a",
+                success=True,
+                output="first result",
+            ),
+        )
         assert resp["status"] == "accepted"
 
         # Late result from same node (after completion) should not error
-        resp = submit_result(tid, ExecutionResultPayload(
-            node_id="worker-a",
-            success=True,
-            output="late duplicate",
-        ))
+        resp = submit_result(
+            tid,
+            ExecutionResultPayload(
+                node_id="worker-a",
+                success=True,
+                output="late duplicate",
+            ),
+        )
         assert resp["status"] == "accepted (stale)"
 
         # DB state still shows first result
@@ -574,8 +611,10 @@ def test_submit_result_idempotency_endpoint_function(tmp_path):
 def test_submit_result_reconciles_failed_telemetry_turn(tmp_path):
     """A terminal failed mesh task must not leave its telemetry turn running."""
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "mesh_api_reconcile.db")
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old is not None:
@@ -635,21 +674,22 @@ def test_submit_result_reconciles_failed_telemetry_turn(tmp_path):
         )
         assert store.get_turn(tid)["final_status"] == "running"
 
-        resp = submit_result(tid, ExecutionResultPayload(
-            node_id="worker-a",
-            success=False,
-            errors=["codex exited with code 1"],
-            return_code=1,
-            telemetry_invocation_id=invocation_id,
-        ))
+        resp = submit_result(
+            tid,
+            ExecutionResultPayload(
+                node_id="worker-a",
+                success=False,
+                errors=["codex exited with code 1"],
+                return_code=1,
+                telemetry_invocation_id=invocation_id,
+            ),
+        )
 
         assert resp["status"] == "accepted"
         turn = store.get_turn(tid)
         assert turn["final_status"] == "failed"
         assert turn["final_exit_code"] == 1
-        assert "telemetry.reconciled" in [
-            event["event_name"] for event in store.list_events(tid)
-        ]
+        assert "telemetry.reconciled" in [event["event_name"] for event in store.list_events(tid)]
 
     finally:
         db_mod._db_instance = None
@@ -671,6 +711,7 @@ def test_local_node_registration_keeps_self_claim_live(tmp_path, monkeypatch):
     be even past the lease. Regression guard for F2 (spurious node_offline release
     of a live local task exceeding claim_lease_sec)."""
     import socket
+
     import src.control.db as db_mod
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
@@ -691,9 +732,7 @@ def test_local_node_registration_keeps_self_claim_live(tmp_path, monkeypatch):
     # lease_sec=0 => stale by time; but the host node is ONLINE without live_state,
     # so the self-claim must NOT be flagged (the F2 fix).
     stale = db.list_stale_claims(lease_sec=0)
-    assert all(s["id"] != tid for s in stale), (
-        "live gateway self-claim was reaped — F2 regression"
-    )
+    assert all(s["id"] != tid for s in stale), "live gateway self-claim was reaped — F2 regression"
 
 
 def test_local_node_reregister_reaps_orphaned_self_claim(tmp_path, monkeypatch):
@@ -702,6 +741,7 @@ def test_local_node_reregister_reaps_orphaned_self_claim(tmp_path, monkeypatch):
     path releases the previous process's self-claims (incarnation change) — the
     double-execution lock is handed off cleanly instead of stranding the row."""
     import socket
+
     import src.control.db as db_mod
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
@@ -734,6 +774,7 @@ def test_lifespan_skips_local_node_when_local_execution_disabled(tmp_path, monke
     In Docker that host is the container id and leaked as a phantom node."""
     import asyncio
     import socket
+
     import src.control.db as db_mod
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
@@ -746,8 +787,12 @@ def test_lifespan_skips_local_node_when_local_execution_disabled(tmp_path, monke
     async def _idle() -> None:
         await asyncio.Event().wait()
 
-    for name in ("_stale_claim_reaper_loop", "_mesh_health_sampler_loop",
-                 "_telemetry_projection_flusher_loop", "_local_node_heartbeat_loop"):
+    for name in (
+        "_stale_claim_reaper_loop",
+        "_mesh_health_sampler_loop",
+        "_telemetry_projection_flusher_loop",
+        "_local_node_heartbeat_loop",
+    ):
         monkeypatch.setattr(ts, name, _idle)
 
     async def _run() -> None:
@@ -762,3 +807,17 @@ def test_lifespan_skips_local_node_when_local_execution_disabled(tmp_path, monke
     monkeypatch.setattr(cfg.system, "local_execution_enabled", True)
     asyncio.run(_run())
     assert db.get_node(host) is not None, "self-node must still register when local execution is on"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-01-02T03:04:05.100000", "2026-01-02T03:04:05.100000"),
+        ("2026-01-02T05:04:05.100000+02:00", "2026-01-02T03:04:05.100000"),
+        ("2026-1-2 03:04:05.1", "2026-01-02T03:04:05.100000"),
+        ("invalid", None),
+    ],
+)
+def test_claim_clock_preserves_legacy_utc_comparisons(raw: str, expected: str | None) -> None:
+    parsed = MeshDB._parse_dt(raw)
+    assert (parsed.isoformat() if parsed else None) == expected

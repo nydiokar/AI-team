@@ -16,25 +16,35 @@ Design rules (same as the rest of the codebase):
 - best-effort delivery per channel
 - all formatting lives here or in ``result_text``, not in the orchestrator
 """
+
 import asyncio
 import json
 import logging
 import re
+from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlencode
 from urllib.request import urlopen
-from datetime import datetime, timezone
-from typing import Any, Optional
 
-from src.services.result_text import session_reply_text, short_failure_reason, format_file_change_lines, trim_reply_for_chat
+from src.services.result_text import (
+    format_file_change_lines,
+    session_reply_text,
+    short_failure_reason,
+    trim_reply_for_chat,
+)
 
 logger = logging.getLogger(__name__)
 
 
 def _send_admin_telegram(token: str, chat_id: int, message: str) -> int:
     body = urlencode({"chat_id": chat_id, "text": message}).encode("utf-8")
-    with urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=body, timeout=10) as response:
+    with urlopen(
+        f"https://api.telegram.org/bot{token}/sendMessage", data=body, timeout=10
+    ) as response:
         payload = json.loads(response.read(16385))
-    result = payload.get("result") if isinstance(payload, dict) and payload.get("ok") is True else None
+    result = (
+        payload.get("result") if isinstance(payload, dict) and payload.get("ok") is True else None
+    )
     message_id = result.get("message_id") if isinstance(result, dict) else None
     if type(message_id) is not int or message_id <= 0:
         raise RuntimeError("telegram_acceptance_receipt_unavailable")
@@ -64,12 +74,12 @@ class NotificationService:
         # today can repeat at most once per restart; accepted, documented.
         self._cost_alert_last_check = float("-inf")
         self._cost_alert_inflight = False
-        self._cost_alert_rerun = False          # a completion arrived mid-check
+        self._cost_alert_rerun = False  # a completion arrived mid-check
         self._cost_alert_trailing_armed = False
         self._cost_alert_sent: set = set()  # {(utc_day, rule, scope)}
 
     @property
-    def _telegram(self) -> Optional[Any]:
+    def _telegram(self) -> Any | None:
         return getattr(self._orchestrator, "telegram_interface", None)
 
     # ------------------------------------------------------------------
@@ -81,8 +91,8 @@ class NotificationService:
         task_id: str,
         result: Any,
         *,
-        session: Optional[Any] = None,
-        chat_id: Optional[int] = None,
+        session: Any | None = None,
+        chat_id: int | None = None,
         prefix: str = "",
         reliable: bool = False,
     ) -> None:
@@ -120,7 +130,10 @@ class NotificationService:
         if chat_id and tg:
             try:
                 await tg.notify_completion(
-                    task_id, text, success=success, chat_id=chat_id,
+                    task_id,
+                    text,
+                    success=success,
+                    chat_id=chat_id,
                     **({"reliable": True} if reliable else {}),
                 )
             except Exception as e:
@@ -135,9 +148,9 @@ class NotificationService:
     def _maybe_push_outcome(
         self,
         task_id: str,
-        session_id: Optional[str],
+        session_id: str | None,
         result: Any,
-        session: Optional[Any],
+        session: Any | None,
         *,
         success: bool,
     ) -> None:
@@ -162,13 +175,17 @@ class NotificationService:
             repo_path = getattr(session, "repo_path", None) if session else None
             project = self._project_name(repo_path)
             emoji = "✅" if success else "❌"
-            title = f"{emoji} {project}" if project else ("Task complete" if success else "Task failed")
+            title = (
+                f"{emoji} {project}" if project else ("Task complete" if success else "Task failed")
+            )
 
             if success:
                 snippet = session_reply_text(result)
             else:
                 snippet = short_failure_reason(result) or "Task failed"
-            snippet = " ".join(snippet.split())  # chat-preview style: single line, no markdown/newlines
+            snippet = " ".join(
+                snippet.split()
+            )  # chat-preview style: single line, no markdown/newlines
 
             machine_id = getattr(session, "machine_id", None) if session else None
             model = getattr(session, "model", None) if session else None
@@ -309,11 +326,15 @@ class NotificationService:
             f"({alert.get('pct')}%) · today (UTC)"
         )
         return build_task_payload(
-            title="💸 Budget alert", body=body, task_id=None, session_id=None, url="/cost",
+            title="💸 Budget alert",
+            body=body,
+            task_id=None,
+            session_id=None,
+            url="/cost",
         )
 
     @staticmethod
-    def _project_name(repo_path: Optional[str]) -> Optional[str]:
+    def _project_name(repo_path: str | None) -> str | None:
         """Last path segment, splitting on both ``/`` and ``\\`` — worker nodes may
         report Windows paths (e.g. ``C:\\Users\\...\\AI-team``) to this Linux
         gateway, where ``os.path.basename`` only recognizes ``/``."""
@@ -330,8 +351,8 @@ class NotificationService:
         self,
         task_id: str,
         *,
-        session: Optional[Any] = None,
-        chat_id: Optional[int] = None,
+        session: Any | None = None,
+        chat_id: int | None = None,
         elapsed_min: int = 0,
         remaining_min: int = 0,
     ) -> None:
@@ -345,11 +366,12 @@ class NotificationService:
         session_ref = f"`{getattr(session, 'session_id', '')}`" if session else ""
         task_ref = f"`{task_id}`"
         limit_note = (
-            f" ({remaining_min}m left before gateway timeout)" if remaining_min > 2
+            f" ({remaining_min}m left before gateway timeout)"
+            if remaining_min > 2
             else " (approaching timeout)"
         )
         msg = (
-            f"\U000023F3 Still working\u2026 {elapsed_min}m elapsed{limit_note}\n"
+            f"\U000023f3 Still working\u2026 {elapsed_min}m elapsed{limit_note}\n"
             f"Session {session_ref} / task {task_ref}"
         )
 
@@ -368,8 +390,8 @@ class NotificationService:
         self,
         message: str,
         *,
-        task_id: Optional[str] = None,
-        chat_id: Optional[int] = None,
+        task_id: str | None = None,
+        chat_id: int | None = None,
     ) -> None:
         """Notify about a system-level error."""
         from src.core.observability import emit_event
@@ -380,7 +402,10 @@ class NotificationService:
         if chat_id and tg:
             try:
                 await tg.notify_completion(
-                    task_id or "unknown", message, success=False, chat_id=chat_id,
+                    task_id or "unknown",
+                    message,
+                    success=False,
+                    chat_id=chat_id,
                 )
             except Exception as e:
                 logger.warning("notify_error failed err=%s", e)
@@ -390,13 +415,13 @@ class NotificationService:
         *,
         case_id: str,
         mode: str,
-        estimate_usd: Optional[float],
+        estimate_usd: float | None,
         estimate_known: bool,
-        reset_at: Optional[str] = None,
+        reset_at: str | None = None,
         objective: str = "",
         auto: bool = False,
-        chat_id: Optional[int] = None,
-        session_id: Optional[str] = None,
+        chat_id: int | None = None,
+        session_id: str | None = None,
     ) -> None:
         """[quota-resume] Tell the operator their quota came back and a Case is
         waiting on a decision — on BOTH channels, because this is the one moment
@@ -425,7 +450,8 @@ class NotificationService:
         emit_event("case_resume_notification", session_id=None)
 
         cost = (
-            f"~${estimate_usd:.2f}" if estimate_known and isinstance(estimate_usd, (int, float))
+            f"~${estimate_usd:.2f}"
+            if estimate_known and isinstance(estimate_usd, (int, float))
             else "cost unknown"
         )
         short_case = case_id[:8]
@@ -433,14 +459,18 @@ class NotificationService:
         # being asked, so the operator learns about it at the moment it happens
         # rather than from a bill.
         title = (
-            "▶ Quota restored — Case resumed automatically" if auto
+            "▶ Quota restored — Case resumed automatically"
+            if auto
             else "⏸ Quota restored — resume this Case?"
         )
         summary = " ".join((objective or "").split())[:120]
         body = f"[{short_case}] {mode} · {cost}" + (f" · {summary}" if summary else "")
 
         self._maybe_push_case_resume(
-            case_id=case_id, title=title, body=body, session_id=session_id,
+            case_id=case_id,
+            title=title,
+            body=body,
+            session_id=session_id,
         )
 
         tg = self._telegram
@@ -448,14 +478,15 @@ class NotificationService:
         if target is None:
             try:
                 from config import config as _cfg
+
                 target = getattr(getattr(_cfg, "telegram", None), "notification_chat_id", None)
             except Exception:
                 target = None
         if target and tg:
             head = (
                 f"▶ *Quota restored* — Case `{short_case}` was resumed automatically."
-                if auto else
-                f"⏸ *Quota restored* — Case `{short_case}` is paused and waiting."
+                if auto
+                else f"⏸ *Quota restored* — Case `{short_case}` is paused and waiting."
             )
             # [A101] Link to the session window (where the decision now lives)
             # when the pause carries one; else fall back to the Case view.
@@ -464,31 +495,41 @@ class NotificationService:
             tail = (
                 "\n\nCASE_QUOTA_RESUME_AUTO is ON — no approval was asked. Open the "
                 f"Web UI to watch it → {link}"
-                if auto else
-                f"\n\nApprove or decline in the Web UI → {link}"
+                if auto
+                else f"\n\nApprove or decline in the Web UI → {link}"
             )
             text = (
-                head + "\n"
-                + (f"Mode: `{mode}` · estimated {cost}" if auto
-                   else f"Recommended: `{mode}` · estimated {cost}")
+                head
+                + "\n"
+                + (
+                    f"Mode: `{mode}` · estimated {cost}"
+                    if auto
+                    else f"Recommended: `{mode}` · estimated {cost}"
+                )
                 + (f"\nReset: {reset_at}" if reset_at else "")
                 + (f"\n{summary}" if summary else "")
-                + tail + (f" ({link_target})" if link.endswith("/") else "")
+                + tail
+                + (f" ({link_target})" if link.endswith("/") else "")
             )
             try:
                 await tg.notify_completion(
-                    f"case-resume-{short_case}", text, success=True, chat_id=target,
+                    f"case-resume-{short_case}",
+                    text,
+                    success=True,
+                    chat_id=target,
                 )
             except Exception as e:
-                logger.warning("notify_case_resume_proposal telegram failed case=%s err=%s", case_id, e)
+                logger.warning(
+                    "notify_case_resume_proposal telegram failed case=%s err=%s", case_id, e
+                )
 
     async def notify_inbox_dead_letter(
         self,
         *,
         message_id: str,
         recipient_session_id: str,
-        about_task_id: Optional[str],
-        case_id: Optional[str],
+        about_task_id: str | None,
+        case_id: str | None,
         reason: str,
         attempts: int,
     ) -> None:
@@ -505,11 +546,15 @@ class NotificationService:
             f"→ session {recipient_session_id[:12]}: {reason} after {attempts} attempt(s)"
         )
         self._maybe_push_case_resume(
-            case_id=case_id or "", title=title, body=body, session_id=recipient_session_id,
+            case_id=case_id or "",
+            title=title,
+            body=body,
+            session_id=recipient_session_id,
         )
         tg = self._telegram
         try:
             from config import config as _cfg
+
             target = getattr(getattr(_cfg, "telegram", None), "notification_chat_id", None)
         except Exception:
             target = None
@@ -518,13 +563,21 @@ class NotificationService:
                 await tg.notify_completion(
                     f"inbox-dead-{message_id[:24]}",
                     f"{title}\n{body}\n\nOpen the session → /sessions/{recipient_session_id}",
-                    success=False, chat_id=target,
+                    success=False,
+                    chat_id=target,
                 )
             except Exception as e:
-                logger.warning("notify_inbox_dead_letter telegram failed msg=%s err=%s", message_id, e)
+                logger.warning(
+                    "notify_inbox_dead_letter telegram failed msg=%s err=%s", message_id, e
+                )
 
     def _maybe_push_case_resume(
-        self, *, case_id: str, title: str, body: str, session_id: Optional[str] = None,
+        self,
+        *,
+        case_id: str,
+        title: str,
+        body: str,
+        session_id: str | None = None,
     ) -> None:
         """Detached Web Push for a resume proposal. Mirrors ``_maybe_push_outcome``
         (same bounded fan-out, same never-raise contract); only the deep link and
@@ -545,7 +598,10 @@ class NotificationService:
             if not ok:
                 return
             payload = build_task_payload(
-                title=title, body=body, task_id=None, session_id=session_id,
+                title=title,
+                body=body,
+                task_id=None,
+                session_id=session_id,
                 url=(f"/sessions/{session_id}" if session_id else f"/work/{case_id}"),
             )
 
@@ -574,13 +630,19 @@ class NotificationService:
         tg = self._telegram
         if tg and tg.app:
             message = await tg.app.bot.send_message(
-                chat_id=chat_id, text=verdict,
-                read_timeout=10, write_timeout=10, connect_timeout=5, pool_timeout=5,
+                chat_id=chat_id,
+                text=verdict,
+                read_timeout=10,
+                write_timeout=10,
+                connect_timeout=5,
+                pool_timeout=5,
             )
             return message.message_id
         # The production gateway omits the optional polling package. Outbound
         # notification uses the same Bot API identity and admin chat.
-        return await asyncio.to_thread(_send_admin_telegram, config.telegram.bot_token, chat_id, verdict)
+        return await asyncio.to_thread(
+            _send_admin_telegram, config.telegram.bot_token, chat_id, verdict
+        )
 
     async def notify_restart(
         self,
@@ -589,7 +651,7 @@ class NotificationService:
         lost_sessions: int,
         old_incarnation: str = "",
         new_incarnation: str = "",
-        chat_id: Optional[int] = None,
+        chat_id: int | None = None,
     ) -> None:
         """[A98 O5] Tell the operator a worker/node restarted and how many sessions
         it touched — the signal that was MISSING in the 2026-10-07 incident (the
@@ -612,6 +674,7 @@ class NotificationService:
         if target is None:
             try:
                 from config import config as _cfg
+
                 target = getattr(getattr(_cfg, "telegram", None), "notification_chat_id", None)
             except Exception:
                 target = None
@@ -625,7 +688,10 @@ class NotificationService:
             )
             try:
                 await tg.notify_completion(
-                    f"node-restart-{node_id}", text, success=True, chat_id=target,
+                    f"node-restart-{node_id}",
+                    text,
+                    success=True,
+                    chat_id=target,
                 )
             except Exception as e:
                 logger.warning("notify_restart telegram failed node=%s err=%s", node_id, e)
@@ -645,7 +711,11 @@ class NotificationService:
             if not ok:
                 return
             payload = build_task_payload(
-                title=title, body=body, task_id=None, session_id=None, url="/sessions",
+                title=title,
+                body=body,
+                task_id=None,
+                session_id=None,
+                url="/sessions",
             )
 
             async def _run() -> None:
@@ -683,6 +753,7 @@ class NotificationService:
             # tunable without a deploy (TG_REPLY_MAX_CHARS env var; 0 = off).
             try:
                 from config import config as _cfg
+
                 max_chars = getattr(_cfg.system, "telegram_reply_max_chars", 0)
             except Exception:
                 max_chars = 0
@@ -702,4 +773,4 @@ class NotificationService:
 
 def _utc_now() -> datetime:
     """Clock seam for the budget-alert dedupe day (patched in tests)."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)

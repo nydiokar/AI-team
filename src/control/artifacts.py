@@ -16,12 +16,13 @@ like the SPA file resolver (``control_api._mount_web_ui``) — an ``id`` contain
 ``..`` or an absolute path that would escape the directory resolves to None rather
 than reading an arbitrary file.
 """
+
 from __future__ import annotations
 
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ logger = logging.getLogger(__name__)
 _INDEX_NAME = "index.json"
 
 
-def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:  # malformed / partial write — skip, never crash the list
@@ -38,7 +39,7 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _artifact_path(results_dir: Path, task_id: str) -> Optional[Path]:
+def _artifact_path(results_dir: Path, task_id: str) -> Path | None:
     """Resolve ``results_dir/<task_id>.json`` confined to ``results_dir``.
 
     Returns None on any path-traversal / absolute-path escape. Mirrors the
@@ -51,14 +52,14 @@ def _artifact_path(results_dir: Path, task_id: str) -> Optional[Path]:
     return None
 
 
-def _session_id_of(artifact: Dict[str, Any]) -> Optional[str]:
+def _session_id_of(artifact: dict[str, Any]) -> str | None:
     """Artifacts carry the session id nested under ``session`` (verified against
     disk: none store it top-level). Accept the top-level too, in case the schema
     ever flattens."""
     return (artifact.get("session") or {}).get("session_id") or artifact.get("session_id")
 
 
-def _summary(artifact: Dict[str, Any], artifact_path: Path) -> Dict[str, Any]:
+def _summary(artifact: dict[str, Any], artifact_path: Path) -> dict[str, Any]:
     files = artifact.get("files_modified") or []
     file_changes = artifact.get("file_changes") or []
     return {
@@ -74,7 +75,7 @@ def _summary(artifact: Dict[str, Any], artifact_path: Path) -> Dict[str, Any]:
     }
 
 
-def list_artifacts(results_dir: Path, limit: int = 50) -> List[Dict[str, Any]]:
+def list_artifacts(results_dir: Path, limit: int = 50) -> list[dict[str, Any]]:
     """Newest-first summaries of ``results/*.json`` (excluding ``index.json``).
 
     Each entry is the shallow header the artifact list renders; full per-file
@@ -83,13 +84,10 @@ def list_artifacts(results_dir: Path, limit: int = 50) -> List[Dict[str, Any]]:
     """
     if not results_dir.is_dir():
         return []
-    files = [
-        p for p in results_dir.glob("*.json")
-        if p.name != _INDEX_NAME and p.is_file()
-    ]
+    files = [p for p in results_dir.glob("*.json") if p.name != _INDEX_NAME and p.is_file()]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for p in files[: max(0, limit)]:
         artifact = _read_json(p)
         if artifact is None:
@@ -98,7 +96,7 @@ def list_artifacts(results_dir: Path, limit: int = 50) -> List[Dict[str, Any]]:
     return out
 
 
-def get_artifact(results_dir: Path, task_id: str) -> Optional[Dict[str, Any]]:
+def get_artifact(results_dir: Path, task_id: str) -> dict[str, Any] | None:
     """Full per-file detail for one artifact, or None (escape / missing / bad).
 
     Surfaces the header + the change detail the card/diff view needs; raw
@@ -123,7 +121,7 @@ def get_artifact(results_dir: Path, task_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def to_remote_files(artifact: Dict[str, Any]) -> List[Dict[str, Any]]:
+def to_remote_files(artifact: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalize an artifact's changes to ``RemoteFile`` rows.
 
     Prefers the rich ``file_changes`` (carries change_type + line counts); falls
@@ -157,10 +155,10 @@ def to_remote_files(artifact: Dict[str, Any]) -> List[Dict[str, Any]]:
 # / [] when the DB is unavailable so the caller can fall back to the file readers.
 
 
-def _row_to_summary(row: Dict[str, Any]) -> Dict[str, Any]:
+def _row_to_summary(row: dict[str, Any]) -> dict[str, Any]:
     files = _loads_list(row.get("files_modified_json"))
     file_changes = _loads_list(row.get("file_changes_json"))
-    status = (row.get("status") or "")
+    status = row.get("status") or ""
     return {
         "task_id": row.get("id") or row.get("task_id"),
         "artifact_path": row.get("artifact_path") or "",
@@ -174,7 +172,7 @@ def _row_to_summary(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _loads_list(raw: Any) -> List[Any]:
+def _loads_list(raw: Any) -> list[Any]:
     if not raw:
         return []
     if isinstance(raw, (list, tuple)):
@@ -186,7 +184,7 @@ def _loads_list(raw: Any) -> List[Any]:
         return []
 
 
-def list_artifacts_db(db: Any, limit: int = 50) -> Optional[List[Dict[str, Any]]]:
+def list_artifacts_db(db: Any, limit: int = 50) -> list[dict[str, Any]] | None:
     """Newest-first artifact summaries from mesh_tasks, or None if DB unusable."""
     if db is None:
         return None
@@ -197,7 +195,7 @@ def list_artifacts_db(db: Any, limit: int = 50) -> Optional[List[Dict[str, Any]]
     return [_row_to_summary(r) for r in rows]
 
 
-def get_artifact_db(db: Any, task_id: str) -> Optional[Dict[str, Any]]:
+def get_artifact_db(db: Any, task_id: str) -> dict[str, Any] | None:
     """Full per-file artifact detail for one task from mesh_tasks, or None."""
     if db is None:
         return None
@@ -207,7 +205,7 @@ def get_artifact_db(db: Any, task_id: str) -> Optional[Dict[str, Any]]:
         return None
     if not row:
         return None
-    status = (row.get("status") or "")
+    status = row.get("status") or ""
     exec_time = None
     if row.get("result"):
         try:
@@ -229,7 +227,7 @@ def get_artifact_db(db: Any, task_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def _normalize_change(change_type: Optional[str], git_status: Optional[str]) -> str:
+def _normalize_change(change_type: str | None, git_status: str | None) -> str:
     """Map an artifact change_type / git porcelain status to added|modified|deleted."""
     ct = (change_type or "").lower()
     if ct in ("added", "untracked", "new"):

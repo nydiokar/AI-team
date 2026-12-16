@@ -39,14 +39,16 @@ usage opened it — nothing to do). That is ≤ ~5 turns/day of a haiku "Return 
 more by ``max_per_day`` and ``min_interval_sec``, and a consecutive-failure
 circuit breaker stops it entirely rather than retrying into a provider incident.
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from src.services.quota_window_coordinator import normalize_utc, utc_iso, utc_now
 
@@ -62,12 +64,12 @@ class PrewarmDecision:
     """One evaluation of "should a window be opened right now?" — the whole
     decision surface, so it can be asserted in tests without a provider."""
 
-    action: str                      # activate | skip_window_open | skip_budget
-                                     # | skip_min_interval | skip_circuit_open
-                                     # | skip_no_telemetry
+    action: str  # activate | skip_window_open | skip_budget
+    # | skip_min_interval | skip_circuit_open
+    # | skip_no_telemetry
     reason: str = ""
-    reset_at: Optional[datetime] = None
-    next_check_at: Optional[datetime] = None
+    reset_at: datetime | None = None
+    next_check_at: datetime | None = None
 
 
 @dataclass
@@ -78,7 +80,7 @@ class PrewarmState:
 
     activations_today: int = 0
     activation_day: str = ""
-    last_activation_at: Optional[datetime] = None
+    last_activation_at: datetime | None = None
     consecutive_failures: int = 0
     cost_spikes: int = 0
     circuit_open: bool = False
@@ -86,15 +88,15 @@ class PrewarmState:
     #: A transient (consecutive-failures) circuit self-heals; a cost/anchor one
     #: does not (it means the environment/semantics are wrong — a human clears it).
     circuit_recoverable: bool = False
-    circuit_opened_at: Optional[datetime] = None
+    circuit_opened_at: datetime | None = None
     circuit_backoff_level: int = 0
     last_outcome: str = ""
-    last_cost_percent: Optional[float] = None
+    last_cost_percent: float | None = None
     #: Newest ``reset_at`` seen for a window believed to still be running — the
     #: baseline for anchor-drift detection (spec §7's mandatory second reading).
-    seen_reset_at: Optional[datetime] = None
+    seen_reset_at: datetime | None = None
     semantics_suspect: bool = False
-    history: List[Dict[str, Any]] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list)
 
 
 class QuotaWindowPrewarmer:
@@ -121,7 +123,7 @@ class QuotaWindowPrewarmer:
         circuit_cooldown_sec: int = 3600,
         circuit_cooldown_max_sec: int = 21600,
         now: Callable[[], datetime] = utc_now,
-        event_sink: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        event_sink: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.coordinator = coordinator
         self.enabled = enabled
@@ -150,7 +152,7 @@ class QuotaWindowPrewarmer:
         self._now = now
         self._event_sink = event_sink
         self.state = PrewarmState()
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task | None = None
 
     # -- lifecycle ----------------------------------------------------------
     async def start(self) -> None:
@@ -161,7 +163,8 @@ class QuotaWindowPrewarmer:
             self._task = asyncio.create_task(self._loop())
             logger.info(
                 "event=quota_prewarmer_started min_interval=%ds max_per_day=%d",
-                self.min_interval_sec, self.max_per_day,
+                self.min_interval_sec,
+                self.max_per_day,
             )
 
     async def stop(self) -> None:
@@ -180,14 +183,14 @@ class QuotaWindowPrewarmer:
                 try:
                     decision = await self.tick_once()
                     delay = self._delay_until(decision.next_check_at)
-                except Exception as e:                       # never kill the loop
+                except Exception as e:  # never kill the loop
                     logger.warning("event=quota_prewarmer_tick_failed err=%s", e)
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
             logger.info("event=quota_prewarmer_stopped")
             raise
 
-    def _delay_until(self, when: Optional[datetime]) -> int:
+    def _delay_until(self, when: datetime | None) -> int:
         """Sleep until the next decision point, clamped so a bad timestamp can
         never park the loop forever (or spin it)."""
         if when is None:
@@ -196,24 +199,21 @@ class QuotaWindowPrewarmer:
         return max(60, min(seconds, 6 * 60 * 60))
 
     # -- decision -----------------------------------------------------------
-    def _latest_five_hour(self) -> Optional[Dict[str, Any]]:
+    def _latest_five_hour(self) -> dict[str, Any] | None:
         store = getattr(self.coordinator, "store", None)
         if store is None:
             return None
         try:
             reader = getattr(store, "latest_snapshots", None)
-            rows = reader() if callable(reader) else (
-                store.status().get("latest_snapshots") or []
-            )
+            rows = reader() if callable(reader) else (store.status().get("latest_snapshots") or [])
         except Exception:
             return None
         for row in rows:
-            if (row.get("provider") == self.provider
-                    and row.get("bucket_id") == FIVE_HOUR_BUCKET):
+            if row.get("provider") == self.provider and row.get("bucket_id") == FIVE_HOUR_BUCKET:
                 return row
         return None
 
-    def note_anchor_drift(self, snapshot: Optional[Dict[str, Any]]) -> bool:
+    def note_anchor_drift(self, snapshot: dict[str, Any] | None) -> bool:
         """Spec §7/§16: falsify the anchored-window premise continuously.
 
         An ANCHORED window's boundary is fixed once the window starts — later
@@ -231,7 +231,7 @@ class QuotaWindowPrewarmer:
             return False
         reset_at = normalize_utc(snapshot.get("reset_at"))
         if reset_at is None:
-            self.state.seen_reset_at = None       # window closed — no baseline
+            self.state.seen_reset_at = None  # window closed — no baseline
             return False
         previous = self.state.seen_reset_at
         self.state.seen_reset_at = reset_at
@@ -244,21 +244,27 @@ class QuotaWindowPrewarmer:
         if moved <= 60:
             return False
         if previous <= now:
-            return False                          # the old window simply ended
+            return False  # the old window simply ended
         self.state.semantics_suspect = True
         self._open_circuit("anchor_drift", recoverable=False)
-        self._emit("prewarm.anchor_drift", {
-            "previous_reset_at": utc_iso(previous), "reset_at": utc_iso(reset_at),
-            "moved_seconds": int(moved),
-        })
+        self._emit(
+            "prewarm.anchor_drift",
+            {
+                "previous_reset_at": utc_iso(previous),
+                "reset_at": utc_iso(reset_at),
+                "moved_seconds": int(moved),
+            },
+        )
         logger.warning(
             "event=quota_prewarm_anchor_drift previous=%s now=%s moved=%ds "
             "(window may not be first-use anchored; activation disabled)",
-            utc_iso(previous), utc_iso(reset_at), int(moved),
+            utc_iso(previous),
+            utc_iso(reset_at),
+            int(moved),
         )
         return True
 
-    def decide(self, snapshot: Optional[Dict[str, Any]]) -> PrewarmDecision:
+    def decide(self, snapshot: dict[str, Any] | None) -> PrewarmDecision:
         """Pure decision from ONE observation. No I/O — this is the part worth
         asserting exhaustively.
 
@@ -271,7 +277,8 @@ class QuotaWindowPrewarmer:
 
         if not usable_window(snapshot, now):
             return PrewarmDecision(
-                action="skip_no_telemetry", reason="invalid_or_stale_snapshot",
+                action="skip_no_telemetry",
+                reason="invalid_or_stale_snapshot",
                 next_check_at=now + timedelta(seconds=self.poll_interval_sec),
             )
         reset_at = normalize_utc(snapshot.get("reset_at"))
@@ -313,14 +320,16 @@ class QuotaWindowPrewarmer:
             # opening a new one is both possible and worth a turn.
             self.state.consecutive_failures = 0
             return PrewarmDecision(
-                action="skip_window_open", reason="window_already_open",
+                action="skip_window_open",
+                reason="window_already_open",
                 reset_at=reset_at,
                 next_check_at=reset_at + timedelta(seconds=self.delay_after_reset_sec),
             )
 
         if snapshot.get("limit_reached") or snapshot["used_percent"] >= 100:
             return PrewarmDecision(
-                action="skip_limit_reached", reason="provider_quota_exhausted",
+                action="skip_limit_reached",
+                reason="provider_quota_exhausted",
                 next_check_at=now + timedelta(seconds=self.poll_interval_sec),
             )
         if self.max_per_day and self.state.activations_today >= self.max_per_day:
@@ -334,11 +343,13 @@ class QuotaWindowPrewarmer:
             earliest = last + timedelta(seconds=self.min_interval_sec)
             if earliest > now:
                 return PrewarmDecision(
-                    action="skip_min_interval", reason="min_interval_not_elapsed",
+                    action="skip_min_interval",
+                    reason="min_interval_not_elapsed",
                     next_check_at=earliest,
                 )
         return PrewarmDecision(
-            action="activate", reason="circuit_half_open" if half_open else "no_open_window",
+            action="activate",
+            reason="circuit_half_open" if half_open else "no_open_window",
         )
 
     def _roll_day(self, now: datetime) -> None:
@@ -349,7 +360,9 @@ class QuotaWindowPrewarmer:
 
     def _next_utc_midnight(self, now: datetime) -> datetime:
         return datetime.combine(
-            now.date() + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc,
+            now.date() + timedelta(days=1),
+            datetime.min.time(),
+            tzinfo=UTC,
         )
 
     # -- circuit breaker (self-healing for transient failures) --------------
@@ -357,7 +370,7 @@ class QuotaWindowPrewarmer:
         """Backoff before the next half-open trial: doubles per failed trial,
         capped. Bounds cost — at most one trial per cooldown."""
         level = max(0, int(self.state.circuit_backoff_level))
-        return min(self.circuit_cooldown_sec * (2 ** level), self.circuit_cooldown_max_sec)
+        return min(self.circuit_cooldown_sec * (2**level), self.circuit_cooldown_max_sec)
 
     def _open_circuit(self, reason: str, *, recoverable: bool) -> None:
         self.state.circuit_open = True
@@ -391,15 +404,20 @@ class QuotaWindowPrewarmer:
         self.note_anchor_drift(before)
         decision = self.decide(before)
         if decision.action != "activate":
-            self._emit(f"prewarm.{decision.action}", {
-                "reason": decision.reason, "reset_at": utc_iso(decision.reset_at),
-            })
+            self._emit(
+                f"prewarm.{decision.action}",
+                {
+                    "reason": decision.reason,
+                    "reset_at": utc_iso(decision.reset_at),
+                },
+            )
             return decision
 
         adapter = self._adapter()
         if adapter is None:
             return PrewarmDecision(
-                action="skip_no_telemetry", reason="no_activatable_adapter",
+                action="skip_no_telemetry",
+                reason="no_activatable_adapter",
                 next_check_at=self._now() + timedelta(seconds=self.poll_interval_sec),
             )
         if not await self._principal_known(adapter):
@@ -407,13 +425,14 @@ class QuotaWindowPrewarmer:
             # whose window we would be starting — observe only.
             self._emit("prewarm.skip_principal_unknown", {})
             return PrewarmDecision(
-                action="skip_no_telemetry", reason="principal_unknown",
+                action="skip_no_telemetry",
+                reason="principal_unknown",
                 next_check_at=self._now() + timedelta(seconds=self.poll_interval_sec),
             )
 
         self._emit("prewarm.activation_started", {})
         started = self._now()
-        result: Dict[str, Any] = await adapter.activate(FIVE_HOUR_BUCKET)
+        result: dict[str, Any] = await adapter.activate(FIVE_HOUR_BUCKET)
         now = self._now()
         self.state.last_activation_at = now
         self.state.activations_today += 1
@@ -436,12 +455,22 @@ class QuotaWindowPrewarmer:
             verified = self._latest_five_hour()
             opened_reset_at = normalize_utc((verified or {}).get("reset_at"))
             opened = opened_reset_at is not None and opened_reset_at > now
-        return self.finish_attempt(before, verified, result, verified_since=started,
-                                   half_open=decision.reason == "circuit_half_open")
+        return self.finish_attempt(
+            before,
+            verified,
+            result,
+            verified_since=started,
+            half_open=decision.reason == "circuit_half_open",
+        )
 
     def finish_attempt(
-        self, before: Optional[Dict[str, Any]], verified: Optional[Dict[str, Any]],
-        result: Dict[str, Any], *, verified_since: datetime, half_open: bool,
+        self,
+        before: dict[str, Any] | None,
+        verified: dict[str, Any] | None,
+        result: dict[str, Any],
+        *,
+        verified_since: datetime,
+        half_open: bool,
         uncertain_if_unverified: bool = False,
     ) -> PrewarmDecision:
         now = self._now()
@@ -450,22 +479,31 @@ class QuotaWindowPrewarmer:
             verified = None
         opened_reset_at = normalize_utc((verified or {}).get("reset_at"))
         opened = opened_reset_at is not None and opened_reset_at > now
-        self.state.seen_reset_at = opened_reset_at   # new baseline for drift
+        self.state.seen_reset_at = opened_reset_at  # new baseline for drift
 
         # COST, measured the only honest way (spec §13): the provider's own
         # utilization delta across the activation, not the prompt we sent.
         cost_percent = _delta(_percent(before), _percent(verified))
         self.state.last_cost_percent = cost_percent
         result = {**result, "cost_percent": cost_percent}
-        if (cost_percent is not None and self.max_activation_percent > 0
-                and cost_percent > self.max_activation_percent):
+        if (
+            cost_percent is not None
+            and self.max_activation_percent > 0
+            and cost_percent > self.max_activation_percent
+        ):
             self.state.cost_spikes += 1
-            self._emit("prewarm.cost_exceeded", {
-                "cost_percent": cost_percent, "limit": self.max_activation_percent,
-            })
+            self._emit(
+                "prewarm.cost_exceeded",
+                {
+                    "cost_percent": cost_percent,
+                    "limit": self.max_activation_percent,
+                },
+            )
             logger.warning(
                 "event=quota_prewarm_cost_exceeded delta_percent=%.2f limit=%.2f spikes=%d",
-                cost_percent, self.max_activation_percent, self.state.cost_spikes,
+                cost_percent,
+                self.max_activation_percent,
+                self.state.cost_spikes,
             )
             if self.state.cost_spikes >= 2:
                 # Spec §13: two unexplained spikes ⇒ open the circuit and require
@@ -482,15 +520,22 @@ class QuotaWindowPrewarmer:
                 self._close_circuit("activation_succeeded")
             self.state.last_outcome = "opened"
             self._record(now, "opened", result, opened_reset_at)
-            self._emit("prewarm.activation_succeeded", {
-                "usd": result.get("usd"), "reset_at": utc_iso(opened_reset_at),
-            })
+            self._emit(
+                "prewarm.activation_succeeded",
+                {
+                    "usd": result.get("usd"),
+                    "reset_at": utc_iso(opened_reset_at),
+                },
+            )
             logger.info(
                 "event=quota_prewarm_window_opened reset_at=%s usd=%s",
-                utc_iso(opened_reset_at), result.get("usd"),
+                utc_iso(opened_reset_at),
+                result.get("usd"),
             )
             return PrewarmDecision(
-                action="activate", reason="opened", reset_at=opened_reset_at,
+                action="activate",
+                reason="opened",
+                reset_at=opened_reset_at,
                 next_check_at=opened_reset_at + timedelta(seconds=self.delay_after_reset_sec),
             )
 
@@ -499,8 +544,11 @@ class QuotaWindowPrewarmer:
         # failures of this mechanism and must not be retried on schedule.
         self.state.consecutive_failures += 1
         self.state.last_outcome = (
-            "uncertain" if result.get("uncertain") or (uncertain_if_unverified and result.get("ok"))
-            else "no_window_observed" if result.get("ok") else "failed"
+            "uncertain"
+            if result.get("uncertain") or (uncertain_if_unverified and result.get("ok"))
+            else "no_window_observed"
+            if result.get("ok")
+            else "failed"
         )
         self._record(now, self.state.last_outcome, result, opened_reset_at)
         if half_open:
@@ -509,30 +557,43 @@ class QuotaWindowPrewarmer:
             # circuit_cooldown_max_sec). Never a permanent latch.
             self.state.circuit_backoff_level += 1
             self.state.circuit_opened_at = now
-            self._emit("prewarm.circuit_reopened", {
-                "backoff_level": self.state.circuit_backoff_level,
-                "outcome": self.state.last_outcome,
-            })
+            self._emit(
+                "prewarm.circuit_reopened",
+                {
+                    "backoff_level": self.state.circuit_backoff_level,
+                    "outcome": self.state.last_outcome,
+                },
+            )
             logger.warning(
                 "event=quota_prewarm_circuit_reopened backoff_level=%d outcome=%s",
-                self.state.circuit_backoff_level, self.state.last_outcome,
+                self.state.circuit_backoff_level,
+                self.state.last_outcome,
             )
         elif self.state.consecutive_failures >= self.max_consecutive_failures:
             self._open_circuit("consecutive_failures", recoverable=True)
-            self._emit("prewarm.circuit_opened", {
-                "failures": self.state.consecutive_failures,
-                "last_outcome": self.state.last_outcome,
-            })
+            self._emit(
+                "prewarm.circuit_opened",
+                {
+                    "failures": self.state.consecutive_failures,
+                    "last_outcome": self.state.last_outcome,
+                },
+            )
             logger.warning(
                 "event=quota_prewarm_circuit_opened failures=%d outcome=%s",
-                self.state.consecutive_failures, self.state.last_outcome,
+                self.state.consecutive_failures,
+                self.state.last_outcome,
             )
         else:
-            self._emit("prewarm.activation_failed", {
-                "outcome": self.state.last_outcome, "error": result.get("error"),
-            })
+            self._emit(
+                "prewarm.activation_failed",
+                {
+                    "outcome": self.state.last_outcome,
+                    "error": result.get("error"),
+                },
+            )
         return PrewarmDecision(
-            action="activate", reason=self.state.last_outcome,
+            action="activate",
+            reason=self.state.last_outcome,
             next_check_at=now + timedelta(seconds=max(self.poll_interval_sec, 900)),
         )
 
@@ -573,7 +634,7 @@ class QuotaWindowPrewarmer:
         label = str(getattr(principal, "label", "") or "")
         return bool(label) and label != "principal_unknown"
 
-    def _adapter(self) -> Optional[Any]:
+    def _adapter(self) -> Any | None:
         for adapter in getattr(self.coordinator, "adapters", []) or []:
             if getattr(adapter, "provider", "") != self.provider:
                 continue
@@ -583,17 +644,25 @@ class QuotaWindowPrewarmer:
 
     # -- observability ------------------------------------------------------
     def _record(
-        self, when: datetime, outcome: str, result: Dict[str, Any],
-        reset_at: Optional[datetime],
+        self,
+        when: datetime,
+        outcome: str,
+        result: dict[str, Any],
+        reset_at: datetime | None,
     ) -> None:
-        self.state.history.append({
-            "at": utc_iso(when), "outcome": outcome, "usd": result.get("usd"),
-            "cost_percent": result.get("cost_percent"),
-            "reset_at": utc_iso(reset_at), "error": result.get("error") or "",
-        })
+        self.state.history.append(
+            {
+                "at": utc_iso(when),
+                "outcome": outcome,
+                "usd": result.get("usd"),
+                "cost_percent": result.get("cost_percent"),
+                "reset_at": utc_iso(reset_at),
+                "error": result.get("error") or "",
+            }
+        )
         del self.state.history[:-50]
 
-    def _emit(self, name: str, payload: Dict[str, Any]) -> None:
+    def _emit(self, name: str, payload: dict[str, Any]) -> None:
         if self._event_sink is None:
             return
         try:
@@ -601,7 +670,7 @@ class QuotaWindowPrewarmer:
         except Exception:
             pass
 
-    def read_status(self, *, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def read_status(self, *, sample: dict[str, Any] | None = None) -> dict[str, Any]:
         """Read-only status for the operator (Control API / diagnostics)."""
         snapshot = sample if sample is not None else self._latest_five_hour()
         reset_at = normalize_utc((snapshot or {}).get("reset_at"))
@@ -633,19 +702,23 @@ class QuotaWindowPrewarmer:
         }
 
 
-def usable_window(snapshot: Optional[Dict[str, Any]], now: datetime) -> bool:
+def usable_window(snapshot: dict[str, Any] | None, now: datetime) -> bool:
     row = snapshot or {}
     observed_at = normalize_utc(row.get("observed_at"))
     used = row.get("used_percent")
     quality = row.get("telemetry_quality")
     reset = row.get("reset_at")
     return (
-        observed_at is not None and 0 <= (now - observed_at).total_seconds() <= 300
-        and not isinstance(used, bool) and isinstance(used, (int, float))
-        and math.isfinite(used) and 0 <= used <= 100
-        and (quality == "authoritative" or (
-            quality == "partial" and row.get("unavailable_reason") == "quota_bucket_incomplete"
-        ))
+        observed_at is not None
+        and 0 <= (now - observed_at).total_seconds() <= 300
+        and not isinstance(used, bool)
+        and isinstance(used, (int, float))
+        and math.isfinite(used)
+        and 0 <= used <= 100
+        and (
+            quality == "authoritative"
+            or (quality == "partial" and row.get("unavailable_reason") == "quota_bucket_incomplete")
+        )
         and (reset is None or normalize_utc(reset) is not None)
     )
 
@@ -654,24 +727,31 @@ CODEX_WINDOW_LENGTH = timedelta(hours=5)
 CODEX_RESET_TOLERANCE = timedelta(seconds=10)
 
 
-def codex_projected_reset(sample: Optional[Dict[str, Any]]) -> bool:
+def codex_projected_reset(sample: dict[str, Any] | None) -> bool:
     """Detect Codex's zero-use countdown forecast, which can move on each idle read."""
     row = sample or {}
-    if (row.get("telemetry_quality") != "authoritative" or row.get("used_percent") != 0
-            or row.get("limit_reached") or row.get("window_duration_seconds") != 18000):
+    if (
+        row.get("telemetry_quality") != "authoritative"
+        or row.get("used_percent") != 0
+        or row.get("limit_reached")
+        or row.get("window_duration_seconds") != 18000
+    ):
         return False
     observed_at = normalize_utc(row.get("observed_at"))
     reset_at = normalize_utc(row.get("reset_at"))
-    return bool(observed_at and reset_at
-                and abs(reset_at - observed_at - CODEX_WINDOW_LENGTH) <= CODEX_RESET_TOLERANCE)
+    return bool(
+        observed_at
+        and reset_at
+        and abs(reset_at - observed_at - CODEX_WINDOW_LENGTH) <= CODEX_RESET_TOLERANCE
+    )
 
 
-def _percent(snapshot: Optional[Dict[str, Any]]) -> Optional[float]:
+def _percent(snapshot: dict[str, Any] | None) -> float | None:
     value = (snapshot or {}).get("used_percent")
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def _delta(before: Optional[float], after: Optional[float]) -> Optional[float]:
+def _delta(before: float | None, after: float | None) -> float | None:
     """Utilization consumed by the activation. A window that did not exist before
     reads as 0%, so a missing ``before`` is treated as zero — but a missing
     ``after`` yields None rather than a fabricated number."""
@@ -681,8 +761,10 @@ def _delta(before: Optional[float], after: Optional[float]) -> Optional[float]:
 
 
 def build_prewarmer_from_config(
-    *, coordinator: Any, enabled: bool,
-    event_sink: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    *,
+    coordinator: Any,
+    enabled: bool,
+    event_sink: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> QuotaWindowPrewarmer:
     from config.settings import config
 

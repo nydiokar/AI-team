@@ -7,34 +7,34 @@ Planned refinements (keep minimal and configurable):
 - Guard entropy for very short outputs (length-aware thresholding)
 - Make structure-keyword lists configurable per TaskType via ValidationConfig
 """
+
 from __future__ import annotations
 
 import math
-from typing import List
 
 try:
     # Optional dependency; we gracefully fall back if unavailable
     from sentence_transformers import SentenceTransformer
-    import numpy as np  # type: ignore
+
     _ST_AVAILABLE = True
 except Exception:
     _ST_AVAILABLE = False
     # Type stub for when not available
     SentenceTransformer = None  # type: ignore
 
+from config.settings import ValidationConfig
 from src.core.interfaces import (
     IValidationEngine,
-    ValidationResult,
     TaskResult,
     TaskType,
+    ValidationResult,
 )
-from config.settings import ValidationConfig
 
 
 def _cosine_similarity(a, b) -> float:
     if not _ST_AVAILABLE:
         return 0.0
-    denom = (float((a ** 2).sum()) ** 0.5) * (float((b ** 2).sum()) ** 0.5)
+    denom = (float((a**2).sum()) ** 0.5) * (float((b**2).sum()) ** 0.5)
     if denom == 0:
         return 0.0
     return float((a @ b) / denom)
@@ -44,6 +44,7 @@ def _shannon_entropy(text: str) -> float:
     if not text:
         return 0.0
     from collections import Counter
+
     counts = Counter(text)
     length = len(text)
     entropy = 0.0
@@ -62,20 +63,21 @@ def _jaccard_trigram_similarity(a: str, b: str) -> float:
     b = (b or "").lower()
     if len(a) < 3 or len(b) < 3:
         return 0.0
-    grams_a = {a[i:i+3] for i in range(len(a) - 2)}
-    grams_b = {b[i:i+3] for i in range(len(b) - 2)}
+    grams_a = {a[i : i + 3] for i in range(len(a) - 2)}
+    grams_b = {b[i : i + 3] for i in range(len(b) - 2)}
     if not grams_a or not grams_b:
         return 0.0
     inter = len(grams_a & grams_b)
     union = len(grams_a | grams_b)
     return inter / union if union else 0.0
 
+
 class ValidationEngine(IValidationEngine):
     """Basic validation engine with optional sentence-transformers support."""
 
     def __init__(self, config: ValidationConfig | None = None):
         self.config = config or ValidationConfig()
-        self._model = None          # loaded lazily on first _similarity call
+        self._model = None  # loaded lazily on first _similarity call
         self._model_loaded = False  # guard so we only attempt once
 
     def _load_model(self) -> None:
@@ -113,10 +115,12 @@ class ValidationEngine(IValidationEngine):
         union = len(set_a | set_b)
         return inter / union if union else 0.0
 
-    def validate_llama_output(self, input_text: str, output: str, task_type: TaskType) -> ValidationResult:
+    def validate_llama_output(
+        self, input_text: str, output: str, task_type: TaskType
+    ) -> ValidationResult:
         similarity = self._similarity(input_text, output)
         entropy = _shannon_entropy(output)
-        issues: List[str] = []
+        issues: list[str] = []
 
         similarity_threshold = self.config.similarity_threshold
         entropy_threshold = self.config.entropy_threshold
@@ -135,25 +139,37 @@ class ValidationEngine(IValidationEngine):
         valid = len(issues) == 0
         return ValidationResult(valid=valid, similarity=similarity, entropy=entropy, issues=issues)
 
-    def validate_task_result(self, result: TaskResult, expected_files: List[str], task_type: TaskType | None = None) -> ValidationResult:
+    def validate_task_result(
+        self, result: TaskResult, expected_files: list[str], task_type: TaskType | None = None
+    ) -> ValidationResult:
         # Use output entropy as a weak signal of degenerate replies
         entropy = _shannon_entropy(result.output or "")
 
         # Basic consistency checks
-        issues: List[str] = []
+        issues: list[str] = []
         if result.success is False and not result.errors:
             issues.append("failed_without_errors")
 
         # Only meaningful for fix/analyze tasks; summarize/code_review are read-only by design
-        if result.success and expected_files and (task_type in (TaskType.FIX, TaskType.ANALYZE) if task_type is not None else False):
+        if (
+            result.success
+            and expected_files
+            and (task_type in (TaskType.FIX, TaskType.ANALYZE) if task_type is not None else False)
+        ):
             if not result.files_modified:
                 issues.append("no_files_modified_but_success")
 
         # Detect claims of modifications without evidence of files_modified
         text = (result.output or "").lower()
         claims_edit_markers = [
-            "modified:", "edited:", "updated:", "created:",
-            "apply patch", "applied patch", "wrote", "changes saved",
+            "modified:",
+            "edited:",
+            "updated:",
+            "created:",
+            "apply patch",
+            "applied patch",
+            "wrote",
+            "changes saved",
         ]
         if not result.files_modified and any(marker in text for marker in claims_edit_markers):
             issues.append("claims_modifications_without_evidence")
@@ -167,5 +183,3 @@ class ValidationEngine(IValidationEngine):
         valid = len(issues) == 0
         # We do not compute similarity here; keep it 0.0 for the structure check
         return ValidationResult(valid=valid, similarity=0.0, entropy=entropy, issues=issues)
-
-

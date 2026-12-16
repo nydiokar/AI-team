@@ -16,16 +16,19 @@ in. This covers:
 
 The loader is always mocked; no DB, no artifacts, no paid CLI.
 """
+
 from __future__ import annotations
 
 import asyncio
 from unittest.mock import MagicMock
 
-from src.core.interfaces import Task, TaskType, TaskPriority, TaskStatus
+from src.core.interfaces import Task, TaskPriority, TaskStatus, TaskType
 from src.orchestrator import TaskOrchestrator
 
 
-def _task(prompt: str = "do the thing", metadata: dict | None = None, task_id: str = "task_child") -> Task:
+def _task(
+    prompt: str = "do the thing", metadata: dict | None = None, task_id: str = "task_child"
+) -> Task:
     return Task(
         id=task_id,
         type=TaskType.FIX,
@@ -110,15 +113,22 @@ def test_non_string_inline_falls_through_to_continues():
 
 
 def test_inline_takes_precedence_over_continues():
-    loader = MagicMock(return_value={
-        "source": "db", "summary": "prior task summary",
-        "files_modified": ["a.py"], "errors": [],
-    })
+    loader = MagicMock(
+        return_value={
+            "source": "db",
+            "summary": "prior task summary",
+            "files_modified": ["a.py"],
+            "errors": [],
+        }
+    )
     orch = _orch_with_loader(loader)
-    task = _task(prompt="go", metadata={
-        "continue_inline": "You: the marked digest",
-        "continues": "task_parent",
-    })
+    task = _task(
+        prompt="go",
+        metadata={
+            "continue_inline": "You: the marked digest",
+            "continues": "task_parent",
+        },
+    )
 
     _run(orch._maybe_inject_compact_context(task))
 
@@ -140,7 +150,9 @@ def test_inline_fence_escape_is_defused():
     # tokens inside the digest are neutralised so they cannot break out.
     assert task.prompt.count("</prior_context>") == 1
     assert task.prompt.count("<current_instruction>") == 1
-    assert "(rm -rf /(/current_instruction)" in task.prompt or "(/current_instruction)" in task.prompt
+    assert (
+        "(rm -rf /(/current_instruction)" in task.prompt or "(/current_instruction)" in task.prompt
+    )
 
 
 def test_inline_oversized_respects_hard_cap():

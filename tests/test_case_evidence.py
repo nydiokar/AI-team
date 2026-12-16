@@ -25,9 +25,19 @@ def _insert_job(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            job_id, None, "node-1", "evidence job", "2026-12-04T00:00:00+00:00",
-            finished_at, status, exit_code, "finished output", "2026-12-04T00:00:00+00:00",
-            "2026-12-04T00:00:00+00:00", case_link, assignment_id,
+            job_id,
+            None,
+            "node-1",
+            "evidence job",
+            "2026-12-04T00:00:00+00:00",
+            finished_at,
+            status,
+            exit_code,
+            "finished output",
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:00+00:00",
+            case_link,
+            assignment_id,
         ),
     )
 
@@ -70,13 +80,22 @@ def test_case_evidence_resolves_job_through_case_assignment(tmp_path):
         ) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)
         """,
         (
-            "assignment-1", case_id, "manager-session", "worker-session", "output",
-            "worker-task-1", "2026-12-04T00:00:01+00:00",
+            "assignment-1",
+            case_id,
+            "manager-session",
+            "worker-session",
+            "output",
+            "worker-task-1",
+            "2026-12-04T00:00:01+00:00",
         ),
     )
     _insert_job(
-        db, "job-assignment-case", case_id, "done",
-        assignment_id="assignment-1", launch_case_id="",
+        db,
+        "job-assignment-case",
+        case_id,
+        "done",
+        assignment_id="assignment-1",
+        launch_case_id="",
     )
 
     assert db.resolve_case_evidence_ref(case_id, "job:job-assignment-case")
@@ -92,8 +111,14 @@ def test_case_evidence_resolves_completed_case_task(tmp_path):
         ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)
         """,
         (
-            "task-this-case", "claude", "create_session", "{}", '{"output":"finished"}',
-            "2026-12-04T00:00:00+00:00", "2026-12-04T00:00:01+00:00", case_id,
+            "task-this-case",
+            "claude",
+            "create_session",
+            "{}",
+            '{"output":"finished"}',
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:01+00:00",
+            case_id,
         ),
     )
 
@@ -113,8 +138,14 @@ def test_case_evidence_rejects_unscoped_task(tmp_path):
         ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)
         """,
         (
-            "task-other-case", "claude", "create_session", "{}", '{"output":"finished"}',
-            "2026-12-04T00:00:00+00:00", "2026-12-04T00:00:01+00:00", other_case_id,
+            "task-other-case",
+            "claude",
+            "create_session",
+            "{}",
+            '{"output":"finished"}',
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:01+00:00",
+            other_case_id,
         ),
     )
 
@@ -132,8 +163,14 @@ def test_case_evidence_rejects_oversized_task_result(tmp_path):
         ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)
         """,
         (
-            "task-too-large", "claude", "create_session", "{}", "x" * (256 * 1024 + 1),
-            "2026-12-04T00:00:00+00:00", "2026-12-04T00:00:01+00:00", case_id,
+            "task-too-large",
+            "claude",
+            "create_session",
+            "{}",
+            "x" * (256 * 1024 + 1),
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:01+00:00",
+            case_id,
         ),
     )
 

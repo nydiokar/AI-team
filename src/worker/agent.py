@@ -17,14 +17,13 @@ Run locally (no Tailscale required):
 """
 
 import asyncio
-import functools
 import faulthandler
+import functools
 import json
 import logging
 import os
 import queue
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -33,13 +32,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 from src.control.turn_queue import CANCEL_MANAGED_ACTION, ManagedTurnOwnership
-
 from src.core.build_info import build_info
 from src.core.process_utils import (
     WORKER_INCARNATION_ENV,
@@ -54,6 +51,7 @@ _REGISTRATION_RETRY_MAX_SECONDS = 30.0
 _MODEL_CAPABILITIES_REFRESH_SECONDS = 24 * 60 * 60
 
 logger = logging.getLogger(__name__)
+
 
 # Safety bound on the output we store in the DB result, NOT a content-truncation
 # knob. The old hard `[:4000]` cap silently lost the tail of long results before
@@ -77,9 +75,10 @@ def _bound_output(text: str) -> str:
     return text[:limit] + marker
 
 
-def _usage_from_execution_result(raw: Any) -> Optional[Dict[str, Any]]:
+def _usage_from_execution_result(raw: Any) -> dict[str, Any] | None:
     try:
         from src.services.result_text import extract_usage_from_ndjson
+
         return extract_usage_from_ndjson(getattr(raw, "raw_stdout", "") or "")
     except Exception:
         return None
@@ -96,7 +95,7 @@ def _tail_text(text: str, *, max_chars: int = 4000) -> str:
 
 def _backend_error_detail(raw: Any) -> str:
     """Build a bounded diagnostic block for normal backend failure results."""
-    parts: List[str] = []
+    parts: list[str] = []
     return_code = getattr(raw, "return_code", None)
     if return_code not in (None, 0):
         parts.append(f"exit_code={return_code}")
@@ -116,6 +115,7 @@ def _backend_error_detail(raw: Any) -> str:
 # Job watcher helpers (T3)
 # ---------------------------------------------------------------------------
 
+
 def _pid_alive(pid: int) -> bool:
     """Check if a process is still running.
 
@@ -126,6 +126,7 @@ def _pid_alive(pid: int) -> bool:
     if sys.platform == "win32":
         try:
             import ctypes
+
             PROCESS_QUERY_INFORMATION = 0x0400
             handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
             if handle:
@@ -136,11 +137,13 @@ def _pid_alive(pid: int) -> bool:
             # Fallback: try CreateToolhelp32Snapshot
             try:
                 import ctypes
+
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
                 TH32CS_SNAPPROCESS = 0x00000002
                 snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
                 if snapshot and snapshot != -1:
                     from ctypes import wintypes
+
                     class PROCESSENTRY32(ctypes.Structure):
                         _fields_ = [
                             ("dwSize", wintypes.DWORD),
@@ -154,6 +157,7 @@ def _pid_alive(pid: int) -> bool:
                             ("dwFlags", wintypes.DWORD),
                             ("szExeFile", ctypes.c_char * 260),
                         ]
+
                     pe = PROCESSENTRY32()
                     pe.dwSize = ctypes.sizeof(PROCESSENTRY32)
                     if kernel32.Process32First(snapshot, ctypes.byref(pe)):
@@ -174,7 +178,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def _unix_boot_time() -> Optional[float]:
+def _unix_boot_time() -> float | None:
     try:
         for line in Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("btime "):
@@ -184,7 +188,7 @@ def _unix_boot_time() -> Optional[float]:
     return None
 
 
-def _process_identity(pid: int) -> Dict[str, Any]:
+def _process_identity(pid: int) -> dict[str, Any]:
     """Return best-effort process identity for a PID.
 
     The watcher uses this only as a safety check after restarts. PID existence
@@ -196,20 +200,22 @@ def _process_identity(pid: int) -> Dict[str, Any]:
     if sys.platform == "win32":
         try:
             ps = (
-                "Get-CimInstance Win32_Process -Filter \"ProcessId=%d\" | "
+                f'Get-CimInstance Win32_Process -Filter "ProcessId={pid:d}" | '
                 "Select-Object -First 1 ProcessId,CreationDate,CommandLine | "
                 "ConvertTo-Json -Compress"
-            ) % pid
+            )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
                 text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 timeout=5,
                 creationflags=_NO_WINDOW,
             )
             if proc.returncode != 0 or not proc.stdout.strip():
-                return {"alive": True, "error": proc.stderr.strip() or "windows process query returned no data"}
+                return {
+                    "alive": True,
+                    "error": proc.stderr.strip() or "windows process query returned no data",
+                }
             data = json.loads(proc.stdout)
             creation = data.get("CreationDate")
             started_epoch = None
@@ -217,7 +223,9 @@ def _process_identity(pid: int) -> Dict[str, Any]:
                 # CIM returns ISO-ish text on modern PowerShell; keep parsing
                 # conservative and tolerate failure by leaving the field empty.
                 try:
-                    started_epoch = datetime.fromisoformat(str(creation).replace("Z", "+00:00")).timestamp()
+                    started_epoch = datetime.fromisoformat(
+                        str(creation).replace("Z", "+00:00")
+                    ).timestamp()
                 except Exception:
                     started_epoch = None
             return {
@@ -239,11 +247,15 @@ def _process_identity(pid: int) -> Dict[str, Any]:
         start_ticks = int(fields[19])
         ticks_per_sec = os.sysconf(os.sysconf_names.get("SC_CLK_TCK", "SC_CLK_TCK"))
         boot_time = _unix_boot_time()
-        started_epoch = (boot_time + (start_ticks / ticks_per_sec)) if boot_time is not None else None
+        started_epoch = (
+            (boot_time + (start_ticks / ticks_per_sec)) if boot_time is not None else None
+        )
         raw_cmd = cmdline_path.read_bytes()
         command = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
         if not command:
-            command = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+            command = (
+                Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+            )
         return {
             "alive": True,
             "command": command,
@@ -254,7 +266,7 @@ def _process_identity(pid: int) -> Dict[str, Any]:
         return {"alive": True, "error": f"unix process query failed: {e}"}
 
 
-def _job_identity_mismatch(job: Dict[str, Any], identity: Dict[str, Any]) -> str:
+def _job_identity_mismatch(job: dict[str, Any], identity: dict[str, Any]) -> str:
     """Return a human-readable mismatch reason, or empty string when acceptable."""
     if not identity.get("alive"):
         return identity.get("error") or "pid not found"
@@ -282,7 +294,7 @@ def _job_identity_mismatch(job: Dict[str, Any], identity: Dict[str, Any]) -> str
     return ""
 
 
-def _read_log_tail(log_path: Optional[str], max_lines: int = 20, max_chars: int = 2000) -> str:
+def _read_log_tail(log_path: str | None, max_lines: int = 20, max_chars: int = 2000) -> str:
     """Read the last N lines of a log file for the completion notification."""
     if not log_path:
         return ""
@@ -300,7 +312,7 @@ def _read_log_tail(log_path: Optional[str], max_lines: int = 20, max_chars: int 
         return ""
 
 
-def _collect_exit_code(pid: int) -> Optional[int]:
+def _collect_exit_code(pid: int) -> int | None:
     """Try to get the exit code of a finished process on Windows.
 
     On Unix, waitpid can collect it. On Windows we use process handle
@@ -309,6 +321,7 @@ def _collect_exit_code(pid: int) -> Optional[int]:
     if sys.platform == "win32":
         try:
             import ctypes
+
             PROCESS_QUERY_INFORMATION = 0x0400
             handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
             if handle:
@@ -332,6 +345,7 @@ def _collect_exit_code(pid: int) -> Optional[int]:
 # HTTP helpers — stdlib only, no httpx/requests required
 # ---------------------------------------------------------------------------
 
+
 class _HTTP:
     """Minimal synchronous HTTP wrapper using urllib."""
 
@@ -339,13 +353,13 @@ class _HTTP:
         self._base = base_url.rstrip("/")
         self._token = token
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json",
         }
 
-    def _request(self, method: str, path: str, *, data: Optional[bytes], timeout: int) -> Any:
+    def _request(self, method: str, path: str, *, data: bytes | None, timeout: int) -> Any:
         request_id = uuid.uuid4().hex[:12]
         headers = self._headers()
         headers["X-AI-Team-Request-ID"] = request_id
@@ -375,11 +389,11 @@ class _HTTP:
         data = json.dumps(body).encode() if body is not None else b""
         return self._request("POST", path, data=data, timeout=timeout)
 
-    def get(self, path: str, params: Optional[Dict[str, str]] = None, timeout: int = 10) -> Any:
+    def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
         url = f"{self._base}{path}"
         if params:
             url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-        request_path = url[len(self._base):]
+        request_path = url[len(self._base) :]
         return self._request("GET", request_path, data=None, timeout=timeout)
 
     def get_bytes(self, path: str, timeout: int = 60) -> bytes:
@@ -404,7 +418,7 @@ class _HTTP:
 async def _post_result_until_accepted(
     http: _HTTP,
     path: str,
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     *,
     label: str,
     max_runtime_sec: int = 600,
@@ -432,7 +446,10 @@ async def _post_result_until_accepted(
                 break
             logger.warning(
                 "event=%s_failed attempt=%d retry_in=%.1fs err=%s",
-                label, attempt, min(delay_sec, remaining), exc,
+                label,
+                attempt,
+                min(delay_sec, remaining),
+                exc,
             )
             await asyncio.sleep(min(delay_sec, remaining))
             delay_sec = min(delay_sec * 2, 30.0)
@@ -444,9 +461,10 @@ async def _post_result_until_accepted(
 # Nudge listener — tiny asyncio HTTP server, just accepts POST /nudge
 # ---------------------------------------------------------------------------
 
+
 def _mark_nudge_received(
     poll_event: asyncio.Event,
-    heartbeat_event: Optional[asyncio.Event] = None,
+    heartbeat_event: asyncio.Event | None = None,
 ) -> None:
     """Wake worker loops that should react immediately to a gateway nudge."""
     poll_event.set()
@@ -458,7 +476,7 @@ async def _run_nudge_listener(
     host: str,
     port: int,
     poll_event: asyncio.Event,
-    heartbeat_event: Optional[asyncio.Event] = None,
+    heartbeat_event: asyncio.Event | None = None,
     worker_token: str = "",
 ) -> None:
     """Accept nudges and fixed, token-authenticated backend auth RPCs."""
@@ -483,7 +501,8 @@ async def _run_nudge_listener(
             method, path, _version = lines[0].split(" ", 2)
             headers = {
                 key.strip().lower(): value.strip()
-                for line in lines[1:] if ":" in line
+                for line in lines[1:]
+                if ":" in line
                 for key, value in (line.split(":", 1),)
             }
             length = int(headers.get("content-length", "0"))
@@ -520,37 +539,63 @@ async def _run_nudge_listener(
                             raise BackendAuthError("backend_unsupported")
                         if action in ("poll", "input", "cancel"):
                             login_id = payload_in.get("login_id")
-                            if not isinstance(login_id, str) or len(login_id) != 32 or any(c not in "0123456789abcdef" for c in login_id):
+                            if (
+                                not isinstance(login_id, str)
+                                or len(login_id) != 32
+                                or any(c not in "0123456789abcdef" for c in login_id)
+                            ):
                                 raise ValueError("invalid_request")
-                            await asyncio.to_thread(backend_auth_session.validate_backend, login_id, backend)
-                            if type(payload_in.get("offset", 0)) is not int or not isinstance(payload_in.get("input", ""), str):
+                            await asyncio.to_thread(
+                                backend_auth_session.validate_backend, login_id, backend
+                            )
+                            if type(payload_in.get("offset", 0)) is not int or not isinstance(
+                                payload_in.get("input", ""), str
+                            ):
                                 raise ValueError("invalid_request")
                         if action == "status" and method == "GET":
-                            payload_out = await asyncio.to_thread(backend_auth_session.status, backend)
+                            payload_out = await asyncio.to_thread(
+                                backend_auth_session.status, backend
+                            )
                         elif action == "start" and method == "POST":
-                            payload_out = await asyncio.to_thread(backend_auth_session.start, backend)
+                            payload_out = await asyncio.to_thread(
+                                backend_auth_session.start, backend
+                            )
                         elif action == "poll" and method == "POST":
                             payload_out = await asyncio.to_thread(
                                 backend_auth_session.poll,
-                                str(payload_in["login_id"]), int(payload_in.get("offset", 0)),
+                                str(payload_in["login_id"]),
+                                int(payload_in.get("offset", 0)),
                             )
                         elif action == "input" and method == "POST":
                             await asyncio.to_thread(
                                 backend_auth_session.send,
-                                str(payload_in["login_id"]), str(payload_in["input"]),
+                                str(payload_in["login_id"]),
+                                str(payload_in["input"]),
                             )
                             payload_out = {"ok": True}
                         elif action == "cancel" and method == "POST":
-                            await asyncio.to_thread(backend_auth_session.cancel, str(payload_in["login_id"]))
+                            await asyncio.to_thread(
+                                backend_auth_session.cancel, str(payload_in["login_id"])
+                            )
                             payload_out = {"ok": True}
                         else:
                             status, payload = 404, {"reason": "not_found"}
                             payload_out = None
                         if payload_out is not None:
                             status, payload = 200, payload_out
-                    except (BackendAuthError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    except (
+                        BackendAuthError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                        json.JSONDecodeError,
+                    ) as exc:
                         status = 400
-                        payload = {"reason": str(exc) if isinstance(exc, BackendAuthError) else "invalid_request"}
+                        payload = {
+                            "reason": str(exc)
+                            if isinstance(exc, BackendAuthError)
+                            else "invalid_request"
+                        }
                 encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 response = (
                     f"HTTP/1.1 {status} {'OK' if status == 200 else 'Error'}\r\n"
@@ -561,12 +606,19 @@ async def _run_nudge_listener(
                 response = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
             writer.write(response)
             await asyncio.wait_for(writer.drain(), timeout=2)
-        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, UnicodeDecodeError):
+        except (
+            asyncio.IncompleteReadError,
+            asyncio.LimitOverrunError,
+            ValueError,
+            UnicodeDecodeError,
+        ):
             malformed = b'{"reason":"invalid_request"}'
             try:
                 writer.write(
                     b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"
-                    + f"Content-Length: {len(malformed)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + f"Content-Length: {len(malformed)}\r\nConnection: close\r\n\r\n".encode(
+                        "ascii"
+                    )
                     + malformed
                 )
                 await asyncio.wait_for(writer.drain(), timeout=2)
@@ -592,12 +644,16 @@ async def _run_nudge_listener(
 # Backend instantiation
 # ---------------------------------------------------------------------------
 
-def _make_backends() -> Dict[str, Any]:
+
+def _make_backends() -> dict[str, Any]:
     from src.backends.registry import build_backends
+
     return build_backends()
 
 
-def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any]] = None) -> Dict[str, List[Dict[str, Any]]]:
+def _discover_node_models(
+    backends: list[str], instances: dict[str, Any] | None = None
+) -> dict[str, list[dict[str, Any]]]:
     """Discover model descriptors from the CLIs installed on this worker.
 
     The gateway must not invent or merge model names: an empty result for a
@@ -609,30 +665,49 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
     """
     from config.models import available_options as _available_options
 
-    discovered: Dict[str, List[Dict[str, Any]]] = {}
+    discovered: dict[str, list[dict[str, Any]]] = {}
     if "codex" in backends:
         try:
             runtime = (instances or {}).get("codex")
             rows = runtime.list_models() if runtime is not None else []
             configured_default = (os.getenv("CODEX_DEFAULT_MODEL") or "").strip()
-            model_names = {row.get("model") or row.get("id") for row in rows if isinstance(row, dict)}
+            model_names = {
+                row.get("model") or row.get("id") for row in rows if isinstance(row, dict)
+            }
             use_configured_default = configured_default in model_names
             discovered["codex"] = [
-                {"name": name, "is_default": (name == configured_default if use_configured_default else bool(row.get("isDefault"))),
-                 "efforts": [entry.get("reasoningEffort") for entry in row.get("supportedReasoningEfforts", [])
-                             if isinstance(entry, dict) and isinstance(entry.get("reasoningEffort"), str)]}
+                {
+                    "name": name,
+                    "is_default": (
+                        name == configured_default
+                        if use_configured_default
+                        else bool(row.get("isDefault"))
+                    ),
+                    "efforts": [
+                        entry.get("reasoningEffort")
+                        for entry in row.get("supportedReasoningEfforts", [])
+                        if isinstance(entry, dict) and isinstance(entry.get("reasoningEffort"), str)
+                    ],
+                }
                 for row in rows
                 if isinstance((name := row.get("model") or row.get("id")), str) and name.strip()
             ]
         except Exception as exc:
             # A missing binary is an install/PATH condition, not a bug: one line, no traceback.
-            logger.warning("event=node_model_discovery_failed backend=codex error=%s", exc,
-                           exc_info=not isinstance(exc, FileNotFoundError))
+            logger.warning(
+                "event=node_model_discovery_failed backend=codex error=%s",
+                exc,
+                exc_info=not isinstance(exc, FileNotFoundError),
+            )
             discovered["codex"] = []
     for catalog_backend in ("claude", "opencode", "opencode-server"):
         if catalog_backend in backends:
             discovered[catalog_backend] = [
-                {"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])}
+                {
+                    "name": o.name,
+                    "is_default": o.is_default,
+                    "efforts": list(o.supported_efforts or []),
+                }
                 for o in _available_options(catalog_backend)
             ]
     return discovered
@@ -642,9 +717,9 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
 # Session helper
 # ---------------------------------------------------------------------------
 
-def _make_session_from_payload(payload: Dict[str, Any]) -> Any:
+
+def _make_session_from_payload(payload: dict[str, Any]) -> Any:
     """Reconstruct a Session-like object from the task payload."""
-    from src.services import SessionStore
     from src.core.interfaces import Session, SessionStatus
 
     session_dict = payload.get("session")
@@ -657,8 +732,8 @@ def _make_session_from_payload(payload: Dict[str, Any]) -> Any:
         backend=session_dict.get("backend", "claude"),
         repo_path=session_dict.get("repo_path", ""),
         status=SessionStatus.BUSY,
-        created_at=session_dict.get("created_at", datetime.now(tz=timezone.utc).isoformat()),
-        updated_at=datetime.now(tz=timezone.utc).isoformat(),
+        created_at=session_dict.get("created_at", datetime.now(tz=UTC).isoformat()),
+        updated_at=datetime.now(tz=UTC).isoformat(),
         machine_id=session_dict.get("machine_id", ""),
         backend_session_id=session_dict.get("backend_session_id", ""),
         model=session_dict.get("model") or None,
@@ -671,7 +746,20 @@ def _make_session_from_payload(payload: Dict[str, Any]) -> Any:
     # must likewise travel: it is the Worker-role tier opt-in `_role_boot` reads,
     # so a node-pinned role-ful worker boots with the Worker role instead of
     # role-less (same carrier-coupling class as `case_role`).
-    for attr in ("telegram_chat_id", "telegram_thread_id", "owner_user_id", "last_user_message", "driver_type", "driver_status", "cache_health", "cache_unhealthy_count", "previous_backend_session_ids", "case_role", "current_case_id", "role_boot"):
+    for attr in (
+        "telegram_chat_id",
+        "telegram_thread_id",
+        "owner_user_id",
+        "last_user_message",
+        "driver_type",
+        "driver_status",
+        "cache_health",
+        "cache_unhealthy_count",
+        "previous_backend_session_ids",
+        "case_role",
+        "current_case_id",
+        "role_boot",
+    ):
         if attr in session_dict:
             setattr(session, attr, session_dict[attr])
     return session
@@ -691,12 +779,12 @@ class StagedFileMissing(Exception):
 
 
 async def _fetch_staged_file(
-    staged: Dict[str, Any],
-    payload: Dict[str, Any],
+    staged: dict[str, Any],
+    payload: dict[str, Any],
     http: "_HTTP",
     delete: bool = True,
     strict: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Fetch a staged file from the controller and save it into the session's uploads dir.
 
     Returns the local path string on success, None on failure.
@@ -722,7 +810,9 @@ async def _fetch_staged_file(
     try:
         file_bytes = await asyncio.to_thread(http.get_bytes, f"/files/{file_id}")
         dest.write_bytes(file_bytes)
-        logger.info("event=staged_file_fetched file_id=%s dest=%s size=%d", file_id, dest, len(file_bytes))
+        logger.info(
+            "event=staged_file_fetched file_id=%s dest=%s size=%d", file_id, dest, len(file_bytes)
+        )
     except Exception as e:
         logger.error("event=staged_file_fetch_failed file_id=%s err=%s", file_id, e)
         if strict and isinstance(e, urllib.error.HTTPError) and e.code == 404:
@@ -733,7 +823,7 @@ async def _fetch_staged_file(
     return str(dest)
 
 
-async def _delete_staged_file(staged: Dict[str, Any], http: "_HTTP") -> None:
+async def _delete_staged_file(staged: dict[str, Any], http: "_HTTP") -> None:
     """Best-effort removal of the controller's staged copy."""
     file_id = staged.get("file_id", "")
     try:
@@ -742,15 +832,23 @@ async def _delete_staged_file(staged: Dict[str, Any], http: "_HTTP") -> None:
         logger.warning("event=staged_file_cleanup_failed file_id=%s err=%s", file_id, e)
 
 
-def _execution_payload(raw: Any, session: Any, action: str, elapsed: float, error_detail: str,
-                       errors: list[str], usage: dict | None, invocation_id: str) -> Dict[str, Any]:
+def _execution_payload(
+    raw: Any,
+    session: Any,
+    action: str,
+    elapsed: float,
+    error_detail: str,
+    errors: list[str],
+    usage: dict | None,
+    invocation_id: str,
+) -> dict[str, Any]:
     return {
         "success": raw.success,
         "output": _bound_output(raw.output or ""),
         "errors": errors,
         "files_modified": list(raw.files_modified or []),
         "execution_time": elapsed,
-        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+        "timestamp": datetime.now(tz=UTC).isoformat(),
         "return_code": getattr(raw, "return_code", 0),
         "error_detail": error_detail,
         # Ship the FULL backend transcript + stderr, not just the bounded
@@ -762,25 +860,37 @@ def _execution_payload(raw: Any, session: Any, action: str, elapsed: float, erro
         "raw_stderr": _bound_output(getattr(raw, "raw_stderr", "") or ""),
         "error_class": getattr(raw, "error_class", "") or "",
         "backend_session_id": raw.backend_session_id or "",
-        "driver_type": getattr(session, "driver_type", "") if action in ("create_session", "resume_session") else "",
-        "driver_status": getattr(session, "driver_status", "") if action in ("create_session", "resume_session") else "",
-        "cache_health": getattr(session, "cache_health", "unknown") if action in ("create_session", "resume_session") else "unknown",
-        "cache_unhealthy_count": int(getattr(session, "cache_unhealthy_count", 0) or 0) if action in ("create_session", "resume_session") else 0,
-        "previous_backend_session_ids": list(getattr(session, "previous_backend_session_ids", []) or []) if action in ("create_session", "resume_session") else [],
+        "driver_type": getattr(session, "driver_type", "")
+        if action in ("create_session", "resume_session")
+        else "",
+        "driver_status": getattr(session, "driver_status", "")
+        if action in ("create_session", "resume_session")
+        else "",
+        "cache_health": getattr(session, "cache_health", "unknown")
+        if action in ("create_session", "resume_session")
+        else "unknown",
+        "cache_unhealthy_count": int(getattr(session, "cache_unhealthy_count", 0) or 0)
+        if action in ("create_session", "resume_session")
+        else 0,
+        "previous_backend_session_ids": list(
+            getattr(session, "previous_backend_session_ids", []) or []
+        )
+        if action in ("create_session", "resume_session")
+        else [],
         "usage": usage,
         "telemetry_invocation_id": invocation_id,
     }
 
 
 async def _execute_task(
-    task_row: Dict[str, Any],
-    backends: Dict[str, Any],
+    task_row: dict[str, Any],
+    backends: dict[str, Any],
     http: Optional["_HTTP"] = None,
     telemetry_sink: Any = None,
     node_id: str = "",
     ownership: Any = None,
     on_process: Any = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Execute one task row from mesh_tasks. Returns an ExecutionResultPayload-compatible dict.
 
     [A82 Stage 3] ``ownership`` (a ``turn_queue.ManagedTurnOwnership``) marks a
@@ -800,28 +910,40 @@ async def _execute_task(
 
     if (
         not isinstance(payload, dict)
-        or any(payload.get(key) is not None and not isinstance(payload[key], dict)
-               for key in ("metadata", "session"))
+        or any(
+            payload.get(key) is not None and not isinstance(payload[key], dict)
+            for key in ("metadata", "session")
+        )
         or not isinstance(payload.get("prompt", ""), str)
-        or (isinstance(payload.get("metadata"), dict)
+        or (
+            isinstance(payload.get("metadata"), dict)
             and payload["metadata"].get("staged_file") is not None
-            and not isinstance(payload["metadata"]["staged_file"], dict))
+            and not isinstance(payload["metadata"]["staged_file"], dict)
+        )
     ):
         return {
-            "success": False, "output": "", "files_modified": [],
-            "errors": ["malformed task payload"], "error_class": "invalid_task_payload",
-            "execution_time": 0.0, "return_code": 1,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "success": False,
+            "output": "",
+            "files_modified": [],
+            "errors": ["malformed task payload"],
+            "error_class": "invalid_task_payload",
+            "execution_time": 0.0,
+            "return_code": 1,
+            "timestamp": datetime.now(tz=UTC).isoformat(),
         }
     action = task_row.get("action", "run_oneoff")
     if not managed and action in ("create_session", "resume_session", "compact_session"):
         # Refuse before fetching/deleting any staged attachment or emitting
         # invocation facts: the canonical queue is the only session entry.
         return {
-            "success": False, "output": "", "files_modified": [],
+            "success": False,
+            "output": "",
+            "files_modified": [],
             "errors": ["session turns require a claimed queue attempt"],
-            "error_class": "managed_unsupported", "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(), "return_code": 1,
+            "error_class": "managed_unsupported",
+            "execution_time": 0.0,
+            "timestamp": datetime.now(tz=UTC).isoformat(),
+            "return_code": 1,
         }
     if managed and action not in ("create_session", "resume_session", "compact_session"):
         return {
@@ -830,17 +952,19 @@ async def _execute_task(
             "errors": [f"managed turn refused: action {action!r} has no managed execution path"],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "error_class": "managed_unsupported",
         }
 
     # Fetch any file staged on the controller before backend execution
     staged = (payload.get("metadata") or {}).get("staged_file")
-    fetched: Optional[str] = None
+    fetched: str | None = None
     if staged and http is not None:
         try:
-            fetched = await _fetch_staged_file(staged, payload, http, delete=not managed, strict=managed)
+            fetched = await _fetch_staged_file(
+                staged, payload, http, delete=not managed, strict=managed
+            )
         except StagedFileMissing:
             # [A82 pre-cutover rework, F4] Definitively gone (404): a terminal,
             # visible failure — a requeue could never fetch it (it would block
@@ -848,11 +972,13 @@ async def _execute_task(
             return {
                 "success": False,
                 "output": "",
-                "errors": [f"staged_file_missing: {str(staged.get('file_id', ''))[:64]} "
-                           "(the gateway no longer holds the attachment; re-send it)"],
+                "errors": [
+                    f"staged_file_missing: {str(staged.get('file_id', ''))[:64]} "
+                    "(the gateway no longer holds the attachment; re-send it)"
+                ],
                 "files_modified": [],
                 "execution_time": 0.0,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "timestamp": datetime.now(tz=UTC).isoformat(),
                 "return_code": 1,
                 "error_class": "staged_file_missing",
             }
@@ -866,7 +992,7 @@ async def _execute_task(
             "errors": [f"staged_file_unavailable: {str(staged.get('file_id', ''))[:64]}"],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "error_class": "managed_conflict",
         }
@@ -876,6 +1002,7 @@ async def _execute_task(
     # these here precisely because it cannot touch the worker's filesystem.
     if action == "inspect":
         from src.services.inspect_ops import run_inspect_op
+
         meta = payload.get("metadata") or {}
         op = meta.get("op", "")
         repo_path = meta.get("repo_path", "") or (payload.get("session") or {}).get("repo_path", "")
@@ -887,7 +1014,7 @@ async def _execute_task(
             "errors": [inspect_result["error"]] if "error" in inspect_result else [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0 if "error" not in inspect_result else 1,
             "inspect": inspect_result,
         }
@@ -900,7 +1027,7 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
 
@@ -909,42 +1036,71 @@ async def _execute_task(
         # turn may be interrupted. Historical session-wide requests fail visibly.
         session = _make_session_from_payload(payload)
         turn_uuid = payload.get("turn_uuid")
-        if session is None or not isinstance(turn_uuid, str) or not turn_uuid or len(turn_uuid) > 256:
+        if (
+            session is None
+            or not isinstance(turn_uuid, str)
+            or not turn_uuid
+            or len(turn_uuid) > 256
+        ):
             return {
-                "success": False, "output": "", "errors": ["cancellation requires a target turn_uuid"],
-                "error_class": "invalid_cancellation_target", "files_modified": [],
-                "execution_time": 0.0, "return_code": 1,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "success": False,
+                "output": "",
+                "errors": ["cancellation requires a target turn_uuid"],
+                "error_class": "invalid_cancellation_target",
+                "files_modified": [],
+                "execution_time": 0.0,
+                "return_code": 1,
+                "timestamp": datetime.now(tz=UTC).isoformat(),
             }
         backend = backends.get(session.backend or "claude")
         try:
             delivered = bool(await asyncio.to_thread(backend.cancel, session, turn_uuid))
         except Exception as exc:
             return {
-                "success": False, "output": "", "errors": [f"cancel failed: {type(exc).__name__}"],
-                "error_class": "cancellation_failed", "files_modified": [],
-                "execution_time": 0.0, "return_code": 1,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "success": False,
+                "output": "",
+                "errors": [f"cancel failed: {type(exc).__name__}"],
+                "error_class": "cancellation_failed",
+                "files_modified": [],
+                "execution_time": 0.0,
+                "return_code": 1,
+                "timestamp": datetime.now(tz=UTC).isoformat(),
             }
         return {
-            "success": delivered, "output": "cancel delivered or armed" if delivered else "target not running",
-            "errors": [] if delivered else ["target not running"], "files_modified": [],
-            "execution_time": 0.0, "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "success": delivered,
+            "output": "cancel delivered or armed" if delivered else "target not running",
+            "errors": [] if delivered else ["target not running"],
+            "files_modified": [],
+            "execution_time": 0.0,
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0 if delivered else 1,
         }
 
     if action == "cancel_codex":
         from src.backends.codex_ownership import CodexOwnership
+
         target = payload.get("target_task_id")
         if not isinstance(target, str) or not target or len(target) > 256:
-            return {"success": False, "output": "", "errors": ["Invalid cancellation target"], "execution_time": 0.0}
+            return {
+                "success": False,
+                "output": "",
+                "errors": ["Invalid cancellation target"],
+                "execution_time": 0.0,
+            }
+
         def request_cancel() -> None:
             CodexOwnership().request_cancel(target)
+
         try:
             await asyncio.to_thread(request_cancel)
         except Exception as exc:
             return {"success": False, "output": "", "errors": [str(exc)], "execution_time": 0.0}
-        return {"success": True, "output": "Cancellation requested", "errors": [], "execution_time": 0.0}
+        return {
+            "success": True,
+            "output": "Cancellation requested",
+            "errors": [],
+            "execution_time": 0.0,
+        }
 
     # Session close: the gateway dispatches this when a mesh session is /closed
     # so the OWNING worker actually tears down its pooled backend session (frees
@@ -963,11 +1119,13 @@ async def _execute_task(
                 except Exception as e:
                     logger.warning(
                         "event=close_session_backend_failed session_id=%s err=%s",
-                        getattr(session, "session_id", ""), e,
+                        getattr(session, "session_id", ""),
+                        e,
                     )
         logger.info(
             "event=close_session_handled session_id=%s closed=%s",
-            getattr(session, "session_id", "") if session else "", closed,
+            getattr(session, "session_id", "") if session else "",
+            closed,
         )
         return {
             "success": True,
@@ -975,7 +1133,7 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
 
@@ -988,7 +1146,7 @@ async def _execute_task(
             "output": "",
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
         }
 
@@ -1000,6 +1158,7 @@ async def _execute_task(
         TelemetryContext,
         build_event,
     )
+
     sink = telemetry_sink or NullTelemetrySink()
     session_payload = payload.get("session") or {}
     telemetry_meta = payload.get("telemetry") or {}
@@ -1026,7 +1185,7 @@ async def _execute_task(
         else None
     )
 
-    def _emit(name: str, attributes: Dict[str, Any]) -> None:
+    def _emit(name: str, attributes: dict[str, Any]) -> None:
         if context is None:
             return
         try:
@@ -1060,8 +1219,8 @@ async def _execute_task(
 
     session = None
     try:
-        from src.core.interfaces import ExecutionResult as _ER
         from src.core.backend_call import call_backend
+        from src.core.interfaces import ExecutionResult as _ER
 
         if action in ("create_session", "resume_session", "compact_session"):
             from src.control.turn_queue import ManagedUnsupportedError
@@ -1073,7 +1232,9 @@ async def _execute_task(
             if session is None:
                 raise ValueError("Session payload missing for session action")
             turn = turn_control(
-                ownership.turn_uuid, ownership=ownership, on_process=on_process,
+                ownership.turn_uuid,
+                ownership=ownership,
+                on_process=on_process,
             )
             if action == "compact_session":
                 method = backend.compact_session
@@ -1086,18 +1247,32 @@ async def _execute_task(
                 method = backend.resume_session
                 args = (session, prompt or session.last_user_message or "")
             raw = await asyncio.to_thread(
-                call_backend, functools.partial(method, turn=turn), *args,
-                telemetry_context=context, telemetry_sink=sink,
+                call_backend,
+                functools.partial(method, turn=turn),
+                *args,
+                telemetry_context=context,
+                telemetry_sink=sink,
             )
-            if staged and http is not None and getattr(raw, "error_class", "") not in (
-                "managed_conflict", "recovery_required", "recovery_ambiguity",
+            if (
+                staged
+                and http is not None
+                and getattr(raw, "error_class", "")
+                not in (
+                    "managed_conflict",
+                    "recovery_required",
+                    "recovery_ambiguity",
+                )
             ):
                 await _delete_staged_file(staged, http)
         elif action == "run_oneoff":
             cwd = payload.get("metadata", {}).get("cwd", "")
             raw = await asyncio.to_thread(
-                call_backend, backend.run_oneoff, cwd, prompt,
-                telemetry_context=context, telemetry_sink=sink,
+                call_backend,
+                backend.run_oneoff,
+                cwd,
+                prompt,
+                telemetry_context=context,
+                telemetry_sink=sink,
             )
         else:
             raise ValueError(f"unsupported task action: {action}")
@@ -1136,8 +1311,16 @@ async def _execute_task(
                 sink.flush()
             except Exception:
                 pass
-            return _execution_payload(raw, session, action, elapsed, error_detail, errors, usage,
-                                      context.invocation_id if context else "")
+            return _execution_payload(
+                raw,
+                session,
+                action,
+                elapsed,
+                error_detail,
+                errors,
+                usage,
+                context.invocation_id if context else "",
+            )
         # Fallback for legacy return types
         _emit(
             "invocation.completed",
@@ -1153,14 +1336,16 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": elapsed,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
             "telemetry_invocation_id": context.invocation_id if context else "",
         }
     except Exception as e:
         elapsed = time.monotonic() - start
         import traceback as _tb
+
         from src.core.observability import emit_event
+
         detail = _tb.format_exc()
         error_class = type(e).__name__
         concise = f"{error_class}: {e}"
@@ -1196,7 +1381,7 @@ async def _execute_task(
             "error_detail": detail[:4000],
             "files_modified": [],
             "execution_time": elapsed,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "telemetry_invocation_id": context.invocation_id if context else "",
             "error_class": getattr(e, "code", "") or error_class,
@@ -1206,6 +1391,7 @@ async def _execute_task(
 # ---------------------------------------------------------------------------
 # Live activity forwarder (remote worker → gateway SSE)
 # ---------------------------------------------------------------------------
+
 
 class _ActivityForwarder:
     """Best-effort background sender for live ``task_activity`` signals.
@@ -1227,19 +1413,17 @@ class _ActivityForwarder:
     def __init__(self, http: "_HTTP", node_id: str, *, max_queue: int = 256) -> None:
         self._http = http
         self._node_id = node_id
-        self._q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=max_queue)
+        self._q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_queue)
         self._stats_lock = threading.Lock()
         self._sent = 0
         self._failed = 0
         self._dropped = 0
         self._consecutive_failures = 0
         self._degraded = False
-        self._thread = threading.Thread(
-            target=self._run, name="activity-forwarder", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name="activity-forwarder", daemon=True)
         self._thread.start()
 
-    def stats(self) -> Dict[str, int]:
+    def stats(self) -> dict[str, int]:
         """Observable counters for tests/health — never silently invisible."""
         with self._stats_lock:
             return {
@@ -1249,7 +1433,7 @@ class _ActivityForwarder:
                 "consecutive_failures": self._consecutive_failures,
             }
 
-    def offer(self, payload: Dict[str, Any]) -> None:
+    def offer(self, payload: dict[str, Any]) -> None:
         """Observability forwarder hook — enqueue a task_activity event, else ignore."""
         if payload.get("event") != "task_activity":
             return
@@ -1275,7 +1459,8 @@ class _ActivityForwarder:
             if dropped == 1 or dropped % 100 == 0:
                 logger.warning(
                     "event=activity_forward_dropped reason=queue_full node_id=%s dropped_total=%d",
-                    self._node_id, dropped,
+                    self._node_id,
+                    dropped,
                 )
 
     def _run(self) -> None:
@@ -1296,7 +1481,10 @@ class _ActivityForwarder:
                 if streak == 1 or streak % 50 == 0:
                     logger.warning(
                         "event=activity_forward_failed node_id=%s err_class=%s consecutive=%d failed_total=%d",
-                        self._node_id, type(e).__name__, streak, failed_total,
+                        self._node_id,
+                        type(e).__name__,
+                        streak,
+                        failed_total,
                     )
                 continue
             with self._stats_lock:
@@ -1309,7 +1497,9 @@ class _ActivityForwarder:
             if was_degraded:
                 logger.info(
                     "event=activity_forward_recovered node_id=%s sent_total=%d failed_total=%d",
-                    self._node_id, sent_total, failed_total,
+                    self._node_id,
+                    sent_total,
+                    failed_total,
                 )
 
 
@@ -1317,12 +1507,15 @@ class _ActivityForwarder:
 # Worker daemon
 # ---------------------------------------------------------------------------
 
+
 class WorkerAgent:
     def __init__(self) -> None:
         from src.worker.config import WorkerConfig
+
         self.cfg = WorkerConfig.from_env()
         self._http = _HTTP(self.cfg.controller_url, self.cfg.worker_token)
         from src.control.telemetry_sink import build_runtime_telemetry_sink
+
         self._telemetry_sink = build_runtime_telemetry_sink(
             node_id=self.cfg.node_id,
             base_url=self.cfg.controller_url,
@@ -1337,16 +1530,20 @@ class WorkerAgent:
         except Exception:
             logger.warning("event=telemetry_spool_replay_failed", exc_info=True)
         self._backends = _make_backends()
-        self._active: Dict[str, asyncio.Task] = {}   # task_id → asyncio.Task
-        self._active_meta: Dict[str, Dict[str, Any]] = {}
+        self._active: dict[str, asyncio.Task] = {}  # task_id → asyncio.Task
+        self._active_meta: dict[str, dict[str, Any]] = {}
         self._shutdown = asyncio.Event()
         self._poll_now = asyncio.Event()
         self._heartbeat_now = asyncio.Event()
         self._semaphore = asyncio.Semaphore(self.cfg.max_concurrent)
         self._codex_control_semaphore = asyncio.Semaphore(4)
-        self._slots_used: int = 0  # semaphore-acquired count; differs from len(_active) which includes queued tasks
+        self._slots_used: int = (
+            0  # semaphore-acquired count; differs from len(_active) which includes queued tasks
+        )
         self._inflight_sessions: set = set()  # session_ids with a claimed, executing turn task
-        self._job_procs: Dict[str, subprocess.Popen] = {}  # job_id → Popen (kept alive for exit-code retrieval)
+        self._job_procs: dict[
+            str, subprocess.Popen
+        ] = {}  # job_id → Popen (kept alive for exit-code retrieval)
         self._canary = (os.getenv("WORKER_CANARY") or "").lower() in {"1", "true", "yes"}
         self._incarnation_id = uuid.uuid4().hex
         self._model_capabilities = _discover_node_models(self.cfg.backends, self._backends)
@@ -1358,7 +1555,7 @@ class WorkerAgent:
         # children safe.
         os.environ[WORKER_NODE_ENV] = self.cfg.node_id
         os.environ[WORKER_INCARNATION_ENV] = self._incarnation_id
-        self._activity_forwarder: Optional[_ActivityForwarder] = None
+        self._activity_forwarder: _ActivityForwarder | None = None
         # [A82 Stage 3] Managed (protocol-1) result spool + bookkeeping. Stored
         # under the carrier state dir (outside repo source); replayed on boot so a
         # delivered-but-unacked result survives restart (design §6, WRK04).
@@ -1373,21 +1570,22 @@ class WorkerAgent:
         # `_active_meta` (which is published in heartbeat `active_task_details`):
         # the claim token is an execution credential and must never reach a
         # telemetry/status view. task_id -> {"claim_token", "status"}.
-        self._managed_claims: Dict[str, Dict[str, Any]] = {}
+        self._managed_claims: dict[str, dict[str, Any]] = {}
         # Bounded result delivery (design §7: 2 concurrent deliveries) and the
         # set currently being delivered, so replay never double-posts.
         from src.worker.managed_result_spool import MAX_CONCURRENT_DELIVERIES
+
         self._result_delivery_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DELIVERIES)
         self._delivering: set = set()
         # Envelopes the server refused whose dead-letter move failed: skipped by
         # replay (never re-POSTed forever).
         self._delivery_parked: set = set()
         # Rate limit for re-probing held (no-proof) attempts against the server.
-        self._held_probe_at: Dict[str, float] = {}
+        self._held_probe_at: dict[str, float] = {}
         self._held_probe_interval_sec: float = 60.0
         # Set when a managed result cannot be reconciled (oversize / disk
         # failure): stop claiming NEW managed turns (design §7).
-        self._managed_claims_blocked: Optional[str] = None
+        self._managed_claims_blocked: str | None = None
         self._restore_managed_claims_block()
         # Separate small bounded capacity for control cancellation (design §7);
         # already provided by `_codex_control_semaphore` — referenced by the
@@ -1413,7 +1611,9 @@ class WorkerAgent:
         lifts. Other blocks (spool write failure) are left untouched."""
         if self._result_spool is not None and self._result_spool.has_oversize_artifacts():
             self._managed_claims_blocked = "oversize_artifact_requires_recovery"
-        elif str(self._managed_claims_blocked or "").startswith(("oversize_result:", "oversize_artifact")):
+        elif str(self._managed_claims_blocked or "").startswith(
+            ("oversize_result:", "oversize_artifact")
+        ):
             self._managed_claims_blocked = None
 
     def _carrier_state_dir(self) -> str:
@@ -1436,11 +1636,7 @@ class WorkerAgent:
         """
         tid = task_id.get("id") if isinstance(task_id, dict) else task_id
         pending_delivery = getattr(self, "_pending_result_delivery", set())
-        return (
-            tid in self._active
-            or tid in self._active_meta
-            or tid in pending_delivery
-        )
+        return tid in self._active or tid in self._active_meta or tid in pending_delivery
 
     def _should_schedule(self, task_id: str) -> bool:
         """True iff a fetched id is NOT already tracked and should get a handler
@@ -1460,9 +1656,7 @@ class WorkerAgent:
             slots = 0
         return len(self._active) < max(1, slots) * 2
 
-    def _reserve_result_envelope(
-        self, task_id: str, claim_token: str, nbytes: int
-    ) -> Optional[Any]:
+    def _reserve_result_envelope(self, task_id: str, claim_token: str, nbytes: int) -> Any | None:
         """Reserve a single managed result-envelope allowance BEFORE start
         (WRK05; design §6). Returns a reservation, or ``None`` when the spool is
         full / the estimate is oversize — in which case the turn is left PENDING
@@ -1492,9 +1686,7 @@ class WorkerAgent:
             logger.info("event=managed_result_spool_replayed count=%d", replayed)
         return replayed
 
-    def _prune_result_spool_on_receipt(
-        self, task_id: str, claim_token: str, receipt: Any
-    ) -> bool:
+    def _prune_result_spool_on_receipt(self, task_id: str, claim_token: str, receipt: Any) -> bool:
         """Remove a spooled managed result ONLY on a durable accepted/stale
         receipt that matches task AND token (WRK04b; design §6). A bare HTTP
         timeout or a 2xx with no matching receipt does NOT prune — the envelope
@@ -1509,7 +1701,7 @@ class WorkerAgent:
             self._claim_forget(task_id)
         return pruned
 
-    def _managed_shutdown_release_ok(self, task_row: Dict[str, Any]) -> bool:
+    def _managed_shutdown_release_ok(self, task_row: dict[str, Any]) -> bool:
         """Guard for graceful shutdown (WRK06; design §6/§7): may this task's
         ownership be released on shutdown?
 
@@ -1528,14 +1720,14 @@ class WorkerAgent:
             return status == "claimed"
         return True
 
-    def _managed_backends(self) -> List[str]:
+    def _managed_backends(self) -> list[str]:
         """Registered adapters whose native runtime can honor queue turns."""
         from src.backends.registry import available_session_backends
 
         return list(available_session_backends(self.cfg.backends, self._backends or {}))
 
     # --- durable claim records (B2) ------------------------------------- #
-    def _claim_record(self, task_id: str, **fields: Any) -> Dict[str, Any]:
+    def _claim_record(self, task_id: str, **fields: Any) -> dict[str, Any]:
         """Write-through update of the attempt record (memory + durable store).
         Raises ``ResultSpoolError`` if it cannot be persisted."""
         rec = dict(self._managed_claims.get(task_id) or {})
@@ -1560,17 +1752,23 @@ class WorkerAgent:
             try:
                 self._result_spool.resolve_oversize(Path(str(rec["oversize_artifact"])))
             except Exception:
-                logger.error("event=managed_oversize_resolve_failed task_id=%s", task_id, exc_info=True)
+                logger.error(
+                    "event=managed_oversize_resolve_failed task_id=%s", task_id, exc_info=True
+                )
             self._restore_managed_claims_block()
         turn_uuid = rec.get("turn_uuid")
         backend = (self._backends or {}).get(str(rec.get("backend") or ""))
         forget = getattr(backend, "forget_turn", None)
         if turn_uuid and callable(forget):
-            session = self._session_for(str(rec.get("session_id") or ""), str(rec.get("backend") or ""))
+            session = self._session_for(
+                str(rec.get("session_id") or ""), str(rec.get("backend") or "")
+            )
             try:
                 await asyncio.to_thread(forget, session, turn_uuid)
             except Exception:
-                logger.warning("event=managed_forget_turn_failed task_id=%s", task_id, exc_info=True)
+                logger.warning(
+                    "event=managed_forget_turn_failed task_id=%s", task_id, exc_info=True
+                )
 
     def _claim_forget(self, task_id: str) -> None:
         self._managed_claims.pop(task_id, None)
@@ -1580,7 +1778,9 @@ class WorkerAgent:
         if self._claim_store is not None:
             self._claim_store.remove(task_id)
 
-    def _session_for(self, session_id: str, backend: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    def _session_for(
+        self, session_id: str, backend: str, payload: dict[str, Any] | None = None
+    ) -> Any:
         session_dict = dict((payload or {}).get("session") or {})
         session_dict.setdefault("session_id", session_id)
         session_dict.setdefault("backend", backend)
@@ -1594,7 +1794,9 @@ class WorkerAgent:
         try:
             return bool(await asyncio.to_thread(probe, session))
         except Exception:
-            logger.warning("event=managed_quiescence_probe_failed backend=%s", backend_name, exc_info=True)
+            logger.warning(
+                "event=managed_quiescence_probe_failed backend=%s", backend_name, exc_info=True
+            )
             return False
 
     def _backend_quiescence_reason(self, backend_name: str, session: Any) -> str:
@@ -1606,7 +1808,9 @@ class WorkerAgent:
         try:
             return str(probe(session) or "")[:300]
         except Exception:
-            logger.warning("event=managed_quiescence_reason_failed backend=%s", backend_name, exc_info=True)
+            logger.warning(
+                "event=managed_quiescence_reason_failed backend=%s", backend_name, exc_info=True
+            )
             return ""
 
     def _is_definitive_refusal(self, exc: BaseException) -> bool:
@@ -1616,7 +1820,7 @@ class WorkerAgent:
             and exc.code not in (408, 429)
         )
 
-    def _sender_caps(self) -> Dict[str, Tuple[int, str]]:
+    def _sender_caps(self) -> dict[str, tuple[int, str]]:
         """[A82 Stage 5] session_id → (generation, raw capability) held by THIS
         carrier process. Memory only: never persisted, logged or published."""
         caps = self.__dict__.get("_sender_cap_cache")
@@ -1625,11 +1829,11 @@ class WorkerAgent:
             self.__dict__["_sender_cap_cache"] = caps
         return caps
 
-    def _held_sender_generation(self, session_id: str) -> Optional[int]:
+    def _held_sender_generation(self, session_id: str) -> int | None:
         held = self._sender_caps().get(session_id) if session_id else None
         return held[0] if held else None
 
-    def _case_caps(self) -> Dict[str, Tuple[str, str, bool]]:
+    def _case_caps(self) -> dict[str, tuple[str, str, bool]]:
         """session_id → (capability id, raw token, birth-only flag), in memory."""
         caps = self.__dict__.get("_case_cap_cache")
         if caps is None:
@@ -1637,21 +1841,24 @@ class WorkerAgent:
             self.__dict__["_case_cap_cache"] = caps
         return caps
 
-    def _held_case_capability_id(self, session_id: str) -> Optional[str]:
+    def _held_case_capability_id(self, session_id: str) -> str | None:
         held = self._case_caps().get(session_id) if session_id else None
         return held[0] if held else None
 
     def _provision_case_capability(
-        self, session_id: str, backend_name: str, grant: Any,
+        self,
+        session_id: str,
+        backend_name: str,
+        grant: Any,
     ) -> bool:
         """Provision claim authority into the backend session without persisting it."""
         if not session_id:
             return False
         caps = self._case_caps()
         held = caps.get(session_id)
-        token: Optional[str] = None
+        token: str | None = None
         birth: bool = False
-        update_cache: Optional[tuple[str, str, bool]] = None
+        update_cache: tuple[str, str, bool] | None = None
         if isinstance(grant, dict):
             capability_id = grant.get("capability_id")
             raw = grant.get("token")
@@ -1684,15 +1891,19 @@ class WorkerAgent:
                     caps[session_id] = update_cache
                 return provisioned
             except Exception as e:  # noqa: BLE001 — claim authority must fail closed
-                logger.warning("event=case_provision_failed session_id=%s err=%s",
-                               session_id, type(e).__name__)
+                logger.warning(
+                    "event=case_provision_failed session_id=%s err=%s", session_id, type(e).__name__
+                )
                 return False
         if update_cache is not None:
             return False
         return token is None
 
     def _provision_sender_capability(
-        self, session_id: str, backend_name: str, grant: Any,
+        self,
+        session_id: str,
+        backend_name: str,
+        grant: Any,
     ) -> None:
         """[A82 Stage 5] Apply the claim response's sender grant: a fresh secret
         replaces the held one; a confirmation (no secret, same generation)
@@ -1701,7 +1912,7 @@ class WorkerAgent:
         if not session_id:
             return
         caps = self._sender_caps()
-        token: Optional[str] = None
+        token: str | None = None
         if isinstance(grant, dict) and grant.get("session_id") == session_id:
             gen = grant.get("generation")
             raw = grant.get("token")
@@ -1718,12 +1929,17 @@ class WorkerAgent:
             try:
                 provision(session_id, token)
             except Exception as e:  # noqa: BLE001 — never fails the claim
-                logger.warning("event=sender_provision_failed session_id=%s err=%s",
-                               session_id, type(e).__name__)
+                logger.warning(
+                    "event=sender_provision_failed session_id=%s err=%s",
+                    session_id,
+                    type(e).__name__,
+                )
 
     async def _claim_and_start_managed(
-        self, task_id: str, session_hint: str = "",
-    ) -> Optional[Tuple[Dict[str, Any], str]]:
+        self,
+        task_id: str,
+        session_hint: str = "",
+    ) -> tuple[dict[str, Any], str] | None:
         """[A82 Stage 3 rework] Managed claim → persist → reserve → quiescence →
         fenced start.
 
@@ -1766,7 +1982,9 @@ class WorkerAgent:
             logger.warning("managed_claim_failed task_id=%s err=%s", task_id, e)
             return None
         task_row = claim_response.get("task") if isinstance(claim_response, dict) else None
-        claim_token = claim_response.get("claim_token") if isinstance(claim_response, dict) else None
+        claim_token = (
+            claim_response.get("claim_token") if isinstance(claim_response, dict) else None
+        )
         if not isinstance(task_row, dict) or not claim_token:
             logger.warning("managed_claim_malformed_response task_id=%s", task_id)
             return None
@@ -1775,44 +1993,63 @@ class WorkerAgent:
         # [A82 Stage 5] Provision the session's scoped sender capability into
         # its backend instance (carrier memory only — never the claim record).
         self._provision_sender_capability(
-            str(task_row.get("session_id") or ""), str(task_row.get("backend") or ""),
+            str(task_row.get("session_id") or ""),
+            str(task_row.get("backend") or ""),
             claim_response.get("sender_capability"),
         )
         if not self._provision_case_capability(
-            str(task_row.get("session_id") or ""), str(task_row.get("backend") or ""),
+            str(task_row.get("session_id") or ""),
+            str(task_row.get("backend") or ""),
             claim_response.get("case_capability"),
         ):
-            logger.error("event=case_capability_provision_failed task_id=%s — not starting", task_id)
+            logger.error(
+                "event=case_capability_provision_failed task_id=%s — not starting", task_id
+            )
             await self._release_managed_claim(task_id, claim_token)
             return None
         try:
             self._claim_record(
-                task_id, claim_token=claim_token, status="claimed", invoked=False,
-                recovery_acked=False, session_id=str(task_row.get("session_id") or ""),
-                backend=str(task_row.get("backend") or ""), incarnation_id=self._incarnation_id,
+                task_id,
+                claim_token=claim_token,
+                status="claimed",
+                invoked=False,
+                recovery_acked=False,
+                session_id=str(task_row.get("session_id") or ""),
+                backend=str(task_row.get("backend") or ""),
+                incarnation_id=self._incarnation_id,
             )
         except ResultSpoolError:
             logger.error("event=managed_claim_persist_failed task_id=%s — not starting", task_id)
-            self._managed_claims[task_id] = {"claim_token": claim_token, "status": "claimed", "invoked": False}
+            self._managed_claims[task_id] = {
+                "claim_token": claim_token,
+                "status": "claimed",
+                "invoked": False,
+            }
             await self._release_managed_claim(task_id, claim_token)
             return None
-        if self._reserve_result_envelope(
-            task_id, claim_token, self._result_spool.max_envelope_bytes
-        ) is None:
+        if (
+            self._reserve_result_envelope(
+                task_id, claim_token, self._result_spool.max_envelope_bytes
+            )
+            is None
+        ):
             logger.warning(
                 "event=managed_result_budget_exhausted task_id=%s — releasing the "
-                "unstarted claim; turn stays pending", task_id,
+                "unstarted claim; turn stays pending",
+                task_id,
             )
             await self._release_managed_claim(task_id, claim_token)
             return None
         session = self._session_for(
-            str(task_row.get("session_id") or ""), str(task_row.get("backend") or ""),
+            str(task_row.get("session_id") or ""),
+            str(task_row.get("backend") or ""),
             task_row.get("payload") if isinstance(task_row.get("payload"), dict) else None,
         )
         if not await self._backend_quiescent(str(task_row.get("backend") or ""), session):
             logger.info(
                 "event=managed_session_not_quiescent task_id=%s — releasing before "
-                "start; prompt stays pending", task_id,
+                "start; prompt stays pending",
+                task_id,
             )
             # [A82 pre-cutover, m2] Never a silent loop: the backend was not
             # invoked, so release with that attestation and a visible reason
@@ -1820,7 +2057,9 @@ class WorkerAgent:
             # backs a repeated refusal off, exactly like a run-time conflict.
             reason = self._backend_quiescence_reason(str(task_row.get("backend") or ""), session)
             await self._release_managed_claim(
-                task_id, claim_token, not_invoked=True,
+                task_id,
+                claim_token,
+                not_invoked=True,
                 blocked_reason="session_not_quiescent" + (f": {reason}" if reason else ""),
             )
             return None
@@ -1841,7 +2080,9 @@ class WorkerAgent:
                     return None
                 logger.warning(
                     "managed_start_unconfirmed task_id=%s attempt=%d err=%s",
-                    task_id, attempt + 1, e,
+                    task_id,
+                    attempt + 1,
+                    e,
                 )
                 if attempt < len(delays):
                     await asyncio.sleep(delays[attempt])
@@ -1856,7 +2097,7 @@ class WorkerAgent:
         self._claim_record(task_id, status="running")
         return task_row, claim_token
 
-    def _record_backend_process(self, task_id: str, ident: Dict[str, Any]) -> bool:
+    def _record_backend_process(self, task_id: str, ident: dict[str, Any]) -> bool:
         """[A82 Stage 3 rework 4, B2] Persist the backend process identity for
         this attempt (called by the backend right before the prompt is
         submitted) — the only basis on which a successor carrier may claim the
@@ -1867,14 +2108,20 @@ class WorkerAgent:
         recovery = identity.pop("native_recovery", None)
         fields = {"native_recovery": recovery} if isinstance(recovery, dict) else {}
         try:
-            self._claim_record(task_id, backend_pid=ident["pid"], backend_identity=identity, **fields)
+            self._claim_record(
+                task_id, backend_pid=ident["pid"], backend_identity=identity, **fields
+            )
         except Exception:
             logger.warning("event=managed_backend_identity_persist_failed task_id=%s", task_id)
             return False
         return True
 
     async def _release_managed_claim(
-        self, task_id: str, claim_token: str, *, not_invoked: bool = False,
+        self,
+        task_id: str,
+        claim_token: str,
+        *,
+        not_invoked: bool = False,
         blocked_reason: str = "",
     ) -> str:
         """Release a managed attempt back to pending (current token only).
@@ -1888,10 +2135,13 @@ class WorkerAgent:
             await asyncio.to_thread(
                 self._http.post,
                 f"/tasks/{task_id}/release-managed",
-                {"node_id": self.cfg.node_id, "claim_token": claim_token,
-                 "incarnation_id": self._incarnation_id,
-                 "backend_not_invoked": bool(not_invoked),
-                 **({"blocked_reason": blocked_reason[:500]} if blocked_reason else {})},
+                {
+                    "node_id": self.cfg.node_id,
+                    "claim_token": claim_token,
+                    "incarnation_id": self._incarnation_id,
+                    "backend_not_invoked": bool(not_invoked),
+                    **({"blocked_reason": blocked_reason[:500]} if blocked_reason else {}),
+                },
             )
         except Exception as e:
             if self._is_definitive_refusal(e):
@@ -1903,8 +2153,15 @@ class WorkerAgent:
         self._claim_forget(task_id)
         return "released"
 
-    async def _enter_managed_recovery(self, task_id: str, claim_token: str, reason: str, *,
-                                      recheck: bool = False, verify_incarnation: bool = False) -> bool:
+    async def _enter_managed_recovery(
+        self,
+        task_id: str,
+        claim_token: str,
+        reason: str,
+        *,
+        recheck: bool = False,
+        verify_incarnation: bool = False,
+    ) -> bool:
         """[A82 Stage 3 rework] Move a STARTED managed turn to
         ``recovery_required`` via ``/enter-recovery`` (token-fenced; Stage-2
         ``enter_recovery``). Ownership stays held (durable record + drain guard)
@@ -1917,17 +2174,28 @@ class WorkerAgent:
             if self._result_spool is not None:
                 self._result_spool.release_reservation(task_id, claim_token)
             try:
-                self._claim_record(task_id, claim_token=claim_token, status="recovery_required",
-                                   reason=(reason or "")[:500], recovery_acked=False)
+                self._claim_record(
+                    task_id,
+                    claim_token=claim_token,
+                    status="recovery_required",
+                    reason=(reason or "")[:500],
+                    recovery_acked=False,
+                )
             except Exception:
-                logger.error("event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True)
+                logger.error(
+                    "event=managed_recovery_persist_failed task_id=%s", task_id, exc_info=True
+                )
         try:
             response = await asyncio.to_thread(
                 self._http.post,
                 f"/tasks/{task_id}/enter-recovery",
-                {"node_id": self.cfg.node_id, "claim_token": claim_token,
-                 "incarnation_id": self._incarnation_id, "reason": (reason or "")[:500],
-                 **({"verify_incarnation": True} if verify_incarnation else {})},
+                {
+                    "node_id": self.cfg.node_id,
+                    "claim_token": claim_token,
+                    "incarnation_id": self._incarnation_id,
+                    "reason": (reason or "")[:500],
+                    **({"verify_incarnation": True} if verify_incarnation else {}),
+                },
             )
         except Exception as e:
             # MINOR-2: only a fenced 409 or a 404 ("no managed turn") is a
@@ -1940,11 +2208,14 @@ class WorkerAgent:
                 return False
             logger.error(
                 "event=managed_enter_recovery_failed task_id=%s err=%s — retried by "
-                "the reconciler (ownership held)", task_id, e,
+                "the reconciler (ownership held)",
+                task_id,
+                e,
             )
             return False
         if verify_incarnation and (
-            not isinstance(response, dict) or response.get("status") != "recovery_required"
+            not isinstance(response, dict)
+            or response.get("status") != "recovery_required"
             or response.get("verified_incarnation") != self._incarnation_id
         ):
             return False
@@ -1965,7 +2236,7 @@ class WorkerAgent:
         return True
 
     async def _post_managed_result_once(
-        self, task_id: str, claim_token: str, envelope: Dict[str, Any]
+        self, task_id: str, claim_token: str, envelope: dict[str, Any]
     ) -> bool:
         """POST one spooled envelope to ``/result-managed`` (atomic
         ``complete_turn`` on the server) and prune ONLY on a task+token-matched
@@ -1988,7 +2259,9 @@ class WorkerAgent:
             except Exception as e:
                 if self._is_definitive_refusal(e):
                     if quota:
-                        if self._result_spool.dead_letter(task_id, claim_token, "quota_receipt_refused"):
+                        if self._result_spool.dead_letter(
+                            task_id, claim_token, "quota_receipt_refused"
+                        ):
                             self._pending_result_delivery.discard(task_id)
                         else:
                             self._delivery_parked.add(task_id)
@@ -1997,7 +2270,9 @@ class WorkerAgent:
                     return False
                 logger.warning(
                     "event=managed_result_post_failed task_id=%s err=%s (spooled, "
-                    "retained for replay)", task_id, e,
+                    "retained for replay)",
+                    task_id,
+                    e,
                 )
                 return False
         if self._prune_result_spool_on_receipt(task_id, claim_token, receipt):
@@ -2005,11 +2280,14 @@ class WorkerAgent:
             return True
         logger.warning(
             "event=managed_result_unacked task_id=%s — receipt did not match "
-            "task+token; spool retained for replay", task_id,
+            "task+token; spool retained for replay",
+            task_id,
         )
         return False
 
-    async def _retire_refused_result(self, task_id: str, claim_token: str, err: BaseException) -> None:
+    async def _retire_refused_result(
+        self, task_id: str, claim_token: str, err: BaseException
+    ) -> None:
         """[m3/M2] The server DEFINITIVELY refused this envelope. It must never
         be re-POSTed forever: move it to the bounded dead-letter dir (or, if
         that is full/unwritable, park it in memory), stop delivering it, and put
@@ -2017,14 +2295,17 @@ class WorkerAgent:
         attempt is definitively not ours — the envelope leaves the budget."""
         logger.error(
             "event=managed_result_refused task_id=%s err=%s — dead-letter + recovery",
-            task_id, err,
+            task_id,
+            err,
         )
         dead = self._result_spool.dead_letter(task_id, claim_token, str(err))
         if not dead:
             self._delivery_parked.add(task_id)
         self._pending_result_delivery.discard(task_id)
         acked = await self._enter_managed_recovery(
-            task_id, claim_token, f"managed_result_refused: {err}"[:500],
+            task_id,
+            claim_token,
+            f"managed_result_refused: {err}"[:500],
         )
         if acked or task_id not in self._managed_claims:
             if dead:
@@ -2034,7 +2315,7 @@ class WorkerAgent:
                 self._delivery_parked.discard(task_id)
 
     async def _deliver_managed_result(
-        self, task_id: str, claim_token: str, result: Dict[str, Any]
+        self, task_id: str, claim_token: str, result: dict[str, Any]
     ) -> bool:
         """Spool a managed result BEFORE POST, deliver it to ``/result-managed``,
         and prune ONLY on a durable receipt matching task+token (design §6).
@@ -2058,7 +2339,9 @@ class WorkerAgent:
                 # that the reconciler routes to the operator (never auto-failed).
                 intended = str(self._result_spool.oversize_artifact_path(task_id, claim_token))
                 self._claim_record(task_id, oversize_artifact=intended)
-                artifact_path = str(self._result_spool.preserve_oversize(task_id, claim_token, envelope))
+                artifact_path = str(
+                    self._result_spool.preserve_oversize(task_id, claim_token, envelope)
+                )
             except ResultSpoolError:
                 logger.error("event=managed_oversize_artifact_failed task_id=%s", task_id)
                 try:
@@ -2070,7 +2353,8 @@ class WorkerAgent:
             self._managed_claims_blocked = f"oversize_result:{task_id}"
             logger.error(
                 "event=managed_result_oversize task_id=%s — holding recovery "
-                "obligation, NOT claiming success; new managed claims stopped", task_id,
+                "obligation, NOT claiming success; new managed claims stopped",
+                task_id,
             )
             # [A82 Stage 3 rework] Bounded server-side diagnostic: the attempt
             # moves to recovery_required with a short reason (<=500 chars) —
@@ -2079,7 +2363,8 @@ class WorkerAgent:
             # The artifact pointer goes first so the 500-char bound can only
             # cut the diagnostic tail, never the recovery reference.
             await self._enter_managed_recovery(
-                task_id, claim_token,
+                task_id,
+                claim_token,
                 f"managed_result_oversize: artifact={artifact_path or 'write_failed'}; "
                 f"node={self.cfg.node_id}; serialized envelope exceeds "
                 f"{self._result_spool.max_envelope_bytes} bytes; output_chars="
@@ -2090,11 +2375,14 @@ class WorkerAgent:
             self._managed_claims_blocked = f"spool_write_failed:{task_id}"
             logger.error(
                 "event=managed_result_spool_write_failed task_id=%s — visible "
-                "recovery obligation, no ack; new managed claims stopped", task_id,
+                "recovery obligation, no ack; new managed claims stopped",
+                task_id,
             )
             self._pending_result_delivery.discard(task_id)
             await self._enter_managed_recovery(
-                task_id, claim_token, f"managed_result_spool_write_failed: {e}"[:500],
+                task_id,
+                claim_token,
+                f"managed_result_spool_write_failed: {e}"[:500],
             )
             raise
         self._delivering.add(task_id)
@@ -2115,7 +2403,8 @@ class WorkerAgent:
             return 0
         acked = 0
         items = self._result_spool.list_spooled(
-            limit=batch, after=getattr(self, "_redeliver_cursor", None),
+            limit=batch,
+            after=getattr(self, "_redeliver_cursor", None),
         )
         # M2: rotating cursor — a stuck head cannot starve later envelopes.
         self._redeliver_cursor = items[-1][0] if len(items) >= batch else None
@@ -2148,7 +2437,9 @@ class WorkerAgent:
             if rec.get("turn_uuid") != turn_uuid or not rec.get("invoked"):
                 continue
             if rec.get("session_id") and rec.get("session_id") != session_id:
-                logger.error("event=managed_late_result_session_mismatch task_id=%s", rec.get("task_id"))
+                logger.error(
+                    "event=managed_late_result_session_mismatch task_id=%s", rec.get("task_id")
+                )
                 return False
             tid, tok = str(rec.get("task_id")), str(rec.get("claim_token"))
             is_error = bool(getattr(outcome, "is_error", False))
@@ -2157,7 +2448,9 @@ class WorkerAgent:
                 "claim_token": tok,
                 "success": not is_error,
                 "output": _bound_output(getattr(outcome, "output", "") or ""),
-                "errors": [getattr(outcome, "error_text", "") or "backend error result"] if is_error else [],
+                "errors": [getattr(outcome, "error_text", "") or "backend error result"]
+                if is_error
+                else [],
                 "error_class": getattr(outcome, "error_class", "") or "",
                 "backend_session_id": getattr(outcome, "backend_session_id", "") or None,
                 "raw_stdout": _bound_output(getattr(outcome, "raw_ndjson", "") or ""),
@@ -2165,14 +2458,16 @@ class WorkerAgent:
             try:
                 self._result_spool.commit(tid, tok, envelope)
             except Exception:
-                logger.error("event=managed_late_result_spool_failed task_id=%s", tid, exc_info=True)
+                logger.error(
+                    "event=managed_late_result_spool_failed task_id=%s", tid, exc_info=True
+                )
                 return False
             self._pending_result_delivery.add(tid)
             logger.warning("event=managed_late_result_captured task_id=%s", tid)
             return True
         return False
 
-    def _backend_process_gone(self, rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _backend_process_gone(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         """[A82 Stage 3 rework 5, B2/MINOR-3] Proof the recorded backend
         process is gone (``process_utils.process_gone_proof``: boot-relative
         /proc identity on Linux, psutil create_time+cmdline elsewhere), or None
@@ -2184,7 +2479,7 @@ class WorkerAgent:
             return None
         return process_gone_proof(ident)
 
-    async def _probe_held_attempt(self, tid: str, tok: str, rec: Dict[str, Any], why: str) -> bool:
+    async def _probe_held_attempt(self, tid: str, tok: str, rec: dict[str, Any], why: str) -> bool:
         """Rate-limited server consultation for an attempt the carrier cannot
         resolve itself. Re-asserting the recovery hold is idempotent; a
         definitive 404/409 (row terminal / operator-resolved / not ours) drops
@@ -2196,28 +2491,38 @@ class WorkerAgent:
         self._held_probe_at[tid] = now
         logger.warning("event=managed_recovery_held task_id=%s reason=%s", tid, why)
         await self._enter_managed_recovery(
-            tid, tok, rec.get("reason") or f"carrier: held ({why})",
+            tid,
+            tok,
+            rec.get("reason") or f"carrier: held ({why})",
         )
         if tid not in self._managed_claims:
             self._held_probe_at.pop(tid, None)
             return True
         return False
 
-    async def _reconcile_opencode_recovery(self, tid: str, tok: str, rec: dict, recovery: dict) -> None:
+    async def _reconcile_opencode_recovery(
+        self, tid: str, tok: str, rec: dict, recovery: dict
+    ) -> None:
         from src.backends.opencode_v2 import RECOVERY_PARTIAL_LIMIT, RecoveryObservationError
 
         now = time.monotonic()
         if now < self._held_probe_at.get(tid, 0):
             return
         if not rec.get("recovery_acked") and not await self._enter_managed_recovery(
-            tid, tok, rec.get("reason") or "OpenCode attempt without a delivered result",
+            tid,
+            tok,
+            rec.get("reason") or "OpenCode attempt without a delivered result",
             verify_incarnation=True,
         ):
             return
         native_id = str(recovery.get("backend_session_id") or "")
         route = f"/tasks/{tid}/native-recovery"
-        identity = {"node_id": self.cfg.node_id, "claim_token": tok, "incarnation_id": self._incarnation_id,
-                    "native_id": native_id}
+        identity = {
+            "node_id": self.cfg.node_id,
+            "claim_token": tok,
+            "incarnation_id": self._incarnation_id,
+            "native_id": native_id,
+        }
         self._held_probe_at[tid] = now + 5
         pending = rec.get("native_observation")
         try:
@@ -2225,12 +2530,23 @@ class WorkerAgent:
                 await asyncio.to_thread(self._http.post, route, {**identity, **pending})
                 self._claim_record(tid, native_observation=None)
                 return
-            permission = await asyncio.to_thread(self._http.post, route, {
-                **identity, "observation": "reserve", "reason": rec.get("reason") or "",
-                "observe_only": bool(rec.get("native_ambiguity") or rec.get("oversize_artifact")),
-                "partial": str(rec.get("native_partial") or "")[:RECOVERY_PARTIAL_LIMIT],
-            })
-            if not isinstance(permission, dict) or permission.get("verified_incarnation") != self._incarnation_id:
+            permission = await asyncio.to_thread(
+                self._http.post,
+                route,
+                {
+                    **identity,
+                    "observation": "reserve",
+                    "reason": rec.get("reason") or "",
+                    "observe_only": bool(
+                        rec.get("native_ambiguity") or rec.get("oversize_artifact")
+                    ),
+                    "partial": str(rec.get("native_partial") or "")[:RECOVERY_PARTIAL_LIMIT],
+                },
+            )
+            if (
+                not isinstance(permission, dict)
+                or permission.get("verified_incarnation") != self._incarnation_id
+            ):
                 return
             if permission.get("run") is not True:
                 self._held_probe_at[tid] = now + float(permission.get("delay") or 5)
@@ -2238,7 +2554,11 @@ class WorkerAgent:
         except urllib.error.HTTPError as exc:
             if exc.code in (404, 409):
                 await self._enter_managed_recovery(
-                    tid, tok, rec.get("reason") or "", verify_incarnation=True, recheck=True,
+                    tid,
+                    tok,
+                    rec.get("reason") or "",
+                    verify_incarnation=True,
+                    recheck=True,
                 )
             return
         except (OSError, ValueError):
@@ -2247,29 +2567,47 @@ class WorkerAgent:
         backend = (self._backends or {}).get("opencode-server")
         recover = getattr(backend, "recover_turn", None)
         action = str(recovery.get("action") or "")
-        session = self._session_for(str(rec.get("session_id") or ""), "opencode-server", {"session": recovery})
+        session = self._session_for(
+            str(rec.get("session_id") or ""), "opencode-server", {"session": recovery}
+        )
         try:
             if not callable(recover):
                 raise RecoveryObservationError("OpenCode backend is unavailable")
             if not isinstance(recovery.get("predecessor"), str):
                 check_unsubmitted = getattr(backend, "recover_unsubmitted_turn", None)
                 if not recovery.get("write_ahead_v2") or not callable(check_unsubmitted):
-                    raise RecoveryObservationError("The original native admission checkpoint is unavailable", kind="ambiguity")
+                    raise RecoveryObservationError(
+                        "The original native admission checkpoint is unavailable", kind="ambiguity"
+                    )
                 result = await asyncio.to_thread(check_unsubmitted, session)
             else:
                 result = await asyncio.to_thread(
-                    recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), native_claim=recovery,
-                    cancel_requested=bool(rec.get("cancel_requested")), observe_only=bool(permission["observe_only"]),
+                    recover,
+                    session,
+                    turn_uuid=str(rec.get("turn_uuid") or ""),
+                    native_claim=recovery,
+                    cancel_requested=bool(rec.get("cancel_requested")),
+                    observe_only=bool(permission["observe_only"]),
                 )
             if result is None:
-                raise RecoveryObservationError("OpenCode recovery returned no terminal evidence", kind="ambiguity")
+                raise RecoveryObservationError(
+                    "OpenCode recovery returned no terminal evidence", kind="ambiguity"
+                )
         except Exception as exc:
-            observed = exc if isinstance(exc, RecoveryObservationError) else RecoveryObservationError(
-                "OpenCode recovery observation could not be completed",
+            observed = (
+                exc
+                if isinstance(exc, RecoveryObservationError)
+                else RecoveryObservationError(
+                    "OpenCode recovery observation could not be completed",
+                )
             )
-            report = {"observation": observed.kind, "revision": permission["revision"],
-                      "native_state": observed.native_state, "reason": str(observed)[:500],
-                      "partial": observed.partial}
+            report = {
+                "observation": observed.kind,
+                "revision": permission["revision"],
+                "native_state": observed.native_state,
+                "reason": str(observed)[:500],
+                "partial": observed.partial,
+            }
             # A quiescence report must be contemporaneous with delivery. If
             # the controller misses it, the expired lease requires a new read.
             if observed.native_state != "quiescent":
@@ -2281,8 +2619,14 @@ class WorkerAgent:
             self._claim_record(tid, native_observation=None)
             return
         payload = _execution_payload(
-            result, session, action, result.execution_time, "" if result.success else _backend_error_detail(result),
-            list(result.errors or []), _usage_from_execution_result(result), "",
+            result,
+            session,
+            action,
+            result.execution_time,
+            "" if result.success else _backend_error_detail(result),
+            list(result.errors or []),
+            _usage_from_execution_result(result),
+            "",
         )
         if tid not in self._pending_result_delivery:
             await self._deliver_managed_result(tid, tok, payload)
@@ -2303,21 +2647,32 @@ class WorkerAgent:
         session = self._session_for(str(rec.get("session_id") or ""), name, {"session": recovery})
         try:
             result = await asyncio.to_thread(
-                recover, session, turn_uuid=str(rec.get("turn_uuid") or ""), native_claim=recovery,
+                recover,
+                session,
+                turn_uuid=str(rec.get("turn_uuid") or ""),
+                native_claim=recovery,
                 cancel_requested=bool(rec.get("cancel_requested")),
             )
             if result is None:
                 return False
             payload = _execution_payload(
-                result, session, action, result.execution_time, "" if result.success else _backend_error_detail(result),
-                list(result.errors or []), _usage_from_execution_result(result), "",
+                result,
+                session,
+                action,
+                result.execution_time,
+                "" if result.success else _backend_error_detail(result),
+                list(result.errors or []),
+                _usage_from_execution_result(result),
+                "",
             )
             await self._deliver_managed_result(tid, tok, payload)
         except Exception as exc:
             await self._probe_held_attempt(tid, tok, rec, f"native recovery: {str(exc)[:160]}")
         return True
 
-    async def _reconcile_managed_claims(self, batch: int = 8, *, background_native: bool = False) -> int:
+    async def _reconcile_managed_claims(
+        self, batch: int = 8, *, background_native: bool = False
+    ) -> int:
         """[A82 Stage 3 rework, B2] Give every durably held managed attempt a
         live exit (boot + every poll pass, bounded batch). OpenCode runs one
         tracked observation off the polling path.
@@ -2385,7 +2740,9 @@ class WorkerAgent:
             if not acked or native:
                 options = {"verify_incarnation": True, "recheck": acked} if native else {}
                 ok = await self._enter_managed_recovery(
-                    tid, tok, rec.get("reason") or "carrier: invoked attempt without a delivered result",
+                    tid,
+                    tok,
+                    rec.get("reason") or "carrier: invoked attempt without a delivered result",
                     **options,
                 )
                 if not ok:
@@ -2407,7 +2764,7 @@ class WorkerAgent:
                     if tid not in self._managed_claims:
                         done += 1
                     continue
-            proof: Optional[Dict[str, Any]] = None
+            proof: dict[str, Any] | None = None
             if rec.get("incarnation_id") != self._incarnation_id:
                 # B2: a previous process's attempt resolves ONLY with proof that
                 # the recorded backend process is gone; otherwise it is held for
@@ -2419,7 +2776,9 @@ class WorkerAgent:
                     continue
                 kind = "carrier_restarted"
             else:
-                session = self._session_for(str(rec.get("session_id") or ""), str(rec.get("backend") or ""))
+                session = self._session_for(
+                    str(rec.get("session_id") or ""), str(rec.get("backend") or "")
+                )
                 if not await self._backend_quiescent(str(rec.get("backend") or ""), session):
                     # Still owed by a live backend: keep holding, but consult
                     # the server (rate-limited) so an operator resolution is a
@@ -2434,10 +2793,16 @@ class WorkerAgent:
                 await asyncio.to_thread(
                     self._http.post,
                     f"/tasks/{tid}/quiescence",
-                    {"node_id": self.cfg.node_id, "claim_token": tok, "quiescent": True,
-                     "terminal": True, "terminal_status": "failed", "stop_evidence": kind,
-                     "observer_incarnation": self._incarnation_id,
-                     **({"process_proof": proof} if proof else {})},
+                    {
+                        "node_id": self.cfg.node_id,
+                        "claim_token": tok,
+                        "quiescent": True,
+                        "terminal": True,
+                        "terminal_status": "failed",
+                        "stop_evidence": kind,
+                        "observer_incarnation": self._incarnation_id,
+                        **({"process_proof": proof} if proof else {}),
+                    },
                 )
             except Exception as e:
                 if isinstance(e, urllib.error.HTTPError) and e.code in (404, 409):
@@ -2465,13 +2830,20 @@ class WorkerAgent:
                 try:
                     # [A82 step 4 rework, m3] Bind the registering backend's name:
                     # an uncaptured late reply is posted with ITS backend.
-                    setter(lambda sid, outcome, _name=name: self._deliver_proactive_turn(
-                        sid, outcome, backend=_name))
+                    setter(
+                        lambda sid, outcome, _name=name: self._deliver_proactive_turn(
+                            sid, outcome, backend=_name
+                        )
+                    )
                     logger.info("event=proactive_sink_registered backend=%s", name)
                 except Exception:
-                    logger.warning("event=proactive_sink_register_failed backend=%s", name, exc_info=True)
+                    logger.warning(
+                        "event=proactive_sink_register_failed backend=%s", name, exc_info=True
+                    )
 
-    def _deliver_proactive_turn(self, session_id: str, outcome: Any, backend: str = "claude") -> None:
+    def _deliver_proactive_turn(
+        self, session_id: str, outcome: Any, backend: str = "claude"
+    ) -> None:
         """Sink called by the driver (off the SDK loop) for an autonomous turn.
 
         Blocking HTTP is fine here — the driver runs this in a worker thread, not
@@ -2484,7 +2856,9 @@ class WorkerAgent:
                 if self._capture_late_managed_result(session_id, outcome):
                     return
             except Exception:
-                logger.warning("event=managed_late_capture_failed session_id=%s", session_id, exc_info=True)
+                logger.warning(
+                    "event=managed_late_capture_failed session_id=%s", session_id, exc_info=True
+                )
         try:
             text = (getattr(outcome, "output", "") or "").strip()
             if not text:
@@ -2492,6 +2866,7 @@ class WorkerAgent:
             usage = None
             try:
                 from src.services.result_text import extract_usage_from_ndjson
+
                 usage = extract_usage_from_ndjson(getattr(outcome, "raw_ndjson", "") or "")
             except Exception:
                 usage = None
@@ -2509,9 +2884,13 @@ class WorkerAgent:
                 },
                 timeout=15,
             )
-            logger.info("event=proactive_turn_reported session_id=%s chars=%d", session_id, len(text))
+            logger.info(
+                "event=proactive_turn_reported session_id=%s chars=%d", session_id, len(text)
+            )
         except Exception:
-            logger.warning("event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True)
+            logger.warning(
+                "event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True
+            )
 
     def _setup_activity_forwarding(self) -> None:
         """Forward live task_activity to the controller over the explicit HTTP
@@ -2537,10 +2916,12 @@ class WorkerAgent:
                 return
             self._activity_forwarder = _ActivityForwarder(self._http, self.cfg.node_id)
             from src.core.observability import register_event_forwarder
+
             register_event_forwarder(self._activity_forwarder.offer)
             logger.info(
                 "event=activity_forward_enabled controller_url=%s node_id=%s",
-                self.cfg.controller_url, self.cfg.node_id,
+                self.cfg.controller_url,
+                self.cfg.node_id,
             )
         except Exception:
             logger.warning("event=activity_forward_setup_failed", exc_info=True)
@@ -2551,7 +2932,11 @@ class WorkerAgent:
 
     async def _handle_quota_operation(self, task_id: str) -> None:
         from src.services.quota_operations import (
-            QUOTA_BODY_LIMIT, QUOTA_CLAIM_PREFIX, QuotaOperation, QuotaReceipt, execute_quota_operation,
+            QUOTA_BODY_LIMIT,
+            QUOTA_CLAIM_PREFIX,
+            QuotaOperation,
+            QuotaReceipt,
+            execute_quota_operation,
         )
 
         token = f"{QUOTA_CLAIM_PREFIX}{self._incarnation_id}"
@@ -2571,8 +2956,11 @@ class WorkerAgent:
             try:
                 receipt = await execute_quota_operation(task_id, operation, self._backends or {})
             except Exception as exc:
-                receipt = QuotaReceipt(error=type(exc).__name__[:96],
-                                       uncertain=operation.kind == "activate", quiet=operation.kind != "activate")
+                receipt = QuotaReceipt(
+                    error=type(exc).__name__[:96],
+                    uncertain=operation.kind == "activate",
+                    quiet=operation.kind != "activate",
+                )
             body = {**owner, "receipt": receipt.model_dump(mode="json")}
             if len(json.dumps(body).encode()) > QUOTA_BODY_LIMIT:
                 body["receipt"] = QuotaReceipt(error="quota_receipt_too_large").model_dump()
@@ -2613,30 +3001,39 @@ class WorkerAgent:
         # [A82 Stage 3] Advertise protocol 1 only for backends with a managed path.
         managed_backends = self._managed_backends()
         build_info()  # pin the loaded commit at startup, before the checkout can move
-        self._http.post("/nodes/register", {
-            "node_id": self.cfg.node_id,
-            "tailscale_ip": self.cfg.tailscale_ip,
-            "api_port": self.cfg.api_port,
-            "incarnation_id": self._incarnation_id,
-            "capabilities": {
-                "backends": self.cfg.backends,
-                "max_concurrent": self.cfg.max_concurrent,
-                "projects_root": self.cfg.projects_root,
-                "repos": self.cfg.list_repos(),
-                # Publish the retained catalog. A separate probe here used to
-                # overwrite a good startup result with an intermittent empty
-                # app-server read before the first heartbeat.
-                "models": self._model_capabilities,
-                # [A82 Stage 3] Advertise managed protocol 1 only when enabled;
-                # flag OFF sends the byte-identical legacy capability set.
-                **(
-                    {"queue_protocols": [0, 1], "managed_backends": managed_backends}
-                    if managed_backends else {}
-                ),
+        self._http.post(
+            "/nodes/register",
+            {
+                "node_id": self.cfg.node_id,
+                "tailscale_ip": self.cfg.tailscale_ip,
+                "api_port": self.cfg.api_port,
+                "incarnation_id": self._incarnation_id,
+                "capabilities": {
+                    "backends": self.cfg.backends,
+                    "max_concurrent": self.cfg.max_concurrent,
+                    "projects_root": self.cfg.projects_root,
+                    "repos": self.cfg.list_repos(),
+                    # Publish the retained catalog. A separate probe here used to
+                    # overwrite a good startup result with an intermittent empty
+                    # app-server read before the first heartbeat.
+                    "models": self._model_capabilities,
+                    # [A82 Stage 3] Advertise managed protocol 1 only when enabled;
+                    # flag OFF sends the byte-identical legacy capability set.
+                    **(
+                        {"queue_protocols": [0, 1], "managed_backends": managed_backends}
+                        if managed_backends
+                        else {}
+                    ),
+                },
             },
-        }, timeout=_REGISTRATION_TIMEOUT_SECONDS)
-        logger.info("event=registered node_id=%s controller=%s projects_root=%s",
-                    self.cfg.node_id, self.cfg.controller_url, self.cfg.projects_root or "(none)")
+            timeout=_REGISTRATION_TIMEOUT_SECONDS,
+        )
+        logger.info(
+            "event=registered node_id=%s controller=%s projects_root=%s",
+            self.cfg.node_id,
+            self.cfg.controller_url,
+            self.cfg.projects_root or "(none)",
+        )
 
     async def _wait_for_registration_retry(self, delay: float) -> None:
         """Wait for retry delay, waking early when shutdown was requested."""
@@ -2688,12 +3085,18 @@ class WorkerAgent:
             logger.info("event=boot_reap_disabled node_id=%s", self.cfg.node_id)
             return
         try:
-            names = ("claude", "claude.exe", "opencode") if "opencode-server" in self.cfg.backends else ("claude", "claude.exe")
+            names = (
+                ("claude", "claude.exe", "opencode")
+                if "opencode-server" in self.cfg.backends
+                else ("claude", "claude.exe")
+            )
             reaped = reap_stale_worker_children(self._incarnation_id, self.cfg.node_id, names=names)
             if reaped:
                 logger.warning(
                     "event=boot_reaped_stale_children node_id=%s count=%d pids=%s",
-                    self.cfg.node_id, len(reaped), reaped,
+                    self.cfg.node_id,
+                    len(reaped),
+                    reaped,
                 )
         except Exception as e:
             logger.warning("event=boot_reap_failed node_id=%s err=%s", self.cfg.node_id, e)
@@ -2712,7 +3115,7 @@ class WorkerAgent:
                     pass
         return total
 
-    def _reconcile_pooled_sessions_once(self) -> Dict[str, int]:
+    def _reconcile_pooled_sessions_once(self) -> dict[str, int]:
         """Close pooled sessions the gateway has already closed, then reap this
         worker's own claude children that no pooled session owns.
 
@@ -2721,17 +3124,20 @@ class WorkerAgent:
         worker restarts. Ids the gateway does not know are left alone.
         """
         closed = 0
-        owned: List[int] = []
+        owned: list[int] = []
         for name, backend in (self._backends or {}).items():
             ids_fn = getattr(backend, "live_session_ids", None)
             if not callable(ids_fn):
                 continue
-            ids: List[str] = [s for s in ids_fn() if not s.startswith("oneoff-")]
+            ids: list[str] = [s for s in ids_fn() if not s.startswith("oneoff-")]
             if ids:
-                resp = self._http.post(
-                    "/nodes/sessions/reconcile",
-                    {"node_id": self.cfg.node_id, "session_ids": ids[:500]},
-                ) or {}
+                resp = (
+                    self._http.post(
+                        "/nodes/sessions/reconcile",
+                        {"node_id": self.cfg.node_id, "session_ids": ids[:500]},
+                    )
+                    or {}
+                )
                 for sid in resp.get("closed", []):
                     session = _make_session_from_payload(
                         {"session": {"session_id": sid, "backend": name}}
@@ -2741,7 +3147,9 @@ class WorkerAgent:
                         closed += 1
                     except Exception as e:
                         logger.warning(
-                            "event=session_reconcile_close_failed session_id=%s err=%s", sid, e,
+                            "event=session_reconcile_close_failed session_id=%s err=%s",
+                            sid,
+                            e,
                         )
             pids_fn = getattr(backend, "owned_pids", None)
             if callable(pids_fn):
@@ -2764,7 +3172,7 @@ class WorkerAgent:
             try:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=delay)
                 return
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             delay = interval
             try:
@@ -2772,12 +3180,16 @@ class WorkerAgent:
                 if res["closed"] or res["reaped"]:
                     logger.warning(
                         "event=session_reconcile node_id=%s closed=%d reaped=%d",
-                        self.cfg.node_id, res["closed"], res["reaped"],
+                        self.cfg.node_id,
+                        res["closed"],
+                        res["reaped"],
                     )
             except Exception as e:
-                logger.warning("event=session_reconcile_failed node_id=%s err=%s", self.cfg.node_id, e)
+                logger.warning(
+                    "event=session_reconcile_failed node_id=%s err=%s", self.cfg.node_id, e
+                )
 
-    def _memory_watchdog_sample(self) -> Optional[dict]:
+    def _memory_watchdog_sample(self) -> dict | None:
         """[A98 O7] Sample this worker process tree's RSS vs a threshold and warn
         BEFORE the OOM-killer fires (the 2026-10-07 incident had NO such trail — a
         background TRAIN + a heavy script almost certainly OOM-killed the daemon with
@@ -2788,6 +3200,7 @@ class WorkerAgent:
         """
         try:
             import psutil  # hard dep (constraints); guard anyway
+
             proc = psutil.Process()
             rss = proc.memory_info().rss
             # Include child processes (the claude CLI subprocesses + any heavy script)
@@ -2811,7 +3224,11 @@ class WorkerAgent:
                         "event=worker_memory_pressure node_id=%s rss_mb=%d pct=%.1f "
                         "pct_threshold=%.1f mb_threshold=%.0f live_sessions=%d "
                         "— approaching memory limit; OOM risk (A98 O7)",
-                        self.cfg.node_id, rss_mb, pct, pct_thr, mb_thr,
+                        self.cfg.node_id,
+                        rss_mb,
+                        pct,
+                        pct_thr,
+                        mb_thr,
                         self._count_live_backend_sessions(),
                     )
             return {"rss_mb": rss_mb, "pct": pct, "over_threshold": bool(over)}
@@ -2866,7 +3283,10 @@ class WorkerAgent:
             while not self._shutdown.is_set():
                 self._heartbeat_now.clear()
                 try:
-                    if time.monotonic() - self._model_capabilities_at >= _MODEL_CAPABILITIES_REFRESH_SECONDS:
+                    if (
+                        time.monotonic() - self._model_capabilities_at
+                        >= _MODEL_CAPABILITIES_REFRESH_SECONDS
+                    ):
                         discovered_models = await asyncio.to_thread(
                             _discover_node_models, self.cfg.backends, self._backends
                         )
@@ -2874,7 +3294,9 @@ class WorkerAgent:
                         # worker has advertised a usable catalog, retain it
                         # through a transient CLI/auth failure rather than
                         # making the picker disappear.
-                        if discovered_models.get("codex") or not self._model_capabilities.get("codex"):
+                        if discovered_models.get("codex") or not self._model_capabilities.get(
+                            "codex"
+                        ):
                             self._model_capabilities = discovered_models
                         else:
                             logger.warning(
@@ -2888,9 +3310,7 @@ class WorkerAgent:
                         "live_state": live,
                         "models": self._model_capabilities,
                     }
-                    await asyncio.to_thread(
-                        self._http.post, "/nodes/heartbeat", payload
-                    )
+                    await asyncio.to_thread(self._http.post, "/nodes/heartbeat", payload)
                     _consecutive_failures = 0
                     logger.debug(
                         "event=heartbeat_sent node_id=%s slots=%d/%d active=%s",
@@ -2923,7 +3343,8 @@ class WorkerAgent:
                 if _consecutive_failures >= _reregister_after:
                     logger.warning(
                         "event=heartbeat_repeated_failure node_id=%s failures=%d — re-registering",
-                        self.cfg.node_id, _consecutive_failures,
+                        self.cfg.node_id,
+                        _consecutive_failures,
                     )
                     _consecutive_failures = 0
                     try:
@@ -2964,11 +3385,14 @@ class WorkerAgent:
         try:
             while not self._shutdown.is_set():
                 try:
-                    running = await asyncio.to_thread(
-                        self._http.get,
-                        "/jobs",
-                        {"node_id": self.cfg.node_id, "status": "running", "limit": "50"},
-                    ) or []
+                    running = (
+                        await asyncio.to_thread(
+                            self._http.get,
+                            "/jobs",
+                            {"node_id": self.cfg.node_id, "status": "running", "limit": "50"},
+                        )
+                        or []
+                    )
                 except Exception as e:
                     logger.debug("event=job_watcher_fetch_failed err=%s", e)
                     running = []
@@ -3008,7 +3432,9 @@ class WorkerAgent:
                                         },
                                     )
                                 except Exception as e:
-                                    logger.debug("event=job_probe_post_failed job_id=%s err=%s", job_id, e)
+                                    logger.debug(
+                                        "event=job_probe_post_failed job_id=%s err=%s", job_id, e
+                                    )
                         else:
                             identity = await asyncio.to_thread(_process_identity, int(pid))
                             mismatch = _job_identity_mismatch(job, identity)
@@ -3024,9 +3450,15 @@ class WorkerAgent:
                                     },
                                 )
                             except Exception as e:
-                                logger.debug("event=job_probe_post_failed job_id=%s err=%s", job_id, e)
+                                logger.debug(
+                                    "event=job_probe_post_failed job_id=%s err=%s", job_id, e
+                                )
                             if mismatch:
-                                tail = _read_log_tail(job.get("log_path")) if job.get("log_path") else ""
+                                tail = (
+                                    _read_log_tail(job.get("log_path"))
+                                    if job.get("log_path")
+                                    else ""
+                                )
                                 detail = mismatch
                                 if tail:
                                     detail = f"{detail}\n\nLast log lines:\n{tail}"
@@ -3048,7 +3480,9 @@ class WorkerAgent:
                                         mismatch,
                                     )
                                 except Exception as e:
-                                    logger.warning("event=job_lost_post_failed job_id=%s err=%s", job_id, e)
+                                    logger.warning(
+                                        "event=job_lost_post_failed job_id=%s err=%s", job_id, e
+                                    )
                                 continue
                             alive = bool(identity.get("alive"))
                         if not alive:
@@ -3073,18 +3507,22 @@ class WorkerAgent:
                                         "tail": tail,
                                     },
                                 )
-                                logger.info("event=job_completed job_id=%s exit_code=%s", job_id, exit_code)
+                                logger.info(
+                                    "event=job_completed job_id=%s exit_code=%s", job_id, exit_code
+                                )
                             except Exception as e:
-                                logger.warning("event=job_done_post_failed job_id=%s err=%s", job_id, e)
+                                logger.warning(
+                                    "event=job_done_post_failed job_id=%s err=%s", job_id, e
+                                )
 
                 try:
                     await asyncio.wait_for(self._shutdown.wait(), timeout=10)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             pass
 
-    async def _spawn_job_process(self, job: Dict[str, Any]) -> None:
+    async def _spawn_job_process(self, job: dict[str, Any]) -> None:
         """Spawn a detached process for a watched job."""
         from src.core.process_utils import ensure_node_on_path
 
@@ -3101,7 +3539,8 @@ class WorkerAgent:
 
         try:
             log_fh = open(log_path, "w", encoding="utf-8")
-            proc = subprocess.Popen(
+            # Watched jobs accept shell command strings, including pipelines.
+            proc = subprocess.Popen(  # noqa: S602
                 command,
                 shell=True,
                 stdout=log_fh,
@@ -3109,12 +3548,15 @@ class WorkerAgent:
                 stdin=subprocess.DEVNULL,
                 cwd=job_cwd,
                 env=ensure_node_on_path(),
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | _NO_WINDOW) if sys.platform == "win32" else 0,
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | _NO_WINDOW)
+                if sys.platform == "win32"
+                else 0,
             )
             log_fh.close()
             pgid = proc.pid  # On Windows, process group = pid
             try:
                 import os as _os
+
                 if sys.platform != "win32":
                     pgid = _os.getpgid(proc.pid)
             except Exception:
@@ -3133,7 +3575,9 @@ class WorkerAgent:
                     "observed_command": identity.get("command"),
                 },
             )
-            self._job_procs[job_id] = proc  # keep handle alive so poll() can read exit code on Windows
+            self._job_procs[job_id] = (
+                proc  # keep handle alive so poll() can read exit code on Windows
+            )
             logger.info("event=job_spawned job_id=%s label=%s pid=%d", job_id, label, proc.pid)
         except Exception as e:
             logger.warning("event=job_spawn_failed job_id=%s label=%s err=%s", job_id, label, e)
@@ -3185,7 +3629,13 @@ class WorkerAgent:
                         if self._is_already_scheduled(task_id):
                             continue
                         if (
-                            row.get("action") not in ("close_session", "cancel_codex", "cancel_turn", CANCEL_MANAGED_ACTION)
+                            row.get("action")
+                            not in (
+                                "close_session",
+                                "cancel_codex",
+                                "cancel_turn",
+                                CANCEL_MANAGED_ACTION,
+                            )
                             and not self._scheduling_capacity_available()
                         ):
                             # Leave it queued server-side; a later poll picks
@@ -3197,11 +3647,16 @@ class WorkerAgent:
                             "backend": row.get("backend", ""),
                             "action": row.get("action", ""),
                             "phase": "scheduled",
-                            "started_at": datetime.now(tz=timezone.utc).isoformat(),
+                            "started_at": datetime.now(tz=UTC).isoformat(),
                         }
                         t = asyncio.create_task(self._handle_task(row))
                         self._active[task_id] = t
-                        t.add_done_callback(lambda _t, tid=task_id: (self._active.pop(tid, None), self._active_meta.pop(tid, None)))
+                        t.add_done_callback(
+                            lambda _t, tid=task_id: (
+                                self._active.pop(tid, None),
+                                self._active_meta.pop(tid, None),
+                            )
+                        )
                     # Short pause to avoid hammering if tasks are always present
                     wait_sec = 2
                 else:
@@ -3217,12 +3672,12 @@ class WorkerAgent:
                         timeout=wait_sec,
                     )
                     empty_count = 0  # nudge received — reset backoff
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             pass
 
-    async def _fetch_pending(self) -> List[Dict[str, Any]]:
+    async def _fetch_pending(self) -> list[dict[str, Any]]:
         if not await self._controller_state_ready():
             return []
         params = {
@@ -3231,7 +3686,7 @@ class WorkerAgent:
             "limit": str(self.cfg.max_concurrent * 2),
             "accept_unpinned": "true" if self.cfg.accept_unpinned else "false",
         }
-        legacy: List[Dict[str, Any]] = []
+        legacy: list[dict[str, Any]] = []
         for attempt in range(1, 3):
             try:
                 legacy = await asyncio.to_thread(self._http.get, "/tasks/pending", params)
@@ -3243,7 +3698,7 @@ class WorkerAgent:
                     await asyncio.sleep(1)
         return list(legacy or []) + await self._fetch_pending_managed(params)
 
-    async def _fetch_pending_managed(self, params: Dict[str, str]) -> List[Dict[str, Any]]:
+    async def _fetch_pending_managed(self, params: dict[str, str]) -> list[dict[str, Any]]:
         """[A82 Stage 3 rework, B2] Poll protocol-1 pending turns (capability
         negotiated: this carrier declares queue protocol 1). Skipped while new
         managed claims are blocked by an unreconciled result (design §7)."""
@@ -3272,8 +3727,9 @@ class WorkerAgent:
     # Task handling
     # ------------------------------------------------------------------
 
-    async def _handle_task(self, task_row: Dict[str, Any]) -> None:
-        from src.core.observability import set_log_context, emit_event
+    async def _handle_task(self, task_row: dict[str, Any]) -> None:
+        from src.core.observability import emit_event, set_log_context
+
         task_id = task_row.get("id", "unknown")
         session_id = task_row.get("session_id", "")
         # Correlate every line + event for this task with task_id/session_id.
@@ -3324,18 +3780,22 @@ class WorkerAgent:
                 # envelope and a fenced start. Legacy protocol-0 rows keep the
                 # byte-identical /claim path and execute the poll row.
                 managed = int(task_row.get("queue_protocol", 0) or 0) == 1
-                claim_token: Optional[str] = None
-                if managed and task_row.get("backend", "") not in await asyncio.to_thread(self._managed_backends):
+                claim_token: str | None = None
+                if managed and task_row.get("backend", "") not in await asyncio.to_thread(
+                    self._managed_backends
+                ):
                     # Fail closed: never claim a managed row for a backend without
                     # a managed execution path (no legacy fallback).
                     logger.warning(
                         "event=managed_row_backend_unsupported task_id=%s backend=%s",
-                        task_id, task_row.get("backend", ""),
+                        task_id,
+                        task_row.get("backend", ""),
                     )
                     return
                 if managed:
                     claim_response = await self._claim_and_start_managed(
-                        task_id, session_hint=str(task_row.get("session_id") or ""),
+                        task_id,
+                        session_hint=str(task_row.get("session_id") or ""),
                     )
                     if claim_response is None:
                         return
@@ -3359,12 +3819,14 @@ class WorkerAgent:
 
                 logger.info("task_claimed")
                 meta = self._active_meta.setdefault(task_id, {"task_id": task_id})
-                meta.update({
-                    "backend": task_row.get("backend", ""),
-                    "action": task_row.get("action", ""),
-                    "phase": "running",
-                    "started_at": datetime.now(tz=timezone.utc).isoformat(),
-                })
+                meta.update(
+                    {
+                        "backend": task_row.get("backend", ""),
+                        "action": task_row.get("action", ""),
+                        "phase": "running",
+                        "started_at": datetime.now(tz=UTC).isoformat(),
+                    }
+                )
                 emit_event("task_claimed", backend=task_row.get("backend", ""))
                 self._heartbeat_now.set()  # push slots_used immediately to the server
                 if marks_turn:
@@ -3373,7 +3835,7 @@ class WorkerAgent:
                 # [A82 Stage 3 rework, B2] Write-ahead: durably record that the
                 # backend is ABOUT to be invoked. If this cannot be persisted the
                 # backend is not invoked and the attempt is released (prompt kept).
-                turn_uuid: Optional[str] = None
+                turn_uuid: str | None = None
                 if managed and claim_token:
                     turn_uuid = str(uuid.uuid4())
                     # [A82 Stage 4b rework] Pre-invoke cancel check: an operator
@@ -3389,14 +3851,23 @@ class WorkerAgent:
                         native_preflight = {}
                         if task_row.get("backend") == "opencode-server":
                             frozen = task_row.get("payload") or {}
-                            session_payload = frozen.get("session") if isinstance(frozen, dict) else None
-                            session_payload = session_payload if isinstance(session_payload, dict) else {}
-                            native_preflight = {"native_preflight": {
-                                "write_ahead_v2": True,
-                                "repo_path": session_payload.get("repo_path") or "",
-                                "backend_session_id": session_payload.get("backend_session_id") or "",
-                            }}
-                        self._claim_record(task_id, invoked=True, turn_uuid=turn_uuid, **native_preflight)
+                            session_payload = (
+                                frozen.get("session") if isinstance(frozen, dict) else None
+                            )
+                            session_payload = (
+                                session_payload if isinstance(session_payload, dict) else {}
+                            )
+                            native_preflight = {
+                                "native_preflight": {
+                                    "write_ahead_v2": True,
+                                    "repo_path": session_payload.get("repo_path") or "",
+                                    "backend_session_id": session_payload.get("backend_session_id")
+                                    or "",
+                                }
+                            }
+                        self._claim_record(
+                            task_id, invoked=True, turn_uuid=turn_uuid, **native_preflight
+                        )
                     except Exception:
                         logger.error("event=managed_invoke_persist_failed task_id=%s", task_id)
                         await self._release_managed_claim(task_id, claim_token, not_invoked=True)
@@ -3409,27 +3880,40 @@ class WorkerAgent:
                     self._http,
                     telemetry_sink=self._telemetry_sink,
                     node_id=self.cfg.node_id,
-                    **({"ownership": ManagedTurnOwnership(
-                        task_id=task_id,
-                        session_id=str(task_row.get("session_id") or session_id or ""),
-                        node_id=self.cfg.node_id,
-                        claim_token=claim_token,
-                        incarnation_id=self._incarnation_id,
-                        turn_uuid=turn_uuid,
-                    ), "on_process": functools.partial(self._record_backend_process, task_id),
-                    } if managed and claim_token else {}),
+                    **(
+                        {
+                            "ownership": ManagedTurnOwnership(
+                                task_id=task_id,
+                                session_id=str(task_row.get("session_id") or session_id or ""),
+                                node_id=self.cfg.node_id,
+                                claim_token=claim_token,
+                                incarnation_id=self._incarnation_id,
+                                turn_uuid=turn_uuid,
+                            ),
+                            "on_process": functools.partial(self._record_backend_process, task_id),
+                        }
+                        if managed and claim_token
+                        else {}
+                    ),
                 )
 
                 # [A82 Stage 3 rework] Uncertain managed outcome (uncorrelated
                 # result / deadline): move the started turn to recovery_required
                 # through the token-fenced carrier route and KEEP ownership — no
                 # result is reported, nothing is auto-released.
-                if managed and claim_token and result.get("error_class") in ("recovery_required", "recovery_ambiguity"):
+                if (
+                    managed
+                    and claim_token
+                    and result.get("error_class") in ("recovery_required", "recovery_ambiguity")
+                ):
                     if task_row.get("backend") == "opencode-server":
                         from src.backends.opencode_v2 import RECOVERY_PARTIAL_LIMIT
 
-                        self._claim_record(task_id, native_ambiguity=result.get("error_class") == "recovery_ambiguity",
-                                           native_partial=str(result.get("output") or "")[:RECOVERY_PARTIAL_LIMIT])
+                        self._claim_record(
+                            task_id,
+                            native_ambiguity=result.get("error_class") == "recovery_ambiguity",
+                            native_partial=str(result.get("output") or "")[:RECOVERY_PARTIAL_LIMIT],
+                        )
                     await self._enter_managed_recovery(
                         task_id, claim_token, "; ".join(result.get("errors") or [])
                     )
@@ -3447,7 +3931,9 @@ class WorkerAgent:
                     # [A82 step 4 rework, m2] The refusal reason is made visible
                     # on the row (a repeated one backs off) — never a silent loop.
                     await self._release_managed_claim(
-                        task_id, claim_token, not_invoked=True,
+                        task_id,
+                        claim_token,
+                        not_invoked=True,
                         blocked_reason="; ".join(result.get("errors") or []) or "managed_conflict",
                     )
                     return
@@ -3458,9 +3944,7 @@ class WorkerAgent:
                 # keeps the exact byte-identical in-memory post path.
                 try:
                     if managed and claim_token:
-                        await self._deliver_managed_result(
-                            task_id, claim_token, result
-                        )
+                        await self._deliver_managed_result(task_id, claim_token, result)
                     else:
                         delivered = await _post_result_until_accepted(
                             self._http,
@@ -3472,7 +3956,8 @@ class WorkerAgent:
                             raise RuntimeError("controller_unreachable_until_delivery_deadline")
                     logger.info(
                         "task_result_posted success=%s elapsed=%.1fs",
-                        result["success"], result["execution_time"],
+                        result["success"],
+                        result["execution_time"],
                     )
                     emit_event(
                         "task_result_posted",
@@ -3491,7 +3976,7 @@ class WorkerAgent:
                     self._inflight_sessions.discard(session_id)
                 self._heartbeat_now.set()  # push slots_used=0 immediately after task ends
 
-    async def _handle_cancel_managed(self, task_row: Dict[str, Any]) -> None:
+    async def _handle_cancel_managed(self, task_row: dict[str, Any]) -> None:
         """[A82 Stage 4b] Deliver an operator cancel to the managed attempt this
         carrier holds for ``payload.target_task_id``. Claims the control row
         (legacy protocol-0 claim), looks the attempt up in the durable claim
@@ -3544,7 +4029,9 @@ class WorkerAgent:
             backend = (self._backends or {}).get(str(rec.get("backend") or ""))
             cancel = getattr(backend, "cancel", None)
             if rec and turn_uuid and callable(cancel):
-                session = self._session_for(str(rec.get("session_id") or ""), str(rec.get("backend") or ""))
+                session = self._session_for(
+                    str(rec.get("session_id") or ""), str(rec.get("backend") or "")
+                )
                 try:
                     delivered = bool(await asyncio.to_thread(cancel, session, turn_uuid))
                     detail = "interrupt delivered or armed" if delivered else "turn not in flight"
@@ -3553,13 +4040,19 @@ class WorkerAgent:
                     logger.warning("event=cancel_managed_failed target=%s", target, exc_info=True)
         logger.info("event=cancel_managed_handled target=%s delivered=%s", target, delivered)
         result = {
-            "success": True, "output": detail, "errors": [], "files_modified": [],
-            "execution_time": 0.0, "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "success": True,
+            "output": detail,
+            "errors": [],
+            "files_modified": [],
+            "execution_time": 0.0,
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
         try:
             delivered_post = await _post_result_until_accepted(
-                self._http, f"/tasks/{task_id}/result", {"node_id": self.cfg.node_id, **result},
+                self._http,
+                f"/tasks/{task_id}/result",
+                {"node_id": self.cfg.node_id, **result},
                 label="cancel_managed_result_post",
             )
             if not delivered_post:
@@ -3583,12 +4076,13 @@ class WorkerAgent:
             if waited and waited % 60 == 0:
                 logger.warning(
                     "event=close_deferred_inflight session_id=%s waited_s=%d",
-                    session_id, waited,
+                    session_id,
+                    waited,
                 )
             await asyncio.sleep(1)
             waited += 1
 
-    async def _handle_close_session(self, task_row: Dict[str, Any]) -> None:
+    async def _handle_close_session(self, task_row: dict[str, Any]) -> None:
         """Claim + execute a close_session control task outside the slot semaphore.
 
         Claims the task (so it leaves the pending queue and is not re-polled),
@@ -3684,7 +4178,9 @@ class WorkerAgent:
         controller_state_refresh = asyncio.create_task(self._controller_state_loop())
         session_reconcile = asyncio.create_task(self._session_reconcile_loop())
         if self._canary:
-            logger.info("event=worker_canary_mode node_id=%s polling_disabled=true", self.cfg.node_id)
+            logger.info(
+                "event=worker_canary_mode node_id=%s polling_disabled=true", self.cfg.node_id
+            )
             poller = asyncio.create_task(self._shutdown.wait())
             job_watcher = asyncio.create_task(self._shutdown.wait())
         else:
@@ -3707,17 +4203,20 @@ class WorkerAgent:
             # running managed backend / undelivered result keeps its ownership.
             managed_claim = self._managed_claims.get(task_id)
             if managed_claim is not None:
-                if self._managed_shutdown_release_ok({
-                    "id": task_id,
-                    "queue_protocol": 1,
-                    "status": managed_claim.get("status", ""),
-                }):
+                if self._managed_shutdown_release_ok(
+                    {
+                        "id": task_id,
+                        "queue_protocol": 1,
+                        "status": managed_claim.get("status", ""),
+                    }
+                ):
                     await self._release_managed_claim(task_id, managed_claim["claim_token"])
                 # Anything else stays durably recorded for the next boot.
                 else:
                     logger.info(
                         "event=managed_ownership_retained_on_drain task_id=%s status=%s",
-                        task_id, managed_claim.get("status", ""),
+                        task_id,
+                        managed_claim.get("status", ""),
                     )
                 continue
             try:
@@ -3730,15 +4229,28 @@ class WorkerAgent:
                 logger.debug("event=release_on_drain_failed task_id=%s err=%s", task_id, e)
 
         if self._active:
-            _, pending = await asyncio.wait(
-                list(self._active.values()), timeout=30
-            )
+            _, pending = await asyncio.wait(list(self._active.values()), timeout=30)
             for t in pending:
                 t.cancel()
 
-        for t in (poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile):
+        for t in (
+            poller,
+            heartbeat,
+            nudge_listener,
+            job_watcher,
+            controller_state_refresh,
+            session_reconcile,
+        ):
             t.cancel()
-        await asyncio.gather(poller, heartbeat, nudge_listener, job_watcher, controller_state_refresh, session_reconcile, return_exceptions=True)
+        await asyncio.gather(
+            poller,
+            heartbeat,
+            nudge_listener,
+            job_watcher,
+            controller_state_refresh,
+            session_reconcile,
+            return_exceptions=True,
+        )
 
         # Let the bounded native HTTP observation finish before tearing
         # down its server or leaving its worker thread behind.
@@ -3749,6 +4261,7 @@ class WorkerAgent:
         # Authentication is a separately-owned PTY, not a backend process. Close
         # it explicitly so SIGTERM cannot orphan an interactive CLI.
         from src.worker.claude_auth import backend_auth_session
+
         backend_auth_session.shutdown()
 
         # Terminate any backend subprocesses still alive (e.g. a hung
@@ -3775,6 +4288,7 @@ class WorkerAgent:
 # Entry point
 # ---------------------------------------------------------------------------
 
+
 def _install_controller_state(http: _HTTP) -> None:
     """[A88] Controller-owned state (flag registry, Case ledger) is read from the
     controller over HTTP; from here on this process never opens a mesh.db.
@@ -3788,13 +4302,17 @@ def _install_controller_state(http: _HTTP) -> None:
     client = RemoteControllerState(http)
     controller_state.install(client)
     if not client.refresh():
-        logger.warning("event=controller_state_initial_fetch_failed route_missing=%s", client.route_missing)
+        logger.warning(
+            "event=controller_state_initial_fetch_failed route_missing=%s", client.route_missing
+        )
 
 
 def main() -> None:
     try:
-        from dotenv import load_dotenv
         from pathlib import Path as _Path
+
+        from dotenv import load_dotenv
+
         _env = _Path(__file__).resolve().parent.parent.parent / ".env"
         if _env.exists():
             load_dotenv(_env, override=False)
@@ -3804,8 +4322,9 @@ def main() -> None:
     # Use the shared observability spine so every worker log line auto-carries
     # [node=<WORKER_NODE_ID> ...] and worker events land in this machine's
     # logs/events.ndjson — correlatable with the gateway by task_id.
-    from src.worker.config import WorkerConfig
     from src.core.observability import init_logging
+    from src.worker.config import WorkerConfig
+
     _cfg = WorkerConfig.from_env()
     init_logging(node_id=_cfg.node_id, level="INFO")
 

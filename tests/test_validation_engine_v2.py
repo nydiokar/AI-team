@@ -1,8 +1,5 @@
-import types
-
-from src.validation.engine import ValidationEngine, _shannon_entropy
-from src.core.interfaces import TaskType
-from src.core.interfaces import ValidationResult, TaskResult
+from src.core.interfaces import TaskResult, TaskType, ValidationResult
+from src.validation.engine import ValidationEngine
 
 
 def test_entropy_guard_short_outputs_do_not_overflag():
@@ -41,14 +38,12 @@ def test_cross_check_expected_files_vs_modified():
     engine = ValidationEngine()
     result = TaskResult(
         task_id="test_task",
-        success=True, 
-        output="Updated files:", 
-        files_modified=["foo.txt"], 
+        success=True,
+        output="Updated files:",
+        files_modified=["foo.txt"],
         errors=[],
         execution_time=1.0,
-        timestamp="2025-08-23T15:00:00"
+        timestamp="2025-08-23T15:00:00",
     )
     res = engine.validate_task_result(result, expected_files=["bar.txt"])  # different from modified
     assert "modified_files_outside_expected" in res.issues
-
-

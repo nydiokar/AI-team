@@ -19,9 +19,8 @@ carries its rate as a single source-of-truth row here; a model absent from this
 table renders an honest ``known=False`` estimate. Bump the table when a provider
 revises pricing — it is the single source of truth for cost math in the gateway.
 """
-from __future__ import annotations
 
-from typing import Dict, List, Optional
+from __future__ import annotations
 
 from pydantic import BaseModel
 
@@ -31,6 +30,7 @@ _CACHE_READ_MULTIPLIER: float = 0.10
 
 class PriceRates(BaseModel):
     """Per-million-token USD rates for one model family."""
+
     input: float
     output: float
     cache_write: float
@@ -49,7 +49,7 @@ def _family(input_usd: float, output_usd: float) -> PriceRates:
 # Substring → rates. Keys are matched against a lowercased model id; the longest
 # matching key wins (so "gpt-5.5" never prices "gpt-5.5-pro"). Covers the model
 # families used by the Claude Code and Codex backends today.
-_PRICE_TABLE: Dict[str, PriceRates] = {
+_PRICE_TABLE: dict[str, PriceRates] = {
     "opus": _family(5.0, 25.0),
     # Exact observed model; official platform pricing verified 2026-11-16:
     # https://platform.claude.com/docs/en/about-claude/pricing
@@ -74,8 +74,8 @@ _PRICE_TABLE: Dict[str, PriceRates] = {
     "gpt-6.1-terra": PriceRates(input=1.0, output=5.0, cache_write=1.25, cache_read=0.05),
     "gpt-6-luna": _family(0.1, 0.5),
     "gpt-5.6-sol": _family(5.0, 30.0),
-    "gpt-5.6-terra": _family(2.0, 12.0),    # 2026-07-30 cut from $2.50/$15
-    "gpt-5.6-luna": _family(0.2, 1.2),      # 2026-07-30 cut from $1/$6
+    "gpt-5.6-terra": _family(2.0, 12.0),  # 2026-07-30 cut from $2.50/$15
+    "gpt-5.6-luna": _family(0.2, 1.2),  # 2026-07-30 cut from $1/$6
     "gpt-5.5": _family(5.0, 30.0),
     "gpt-5.3-codex": _family(1.75, 14.0),
 }
@@ -83,6 +83,7 @@ _PRICE_TABLE: Dict[str, PriceRates] = {
 
 class TokenTotals(BaseModel):
     """Per-session token totals (mirrors db.get_session_token_totals + grand sum)."""
+
     input: int = 0
     output: int = 0
     cache_read: int = 0
@@ -92,23 +93,24 @@ class TokenTotals(BaseModel):
 
 class CostEstimate(BaseModel):
     """Approximate USD cost for a set of token totals under one model's rates."""
+
     known: bool
-    model_priced: Optional[str] = None      # the model id the rates were keyed on
-    reason: Optional[str] = None            # populated when known is False
+    model_priced: str | None = None  # the model id the rates were keyed on
+    reason: str | None = None  # populated when known is False
     currency: str = "USD"
-    usd_total: Optional[float] = None
-    usd_input: Optional[float] = None
-    usd_output: Optional[float] = None
-    usd_cache_write: Optional[float] = None
-    usd_cache_read: Optional[float] = None
-    rates: Optional[PriceRates] = None
+    usd_total: float | None = None
+    usd_input: float | None = None
+    usd_output: float | None = None
+    usd_cache_write: float | None = None
+    usd_cache_read: float | None = None
+    rates: PriceRates | None = None
 
 
-def _match_rates(model: Optional[str]) -> Optional[PriceRates]:
+def _match_rates(model: str | None) -> PriceRates | None:
     if not model:
         return None
     needle: str = model.lower()
-    best: Optional[PriceRates] = None
+    best: PriceRates | None = None
     best_len: int = -1
     for key, rates in _PRICE_TABLE.items():
         if key in needle and len(key) > best_len:
@@ -117,18 +119,18 @@ def _match_rates(model: Optional[str]) -> Optional[PriceRates]:
     return best
 
 
-def priced_models() -> List[str]:
+def priced_models() -> list[str]:
     """The model families this module can price (for diagnostics/tests)."""
     return list(_PRICE_TABLE.keys())
 
 
-def estimate_cost(model: Optional[str], totals: TokenTotals) -> CostEstimate:
+def estimate_cost(model: str | None, totals: TokenTotals) -> CostEstimate:
     """Estimate USD cost for ``totals`` under ``model``'s rates.
 
     Returns an honest ``known=False`` estimate (null cost + reason) when the
     model cannot be mapped — never a fabricated number.
     """
-    rates: Optional[PriceRates] = _match_rates(model)
+    rates: PriceRates | None = _match_rates(model)
     if rates is None:
         return CostEstimate(
             known=False,
@@ -139,13 +141,9 @@ def estimate_cost(model: Optional[str], totals: TokenTotals) -> CostEstimate:
     per_million: float = 1_000_000.0
     usd_input: float = round(totals.input / per_million * rates.input, 6)
     usd_output: float = round(totals.output / per_million * rates.output, 6)
-    usd_cache_write: float = round(
-        totals.cache_creation / per_million * rates.cache_write, 6
-    )
+    usd_cache_write: float = round(totals.cache_creation / per_million * rates.cache_write, 6)
     usd_cache_read: float = round(totals.cache_read / per_million * rates.cache_read, 6)
-    usd_total: float = round(
-        usd_input + usd_output + usd_cache_write + usd_cache_read, 6
-    )
+    usd_total: float = round(usd_input + usd_output + usd_cache_write + usd_cache_read, 6)
     return CostEstimate(
         known=True,
         model_priced=model,

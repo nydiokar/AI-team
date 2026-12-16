@@ -29,6 +29,7 @@ They encode A82 §15 Manager decision 1 and design §6:
 All assertions target contracts the current driver LACKS; they are meaningful
 red against `main`.
 """
+
 import asyncio
 import threading
 import time
@@ -40,13 +41,13 @@ from src.core.turn_liveness import turn_control
 
 sdk = pytest.importorskip("claude_agent_sdk")
 from claude_agent_sdk import (  # noqa: E402
+    TERMINAL_TASK_STATUSES,
     AssistantMessage,
     ResultMessage,
-    TextBlock,
-    UserMessage,
     TaskNotificationMessage,
     TaskUpdatedMessage,
-    TERMINAL_TASK_STATUSES,
+    TextBlock,
+    UserMessage,
 )
 
 
@@ -89,14 +90,20 @@ def _result(text: str, sid: str = "sid-1", is_error: bool = False) -> ResultMess
     )
 
 
-@pytest.mark.parametrize("cancel_requested,is_error,status,expected", [
-    (False, True, None, "backend_error"),
-    (True, True, None, "cancelled"),
-    (True, False, None, ""),  # success won the finish/stop race
-    (True, True, 429, "usage_limit"),  # retain a structured provider refusal
-])
-def test_terminal_classification_uses_exact_owner_cancel(cancel_requested, is_error, status, expected):
+@pytest.mark.parametrize(
+    "cancel_requested,is_error,status,expected",
+    [
+        (False, True, None, "backend_error"),
+        (True, True, None, "cancelled"),
+        (True, False, None, ""),  # success won the finish/stop race
+        (True, True, 429, "usage_limit"),  # retain a structured provider refusal
+    ],
+)
+def test_terminal_classification_uses_exact_owner_cancel(
+    cancel_requested, is_error, status, expected
+):
     from types import SimpleNamespace
+
     from src.backends.claude_driver import _TurnAccumulator
 
     session = _SDKSession("ownership", "/tmp", None, {})
@@ -109,7 +116,9 @@ def test_terminal_classification_uses_exact_owner_cancel(cancel_requested, is_er
     assert outcome.is_error is is_error
 
 
-def _task_notification(task_id: str, status: str = "completed", sid: str = "sid-1") -> TaskNotificationMessage:
+def _task_notification(
+    task_id: str, status: str = "completed", sid: str = "sid-1"
+) -> TaskNotificationMessage:
     """A background task reached a terminal status (completed/failed/stopped)."""
     return TaskNotificationMessage(
         subtype="task_notification",
@@ -210,8 +219,11 @@ def _start_fake_session(fake: _FakeClient) -> _SDKSession:
                 await sess._reader_task
             except BaseException:  # noqa: BLE001
                 pass
-            pending = [task for task in asyncio.all_tasks()
-                       if task is not asyncio.current_task() and not task.done()]
+            pending = [
+                task
+                for task in asyncio.all_tasks()
+                if task is not asyncio.current_task() and not task.done()
+            ]
             for task in pending:
                 task.cancel()
             if pending:
@@ -235,7 +247,9 @@ class _ManagedSendMissing(Exception):
     the managed no-interrupt send is now the single ``_SDKSession.send``."""
 
 
-def _managed_send(sess: _SDKSession, message: str, *, stall: float = 0.6, turn_uuid: str = "u-managed"):
+def _managed_send(
+    sess: _SDKSession, message: str, *, stall: float = 0.6, turn_uuid: str = "u-managed"
+):
     """[A102] The ONE send, echo-correlated, no-interrupt. ``stall`` sets the
     no-progress window (replaces the old ``_managed_stall_sec`` monkeypatch)."""
     return sess.send(message, turn=turn_control(turn_uuid, stall_override=stall))
@@ -460,8 +474,7 @@ def test_SDK04c_quiescence_requires_all_three_signals():
         oracle = _quiescence_oracle(sess)
         assert oracle is not None, "no quiescence oracle on _SDKSession (contract missing)"
         assert oracle() is True, (
-            "oracle failed to recognise genuine quiescence when all three "
-            "signals hold"
+            "oracle failed to recognise genuine quiescence when all three signals hold"
         )
     finally:
         sess.close()

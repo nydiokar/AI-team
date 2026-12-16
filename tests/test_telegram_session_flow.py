@@ -1,18 +1,18 @@
+import json
 import shutil
 import uuid
-import os
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-import json
 
 import pytest
 
+import src.services.session_store as session_store_module
 from config import config
 from src.services.session_store import SessionStore
 from src.telegram import interface as telegram_interface_module
 from src.telegram.interface import TelegramInterface
-import src.services.session_store as session_store_module
 
 
 class _DummyMessage:
@@ -72,11 +72,16 @@ def test_owned_allowlisted_telegram_user_can_authorize_protected_case():
 
 
 @pytest.mark.asyncio
-async def test_legacy_telegram_turn_does_not_claim_protected_owner_identity(monkeypatch, isolated_session_store):
+async def test_legacy_telegram_turn_does_not_claim_protected_owner_identity(
+    monkeypatch, isolated_session_store
+):
     orchestrator = _DummyOrchestrator()
     bot = TelegramInterface("", orchestrator, allowed_users=[1])
     session = SessionStore().create(
-        "claude", str(Path.cwd()), telegram_chat_id=100, owner_user_id=1,
+        "claude",
+        str(Path.cwd()),
+        telegram_chat_id=100,
+        owner_user_id=1,
     )
 
     await bot._queue_instruction(_DummyUpdate(user_id=1), "check the result", session)
@@ -85,12 +90,17 @@ async def test_legacy_telegram_turn_does_not_claim_protected_owner_identity(monk
 
 
 @pytest.mark.asyncio
-async def test_protected_telegram_owner_turn_records_actor_before_case_birth(monkeypatch, isolated_session_store):
+async def test_protected_telegram_owner_turn_records_actor_before_case_birth(
+    monkeypatch, isolated_session_store
+):
     monkeypatch.setattr(config.mesh, "protected_cases_enabled", True)
     orchestrator = _DummyOrchestrator()
     bot = TelegramInterface("", orchestrator, allowed_users=[1])
     session = SessionStore().create(
-        "claude", str(Path.cwd()), telegram_chat_id=100, owner_user_id=1,
+        "claude",
+        str(Path.cwd()),
+        telegram_chat_id=100,
+        owner_user_id=1,
     )
 
     await bot._queue_instruction(_DummyUpdate(user_id=1), "start a protected objective", session)
@@ -107,13 +117,18 @@ def test_web_birth_turn_actor_requires_explicit_dashboard_identity(monkeypatch):
     monkeypatch.setattr(config.mesh, "protected_cases_enabled", True)
     token = "dashboard-secret"
     monkeypatch.setattr(
-        control_api, "_is_explicit_dashboard_credential",
+        control_api,
+        "_is_explicit_dashboard_credential",
         lambda candidate: candidate == f"Bearer {token}",
     )
 
-    assert _web_owner_actor_identity(f"Bearer {token}") == "operator:web:" + hashlib.sha256(
-        f"Bearer {token}".encode("utf-8"),
-    ).hexdigest()[:24]
+    assert (
+        _web_owner_actor_identity(f"Bearer {token}")
+        == "operator:web:"
+        + hashlib.sha256(
+            f"Bearer {token}".encode(),
+        ).hexdigest()[:24]
+    )
     assert _web_owner_actor_identity("Bearer worker-token") is None
 
 
@@ -141,11 +156,18 @@ class _DummyOrchestrator:
         # SessionStore. The store honors the test-isolated _SESSIONS_DIR/_BINDINGS_FILE
         # monkeypatched by the isolated_session_store fixture.
         from src.services.session_service import SessionService
+
         self.session_service = SessionService(SessionStore(), repo_path_validator=lambda _p: None)
 
     async def submit_instruction(
-        self, description, task_type=None, target_files=None, session_id=None, cwd=None,
-        source="runtime", actor_identity=None,
+        self,
+        description,
+        task_type=None,
+        target_files=None,
+        session_id=None,
+        cwd=None,
+        source="runtime",
+        actor_identity=None,
     ):
         task_id = f"task_{len(self.created_tasks) + 1}"
         self.created_tasks.append(
@@ -290,7 +312,9 @@ async def test_status_shows_mesh_mode_when_mesh_enabled(monkeypatch, isolated_se
 
 
 @pytest.mark.asyncio
-async def test_session_new_creates_session_and_guides_next_step(monkeypatch, isolated_session_store):
+async def test_session_new_creates_session_and_guides_next_step(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
@@ -310,8 +334,6 @@ async def test_session_new_creates_session_and_guides_next_step(monkeypatch, iso
         assert "/session_dirs" in reply
     finally:
         shutil.rmtree(workspace.parent, ignore_errors=True)
-
-
 
 
 @pytest.mark.asyncio
@@ -350,7 +372,12 @@ async def test_run_routes_to_active_session_with_bound_cwd(monkeypatch, isolated
         bot = TelegramInterface("", orchestrator, allowed_users=[1])
 
         store = SessionStore()
-        session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         store.bind(100, session.session_id)
 
         update = _DummyUpdate(text="")
@@ -399,16 +426,19 @@ async def test_help_lists_current_command_set(monkeypatch, isolated_session_stor
 
 
 def test_node_live_state_helpers_format_db_rows():
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     row = {
         "max_concurrent": 4,
-        "live_state": json.dumps({
-            "v": 1,
-            "slots_used": 2,
-            "slots_total": 4,
-            "active_tasks": ["task_a", "task_b"],
-        }),
-        "live_state_updated_at": datetime.now(timezone.utc).isoformat(),
+        "live_state": json.dumps(
+            {
+                "v": 1,
+                "slots_used": 2,
+                "slots_total": 4,
+                "active_tasks": ["task_a", "task_b"],
+            }
+        ),
+        "live_state_updated_at": datetime.now(UTC).isoformat(),
     }
 
     assert TelegramInterface._node_live_state(row)["slots_used"] == 2
@@ -420,7 +450,9 @@ def test_node_live_state_helpers_handle_missing_state():
     assert TelegramInterface._node_load_text({"max_concurrent": 3}) == "slots ?/3"
 
 
-def test_session_node_picker_filters_backend_and_shows_load(tmp_path, monkeypatch, isolated_session_store):
+def test_session_node_picker_filters_backend_and_shows_load(
+    tmp_path, monkeypatch, isolated_session_store
+):
     from src.control.db import MeshDB
 
     db = MeshDB(str(tmp_path / "mesh.db"))
@@ -434,7 +466,9 @@ def test_session_node_picker_filters_backend_and_shows_load(tmp_path, monkeypatc
     )
     db.heartbeat_node(
         "claude-full",
-        live_state=json.dumps({"v": 1, "slots_used": 2, "slots_total": 2, "active_tasks": ["a", "b"]}),
+        live_state=json.dumps(
+            {"v": 1, "slots_used": 2, "slots_total": 2, "active_tasks": ["a", "b"]}
+        ),
     )
     db.upsert_node(
         "codex-only",
@@ -543,8 +577,10 @@ async def test_session_close_dispatches_carrier_teardown_and_clears_backend_sess
         orchestrator = _DummyOrchestrator()
         orchestrator._backends = {"opencode-server": _Backend()}
         from src.services.session_service import SessionService
+
         orchestrator.session_service = SessionService(
-            store, remote_close_dispatcher=lambda s: dispatched.append(
+            store,
+            remote_close_dispatcher=lambda s: dispatched.append(
                 (s.session_id, s.backend_session_id)
             ),
         )
@@ -563,7 +599,9 @@ async def test_session_close_dispatches_carrier_teardown_and_clears_backend_sess
 
 
 @pytest.mark.asyncio
-async def test_session_list_compact_shows_open_and_collapsed_closed(monkeypatch, isolated_session_store):
+async def test_session_list_compact_shows_open_and_collapsed_closed(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
@@ -571,12 +609,22 @@ async def test_session_list_compact_shows_open_and_collapsed_closed(monkeypatch,
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
 
-        open_session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        open_session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         open_session.last_user_message = "Please inspect the repo"
         open_session.last_result_summary = "Added session summaries to the picker"
         open_session.last_task_id = "task_picker"
         store.save(open_session)
-        closed_session = store.create("claude", str((workspace / "repo-beta").resolve()), telegram_chat_id=100, owner_user_id=1)
+        closed_session = store.create(
+            "claude",
+            str((workspace / "repo-beta").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         closed_session.status = session_store_module.SessionStatus.CLOSED
         store.save(closed_session)
         store.bind(100, open_session.session_id)
@@ -613,8 +661,15 @@ async def test_session_restore_lists_closed_sessions(monkeypatch, isolated_sessi
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
 
-        open_session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
-        closed_session = store.create("codex", str((workspace / "repo-beta").resolve()), telegram_chat_id=100, owner_user_id=1)
+        open_session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
+        closed_session = store.create(
+            "codex", str((workspace / "repo-beta").resolve()), telegram_chat_id=100, owner_user_id=1
+        )
         closed_session.status = session_store_module.SessionStatus.CLOSED
         closed_session.last_user_message = "Investigate Telegram session picker formatting"
         store.save(closed_session)
@@ -634,14 +689,21 @@ async def test_session_restore_lists_closed_sessions(monkeypatch, isolated_sessi
 
 
 @pytest.mark.asyncio
-async def test_session_picker_callback_uses_compact_switch_message(monkeypatch, isolated_session_store):
+async def test_session_picker_callback_uses_compact_switch_message(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
         monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
-        session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
 
         update = _DummyUpdate()
         update.callback_query = _DummyCallbackQuery(f"session_use:{session.session_id}")
@@ -660,14 +722,21 @@ async def test_session_picker_callback_uses_compact_switch_message(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_session_completion_notification_has_searchable_ref(monkeypatch, isolated_session_store):
+async def test_session_completion_notification_has_searchable_ref(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
         monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
-        session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         session.last_task_id = "task_done"
         store.save(session)
 
@@ -685,7 +754,9 @@ async def test_session_completion_notification_has_searchable_ref(monkeypatch, i
         bot.app = _FakeApp()
         bot.is_running = True
 
-        await bot.notify_completion("task_done", "Finished the requested change.", success=True, chat_id=100)
+        await bot.notify_completion(
+            "task_done", "Finished the requested change.", success=True, chat_id=100
+        )
 
         sent = bot.app.bot.messages[-1]
         assert sent["chat_id"] == 100
@@ -768,7 +839,9 @@ async def test_commit_uses_active_session_context_not_task_id(monkeypatch, isola
             def __init__(self, repo_path=None):
                 captured["repo_path"] = repo_path
 
-            def safe_commit_task(self, task_id, task_description, create_branch=True, push_branch=False):
+            def safe_commit_task(
+                self, task_id, task_description, create_branch=True, push_branch=False
+            ):
                 captured["task_id"] = task_id
                 captured["task_description"] = task_description
                 captured["create_branch"] = create_branch
@@ -799,7 +872,9 @@ async def test_commit_uses_active_session_context_not_task_id(monkeypatch, isola
 
 
 @pytest.mark.asyncio
-async def test_cancel_without_args_uses_active_session_last_task(monkeypatch, isolated_session_store):
+async def test_cancel_without_args_uses_active_session_last_task(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
@@ -807,7 +882,12 @@ async def test_cancel_without_args_uses_active_session_last_task(monkeypatch, is
         orchestrator = _DummyOrchestrator()
         bot = TelegramInterface("", orchestrator, allowed_users=[1])
         store = SessionStore()
-        session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         session.last_task_id = "task_777"
         store.save(session)
         store.bind(100, session.session_id)
@@ -823,7 +903,9 @@ async def test_cancel_without_args_uses_active_session_last_task(monkeypatch, is
 
 
 @pytest.mark.asyncio
-async def test_progress_without_args_uses_active_session_last_task(monkeypatch, isolated_session_store):
+async def test_progress_without_args_uses_active_session_last_task(
+    monkeypatch, isolated_session_store
+):
     workspace = _make_workspace()
     try:
         monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
@@ -833,15 +915,31 @@ async def test_progress_without_args_uses_active_session_last_task(monkeypatch, 
         monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
-        session = store.create("claude", str((workspace / "repo-alpha").resolve()), telegram_chat_id=100, owner_user_id=1)
+        session = store.create(
+            "claude",
+            str((workspace / "repo-alpha").resolve()),
+            telegram_chat_id=100,
+            owner_user_id=1,
+        )
         session.last_task_id = "task_888"
         store.save(session)
         store.bind(100, session.session_id)
 
         events_path = logs_dir / "events.ndjson"
         events = [
-            {"timestamp": "2026-03-26T10:00:00", "event": "claude_started", "task_id": "task_888", "worker": "w1"},
-            {"timestamp": "2026-03-26T10:00:02", "event": "claude_finished", "task_id": "task_888", "status": "success", "duration_s": 2.0},
+            {
+                "timestamp": "2026-03-26T10:00:00",
+                "event": "claude_started",
+                "task_id": "task_888",
+                "worker": "w1",
+            },
+            {
+                "timestamp": "2026-03-26T10:00:02",
+                "event": "claude_finished",
+                "task_id": "task_888",
+                "status": "success",
+                "duration_s": 2.0,
+            },
         ]
         events_path.write_text("\n".join(json.dumps(item) for item in events), encoding="utf-8")
 
@@ -862,10 +960,23 @@ def test_format_progress_line_shows_codex_backend():
     bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
 
     started = bot._format_progress_line(
-        {"timestamp": "2026-03-26T10:00:00", "event": "codex_started", "task_id": "task_1", "worker": "w1", "backend": "codex"}
+        {
+            "timestamp": "2026-03-26T10:00:00",
+            "event": "codex_started",
+            "task_id": "task_1",
+            "worker": "w1",
+            "backend": "codex",
+        }
     )
     finished = bot._format_progress_line(
-        {"timestamp": "2026-03-26T10:00:02", "event": "codex_finished", "task_id": "task_1", "status": "SUCCESS", "duration_s": 2.0, "backend": "codex"}
+        {
+            "timestamp": "2026-03-26T10:00:02",
+            "event": "codex_finished",
+            "task_id": "task_1",
+            "status": "SUCCESS",
+            "duration_s": 2.0,
+            "backend": "codex",
+        }
     )
 
     assert "started" in started

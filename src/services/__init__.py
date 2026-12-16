@@ -1,18 +1,20 @@
 """Application services: sessions, git, notifications, filesystem, parsing, inspection."""
 
-from .task_parser import TaskParser
-from .path_resolver import PathResolver, PathResolution
-from .session_store import SessionStore
-from .session_service import SessionService
-from .workflow_service import WorkflowService
-from .result_text import (
-    extract_text_from_payload, session_reply_text, short_failure_reason,
-    format_file_change_lines,
-)
 from .notification_service import NotificationService
+from .path_resolver import PathResolution, PathResolver
+from .result_text import (
+    extract_text_from_payload,
+    format_file_change_lines,
+    session_reply_text,
+    short_failure_reason,
+)
+from .session_service import SessionService
+from .session_store import SessionStore
+from .task_parser import TaskParser
+from .workflow_service import WorkflowService
 
 try:
-    from .file_watcher import FileWatcher, AsyncFileWatcher
+    from .file_watcher import AsyncFileWatcher, FileWatcher
 except ModuleNotFoundError as exc:
     if exc.name != "watchdog":
         raise
@@ -26,10 +28,16 @@ except ModuleNotFoundError as exc:
 
 __all__ = [
     "TaskParser",
-    "PathResolver", "PathResolution",
-    "SessionStore", "SessionService", "WorkflowService",
-    "extract_text_from_payload", "session_reply_text", "short_failure_reason",
+    "PathResolver",
+    "PathResolution",
+    "SessionStore",
+    "SessionService",
+    "WorkflowService",
+    "extract_text_from_payload",
+    "session_reply_text",
+    "short_failure_reason",
     "format_file_change_lines",
     "NotificationService",
-    "FileWatcher", "AsyncFileWatcher",
+    "FileWatcher",
+    "AsyncFileWatcher",
 ]

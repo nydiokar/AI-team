@@ -14,6 +14,7 @@ Invariants (same as A26): flag OFF ⇒ byte-identical (zero substrate writes); e
 write is best-effort/isolated ⇒ a forced failure can NEVER raise into task/approval
 execution. Helpers run as real bound methods on a bare orchestrator (``__new__``).
 """
+
 import types
 
 import pytest
@@ -50,12 +51,14 @@ def _result(success=True, error_class=""):
 
 def _patch_db(monkeypatch, db):
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
 # ---------------------------------------------------------------------------
 # Session attachment
 # ---------------------------------------------------------------------------
+
 
 def test_on_session_attached_link_and_event(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -67,7 +70,8 @@ def test_on_session_attached_link_and_event(tmp_path, monkeypatch):
     sess_links = db.list_flow_links(flow_run_id=fid, role="worker")
     assert len(sess_links) == 1
     assert (sess_links[0]["entity_type"], sess_links[0]["entity_id"]) == (
-        "session", "sess-abc",
+        "session",
+        "sess-abc",
     )
     attached = [e for e in db.list_flow_events(fid) if e["event_type"] == "session.attached"]
     assert len(attached) == 1
@@ -98,6 +102,7 @@ def test_off_writes_no_session_link(tmp_path, monkeypatch):
 # Terminal OUTCOME
 # ---------------------------------------------------------------------------
 
+
 def test_terminal_success_records_finished_leaves_case_open(tmp_path, monkeypatch):
     # [A37] Task-only outcome: a completed task records `task.finished` but leaves
     # the Case status untouched (Task finished != Case completed).
@@ -114,9 +119,14 @@ def test_terminal_success_records_finished_leaves_case_open(tmp_path, monkeypatc
     finished = [e for e in db.list_flow_events(fid) if e["event_type"] == "task.finished"]
     assert len(finished) == 1
     import json as _json
+
     assert _json.loads(finished[0]["payload_json"])["outcome"] == "success"
     # No fabricated closure/status-change event.
-    assert [e for e in db.list_flow_events(fid) if e["event_type"] in ("flow.closed", "flow.status_changed")] == []
+    assert [
+        e
+        for e in db.list_flow_events(fid)
+        if e["event_type"] in ("flow.closed", "flow.status_changed")
+    ] == []
 
 
 def test_terminal_failure_records_finished_leaves_case_open(tmp_path, monkeypatch):
@@ -135,6 +145,7 @@ def test_terminal_failure_records_finished_leaves_case_open(tmp_path, monkeypatc
     finished = [e for e in db.list_flow_events(fid) if e["event_type"] == "task.finished"]
     assert len(finished) == 1
     import json as _json
+
     payload = _json.loads(finished[0]["payload_json"])
     assert payload["outcome"] == "failed" and payload["error_class"] == "timeout"
 
@@ -153,13 +164,15 @@ def test_terminal_outcome_write_failure_does_not_raise(tmp_path, monkeypatch):
 
     # Must not raise despite both substrate writes exploding.
     orch._flow_terminal_outcome(
-        _task("t-boom", {TaskOrchestrator._FLOW_RUN_META_KEY: fid}), success=True,
+        _task("t-boom", {TaskOrchestrator._FLOW_RUN_META_KEY: fid}),
+        success=True,
     )
 
 
 # ---------------------------------------------------------------------------
 # Approval lifecycle → substrate
 # ---------------------------------------------------------------------------
+
 
 class _SpyWorkflow:
     def approval_requested(self, **kw):

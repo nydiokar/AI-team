@@ -1,11 +1,12 @@
 """A87 Stage 4a round-2 review probes (R1-R5 + test-honesty A/B), adopted as
 permanent tests asserting the CORRECT behavior. Offline; autouse spawn guard
 (re-used from the producer-1 suite)."""
+
 import asyncio
 import contextlib
 import json
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,23 +15,34 @@ from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control import turn_scheduler as ts
 from src.control.db import MeshDB
-from tests.test_turn_queue_producer1 import (  # noqa: F401 — autouse fixtures
-    _managed_rows, _no_cli_spawn, _setup, _submit,
-)
 from tests.stage8a_legacy import unenrolled
+from tests.test_turn_queue_producer1 import (  # noqa: F401 — autouse fixtures
+    _managed_rows,
+    _no_cli_spawn,
+    _setup,
+    _submit,
+)
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 def _links(db, case_id):
-    return [l["entity_id"] for l in db.list_flow_links(flow_run_id=case_id)
-            if l["entity_type"] == "task"]
+    return [
+        l["entity_id"]
+        for l in db.list_flow_links(flow_run_id=case_id)
+        if l["entity_type"] == "task"
+    ]
 
 
 def _pass(db, o):
-    return asyncio.run(ts.run_scheduler_pass(
-        db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        recover_lineage=o._recover_managed_lineage))
+    return asyncio.run(
+        ts.run_scheduler_pass(
+            db,
+            o._prepare_managed_turn,
+            allowance=ta.SharedWaitingAllowance(),
+            recover_lineage=o._recover_managed_lineage,
+        )
+    )
 
 
 # R1 — crash after commit: durable lineage-pending, never runs Case-less ------ #
@@ -85,22 +97,29 @@ def test_R1c_recovery_reuses_partial_birth_never_second_case(tmp_path, monkeypat
     that flow, never creates a second one."""
     db, o = _setup(tmp_path, monkeypatch)
     real_fin = db.finalize_turn_lineage
-    monkeypatch.setattr(db, "finalize_turn_lineage",
-                        lambda *a, **k: (_ for _ in ()).throw(SystemExit("died")))
+    monkeypatch.setattr(
+        db, "finalize_turn_lineage", lambda *a, **k: (_ for _ in ()).throw(SystemExit("died"))
+    )
     with pytest.raises(SystemExit):
-        _submit(o, operation_id="b1", source="runtime",
-                parent_flow_run_id="parent-flow")  # lineage ⇒ birth
+        _submit(
+            o, operation_id="b1", source="runtime", parent_flow_run_id="parent-flow"
+        )  # lineage ⇒ birth
     monkeypatch.setattr(db, "finalize_turn_lineage", real_fin)
     [row] = _managed_rows(db)
-    births = db._conn().execute(
-        "SELECT flow_run_id FROM flow_runs WHERE task_id=?", (row["id"],)).fetchall()
+    births = (
+        db._conn()
+        .execute("SELECT flow_run_id FROM flow_runs WHERE task_id=?", (row["id"],))
+        .fetchall()
+    )
     assert len(births) == 1
     db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, row["id"]))
     _pass(db, o)
     r = db.get_task(row["id"])
     assert r["lineage_state"] == "done" and r["flow_run_id"] == births[0][0]
-    assert len(db._conn().execute(
-        "SELECT 1 FROM flow_runs WHERE task_id=?", (row["id"],)).fetchall()) == 1
+    assert (
+        len(db._conn().execute("SELECT 1 FROM flow_runs WHERE task_id=?", (row["id"],)).fetchall())
+        == 1
+    )
 
 
 # R2 — finalize after activation is impossible by construction --------------- #
@@ -113,7 +132,9 @@ def test_R2_stalled_writer_cannot_be_overtaken_by_activation(tmp_path, monkeypat
     def slow_finalize(tid, token, frid, meta):
         # Stalled past its lease: a scheduler pass recovers lineage + activates.
         db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, tid))
-        monkeypatch.setattr(db, "finalize_turn_lineage", real_fin)  # the recovery writer's own finalize
+        monkeypatch.setattr(
+            db, "finalize_turn_lineage", real_fin
+        )  # the recovery writer's own finalize
         out["pass"] = _pass(db, o)
         out["ret"] = real_fin(tid, token, frid, meta)
         return out["ret"]
@@ -132,7 +153,9 @@ def test_B_finalize_never_writes_into_a_non_queued_row(tmp_path, monkeypatch):
     activated (frozen) payload."""
     db, o = _setup(tmp_path, monkeypatch)
     t = db.enqueue_turn(session_id="sess-1", body="x", operation_id="k", lineage_token="tok")
-    db._conn().execute("UPDATE mesh_tasks SET status='pending', payload='{\"frozen\": 1}' WHERE id=?", (t,))
+    db._conn().execute(
+        "UPDATE mesh_tasks SET status='pending', payload='{\"frozen\": 1}' WHERE id=?", (t,)
+    )
     assert db.finalize_turn_lineage(t, "tok", "case-x", {"a": 1}) is False
     r = db.get_task(t)
     assert r["payload"] == '{"frozen": 1}' and r["flow_run_id"] is None
@@ -144,8 +167,16 @@ def test_R3_refresh_during_enroll_never_lowers_presence(tmp_path):
     from src.core.interfaces import Session, SessionStatus
 
     db = MeshDB(str(tmp_path / "mesh.db"))
-    db.upsert_session(Session(session_id="x", backend="claude", repo_path="/tmp/r",
-                              status=SessionStatus.IDLE, created_at=P.NOW, updated_at=P.NOW))
+    db.upsert_session(
+        Session(
+            session_id="x",
+            backend="claude",
+            repo_path="/tmp/r",
+            status=SessionStatus.IDLE,
+            created_at=P.NOW,
+            updated_at=P.NOW,
+        )
+    )
     unenrolled(db, "x")  # [A82 Stage 8a] born managed: model the unenrolled session
     assert db.any_session_enrolled() is False
     real_write = db._write
@@ -172,8 +203,16 @@ def test_R3b_refresh_that_read_before_commit_cannot_lower_after(tmp_path):
     from src.core.interfaces import Session, SessionStatus
 
     db = MeshDB(str(tmp_path / "mesh.db"))
-    db.upsert_session(Session(session_id="x", backend="claude", repo_path="/tmp/r",
-                              status=SessionStatus.IDLE, created_at=P.NOW, updated_at=P.NOW))
+    db.upsert_session(
+        Session(
+            session_id="x",
+            backend="claude",
+            repo_path="/tmp/r",
+            status=SessionStatus.IDLE,
+            created_at=P.NOW,
+            updated_at=P.NOW,
+        )
+    )
     real_conn = db._conn
     gate = {"n": 0}
 
@@ -232,13 +271,15 @@ def test_R5_offline_carrier_refused_at_admission(tmp_path, monkeypatch, queue_fo
 
 def test_R5b_stale_heartbeat_counts_as_dead(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
-    old = (datetime.now(tz=timezone.utc) - timedelta(hours=1)).isoformat()
+    old = (datetime.now(tz=UTC) - timedelta(hours=1)).isoformat()
     db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'", (old,))
     assert db.node_managed_backends("worker-a") == []
 
 
 @pytest.mark.parametrize("queue_for_offline", [True, False], ids=["policy-queue", "policy-refuse"])
-def test_R5c_carrier_dies_before_activation_backs_off_visibly(tmp_path, monkeypatch, queue_for_offline):
+def test_R5c_carrier_dies_before_activation_backs_off_visibly(
+    tmp_path, monkeypatch, queue_for_offline
+):
     from src.orchestrator import TaskOrchestrator
 
     monkeypatch.setattr(TaskOrchestrator, "_QUEUE_TURNS_FOR_OFFLINE_CARRIER", queue_for_offline)
@@ -251,7 +292,9 @@ def test_R5c_carrier_dies_before_activation_backs_off_visibly(tmp_path, monkeypa
     if queue_for_offline:  # [A82 pre-cutover] the typed reason, same as a requeue
         assert r["blocked_reason"] == "carrier_offline: worker-a"
     else:
-        assert "CarrierUnavailableError" in r["blocked_reason"] and "worker-a" in r["blocked_reason"]
+        assert (
+            "CarrierUnavailableError" in r["blocked_reason"] and "worker-a" in r["blocked_reason"]
+        )
 
 
 def test_R5d_pending_on_carrier_that_went_offline_is_requeued_visibly(tmp_path, monkeypatch):

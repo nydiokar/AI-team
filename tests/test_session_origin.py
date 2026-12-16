@@ -5,6 +5,7 @@ the round-trip through BOTH the JSON file and the DB mirror. The conftest forces
 shadow_write on and isolates the DB per test, so save()->get() exercises the
 DB-first read path.
 """
+
 import json
 
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
@@ -49,6 +50,7 @@ def test_web_origin_survives_in_json_file(tmp_path):
     store.save(s)
 
     from src.services.session_store import _SESSIONS_DIR
+
     raw = json.loads((_SESSIONS_DIR / f"{s.session_id}.json").read_text(encoding="utf-8"))
     assert raw["origin"] == {"channel": "web", "kind": "cron"}
 

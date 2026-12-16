@@ -1,4 +1,5 @@
 """J3: real SQLite statement budgets and reason equivalence; no backend calls."""
+
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -22,9 +23,15 @@ def db(tmp_path) -> Iterator[MeshDB]:
 
 def _page(db: MeshDB, count: int) -> list[Session]:
     sessions: list[Session] = [
-        Session(session_id=f"s{i}", backend="claude", repo_path="/tmp",
-                status=SessionStatus.AWAITING_INPUT, created_at="2026-10-29",
-                updated_at="2026-10-29", current_case_id=f"c{i}")
+        Session(
+            session_id=f"s{i}",
+            backend="claude",
+            repo_path="/tmp",
+            status=SessionStatus.AWAITING_INPUT,
+            created_at="2026-10-29",
+            updated_at="2026-10-29",
+            current_case_id=f"c{i}",
+        )
         for i in range(count)
     ]
     # Bulk fixture setup keeps the count test independent of write/fsync cost.
@@ -65,7 +72,9 @@ def test_reason_data_selects_grow_only_by_500_id_chunks(db, count, expected) -> 
 
 
 @pytest.mark.parametrize("count,expected", [(1, 7), (20, 7), (200, 7), (501, 13)])
-def test_full_list_select_budget_includes_base_and_enrolled_overlay(db, monkeypatch, count, expected) -> None:
+def test_full_list_select_budget_includes_base_and_enrolled_overlay(
+    db, monkeypatch, count, expected
+) -> None:
     _page(db, count)
     monkeypatch.setattr(db_module, "get_db", lambda: db)
     service = SessionService(SessionStore())
@@ -83,8 +92,9 @@ def test_full_list_select_budget_includes_base_and_enrolled_overlay(db, monkeypa
 
 def test_old_running_job_survives_more_than_200_newer_terminal_jobs(db) -> None:
     session = _page(db, 1)[0]
-    db.register_job(job_id="old-running", session_id=session.session_id,
-                    node_id="node", label="still running")
+    db.register_job(
+        job_id="old-running", session_id=session.session_id, node_id="node", label="still running"
+    )
     with db._write() as conn:
         conn.execute("UPDATE jobs SET created_at='2000-01-01' WHERE id='old-running'")
         conn.executemany(
@@ -93,11 +103,15 @@ def test_old_running_job_survives_more_than_200_newer_terminal_jobs(db) -> None:
             [(f"done-{i}", session.session_id) for i in range(201)],
         )
     assert all(j["status"] != "running" for j in db.list_jobs_for_sessions([session.session_id]))
-    assert derive_session_reasons(db, [session])[session.session_id] == SessionReason("waiting_job", "high")
+    assert derive_session_reasons(db, [session])[session.session_id] == SessionReason(
+        "waiting_job", "high"
+    )
 
 
 _EVENT_SEQUENCES: list[tuple[str, ...]] = [
-    (), ("flow.quota_paused",), ("flow.transient_paused",),
+    (),
+    ("flow.quota_paused",),
+    ("flow.transient_paused",),
     ("flow.quota_paused", "flow.transient_paused"),
     ("flow.quota_paused", "flow.quota_resumed", "flow.transient_paused"),
     ("flow.transient_paused", "flow.transient_resumed", "flow.quota_paused"),
@@ -111,9 +125,13 @@ _EVENT_SEQUENCES: list[tuple[str, ...]] = [
 ]
 
 
-@pytest.mark.parametrize("case_status", [None, "open", "blocked", "closed", "cancelled", " CLOSED "])
+@pytest.mark.parametrize(
+    "case_status", [None, "open", "blocked", "closed", "cancelled", " CLOSED "]
+)
 @pytest.mark.parametrize("events", _EVENT_SEQUENCES)
-def test_batched_pause_evidence_and_all_primary_states_match_single_case_helpers(db, case_status, events) -> None:
+def test_batched_pause_evidence_and_all_primary_states_match_single_case_helpers(
+    db, case_status, events
+) -> None:
     cid = db.open_case("objective", "owner")
     with db._write() as conn:
         conn.execute("UPDATE flow_runs SET status=? WHERE flow_run_id=?", (case_status, cid))
@@ -121,21 +139,36 @@ def test_batched_pause_evidence_and_all_primary_states_match_single_case_helpers
         db.append_flow_event(cid, event, "system", payload={"marker": i})
     # Reverse timestamps: id, not wall-clock order, determines the newest fact.
     with db._write() as conn:
-        conn.execute("UPDATE flow_events SET created_at=printf('%020d', 100000-id) WHERE flow_run_id=?", (cid,))
+        conn.execute(
+            "UPDATE flow_events SET created_at=printf('%020d', 100000-id) WHERE flow_run_id=?",
+            (cid,),
+        )
     quota, retry = db.case_quota_pause(cid), db.transient_pause(cid)
     for pause in (quota, retry):
         if pause is not None:
             assert {"marker", "paused_at", "event_id"} <= pause.keys()
     sessions = [
-        Session(session_id=f"{status.value}-{role}", backend="claude", repo_path="/tmp",
-                status=status, created_at="2026-10-29", updated_at="2026-10-29",
-                current_case_id=cid, case_role=role, machine_id="offline-node")
-        for status in SessionStatus for role in ("manager", "worker")
+        Session(
+            session_id=f"{status.value}-{role}",
+            backend="claude",
+            repo_path="/tmp",
+            status=status,
+            created_at="2026-10-29",
+            updated_at="2026-10-29",
+            current_case_id=cid,
+            case_role=role,
+            machine_id="offline-node",
+        )
+        for status in SessionStatus
+        for role in ("manager", "worker")
     ]
     reasons = derive_session_reasons(db, sessions)
     open_case = str(case_status or "").strip().lower() not in ("closed", "cancelled")
     for s in sessions:
-        if s.status in (SessionStatus.PINNED_NODE_OFFLINE, SessionStatus.PAUSED_PINNED_NODE_OFFLINE):
+        if s.status in (
+            SessionStatus.PINNED_NODE_OFFLINE,
+            SessionStatus.PAUSED_PINNED_NODE_OFFLINE,
+        ):
             expected = SessionReason("node_offline", "high", "offline-node")
         elif s.status not in (SessionStatus.AWAITING_INPUT, SessionStatus.IDLE):
             expected = None
@@ -153,13 +186,17 @@ def test_batched_pause_evidence_and_all_primary_states_match_single_case_helpers
 def test_missing_cases_shared_cases_and_duplicate_ids_keep_complete_evidence(db) -> None:
     sessions = _page(db, 1)
     shared = Session(**{**sessions[0].__dict__, "session_id": "shared"})
-    missing = Session(**{**sessions[0].__dict__, "session_id": "missing", "current_case_id": "gone"})
+    missing = Session(
+        **{**sessions[0].__dict__, "session_id": "missing", "current_case_id": "gone"}
+    )
     batch = build_reason_batch(db, [*sessions, shared, shared, missing])
     assert batch.open_cases == {"c0"}
     reasons = derive_session_reasons(db, [*sessions, shared, missing])
-    assert reasons == {"s0": SessionReason("open_case_idle", "medium"),
-                       "shared": SessionReason("open_case_idle", "medium"),
-                       "missing": SessionReason("idle", "high")}
+    assert reasons == {
+        "s0": SessionReason("open_case_idle", "medium"),
+        "shared": SessionReason("open_case_idle", "medium"),
+        "missing": SessionReason("idle", "high"),
+    }
 
 
 def test_deduplicated_queries_use_existing_indexes_without_history_materialization(db) -> None:
@@ -182,11 +219,16 @@ def test_deduplicated_queries_use_existing_indexes_without_history_materializati
     assert any("idx_jobs_session" in detail for detail in job_plan)
 
 
-@pytest.mark.parametrize("method", ["running_job_sessions", "inbox_waiting_for", "live_task_sessions", "case_reason_evidence"])
+@pytest.mark.parametrize(
+    "method",
+    ["running_job_sessions", "inbox_waiting_for", "live_task_sessions", "case_reason_evidence"],
+)
 def test_failed_evidence_never_establishes_idle(db, monkeypatch, method) -> None:
     sessions = _page(db, 1)
+
     def unavailable(*args, **kwargs):
         raise RuntimeError("private database detail")
+
     monkeypatch.setattr(db, method, unavailable)
     assert derive_session_reasons(db, sessions)["s0"] == SessionReason("unavailable", "medium")
 
@@ -194,10 +236,12 @@ def test_failed_evidence_never_establishes_idle(db, monkeypatch, method) -> None
 def test_failed_chunk_does_not_hide_successful_chunk(db, monkeypatch) -> None:
     sessions = _page(db, 501)
     original = db.inbox_waiting_for
+
     def read(ids):
         if "s0" in ids:
             raise RuntimeError("offline")
         return original(ids)
+
     monkeypatch.setattr(db, "inbox_waiting_for", read)
     reasons = derive_session_reasons(db, sessions)
     assert reasons["s0"] == SessionReason("unavailable", "medium")

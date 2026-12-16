@@ -20,10 +20,17 @@ def test_shared_activity_requires_scoped_ids_and_allowlisted_values(monkeypatch)
     assert publish_activity(
         session_id="session-1", task_id="task-1", category="tool_started", tool="Bash"
     )
-    assert emitted == [(
-        ("task_activity",),
-        {"session_id": "session-1", "task_id": "task-1", "turn_id": "task-1", "label": "Using Bash"},
-    )]
+    assert emitted == [
+        (
+            ("task_activity",),
+            {
+                "session_id": "session-1",
+                "task_id": "task-1",
+                "turn_id": "task-1",
+                "label": "Using Bash",
+            },
+        )
+    ]
     assert not publish_activity(session_id="session-1", task_id=None, category="writing")
     assert not publish_activity(session_id=" ", task_id="task-1", category="writing")
     assert not publish_activity(
@@ -34,7 +41,9 @@ def test_shared_activity_requires_scoped_ids_and_allowlisted_values(monkeypatch)
     )
     try:
         BackendActivity(
-            session_id="session-1", task_id="task-1", category="writing",
+            session_id="session-1",
+            task_id="task-1",
+            category="writing",
             payload={"text": "SECRET"},
         )
     except ValueError:
@@ -65,9 +74,7 @@ def test_activity_emission_failure_does_not_escape_backend(monkeypatch):
         raise OSError("event file unavailable")
 
     monkeypatch.setattr("src.core.observability.emit_event", fail_event)
-    assert not publish_activity(
-        session_id="session-1", task_id="task-1", category="writing"
-    )
+    assert not publish_activity(session_id="session-1", task_id="task-1", category="writing")
 
 
 def test_claude_sdk_mapping_and_callback_emit_only_canonical_label(monkeypatch):
@@ -82,7 +89,10 @@ def test_claude_sdk_mapping_and_callback_emit_only_canonical_label(monkeypatch):
     callback("tool_started", _claude_activity_tool("Bash"))
     callback("writing")
     assert [event[1]["label"] for event in emitted] == ["Using Bash", "Writing response…"]
-    assert all(event[1]["session_id"] == "session-1" and event[1]["task_id"] == "task-1" for event in emitted)
+    assert all(
+        event[1]["session_id"] == "session-1" and event[1]["task_id"] == "task-1"
+        for event in emitted
+    )
     assert not _make_activity_cb("session-1", None)
 
 
@@ -137,7 +147,9 @@ def test_claude_sdk_stream_maps_fake_content_blocks_without_copying_text(monkeyp
     asyncio.run(session._reader_loop())
 
     assert [event[1]["label"] for event in emitted] == [
-        "Using Bash", "Thinking…", "Writing response…"
+        "Using Bash",
+        "Thinking…",
+        "Writing response…",
     ]
     assert all(
         event[1]["session_id"] == "gateway-session" and event[1]["task_id"] == "task-current"
@@ -163,7 +175,10 @@ def test_codex_item_mapping_uses_context_and_ignores_unknown_or_malformed(monkey
     _publish_codex_activity(context, "item/started", {"type": "unknown", "text": "SECRET_TEXT"})
     _publish_codex_activity(None, "item/started", item)
     assert [event[1]["label"] for event in emitted] == ["Using Bash", "Finished Bash"]
-    assert all(event[1]["session_id"] == "session-9" and event[1]["task_id"] == "task-9" for event in emitted)
+    assert all(
+        event[1]["session_id"] == "session-9" and event[1]["task_id"] == "task-9"
+        for event in emitted
+    )
     assert "SECRET" not in str(emitted)
 
 
@@ -175,13 +190,25 @@ def test_existing_activity_api_accepts_publisher_envelope(monkeypatch):
         "src.core.observability.emit_event",
         lambda *args, **kwargs: emitted.append((args, kwargs)),
     )
-    result = submit_activity(ActivityPayload(
-        node_id="worker", session_id="session-1", task_id="task-1",
-        turn_id="task-1", label="Using Bash",
-    ))
+    result = submit_activity(
+        ActivityPayload(
+            node_id="worker",
+            session_id="session-1",
+            task_id="task-1",
+            turn_id="task-1",
+            label="Using Bash",
+        )
+    )
     assert result == {"accepted": True}
-    assert emitted == [(
-        ("task_activity",),
-        {"node_id": "worker", "session_id": "session-1", "task_id": "task-1",
-         "turn_id": "task-1", "label": "Using Bash"},
-    )]
+    assert emitted == [
+        (
+            ("task_activity",),
+            {
+                "node_id": "worker",
+                "session_id": "session-1",
+                "task_id": "task-1",
+                "turn_id": "task-1",
+                "label": "Using Bash",
+            },
+        )
+    ]

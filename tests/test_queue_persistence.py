@@ -2,19 +2,20 @@
 """
 Test queue persistence by simulating a pending task on restart.
 """
-from pathlib import Path
+
 import sys
 from datetime import datetime
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import asyncio
 import json
+
 import pytest
 
-from src.orchestrator import TaskOrchestrator
 from config import config
-from src.core.interfaces import TaskResult
+from src.orchestrator import TaskOrchestrator
 
 
 @pytest.mark.asyncio
@@ -43,7 +44,10 @@ async def test_resume_pending_task(tmp_path, monkeypatch):
 
     # Pre-write state.json indicating this file is pending
     state_path = logs_dir / "state.json"
-    state_path.write_text(json.dumps({"pending_files": [str(task_file)], "updated": datetime.now().isoformat()}), encoding="utf-8")
+    state_path.write_text(
+        json.dumps({"pending_files": [str(task_file)], "updated": datetime.now().isoformat()}),
+        encoding="utf-8",
+    )
 
     orch = TaskOrchestrator()
 
@@ -56,6 +60,7 @@ async def test_resume_pending_task(tmp_path, monkeypatch):
             elapsed=0.01,
             known_session_id="",
         )
+
     monkeypatch.setattr(orch._backends["claude"], "run_oneoff", _fake_run_oneoff)
 
     await orch.start()
@@ -63,7 +68,9 @@ async def test_resume_pending_task(tmp_path, monkeypatch):
     # Wait briefly for processing
     for _ in range(30):
         await asyncio.sleep(0.2)
-        if (results_dir / f"{task_id}.json").exists() and (summaries_dir / f"{task_id}_summary.txt").exists():
+        if (results_dir / f"{task_id}.json").exists() and (
+            summaries_dir / f"{task_id}_summary.txt"
+        ).exists():
             break
 
     await orch.stop()
@@ -74,5 +81,3 @@ async def test_resume_pending_task(tmp_path, monkeypatch):
     # state.json should have empty pending or not include this file
     data = json.loads(state_path.read_text(encoding="utf-8"))
     assert str(task_file) not in set(data.get("pending_files", []))
-
-

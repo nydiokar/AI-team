@@ -1,4 +1,5 @@
 """Read-only production acceptance over the durable prewarm ledger."""
+
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +23,8 @@ def _verdict(store: QuotaPolicyStore, now: datetime) -> str | None:
             return row["verdict"] if row["delivery"] == "pending" else None
         enabled = {
             provider: policy
-            for provider, (_, policy) in store.policies().items() if policy.prewarm_enabled
+            for provider, (_, policy) in store.policies().items()
+            if policy.prewarm_enabled
         }
         providers = json.loads(row["providers"])
         started = row["started"]
@@ -33,10 +35,14 @@ def _verdict(store: QuotaPolicyStore, now: datetime) -> str | None:
             started = at
             deadline = (now + timedelta(days=7)).timestamp()
         for provider, policy in enabled.items():
-            providers.setdefault(provider, {"principal": policy.principal_hash,
-                                            "node": policy.node_id, "started": at})
-        conn.execute("UPDATE quota_acceptance SET started=?,deadline=?,providers=? WHERE id=1",
-                     (started, deadline, json.dumps(providers, sort_keys=True)))
+            providers.setdefault(
+                provider,
+                {"principal": policy.principal_hash, "node": policy.node_id, "started": at},
+            )
+        conn.execute(
+            "UPDATE quota_acceptance SET started=?,deadline=?,providers=? WHERE id=1",
+            (started, deadline, json.dumps(providers, sort_keys=True)),
+        )
         verdict = []
         complete = True
         passed = True
@@ -46,11 +52,20 @@ def _verdict(store: QuotaPolicyStore, now: datetime) -> str | None:
                    WHERE provider=? AND principal=? AND node=? AND started>=? AND started<=?
                      AND ended IS NOT NULL AND ended<=?
                    ORDER BY started LIMIT ?""",
-                (provider, binding["principal"], binding["node"], binding["started"],
-                 deadline, deadline, EXPECTED_CYCLES),
+                (
+                    provider,
+                    binding["principal"],
+                    binding["node"],
+                    binding["started"],
+                    deadline,
+                    deadline,
+                    EXPECTED_CYCLES,
+                ),
             ).fetchall()
             opened = sum(a["outcome"] == "opened" and a["reset_at"] is not None for a in attempts)
-            verdict.append(f"{provider}: {opened}/{EXPECTED_CYCLES} verified, {len(attempts)} settled")
+            verdict.append(
+                f"{provider}: {opened}/{EXPECTED_CYCLES} verified, {len(attempts)} settled"
+            )
             complete &= len(attempts) >= EXPECTED_CYCLES
             passed &= opened == EXPECTED_CYCLES
         if complete or at >= deadline:
@@ -63,14 +78,18 @@ def _verdict(store: QuotaPolicyStore, now: datetime) -> str | None:
 
 def _claim_delivery(store: QuotaPolicyStore) -> bool:
     with store.store._write() as conn:
-        return bool(conn.execute(
-            "UPDATE quota_acceptance SET delivery='sending' WHERE id=1 AND delivery='pending' AND verdict IS NOT NULL",
-        ).rowcount)
+        return bool(
+            conn.execute(
+                "UPDATE quota_acceptance SET delivery='sending' WHERE id=1 AND delivery='pending' AND verdict IS NOT NULL",
+            ).rowcount
+        )
 
 
 def _finish_delivery(store: QuotaPolicyStore, status: str) -> None:
     with store.store._write() as conn:
-        conn.execute("UPDATE quota_acceptance SET delivery=? WHERE id=1 AND delivery='sending'", (status,))
+        conn.execute(
+            "UPDATE quota_acceptance SET delivery=? WHERE id=1 AND delivery='sending'", (status,)
+        )
 
 
 async def check_quota_acceptance(store: QuotaPolicyStore, notifier: Any, now: datetime) -> None:

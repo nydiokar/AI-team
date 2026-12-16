@@ -8,21 +8,34 @@ Covers (MODEL_PICKER_PLAN.md):
   - Session ↔ store dict round-trip + DB round-trip carries model
   - mesh payload round-trips model (gateway → worker)           [R1]
 """
-import io
+
 import pytest
 
 from config import models as models_module
 from config.models import (
-    BACKEND_MODELS, options, available_options, default_model, is_known, is_advisory,
-    validate, resolve_model, effort_options, validate_effort,
+    BACKEND_MODELS,
+    available_options,
+    default_model,
+    effort_options,
+    is_advisory,
+    is_known,
+    options,
+    resolve_model,
+    validate,
+    validate_effort,
 )
 from src.core.interfaces import Session, SessionStatus
 
 
 def _mk(backend, model=None):
     return Session(
-        session_id="a" * 12, backend=backend, repo_path=".",
-        status=SessionStatus.IDLE, created_at="t", updated_at="t", model=model,
+        session_id="a" * 12,
+        backend=backend,
+        repo_path=".",
+        status=SessionStatus.IDLE,
+        created_at="t",
+        updated_at="t",
+        model=model,
     )
 
 
@@ -30,8 +43,9 @@ def _mk(backend, model=None):
 def test_every_backend_has_exactly_one_default(monkeypatch):
     # OpenCode's live catalog is CLI-discovered; seed the cache with its static
     # offline fallback so this catalog-invariant test stays paid-free.
-    monkeypatch.setattr(models_module, "_OPENCODE_MODEL_CACHE",
-                        (1.0, list(models_module._OPENCODE_MODELS)))
+    monkeypatch.setattr(
+        models_module, "_OPENCODE_MODEL_CACHE", (1.0, list(models_module._OPENCODE_MODELS))
+    )
     for backend in BACKEND_MODELS:
         defaults = [o for o in options(backend) if o.is_default]
         if backend == "codex":
@@ -136,20 +150,24 @@ def test_codex_picker_uses_only_machine_catalog(monkeypatch):
 def test_codex_picker_keeps_last_good_catalog_on_refresh_failure(monkeypatch):
     """A transient Codex app-server/auth failure must not make newer picker
     models disappear after the cache TTL expires."""
-    reads = iter([
+    reads = iter(
         [
-            models_module.ModelOption("gpt-5.6-sol", is_default=True),
-            models_module.ModelOption("gpt-5.6-terra"),
-        ],
-        [],
-    ])
+            [
+                models_module.ModelOption("gpt-5.6-sol", is_default=True),
+                models_module.ModelOption("gpt-5.6-terra"),
+            ],
+            [],
+        ]
+    )
     monkeypatch.setattr(models_module, "_read_codex_model_list", lambda: next(reads))
     monkeypatch.setattr(models_module, "_CODEX_MODEL_CACHE", (0.0, []))
 
     first = [item.name for item in available_options("codex")]
     assert first[:2] == ["gpt-5.6-sol", "gpt-5.6-terra"]
 
-    monkeypatch.setattr(models_module, "_CODEX_MODEL_CACHE", (0.0, list(models_module._CODEX_MODEL_CACHE[1])))
+    monkeypatch.setattr(
+        models_module, "_CODEX_MODEL_CACHE", (0.0, list(models_module._CODEX_MODEL_CACHE[1]))
+    )
     second = [item.name for item in available_options("codex")]
     assert second[:2] == ["gpt-5.6-sol", "gpt-5.6-terra"]
     assert second == ["gpt-5.6-sol", "gpt-5.6-terra"]
@@ -177,6 +195,7 @@ def _clear_config_defaults(monkeypatch):
     # config default (loaded from the ambient .env, e.g. CLAUDE_DEFAULT_MODEL) —
     # otherwise the assertion silently tracks whatever the host .env pins.
     from config import config as _cfg
+
     for backend_cfg in (_cfg.claude, _cfg.codex):
         monkeypatch.setattr(backend_cfg, "default_model", None, raising=False)
 
@@ -233,6 +252,7 @@ def test_codex_app_server_turn_forwards_model_and_effort():
 # --------------------------------------------------------------------------- persistence
 def test_store_dict_round_trip_preserves_model():
     from src.services.session_store import SessionStore
+
     s = _mk("codex", "gpt-5.5")
     s.effort = "high"
     restored = SessionStore._from_dict(SessionStore._to_dict(s))
@@ -244,6 +264,7 @@ def test_store_dict_round_trip_preserves_model():
 
 def test_db_round_trip_preserves_model(tmp_path):
     import src.control.db as dbmod
+
     db = dbmod.MeshDB(str(tmp_path / "mesh.db"))
     s = _mk("opencode", "opencode/deepseek-v4.1-flash-free")
     s.effort = "high"
@@ -258,13 +279,20 @@ def test_mesh_payload_round_trips_model():
     """The gateway hand-builds payload['session'] and the worker hand-rebuilds it;
     both must carry `model` or remote workers silently run the default."""
     from src.worker.agent import _make_session_from_payload
+
     s = _mk("claude", "opus")
     s.machine_id = "worker-1"
     payload_session = {
-        "session_id": s.session_id, "backend": s.backend, "repo_path": s.repo_path,
-        "backend_session_id": s.backend_session_id, "model": s.model,
-        "machine_id": s.machine_id, "telegram_chat_id": None,
-        "telegram_thread_id": None, "owner_user_id": None, "last_user_message": "",
+        "session_id": s.session_id,
+        "backend": s.backend,
+        "repo_path": s.repo_path,
+        "backend_session_id": s.backend_session_id,
+        "model": s.model,
+        "machine_id": s.machine_id,
+        "telegram_chat_id": None,
+        "telegram_thread_id": None,
+        "owner_user_id": None,
+        "last_user_message": "",
     }
     rebuilt = _make_session_from_payload({"session": payload_session})
     assert rebuilt.model == "opus"
@@ -281,7 +309,8 @@ def _iter_callbacks(markup):
 def test_model_set_callbacks_pin_session_id_and_fit_budget():
     """B4: each /model button must carry the session_id so a click can't be
     mis-applied to a different active session. R7: stay under 64 bytes."""
-    from src.telegram.interface import TelegramInterface, TELEGRAM_AVAILABLE
+    from src.telegram.interface import TELEGRAM_AVAILABLE, TelegramInterface
+
     if not TELEGRAM_AVAILABLE:
         pytest.skip("python-telegram-bot not installed")
     iface = TelegramInterface.__new__(TelegramInterface)  # no bot needed for a pure builder
@@ -298,6 +327,7 @@ def test_effective_model_label_strips_backticks():
     """B9: a free-text model name with backticks must not break the Markdown
     code span in the confirmation message."""
     from src.telegram.interface import TelegramInterface
+
     s = _mk("opencode", "weird`name`")
     label = TelegramInterface._effective_model_label(s)
     # exactly two backticks (the wrapping code span), none from the name

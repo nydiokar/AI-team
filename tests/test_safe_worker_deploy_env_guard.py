@@ -4,17 +4,18 @@ Proves safe_worker_deploy refuses to load an env file whose POSIX mode exposes i
 to group/other, unless the operator explicitly overrides with
 AI_TEAM_ALLOW_LOOSE_ENV=1. The guard is a pure function — no dotenv load, no pm2.
 """
+
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
     "safe_worker_deploy",
-    Path(__file__).resolve().parent.parent / "scripts" / "safe_worker_deploy.py")
+    Path(__file__).resolve().parent.parent / "scripts" / "safe_worker_deploy.py",
+)
 safe_worker_deploy = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(safe_worker_deploy)
 
@@ -69,12 +70,18 @@ def test_v2_preflight_requires_pinned_opencode_on_path(monkeypatch) -> None:
 
     monkeypatch.delenv("OPENCODE_V2_DATA_HOME", raising=False)
     monkeypatch.setattr(safe_worker_deploy.shutil, "which", lambda _name: "/opt/test/opencode")
-    monkeypatch.setattr(safe_worker_deploy.subprocess, "run", lambda *args, **kwargs:
-                        CompletedProcess(args, 0, stdout="1.18.32\n"))
+    monkeypatch.setattr(
+        safe_worker_deploy.subprocess,
+        "run",
+        lambda *args, **kwargs: CompletedProcess(args, 0, stdout="1.18.32\n"),
+    )
     with pytest.raises(RuntimeError, match="first on the native worker PATH"):
         safe_worker_deploy._check_tools(["opencode-server"])
-    monkeypatch.setattr(safe_worker_deploy.subprocess, "run", lambda *args, **kwargs:
-                        CompletedProcess(args, 0, stdout=f"opencode v{V2_VERSION}\n"))
+    monkeypatch.setattr(
+        safe_worker_deploy.subprocess,
+        "run",
+        lambda *args, **kwargs: CompletedProcess(args, 0, stdout=f"opencode v{V2_VERSION}\n"),
+    )
     safe_worker_deploy._check_tools(["opencode-server"])
 
 

@@ -1,4 +1,5 @@
 """Actual Linux process exits around durable effects; fake external transport only."""
+
 from __future__ import annotations
 
 import asyncio
@@ -61,21 +62,26 @@ def _child(directory: str, boundary: str) -> None:
             patch.setattr(db, "stage_local_job_completions", lambda: os._exit(73))
         elif boundary == "after_claim":
             original = db.claim_job_completion
+
             def claim(job_id: str):
                 original(job_id)
                 os._exit(73)
+
             patch.setattr(db, "claim_job_completion", claim)
         elif boundary == "after_admission":
             original_finish = db.finish_job_effect
+
             def finish(job_id, token, effect, state, error="") -> bool:
                 if effect == "action":
                     os._exit(73)
                 return original_finish(job_id, token, effect, state, error)
+
             patch.setattr(db, "finish_job_effect", finish)
         try:
             asyncio.run(orch._poll_job_completions_once())
             if boundary == "execute":
                 from tests.test_turn_queue_4b import _pass, _run
+
                 turn = _kind(db, "watched_job")[0]
                 _pass(db, orch)
                 token = _run(db, turn["id"])
@@ -87,25 +93,48 @@ def _child(directory: str, boundary: str) -> None:
 def _run_child(root: Path, boundary: str) -> subprocess.CompletedProcess[str]:
     # subprocess.run owns/reaps each interpreter; timeout also reaps a stuck child.
     return subprocess.run(
-        [sys.executable, "-c", "from tests.test_job_completion_process import _child; import sys; _child(*sys.argv[1:])", str(root), boundary],
-        cwd=Path(__file__).parents[1], capture_output=True, text=True, timeout=30, check=False,
+        [
+            sys.executable,
+            "-c",
+            "from tests.test_job_completion_process import _child; import sys; _child(*sys.argv[1:])",
+            str(root),
+            boundary,
+        ],
+        cwd=Path(__file__).parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
         env={**os.environ, "AI_TEAM_TEST_MODE": "1", "MESH_ENABLED": "false"},
     )
 
 
-@pytest.mark.parametrize("boundary,notices_before,total_notices", [
-    ("before_discovery", 0, 1), ("after_claim", 0, 1),
-    ("after_notice", 1, 2), ("after_admission", 1, 1),
-])
-def test_process_death_recovers_receipt_and_executes_one_turn(tmp_path, monkeypatch, boundary, notices_before, total_notices) -> None:
+@pytest.mark.parametrize(
+    "boundary,notices_before,total_notices",
+    [
+        ("before_discovery", 0, 1),
+        ("after_claim", 0, 1),
+        ("after_notice", 1, 2),
+        ("after_admission", 1, 1),
+    ],
+)
+def test_process_death_recovers_receipt_and_executes_one_turn(
+    tmp_path, monkeypatch, boundary, notices_before, total_notices
+) -> None:
     monkeypatch.setattr(store_module, "_SESSIONS_DIR", tmp_path / "sessions")
     monkeypatch.setattr(store_module, "_BINDINGS_FILE", tmp_path / "bindings.json")
     db, orch = _env(tmp_path, monkeypatch)
     session = orch.session_store.get("sess-1")
     session.telegram_chat_id = 42
     orch.session_store.save(session)
-    db.register_job(job_id="process-job", session_id="sess-1", node_id="worker-a",
-                    label="isolated process acceptance", notify=True, notify_agent=True)
+    db.register_job(
+        job_id="process-job",
+        session_id="sess-1",
+        node_id="worker-a",
+        label="isolated process acceptance",
+        notify=True,
+        notify_agent=True,
+    )
     db.complete_job("process-job", 0)
     db.close()
     crashed = _run_child(tmp_path, boundary)
@@ -121,7 +150,9 @@ def test_process_death_recovers_receipt_and_executes_one_turn(tmp_path, monkeypa
         assert receipt["lease_token"] and receipt["lease_until"] > 0
         assert receipt["action_state"] == "pending"
         assert receipt["notification_attempts"] == (0 if boundary == "after_claim" else 1)
-        assert receipt["notification_state"] == ("done" if boundary == "after_admission" else "pending")
+        assert receipt["notification_state"] == (
+            "done" if boundary == "after_admission" else "pending"
+        )
         assert receipt["action_attempts"] == (1 if boundary == "after_admission" else 0)
     # Advance ONLY the isolated test lease instead of sleeping 120 seconds.
     with db._write() as conn:
@@ -136,7 +167,9 @@ def test_process_death_recovers_receipt_and_executes_one_turn(tmp_path, monkeypa
         receipt = db.get_job_completion("process-job")
         assert receipt["notification_state"] == receipt["action_state"] == "done"
         turns = _kind(db, "watched_job")
-        assert [t["id"] for t in turns] == [producer_turn_id("watched:process-job", "sess-1", 1, prefix="jturn")]
+        assert [t["id"] for t in turns] == [
+            producer_turn_id("watched:process-job", "sess-1", 1, prefix="jturn")
+        ]
         assert turns[0]["status"] == "completed"
         assert len(sink.read_text().splitlines()) == total_notices
     finally:

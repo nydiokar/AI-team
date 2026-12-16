@@ -10,6 +10,7 @@ No env vars or secrets need to be configured externally. This script loads the
 project .env at startup (same file the worker process uses) and reads
 WORKER_TOKEN, CONTROLLER_URL, and WORKER_NODE_ID from there.
 """
+
 from __future__ import annotations
 
 import json
@@ -20,12 +21,12 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Bootstrap: load the project .env the same way the worker does
 # ---------------------------------------------------------------------------
+
 
 def _bootstrap() -> None:
     """Load project .env into os.environ before anything else runs."""
@@ -39,6 +40,7 @@ def _bootstrap() -> None:
 
     try:
         from dotenv import load_dotenv
+
         load_dotenv(env_path, override=False)
     except ImportError:
         # Fallback: manual parse
@@ -52,6 +54,7 @@ def _bootstrap() -> None:
                 val = val.strip().strip('"').strip("'")
                 if key and key not in os.environ:
                     os.environ[key] = val
+
 
 _bootstrap()
 
@@ -111,9 +114,18 @@ _TOOLS = [
                     "description": "Whether an unconsumed completion wakes this same session when the job finishes. Defaults to true.",
                     "default": True,
                 },
-                "turn_id": {"type": "string", "description": "Current controller turn_id for durable delegated work."},
-                "turn_proof": {"type": "string", "description": "Current controller assignment tool proof."},
-                "operation_id": {"type": "string", "description": "Stable unique identifier for this assignment job. Reuse it on request retry."},
+                "turn_id": {
+                    "type": "string",
+                    "description": "Current controller turn_id for durable delegated work.",
+                },
+                "turn_proof": {
+                    "type": "string",
+                    "description": "Current controller assignment tool proof.",
+                },
+                "operation_id": {
+                    "type": "string",
+                    "description": "Stable unique identifier for this assignment job. Reuse it on request retry.",
+                },
                 "expected_runtime_sec": {
                     "type": "integer",
                     "description": "Optional expected runtime in seconds. Helps the gateway decide when a cache heartbeat is worth arming.",
@@ -144,8 +156,14 @@ _TOOLS = [
             "type": "object",
             "properties": {
                 "job_id": {"type": "string", "minLength": 1, "maxLength": 128},
-                "turn_id": {"type": "string", "description": "For an assignment job, your current controller turn_id."},
-                "turn_proof": {"type": "string", "description": "Current controller assignment tool proof."},
+                "turn_id": {
+                    "type": "string",
+                    "description": "For an assignment job, your current controller turn_id.",
+                },
+                "turn_proof": {
+                    "type": "string",
+                    "description": "Current controller assignment tool proof.",
+                },
             },
             "required": ["job_id"],
             "additionalProperties": False,
@@ -164,12 +182,22 @@ _TOOLS = [
             "properties": {
                 "turn_id": {"type": "string"},
                 "turn_proof": {"type": "string"},
-                "disposition": {"enum": ["yield", "continue", "completed", "failed", "decision_needed"]},
+                "disposition": {
+                    "enum": ["yield", "continue", "completed", "failed", "decision_needed"]
+                },
                 "summary": {"type": "string", "maxLength": 2048},
                 "job_id": {"type": "string"},
-                "evidence": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 500}},
+                "evidence": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {"type": "string", "maxLength": 500},
+                },
                 "limitations": {"type": "string", "maxLength": 1000},
-                "next_action": {"type": "string", "maxLength": 1000, "description": "Required for failed or decision_needed."},
+                "next_action": {
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "Required for failed or decision_needed.",
+                },
             },
             "required": ["turn_id", "turn_proof", "disposition", "summary"],
             "additionalProperties": False,
@@ -191,7 +219,8 @@ _TOOLS = [
 # HTTP
 # ---------------------------------------------------------------------------
 
-def _post_job(payload: Dict[str, Any], path: str = "/jobs") -> Dict[str, Any]:
+
+def _post_job(payload: dict[str, Any], path: str = "/jobs") -> dict[str, Any]:
     url = os.environ.get("CONTROLLER_URL", "http://127.0.0.1:9002").rstrip("/")
     token = os.environ.get("WORKER_TOKEN", "")
     if not token:
@@ -213,6 +242,7 @@ def _post_job(payload: Dict[str, Any], path: str = "/jobs") -> Dict[str, Any]:
         raise RuntimeError(f"HTTP {e.code}: {e.read(2048).decode(errors='replace')}") from e
     except Exception as e:
         raise RuntimeError(f"Could not reach task server: {e}") from e
+
 
 # ---------------------------------------------------------------------------
 # Tool implementation
@@ -237,7 +267,7 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
-def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> Optional[str]:
+def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> str | None:
     if value is None:
         if required:
             raise ValueError(f"{name} is required")
@@ -252,7 +282,7 @@ def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = Tru
     return text or None
 
 
-def _whoami(args: Dict[str, Any]) -> str:
+def _whoami(args: dict[str, Any]) -> str:
     """Report the CALLER'S OWN identity from the process env — no network, no args.
 
     Env-only on purpose: a worker's MCP server reaches the task server, not the
@@ -291,7 +321,7 @@ def _normalize_worker_command(command: str) -> str:
     return _WINDOWS_SLEEP_RE.sub(_replace_sleep, command)
 
 
-def _watch_job(args: Dict[str, Any]) -> str:
+def _watch_job(args: dict[str, Any]) -> str:
     node = os.environ.get("WORKER_NODE_ID") or os.environ.get("NODE_ID") or socket.gethostname()
     session = (
         _bounded_text(args.get("session_id"), "session_id", _MAX_SESSION_ID_CHARS, required=False)
@@ -315,19 +345,27 @@ def _watch_job(args: Dict[str, Any]) -> str:
     if cache_heartbeat not in {"auto", "on", "off"}:
         raise ValueError("cache_heartbeat must be auto, on, or off")
 
-    result = _post_job({
-        "node_id": node,
-        "label": label,
-        "command": command,
-        "cwd": cwd,
-        "session_id": session,
-        "notify": True,
-        "notify_agent": notify_agent,
-        "expected_runtime_sec": expected_runtime_sec,
-        "cache_heartbeat": cache_heartbeat,
-        **({key: _bounded_text(args.get(key), key, 128) for key in ("turn_id", "turn_proof", "operation_id")}
-           if args.get("turn_id") or args.get("operation_id") else {}),
-    })
+    result = _post_job(
+        {
+            "node_id": node,
+            "label": label,
+            "command": command,
+            "cwd": cwd,
+            "session_id": session,
+            "notify": True,
+            "notify_agent": notify_agent,
+            "expected_runtime_sec": expected_runtime_sec,
+            "cache_heartbeat": cache_heartbeat,
+            **(
+                {
+                    key: _bounded_text(args.get(key), key, 128)
+                    for key in ("turn_id", "turn_proof", "operation_id")
+                }
+                if args.get("turn_id") or args.get("operation_id")
+                else {}
+            ),
+        }
+    )
 
     job_id = result.get("job_id", "?")
     assignment_id = (result.get("job") or {}).get("assignment_id")
@@ -355,13 +393,15 @@ def _watch_job(args: Dict[str, Any]) -> str:
     )
 
 
-def _assignment_disposition(args: Dict[str, Any]) -> str:
+def _assignment_disposition(args: dict[str, Any]) -> str:
     session = os.environ.get("AI_TEAM_SESSION_ID") or os.environ.get("SESSION_ID") or ""
     node = os.environ.get("WORKER_NODE_ID") or os.environ.get("NODE_ID") or socket.gethostname()
-    return json.dumps(_post_job({**args, "session_id": session, "node_id": node}, "/assignments/disposition"))
+    return json.dumps(
+        _post_job({**args, "session_id": session, "node_id": node}, "/assignments/disposition")
+    )
 
 
-def _job_result(args: Dict[str, Any]) -> str:
+def _job_result(args: dict[str, Any]) -> str:
     job_id = _bounded_text(args.get("job_id"), "job_id", 128) or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("invalid job_id")
@@ -376,29 +416,37 @@ def _job_result(args: Dict[str, Any]) -> str:
     result = _post_job(payload, f"/jobs/{job_id}/result")
     return json.dumps(result, ensure_ascii=False)
 
+
 # ---------------------------------------------------------------------------
 # MCP protocol — JSON-RPC 2.0 over stdio
 # ---------------------------------------------------------------------------
 
-def _send(obj: Dict[str, Any]) -> None:
+
+def _send(obj: dict[str, Any]) -> None:
     print(json.dumps(obj), flush=True)
+
 
 def _reply(id_: Any, result: Any) -> None:
     _send({"jsonrpc": "2.0", "id": id_, "result": result})
 
+
 def _reply_error(id_: Any, code: int, message: str) -> None:
     _send({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}})
 
-def _dispatch(req: Dict[str, Any]) -> None:
+
+def _dispatch(req: dict[str, Any]) -> None:
     method: str = req.get("method", "")
-    id_: Optional[Any] = req.get("id")
+    id_: Any | None = req.get("id")
 
     if method == "initialize":
-        _reply(id_, {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "jobs", "version": "1.0.0"},
-        })
+        _reply(
+            id_,
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "jobs", "version": "1.0.0"},
+            },
+        )
 
     elif method in ("notifications/initialized", "notifications/cancelled"):
         pass  # fire-and-forget, no response
@@ -412,7 +460,9 @@ def _dispatch(req: Dict[str, Any]) -> None:
         arguments = params.get("arguments", {})
 
         impl = {
-            "watch_job": _watch_job, "job_result": _job_result, "whoami": _whoami,
+            "watch_job": _watch_job,
+            "job_result": _job_result,
+            "whoami": _whoami,
             "assignment_disposition": _assignment_disposition,
         }.get(name)
         if impl is not None:
@@ -421,10 +471,13 @@ def _dispatch(req: Dict[str, Any]) -> None:
                 _reply(id_, {"content": [{"type": "text", "text": text}]})
             except Exception as exc:
                 print(f"[mcp_jobs] {name} failed: {exc}", file=sys.stderr, flush=True)
-                _reply(id_, {
-                    "content": [{"type": "text", "text": f"Error in {name}: {exc}"}],
-                    "isError": True,
-                })
+                _reply(
+                    id_,
+                    {
+                        "content": [{"type": "text", "text": f"Error in {name}: {exc}"}],
+                        "isError": True,
+                    },
+                )
         else:
             _reply_error(id_, -32601, f"Unknown tool: {name!r}")
 

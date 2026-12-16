@@ -5,14 +5,17 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 "Sessions". Module-level helpers are looked up as ``core.<name>`` so tests that monkeypatch
 ``control_api`` keep reaching these handlers.
 """
+
 from __future__ import annotations
 
 import asyncio
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Any, Callable, Dict, Literal, Optional
+from datetime import UTC
+from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -65,15 +68,15 @@ _TRANSCRIPT_READ_SLOTS = threading.BoundedSemaphore(4)
 class SessionReasonOut(BaseModel):
     kind: str
     confidence: str
-    detail: Optional[str] = None
+    detail: str | None = None
 
 
 class TurnQueueOut(BaseModel):
     queued: int
-    active_turn_id: Optional[str] = None
-    active_status: Optional[str] = None
+    active_turn_id: str | None = None
+    active_status: str | None = None
     paused: bool
-    hold: Optional[str] = None
+    hold: str | None = None
 
 
 class NavigationMetadataOut(BaseModel):
@@ -98,9 +101,9 @@ class SessionOut(BaseModel):
     machine_id: str
     backend_session_id: str
     last_backend_session_id: str
-    model: Optional[str] = None
-    effort: Optional[str] = None
-    default_model: Optional[str] = None
+    model: str | None = None
+    effort: str | None = None
+    default_model: str | None = None
     last_task_id: str
     last_summary: str
     navigation_metadata: NavigationMetadataOut | None = None
@@ -110,11 +113,11 @@ class SessionOut(BaseModel):
     origin_channel: str
     origin_kind: str
     updated_at: str
-    continued_from: Optional[str] = None
+    continued_from: str | None = None
     keep_pinned: bool
     keep_note: str
-    reason: Optional[SessionReasonOut] = None
-    turn_queue: Optional[TurnQueueOut] = None
+    reason: SessionReasonOut | None = None
+    turn_queue: TurnQueueOut | None = None
 
 
 class SessionListOut(BaseModel):
@@ -124,15 +127,15 @@ class SessionListOut(BaseModel):
 
 class CreateSessionOut(BaseModel):
     ok: bool
-    reason: Optional[str] = None
-    session: Optional[SessionOut] = None
+    reason: str | None = None
+    session: SessionOut | None = None
 
 
 class SessionMutationOut(CommandResult):
     """The ``{ok, reason}`` lifecycle envelope plus the mutated session view
     (``None`` on a structured refusal)."""
 
-    session: Optional[SessionOut] = None
+    session: SessionOut | None = None
 
 
 class CacheHeartbeatsOut(BaseModel):
@@ -156,30 +159,30 @@ class MessagesOut(BaseModel):
 
 class TimelineOut(BaseModel):
     items: list[dict]
-    next_cursor: Optional[str] = None
+    next_cursor: str | None = None
     generated_at: str
     coverage: dict
     context_fill: dict
     context_economics: dict
-    reason: Optional[dict] = None
+    reason: dict | None = None
 
 
 class CostEstimate(BaseModel):
     known: bool
-    model_priced: Optional[str] = None
-    reason: Optional[str] = None
+    model_priced: str | None = None
+    reason: str | None = None
     currency: str
-    usd_total: Optional[float] = None
-    usd_input: Optional[float] = None
-    usd_output: Optional[float] = None
-    usd_cache_write: Optional[float] = None
-    usd_cache_read: Optional[float] = None
-    rates: Optional[dict] = None
+    usd_total: float | None = None
+    usd_input: float | None = None
+    usd_output: float | None = None
+    usd_cache_write: float | None = None
+    usd_cache_read: float | None = None
+    rates: dict | None = None
 
 
 class UsageOut(BaseModel):
     session_id: str
-    model: Optional[str] = None
+    model: str | None = None
     tokens: TokenTotals
     cost: CostEstimate
     provider_cost: dict
@@ -190,23 +193,23 @@ class UsageOut(BaseModel):
 class InstructionsOut(BaseModel):
     ok: bool
     task_id: str
-    assignment_id: Optional[str] = None
-    session: Optional[SessionOut] = None
+    assignment_id: str | None = None
+    session: SessionOut | None = None
 
 
 class StopOut(BaseModel):
     ok: bool
     cancelled: bool
-    task_id: Optional[str] = None
+    task_id: str | None = None
 
 
 class CompactOut(BaseModel):
     ok: bool
     output: str
     errors: list
-    queued: Optional[bool] = None
-    task_id: Optional[str] = None
-    status: Optional[str] = None
+    queued: bool | None = None
+    task_id: str | None = None
+    status: str | None = None
 
 
 class UploadOut(BaseModel):
@@ -215,9 +218,9 @@ class UploadOut(BaseModel):
     size: int
     path: str
     delivery: str
-    task_id: Optional[str] = None
-    instruction: Optional[str] = None
-    staged_file: Optional[dict] = None
+    task_id: str | None = None
+    instruction: str | None = None
+    staged_file: dict | None = None
 
 
 class InspectOut(BaseModel):
@@ -239,15 +242,19 @@ def build_router(
 
     @router.get(
         "/api/sessions",
-        responses={200: {"model": SessionListOut,
-                         "description": "Known sessions, most-recent first. read_state marks JSON fallback or skipped malformed rows; these do not establish a current complete inventory."},
-                   429: {"description": "Concurrent sessions-read limit reached (sessions_busy)."},
-                   503: {"description": "Session read unavailable (sessions_unavailable)."}},
+        responses={
+            200: {
+                "model": SessionListOut,
+                "description": "Known sessions, most-recent first. read_state marks JSON fallback or skipped malformed rows; these do not establish a current complete inventory.",
+            },
+            429: {"description": "Concurrent sessions-read limit reached (sessions_busy)."},
+            503: {"description": "Session read unavailable (sessions_unavailable)."},
+        },
     )
     def api_sessions(
         request: Request,
         limit: int = Query(200, ge=1, le=1000),
-        keep_pinned: Optional[bool] = Query(default=None),
+        keep_pinned: bool | None = Query(default=None),
     ) -> JSONResponse:
         if not _SESSIONS_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="sessions_busy")
@@ -255,15 +262,20 @@ def build_router(
             try:
                 db = core._db()
                 with db.read_snapshot() if db is not None else nullcontext():
-                    read = orchestrator.session_service.store.read_summaries(limit=limit, keep_pinned=keep_pinned)
+                    read = orchestrator.session_service.store.read_summaries(
+                        limit=limit, keep_pinned=keep_pinned
+                    )
                     # [A83] Reason evidence remains on the batched read path.
                     views = orchestrator.session_service.list_views(
                         limit=limit, keep_pinned=keep_pinned, db=db, read_result=read
                     )
                     sessions = [v.to_dict() for v in views]
                     if (
-                        db is not None and read.source == "database"
-                        and core._is_explicit_dashboard_credential(request.headers.get("authorization"))
+                        db is not None
+                        and read.source == "database"
+                        and core._is_explicit_dashboard_credential(
+                            request.headers.get("authorization")
+                        )
                     ):
                         editable = os.getenv("SESSION_METADATA_ENABLED") == "1"
                         metadata = display_metadata(db, [v.session_id for v in views])
@@ -271,7 +283,15 @@ def build_router(
                             navigation = metadata.get(entry["session_id"])
                             if editable or navigation:
                                 entry["navigation_metadata"] = {
-                                    **(navigation or {"title": None, "summary": None, "manual": False, "kind": "missing"}),
+                                    **(
+                                        navigation
+                                        or {
+                                            "title": None,
+                                            "summary": None,
+                                            "manual": False,
+                                            "kind": "missing",
+                                        }
+                                    ),
                                     "editable": editable,
                                 }
             except Exception as e:
@@ -279,11 +299,14 @@ def build_router(
                 raise HTTPException(status_code=503, detail="sessions_unavailable") from None
             from config import config
             from src.control import controller_state
+
             fallback: bool = read.source == "json" and (
                 config.mesh.shadow_write or controller_state.active() is not None
             )
             if fallback or read.partial:
-                return JSONResponse({"sessions": sessions, "read_state": "partial" if read.partial else "fallback"})
+                return JSONResponse(
+                    {"sessions": sessions, "read_state": "partial" if read.partial else "fallback"}
+                )
             return JSONResponse({"sessions": sessions})
         finally:
             _SESSIONS_READ_SLOTS.release()
@@ -296,9 +319,14 @@ def build_router(
             429: {"description": "Concurrent navigation metadata write limit reached."},
             503: {"description": "Controller metadata store unavailable."},
         },
-        openapi_extra={"requestBody": {"required": True, "content": {
-            "application/json": {"schema": NavigationMetadataChange.model_json_schema()},
-        }}},
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": NavigationMetadataChange.model_json_schema()},
+                },
+            }
+        },
     )
     async def api_update_navigation_metadata(
         request: Request,
@@ -317,10 +345,15 @@ def build_router(
                 if db is None:
                     raise HTTPException(status_code=503, detail="navigation_metadata_unavailable")
                 return update_metadata(
-                    db, session_id, title=command.title, regenerate=command.action == "regenerate",
+                    db,
+                    session_id,
+                    title=command.title,
+                    regenerate=command.action == "regenerate",
                 )
             except (BackingStoreError, sqlite3.Error):
-                raise HTTPException(status_code=503, detail="navigation_metadata_unavailable") from None
+                raise HTTPException(
+                    status_code=503, detail="navigation_metadata_unavailable"
+                ) from None
             finally:
                 _METADATA_WRITE_SLOTS.release()
 
@@ -346,34 +379,45 @@ def build_router(
                 raise HTTPException(status_code=404, detail="session_not_found")
             return JSONResponse({"ok": True})
         except TimeoutError:
-            raise HTTPException(status_code=408, detail="navigation_metadata_body_timeout") from None
+            raise HTTPException(
+                status_code=408, detail="navigation_metadata_body_timeout"
+            ) from None
         except ClientDisconnect:
-            raise HTTPException(status_code=400, detail="navigation_metadata_body_incomplete") from None
+            raise HTTPException(
+                status_code=400, detail="navigation_metadata_body_incomplete"
+            ) from None
         finally:
             if not dispatched:
                 _METADATA_WRITE_SLOTS.release()
 
     @router.get(
         "/api/cache-heartbeats",
-        responses={200: {"model": CacheHeartbeatsOut,
-                         "description": "Active cache-keepalive heartbeats."}},
+        responses={
+            200: {"model": CacheHeartbeatsOut, "description": "Active cache-keepalive heartbeats."}
+        },
     )
     def api_cache_heartbeats(
-        session_id: Optional[str] = Query(default=None, max_length=_ID_STR_MAX),
+        session_id: str | None = Query(default=None, max_length=_ID_STR_MAX),
         limit: int = Query(100, ge=1, le=500),
     ) -> JSONResponse:
         db = core._db()
         if db is None:
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "db_unavailable"})
-        return JSONResponse({
-            "ok": True,
-            "heartbeats": db.list_cache_heartbeats(session_id=session_id, limit=limit),
-        })
+        return JSONResponse(
+            {
+                "ok": True,
+                "heartbeats": db.list_cache_heartbeats(session_id=session_id, limit=limit),
+            }
+        )
 
     @router.post(
         "/api/sessions/{session_id}/cache-heartbeat",
-        responses={200: {"model": CacheHeartbeatStartOut,
-                         "description": "Cache-keepalive heartbeat started."}},
+        responses={
+            200: {
+                "model": CacheHeartbeatStartOut,
+                "description": "Cache-keepalive heartbeat started.",
+            }
+        },
     )
     def api_enable_cache_heartbeat(session_id: str, body: CacheHeartbeatBody) -> JSONResponse:
         db = core._db()
@@ -381,11 +425,14 @@ def build_router(
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "db_unavailable"})
         session = orchestrator.session_store.get(session_id)
         if session is None:
-            raise HTTPException(status_code=404, detail={"ok": False, "reason": "session_not_found"})
+            raise HTTPException(
+                status_code=404, detail={"ok": False, "reason": "session_not_found"}
+            )
         expires_at = None
         if body.duration_sec:
-            from datetime import datetime, timedelta, timezone
-            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=body.duration_sec)).isoformat()
+            from datetime import datetime, timedelta
+
+            expires_at = (datetime.now(UTC) + timedelta(seconds=body.duration_sec)).isoformat()
         hb = db.ensure_cache_heartbeat_owner(
             session_id,
             reason="manual",
@@ -396,13 +443,19 @@ def build_router(
             max_beats=body.max_beats,
         )
         if hb is None:
-            raise HTTPException(status_code=409, detail={"ok": False, "reason": "cache_heartbeat_not_enabled"})
+            raise HTTPException(
+                status_code=409, detail={"ok": False, "reason": "cache_heartbeat_not_enabled"}
+            )
         return JSONResponse({"ok": True, "heartbeat": hb})
 
     @router.delete(
         "/api/sessions/{session_id}/cache-heartbeat",
-        responses={200: {"model": CacheHeartbeatStopOut,
-                         "description": "Cache-keepalive heartbeat(s) stopped."}},
+        responses={
+            200: {
+                "model": CacheHeartbeatStopOut,
+                "description": "Cache-keepalive heartbeat(s) stopped.",
+            }
+        },
     )
     def api_stop_cache_heartbeat(session_id: str) -> JSONResponse:
         db = core._db()
@@ -411,14 +464,19 @@ def build_router(
         changed = 0
         for hb in db.list_cache_heartbeats(session_id=session_id, limit=20):
             if str(hb.get("status") or "") in {"observe_only", "active"}:
-                changed += 1 if db.stop_cache_heartbeat(str(hb.get("id") or ""), "operator_disabled") else 0
+                changed += (
+                    1
+                    if db.stop_cache_heartbeat(str(hb.get("id") or ""), "operator_disabled")
+                    else 0
+                )
         return JSONResponse({"ok": True, "stopped": changed})
 
     @router.get(
         "/api/sessions/{session_id}/messages",
-        responses={200: {"model": MessagesOut,
-                         "description": "Transcript messages for the session."},
-                   503: {"description": "Transcript read at capacity or retained history unavailable."}},
+        responses={
+            200: {"model": MessagesOut, "description": "Transcript messages for the session."},
+            503: {"description": "Transcript read at capacity or retained history unavailable."},
+        },
     )
     def api_session_messages(
         session_id: str,
@@ -429,6 +487,7 @@ def build_router(
         oldest→newest. 404 only on a path-traversal escape; a session with no turns
         yet returns ``{"messages": []}`` (a real empty conversation)."""
         from src.control import transcript as _transcript
+
         if not _TRANSCRIPT_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "read_at_capacity"})
         try:
@@ -439,19 +498,25 @@ def build_router(
                 raise HTTPException(status_code=404, detail="not_found")
             return JSONResponse({"messages": turns})
         except _transcript.TranscriptRecoveryUnavailable:
-            raise HTTPException(status_code=503, detail={"ok": False, "reason": "transcript_recovery_unavailable"}) from None
+            raise HTTPException(
+                status_code=503, detail={"ok": False, "reason": "transcript_recovery_unavailable"}
+            ) from None
         finally:
             _TRANSCRIPT_READ_SLOTS.release()
 
     @router.get(
         "/api/sessions/{session_id}/timeline",
-        responses={200: {"model": TimelineOut,
-                         "description": "Paginated session timeline with coverage/context-fill."}},
+        responses={
+            200: {
+                "model": TimelineOut,
+                "description": "Paginated session timeline with coverage/context-fill.",
+            }
+        },
     )
     def api_session_timeline(
         session_id: str = Path(min_length=1, max_length=_ID_STR_MAX),
         limit: int = Query(50, ge=1, le=200),
-        cursor: Optional[str] = Query(default=None, max_length=64),
+        cursor: str | None = Query(default=None, max_length=64),
     ) -> JSONResponse:
         """Durable, bounded session activity timeline.
 
@@ -481,11 +546,13 @@ def build_router(
                 if db is not None and session is not None:
                     try:
                         from src.core.session_reason import derive_session_reasons
+
                         derived = derive_session_reasons(db, [session]).get(session_id)
                         session_reason = derived.to_dict() if derived is not None else None
                     except Exception as e:
                         logger.warning("control_api_timeline_reason_failed err=%s", e)
                 from src.control.session_timeline import build_session_timeline
+
                 response = build_session_timeline(
                     db=db,
                     telemetry_store=core._telemetry_store(),
@@ -503,12 +570,18 @@ def build_router(
 
     @router.get(
         "/api/sessions/{session_id}/usage",
-        responses={200: {"model": UsageOut,
-                         "description": "Token totals, availability and USD cost estimate for the session."},
-                   429: {"description": "Concurrent usage-read limit reached."},
-                   503: {"description": "Usage store unavailable."}},
+        responses={
+            200: {
+                "model": UsageOut,
+                "description": "Token totals, availability and USD cost estimate for the session.",
+            },
+            429: {"description": "Concurrent usage-read limit reached."},
+            503: {"description": "Usage store unavailable."},
+        },
     )
-    def api_session_usage(session_id: str = Path(min_length=1, max_length=_ID_STR_MAX)) -> JSONResponse:
+    def api_session_usage(
+        session_id: str = Path(min_length=1, max_length=_ID_STR_MAX),
+    ) -> JSONResponse:
         """Per-session token totals + approximate USD cost.
 
         Aggregates authoritative per-request token columns (llm_model_requests,
@@ -536,18 +609,24 @@ def build_router(
                     raw = db.get_session_token_totals([session_id]).get(session_id, {})
                     provider_cost = db.session_provider_cost(session_id)
                     active = session_id in db.live_task_sessions([session_id])
-                    incomplete = bool(raw) and not active and db.session_usage_incomplete(session_id)
+                    incomplete = (
+                        bool(raw) and not active and db.session_usage_incomplete(session_id)
+                    )
                     session = orchestrator.session_service.store.get(session_id)
                     view = core._session_payload(session) if session is not None else None
             except Exception as e:
                 logger.warning("session_usage_totals_failed session_id=%s err=%s", session_id, e)
                 raise HTTPException(status_code=503, detail="session_usage_unavailable") from None
             model = (view.get("model") or view.get("default_model")) if view else None
-            state = ("partial" if active or incomplete else "recorded") if raw else (
-                "pending" if active else "unavailable"
+            state = (
+                ("partial" if active or incomplete else "recorded")
+                if raw
+                else ("pending" if active else "unavailable")
             )
-            reason = "in_flight" if active else (
-                "incomplete_coverage" if incomplete else "no_counters" if not raw else None
+            reason = (
+                "in_flight"
+                if active
+                else ("incomplete_coverage" if incomplete else "no_counters" if not raw else None)
             )
             totals = TokenTotals(
                 input=int(raw.get("input", 0) or 0),
@@ -557,10 +636,17 @@ def build_router(
             )
             totals.total = totals.input + totals.output + totals.cache_read + totals.cache_creation
             cost = estimate_cost(model if raw else None, totals)
-            return JSONResponse({
-                "session_id": session_id, "model": model, "usage_state": state, "usage_reason": reason,
-                "tokens": totals.model_dump(), "cost": cost.model_dump(), "provider_cost": provider_cost,
-            })
+            return JSONResponse(
+                {
+                    "session_id": session_id,
+                    "model": model,
+                    "usage_state": state,
+                    "usage_reason": reason,
+                    "tokens": totals.model_dump(),
+                    "cost": cost.model_dump(),
+                    "provider_cost": provider_cost,
+                }
+            )
         finally:
             _USAGE_READ_SLOTS.release()
 
@@ -573,14 +659,18 @@ def build_router(
     # deleted at the convergence cutoff — a non-enrolled session turn is refused.
     @router.post(
         "/api/instructions",
-        responses={200: {"model": InstructionsOut,
-                         "description": "Instruction accepted; a turn task was enqueued."}},
+        responses={
+            200: {
+                "model": InstructionsOut,
+                "description": "Instruction accepted; a turn task was enqueued.",
+            }
+        },
     )
     async def api_instructions(
         body: InstructionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-        principal: Optional[str] = Header(default=None, alias=PRINCIPAL_HEADER),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        principal: str | None = Header(default=None, alias=PRINCIPAL_HEADER),
     ) -> JSONResponse:
         """Submit an instruction. With session_id it mirrors the Telegram session
         path (session → BUSY, source=web_session); otherwise a one-off."""
@@ -594,7 +684,10 @@ def build_router(
 
         if body.expected_deliverable is not None and (
             not body.expected_deliverable.strip()
-            or not body.case_id or not body.session_id or not body.requester_session_id or body.parent_flow_run_id
+            or not body.case_id
+            or not body.session_id
+            or not body.requester_session_id
+            or body.parent_flow_run_id
             or (principal or "").strip().lower() != core.AUTOMATION_PRINCIPAL
         ):
             raise HTTPException(status_code=422, detail="delegation_requires_manager_case_dispatch")
@@ -603,12 +696,21 @@ def build_router(
             from config import config
 
             if not config.mesh.delegated_assignments_enabled:
-                raise HTTPException(status_code=503, detail="delegated_assignment_admission_disabled")
+                raise HTTPException(
+                    status_code=503, detail="delegated_assignment_admission_disabled"
+                )
             interval = int(getattr(config.mesh, "case_continuation_tick_interval_sec", 30) or 0)
-            if config.mesh.jobs_read_mode != "controller" or not config.mesh.enabled or interval <= 0:
-                raise HTTPException(status_code=503, detail="assignment_requires_shared_controller_and_wake_dispatcher")
+            if (
+                config.mesh.jobs_read_mode != "controller"
+                or not config.mesh.enabled
+                or interval <= 0
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail="assignment_requires_shared_controller_and_wake_dispatcher",
+                )
 
-        protected_actor_identity: Optional[str] = None
+        protected_actor_identity: str | None = None
         if body.case_id:
             from src.control.db import get_db
 
@@ -666,12 +768,21 @@ def build_router(
                     # durable before this returns and does NOT write BUSY /
                     # last_user_message / last_task_id (queued is not busy).
                     task_id = await core._submit_managed_instruction(
-                        orchestrator, body, session, idempotency_key, principal,
+                        orchestrator,
+                        body,
+                        session,
+                        idempotency_key,
+                        principal,
                         protected_actor_identity=protected_actor_identity,
                     )
                     session = orchestrator.session_service.store.get(session.session_id)
-                    resp = {"ok": True, "task_id": str(task_id),
-                            "session": await asyncio.to_thread(core._session_payload, session, with_queue=True)}
+                    resp = {
+                        "ok": True,
+                        "task_id": str(task_id),
+                        "session": await asyncio.to_thread(
+                            core._session_payload, session, with_queue=True
+                        ),
+                    }
                     if body.expected_deliverable is not None:
                         resp["assignment_id"] = str(task_id)
                     idem_put("instructions", cached_key, resp)
@@ -683,8 +794,7 @@ def build_router(
                 # to follow was deleted here — in production it was already
                 # unreachable (this refusal always fired first).
                 try:
-                    orchestrator.refuse_unenrolled_session_turn(
-                        session.session_id, enrolled=False)
+                    orchestrator.refuse_unenrolled_session_turn(session.session_id, enrolled=False)
                 except TurnQueueError as err:
                     raise core._turn_queue_http(err)
             else:
@@ -707,14 +817,17 @@ def build_router(
 
     @router.post(
         "/api/sessions",
-        responses={200: {"model": CreateSessionOut,
-                         "description": "The created/continued session, wrapped "
-                                        "in the command envelope."}},
+        responses={
+            200: {
+                "model": CreateSessionOut,
+                "description": "The created/continued session, wrapped in the command envelope.",
+            }
+        },
     )
     def api_create_session(
         body: CreateSessionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         if body.case_id:
             from src.control.db import get_db
@@ -726,8 +839,10 @@ def build_router(
             if case is not None and case.get("protected_case"):
                 capability = getattr(request.state, "case_capability", None)
                 if (
-                    capability is None or capability.case_id != body.case_id
-                    or capability.role != "manager" or "dispatch" not in capability.actions
+                    capability is None
+                    or capability.case_id != body.case_id
+                    or capability.role != "manager"
+                    or "dispatch" not in capability.actions
                 ):
                     raise HTTPException(
                         status_code=403,
@@ -740,10 +855,14 @@ def build_router(
             from src.control.session_node_resolver import resolve_unpinned_session_node
             from src.core.interfaces import SessionOrigin
 
-            node_id = body.node_id or resolve_unpinned_session_node(
-                backend=body.backend,
-                repo_path=body.repo_path,
-            ) or "__local__"
+            node_id = (
+                body.node_id
+                or resolve_unpinned_session_node(
+                    backend=body.backend,
+                    repo_path=body.repo_path,
+                )
+                or "__local__"
+            )
 
             result = orchestrator.session_service.create_session(
                 backend=body.backend,
@@ -764,8 +883,12 @@ def build_router(
     # REVISIT (2026-10-05): no caller; the web origin only echoes - validate what it is for.
     @router.post(
         "/api/sessions/{session_id}/bind",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Session bound; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Session bound; returns the updated session view.",
+            }
+        },
     )
     def api_bind_session(session_id: str, body: BindBody) -> JSONResponse:
         if body.chat_id is None:
@@ -773,7 +896,9 @@ def build_router(
             session = orchestrator.session_service.store.get(session_id)
             if session is None:
                 raise HTTPException(status_code=404, detail="session_not_found")
-            return JSONResponse({"ok": True, "reason": "", "session": core._session_payload(session)})
+            return JSONResponse(
+                {"ok": True, "reason": "", "session": core._session_payload(session)}
+            )
         result = orchestrator.session_service.bind_active(body.chat_id, session_id)
         env = core._command_envelope(result)
         if not result.ok:
@@ -782,8 +907,9 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/stop",
-        responses={200: {"model": StopOut,
-                         "description": "Active turn cancel requested (if any)."}},
+        responses={
+            200: {"model": StopOut, "description": "Active turn cancel requested (if any)."}
+        },
     )
     async def api_stop_session(session_id: str) -> JSONResponse:
         from src.control.turn_admission import run_turn_mutation_async
@@ -830,8 +956,7 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/compact",
-        responses={200: {"model": CompactOut,
-                         "description": "Context compaction run or queued."}},
+        responses={200: {"model": CompactOut, "description": "Context compaction run or queued."}},
     )
     async def api_compact_session(session_id: str, request: Request) -> JSONResponse:
         session = orchestrator.session_service.store.get(session_id)
@@ -845,29 +970,36 @@ def build_router(
         try:
             result = await (
                 orchestrator.compact_session(session_id, operation_id=idem)
-                if idem else orchestrator.compact_session(session_id)
+                if idem
+                else orchestrator.compact_session(session_id)
             )
         except TurnQueueError as err:
             raise core._turn_queue_http(err)
-        body: Dict[str, Any] = {
+        body: dict[str, Any] = {
             "ok": bool(getattr(result, "success", False)),
             "output": getattr(result, "output", ""),
             "errors": list(getattr(result, "errors", []) or []),
         }
         managed = getattr(result, "parsed_output", None)
         if isinstance(managed, dict) and managed.get("managed"):
-            body.update({"queued": True, "task_id": managed.get("task_id"),
-                         "status": managed.get("status")})
+            body.update(
+                {"queued": True, "task_id": managed.get("task_id"), "status": managed.get("status")}
+            )
         return JSONResponse(body)
 
     @router.post(
         "/api/sessions/{session_id}/close",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Session closed; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Session closed; returns the updated session view.",
+            }
+        },
     )
     async def api_close_session(session_id: str) -> JSONResponse:
         # backend.close may block (local backend) → off-thread, like Telegram.
         import asyncio
+
         result = await asyncio.to_thread(
             orchestrator.session_service.close_session,
             session_id,
@@ -880,8 +1012,12 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/restore",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Session restored; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Session restored; returns the updated session view.",
+            }
+        },
     )
     def api_restore_session(session_id: str) -> JSONResponse:
         result = orchestrator.session_service.restore_session(session_id)
@@ -892,8 +1028,12 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/keep",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Keep-pin updated; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Keep-pin updated; returns the updated session view.",
+            }
+        },
     )
     async def api_keep_session(session_id: str, request: Request) -> JSONResponse:
         """Set the operator keep marker and searchable note.
@@ -914,16 +1054,24 @@ def build_router(
         if content_length is not None:
             try:
                 if int(content_length) > _KEEP_BODY_MAX_BYTES:
-                    raise HTTPException(status_code=413, detail={"ok": False, "reason": "payload_too_large"})
+                    raise HTTPException(
+                        status_code=413, detail={"ok": False, "reason": "payload_too_large"}
+                    )
             except ValueError:
-                raise HTTPException(status_code=400, detail={"ok": False, "reason": "bad_content_length"})
+                raise HTTPException(
+                    status_code=400, detail={"ok": False, "reason": "bad_content_length"}
+                )
         raw = await request.body()
         if len(raw) > _KEEP_BODY_MAX_BYTES:
-            raise HTTPException(status_code=413, detail={"ok": False, "reason": "payload_too_large"})
+            raise HTTPException(
+                status_code=413, detail={"ok": False, "reason": "payload_too_large"}
+            )
         try:
             body = KeepSessionBody.model_validate_json(raw)
         except Exception:
-            raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_keep_payload"})
+            raise HTTPException(
+                status_code=422, detail={"ok": False, "reason": "invalid_keep_payload"}
+            )
         result = orchestrator.session_service.set_keep(
             session_id,
             keep_pinned=body.keep_pinned,
@@ -936,8 +1084,12 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/model",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Session model updated; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Session model updated; returns the updated session view.",
+            }
+        },
     )
     def api_set_model(session_id: str, body: ModelBody) -> JSONResponse:
         result = orchestrator.session_service.set_model(session_id, body.model)
@@ -948,8 +1100,12 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/effort",
-        responses={200: {"model": SessionMutationOut,
-                         "description": "Session effort updated; returns the updated session view."}},
+        responses={
+            200: {
+                "model": SessionMutationOut,
+                "description": "Session effort updated; returns the updated session view.",
+            }
+        },
     )
     async def api_set_effort(session_id: str, request: Request) -> JSONResponse:
         max_bytes = 256
@@ -957,12 +1113,18 @@ def build_router(
         if content_length is not None:
             try:
                 if int(content_length) > max_bytes:
-                    raise HTTPException(status_code=413, detail={"ok": False, "reason": "payload_too_large"})
+                    raise HTTPException(
+                        status_code=413, detail={"ok": False, "reason": "payload_too_large"}
+                    )
             except ValueError:
-                raise HTTPException(status_code=400, detail={"ok": False, "reason": "bad_content_length"})
+                raise HTTPException(
+                    status_code=400, detail={"ok": False, "reason": "bad_content_length"}
+                )
         raw = await request.body()
         if len(raw) > max_bytes:
-            raise HTTPException(status_code=413, detail={"ok": False, "reason": "payload_too_large"})
+            raise HTTPException(
+                status_code=413, detail={"ok": False, "reason": "payload_too_large"}
+            )
         try:
             body = EffortBody.model_validate_json(raw)
         except Exception:
@@ -977,13 +1139,14 @@ def build_router(
 
     @router.post(
         "/api/sessions/{session_id}/upload",
-        responses={200: {"model": UploadOut,
-                         "description": "File staged/delivered to the session."}},
+        responses={
+            200: {"model": UploadOut, "description": "File staged/delivered to the session."}
+        },
     )
     async def api_upload_file(
         session_id: str,
         file: UploadFile = File(...),
-        instruction: Optional[str] = Form(default=None),
+        instruction: str | None = Form(default=None),
     ) -> JSONResponse:
         """Upload a file to the session's uploads/ directory.
 
@@ -999,15 +1162,17 @@ def build_router(
 
         raw_name = file.filename or "upload"
         content = await file.read()
-        return JSONResponse(await core._store_session_upload(
-            orchestrator, session, raw_name, content, instruction=instruction))
+        return JSONResponse(
+            await core._store_session_upload(
+                orchestrator, session, raw_name, content, instruction=instruction
+            )
+        )
 
     # --- inspect / jobs / git (U3.5 tier 2 — thin wraps over existing services) ---
 
     @router.post(
         "/api/sessions/{session_id}/inspect",
-        responses={200: {"model": InspectOut,
-                         "description": "Arbitrary node-inspector payload."}},
+        responses={200: {"model": InspectOut, "description": "Arbitrary node-inspector payload."}},
     )
     async def api_inspect(session_id: str, body: InspectBody) -> JSONResponse:
         """Run a repo inspection op routed to the session's owning node — the same
@@ -1015,10 +1180,17 @@ def build_router(
         session = orchestrator.session_service.store.get(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
-        params = {k: v for k, v in {
-            "path": body.path, "limit": body.limit, "sort_by_recent": body.sort_by_recent,
-        }.items() if v is not None}
+        params = {
+            k: v
+            for k, v in {
+                "path": body.path,
+                "limit": body.limit,
+                "sort_by_recent": body.sort_by_recent,
+            }.items()
+            if v is not None
+        }
         from src.control.node_inspector import InspectError, get_inspector
+
         try:
             result = await get_inspector().run(session, body.op, params)
         except InspectError as e:

@@ -1,9 +1,10 @@
 """A87 round-3 review probes (Stage 4a rework 2), adopted as permanent tests
 (rework 3) asserting the CORRECT behavior. Offline; spawn guard autouse via import."""
+
 import asyncio
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -12,24 +13,35 @@ from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control import turn_scheduler as ts
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
+    _managed_rows,
+    _no_cli_spawn,
+    _sess,
+    _setup,
+    _submit,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 def _pass(db, o):
-    return asyncio.run(ts.run_scheduler_pass(
-        db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        recover_lineage=o._recover_managed_lineage))
+    return asyncio.run(
+        ts.run_scheduler_pass(
+            db,
+            o._prepare_managed_turn,
+            allowance=ta.SharedWaitingAllowance(),
+            recover_lineage=o._recover_managed_lineage,
+        )
+    )
 
 
 def _snapshot(db, case_ids, tid):
     links = []
     evs = []
     for c in case_ids:
-        links += sorted((c == case_ids[0], l["entity_type"], l["role"],
-                         l["entity_id"] == tid) for l in db.list_flow_links(flow_run_id=c))
+        links += sorted(
+            (c == case_ids[0], l["entity_type"], l["role"], l["entity_id"] == tid)
+            for l in db.list_flow_links(flow_run_id=c)
+        )
         evs += sorted(e["event_type"] for e in db.list_flow_events(c))
     return links, evs
 
@@ -46,6 +58,7 @@ def test_1a_join_lineage_db_error_must_not_finalize_caseless(tmp_path, monkeypat
         if calls["n"] == 1:
             raise sqlite3.OperationalError("database is locked")
         return real(fid)
+
     monkeypatch.setattr(db, "get_flow_run", flaky)
     # A DB error inside the lineage procedure RAISES: typed 503, row stays pending.
     with pytest.raises(tq.BackingStoreError):
@@ -58,8 +71,11 @@ def test_1a_join_lineage_db_error_must_not_finalize_caseless(tmp_path, monkeypat
     # Recovery on lease expiry re-runs the same procedure (DB healthy now).
     db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, tid))
     res = _pass(db, o)
-    links = [l["entity_id"] for l in db.list_flow_links(flow_run_id=case_id)
-             if l["entity_type"] == "task"]
+    links = [
+        l["entity_id"]
+        for l in db.list_flow_links(flow_run_id=case_id)
+        if l["entity_type"] == "task"
+    ]
     assert res.activated == 1 and links == [tid]
     assert db.get_task(tid)["flow_run_id"] == case_id
 
@@ -68,8 +84,11 @@ def test_1a_birth_lineage_db_error_must_not_finalize_caseless(tmp_path, monkeypa
     db, o = _setup(tmp_path, monkeypatch)
     # rework 3: the managed birth is `get_or_create_task_flow_run` (convergent).
     real = db.get_or_create_task_flow_run
-    monkeypatch.setattr(db, "get_or_create_task_flow_run",
-                        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    monkeypatch.setattr(
+        db,
+        "get_or_create_task_flow_run",
+        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")),
+    )
     with pytest.raises(tq.BackingStoreError):
         _submit(o, operation_id="b1", source="runtime", parent_flow_run_id="parent-flow")
     [r] = _managed_rows(db)
@@ -90,13 +109,15 @@ def _crash_on_event(o, monkeypatch, event_type):
         if et == event_type:
             raise SystemExit("crash mid-lineage")
         return real(fid, et, *a, **k)
+
     monkeypatch.setattr(o, "_record_flow_event", ev)
     return real
 
 
 def test_1b_join_partial_crash_recovery_equals_live(tmp_path, monkeypatch):
     # Control: clean live run.
-    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
     db, o = _setup(tmp_path / "a", monkeypatch)
     case_id = db.open_case(objective="obj", session_id="mgr-x", role="manager")
     tid = _submit(o, join_case_id=case_id, operation_id="j", source="runtime")
@@ -120,7 +141,8 @@ def test_1b_join_partial_crash_recovery_equals_live(tmp_path, monkeypatch):
 
 
 def test_1b_birth_partial_crash_recovery_equals_live(tmp_path, monkeypatch):
-    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
     db, o = _setup(tmp_path / "a", monkeypatch)
     parent = db.open_case(objective="p", session_id="mgr-x", role="manager")
     tid = _submit(o, operation_id="b", source="runtime", parent_flow_run_id=parent)
@@ -154,9 +176,12 @@ def test_1c_stalled_live_writer_births_second_case(tmp_path, monkeypatch):
         if state["first"]:
             state["first"] = False
             # Writer stalls (thread-pool starvation / GC / slow FS) past the lease.
-            db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, tid))
+            db._conn().execute(
+                "UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, tid)
+            )
             _pass(db, o)  # recovery claims, births, finalizes, activates
         return res
+
     monkeypatch.setattr(db, "existing_task_lineage", stalled)
     try:
         tid = _submit(o, operation_id="c1", source="runtime", parent_flow_run_id=parent)
@@ -164,9 +189,15 @@ def test_1c_stalled_live_writer_births_second_case(tmp_path, monkeypatch):
     except tq.TurnQueueError as e:
         print("RAISED", type(e).__name__, e)
     [row] = _managed_rows(db)
-    n = db._conn().execute("SELECT flow_run_id FROM flow_runs WHERE task_id=?", (row["id"],)).fetchall()
+    n = (
+        db._conn()
+        .execute("SELECT flow_run_id FROM flow_runs WHERE task_id=?", (row["id"],))
+        .fetchall()
+    )
     child = [l for l in db.list_flow_links(flow_run_id=parent) if l["role"] == "child_flow"]
-    print("FLOWS", [x[0] for x in n], "row.flow_run_id", row["flow_run_id"], "child_links", len(child))
+    print(
+        "FLOWS", [x[0] for x in n], "row.flow_run_id", row["flow_run_id"], "child_links", len(child)
+    )
     assert len(n) == 1 and len(child) == 1
 
 
@@ -180,6 +211,7 @@ def test_1d_withdraw_during_lineage_window(tmp_path, monkeypatch):
     def wd(tid):
         db.withdraw_turn(tid, expected_revision=1)
         return real(tid)
+
     monkeypatch.setattr(db, "existing_task_lineage", wd)
     out = []
     try:
@@ -188,11 +220,17 @@ def test_1d_withdraw_during_lineage_window(tmp_path, monkeypatch):
         out.append(("err", type(e).__name__, str(e)[:80]))
     monkeypatch.setattr(db, "existing_task_lineage", real)
     try:
-        out.append(("replay_ok", _submit(o, join_case_id=case_id, operation_id="w1", source="runtime")))
+        out.append(
+            ("replay_ok", _submit(o, join_case_id=case_id, operation_id="w1", source="runtime"))
+        )
     except Exception as e:  # noqa: BLE001
         out.append(("replay_err", type(e).__name__, str(e)[:80]))
     [row] = _managed_rows(db)
-    links = [l["entity_id"] for l in db.list_flow_links(flow_run_id=case_id) if l["entity_type"] == "task"]
+    links = [
+        l["entity_id"]
+        for l in db.list_flow_links(flow_run_id=case_id)
+        if l["entity_type"] == "task"
+    ]
     # The admitting call reports withdrawn (not "recovery will retry"); the
     # lineage is resolved (void); replays report withdrawn; no Case link left.
     assert out[0][0] == "ok" and out[0][1].status == "withdrawn"
@@ -208,14 +246,18 @@ def test_2_requeue_then_reactivate_keeps_case_meta(tmp_path, monkeypatch):
     tid = _submit(o, join_case_id=case_id, operation_id="q1", source="runtime")
     assert _pass(db, o).activated == 1
     p1 = json.loads(db.get_task(tid)["payload"])
-    old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
+    old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
     db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'", (old,))
     assert db.requeue_turns_on_dead_carriers() == [tid]
     # race: carrier comes back and tries to claim with the old view
     with pytest.raises(tq.TurnQueueError):
-        db.claim_turn(task_id=tid, node_id="worker-a", carrier_kind="worker", incarnation_id="inc-1")
-    db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'",
-                       (datetime.now(tz=timezone.utc).isoformat(),))
+        db.claim_turn(
+            task_id=tid, node_id="worker-a", carrier_kind="worker", incarnation_id="inc-1"
+        )
+    db._conn().execute(
+        "UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'",
+        (datetime.now(tz=UTC).isoformat(),),
+    )
     db._conn().execute("UPDATE mesh_tasks SET blocked_until=NULL WHERE id=?", (tid,))
     assert _pass(db, o).activated == 1
     p2 = json.loads(db.get_task(tid)["payload"])
@@ -231,23 +273,40 @@ def test_2b_idle_fleet_pending_on_dead_carrier_is_requeued(tmp_path, monkeypatch
     tid = _submit(o, operation_id="d1", source="runtime")
 
     async def scenario():
-        s = ts.TurnScheduler(db, o._prepare_managed_turn, fallback_sec=0.05,
-                             safety_net_sec=0.2, recover_lineage=o._recover_managed_lineage)
+        s = ts.TurnScheduler(
+            db,
+            o._prepare_managed_turn,
+            fallback_sec=0.05,
+            safety_net_sec=0.2,
+            recover_lineage=o._recover_managed_lineage,
+        )
         task = asyncio.create_task(s.run())
         for _ in range(100):  # poll: a fixed 0.3 s flaked under full-suite load
             if db.get_task(tid)["status"] == "pending":
                 break
             await asyncio.sleep(0.05)
         assert db.get_task(tid)["status"] == "pending"  # activated to worker-a
-        old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
-        db._conn().execute("UPDATE nodes SET last_heartbeat=?, status='offline' WHERE node_id='worker-a'", (old,))
+        old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
+        db._conn().execute(
+            "UPDATE nodes SET last_heartbeat=?, status='offline' WHERE node_id='worker-a'", (old,)
+        )
         p0 = s.passes
         await asyncio.sleep(2.0)
-        s.stop(); await asyncio.wait_for(task, 2)
+        s.stop()
+        await asyncio.wait_for(task, 2)
         return p0, s.passes
+
     p0, p1 = asyncio.run(scenario())
     r = db.get_task(tid)
-    print("PASSES before/after carrier death", p0, p1, "status", r["status"], "reason", r["blocked_reason"])
+    print(
+        "PASSES before/after carrier death",
+        p0,
+        p1,
+        "status",
+        r["status"],
+        "reason",
+        r["blocked_reason"],
+    )
     assert r["status"] == "queued" and "carrier_offline" in (r["blocked_reason"] or "")
 
 
@@ -256,9 +315,18 @@ def test_requeue_never_touches_claimed_or_running(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     _sid2 = "sess-2"
     from src.core.interfaces import Session, SessionStatus
-    db.upsert_session(Session(session_id=_sid2, backend="claude", repo_path="/tmp/repo",
-                              status=SessionStatus.IDLE, created_at=P.NOW, updated_at=P.NOW,
-                              machine_id="worker-a"))
+
+    db.upsert_session(
+        Session(
+            session_id=_sid2,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=P.NOW,
+            updated_at=P.NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session(_sid2)
     t1 = _submit(o, operation_id="c1")
     t2 = _submit(o, operation_id="r1", session_id=_sid2)
@@ -275,8 +343,10 @@ def test_requeue_on_stale_heartbeat_with_online_status(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     tid = _submit(o, operation_id="s1")
     assert _pass(db, o).activated == 1
-    old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
-    db._conn().execute("UPDATE nodes SET last_heartbeat=?, status='online' WHERE node_id='worker-a'", (old,))
+    old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
+    db._conn().execute(
+        "UPDATE nodes SET last_heartbeat=?, status='online' WHERE node_id='worker-a'", (old,)
+    )
     assert db.requeue_turns_on_dead_carriers() == [tid]
     assert db.get_task(tid)["blocked_reason"] == "carrier_offline: worker-a"
 
@@ -285,7 +355,13 @@ def test_requeue_reads_before_taking_the_write_lock(tmp_path, monkeypatch):
     """m2: an empty requeue pass never enters BEGIN IMMEDIATE."""
     db, o = _setup(tmp_path, monkeypatch)
     called = []
-    monkeypatch.setattr(db, "_managed_write", lambda *a, **k: called.append(a) or (_ for _ in ()).throw(AssertionError("write lock taken")))
+    monkeypatch.setattr(
+        db,
+        "_managed_write",
+        lambda *a, **k: (
+            called.append(a) or (_ for _ in ()).throw(AssertionError("write lock taken"))
+        ),
+    )
     assert db.requeue_turns_on_dead_carriers() == []
     assert called == []
 
@@ -300,21 +376,32 @@ _MANAGED_LINEAGE = {
     "join": (
         [("session", "worker", "manager", False), ("task", "task", "manager", True)],
         [("task.attached", "task", '{"membership": "worker"}')],
-        True, "worker",
+        True,
+        "worker",
     ),
     "attach": (
         [("session", "manager", "manager", False), ("task", "task", "system", True)],
         [("task.attached", "task", "")],
-        True, "manager",
+        True,
+        "manager",
     ),
     "birth": (
-        [("flow", "child_flow", "", False), ("session", "worker", "system", False),
-         ("task", "root_task", "system", True)],
-        [("flow.created", "task", ""),
-         ("session.attached", "session", '{"role": "worker"}'),
-         ("task.dispatched", "flow",
-          '{"dispatched_by": null, "dispatch_file": null, "child_task_id": "TID"}')],
-        True, "worker",
+        [
+            ("flow", "child_flow", "", False),
+            ("session", "worker", "system", False),
+            ("task", "root_task", "system", True),
+        ],
+        [
+            ("flow.created", "task", ""),
+            ("session.attached", "session", '{"role": "worker"}'),
+            (
+                "task.dispatched",
+                "flow",
+                '{"dispatched_by": null, "dispatch_file": null, "child_task_id": "TID"}',
+            ),
+        ],
+        True,
+        "worker",
     ),
 }
 
@@ -339,14 +426,21 @@ def test_managed_lineage_is_exactly_the_recorded_procedure(tmp_path, monkeypatch
         else:
             kw["parent_flow_run_id"] = mgr
         tid = str(_submit(o, **kw))
-        links = sorted((l["entity_type"], l["role"], l["created_by"] or "",
-                        l["entity_id"] == tid) for l in db._conn().execute(
-                            "SELECT * FROM flow_links WHERE entity_id != 'mgr-x'").fetchall())
-        evs = sorted((e["event_type"], e["entity_type"] or "",
-                      (e["payload_json"] or "").replace(tid, "TID"))
-                     for e in db._conn().execute(
-                         "SELECT * FROM flow_events WHERE event_type != 'flow.created' "
-                         "OR entity_id = ?", (tid,)).fetchall())
+        links = sorted(
+            (l["entity_type"], l["role"], l["created_by"] or "", l["entity_id"] == tid)
+            for l in db._conn()
+            .execute("SELECT * FROM flow_links WHERE entity_id != 'mgr-x'")
+            .fetchall()
+        )
+        evs = sorted(
+            (e["event_type"], e["entity_type"] or "", (e["payload_json"] or "").replace(tid, "TID"))
+            for e in db._conn()
+            .execute(
+                "SELECT * FROM flow_events WHERE event_type != 'flow.created' OR entity_id = ?",
+                (tid,),
+            )
+            .fetchall()
+        )
         s = db.get_session("sess-1")
         return links, evs, bool(s["current_case_id"]), s["case_role"]
 
@@ -360,8 +454,11 @@ def test_managed_lineage_is_exactly_the_recorded_procedure(tmp_path, monkeypatch
 
 def _crash_before_finalize(db, monkeypatch):
     real = db.finalize_turn_lineage
-    monkeypatch.setattr(db, "finalize_turn_lineage",
-                        lambda *a, **k: (_ for _ in ()).throw(SystemExit("died before finalize")))
+    monkeypatch.setattr(
+        db,
+        "finalize_turn_lineage",
+        lambda *a, **k: (_ for _ in ()).throw(SystemExit("died before finalize")),
+    )
     return real
 
 
@@ -376,16 +473,20 @@ def test_full_rerun_after_crash_before_finalize_writes_each_event_once(tmp_path,
     db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, row["id"]))
     _pass(db, o)  # recovery re-runs the WHOLE procedure
     fid = db.get_task(row["id"])["flow_run_id"]
-    evs = [e["event_type"] for e in db.list_flow_events(fid)] + \
-          [e["event_type"] for e in db.list_flow_events(parent) if e["event_type"] == "task.dispatched"]
+    evs = [e["event_type"] for e in db.list_flow_events(fid)] + [
+        e["event_type"] for e in db.list_flow_events(parent) if e["event_type"] == "task.dispatched"
+    ]
     assert sorted(evs) == ["flow.created", "session.attached", "task.dispatched"], evs
 
 
 def test_strict_link_failure_raises_and_stays_pending(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     case_id = db.open_case(objective="obj", session_id="mgr-x", role="manager")
-    monkeypatch.setattr(db, "create_flow_link",
-                        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+    monkeypatch.setattr(
+        db,
+        "create_flow_link",
+        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")),
+    )
     with pytest.raises(tq.BackingStoreError):
         _submit(o, join_case_id=case_id, operation_id="l", source="runtime")
     [row] = _managed_rows(db)
@@ -423,8 +524,11 @@ def test_P2_recovery_after_real_close_does_not_reaffiliate(tmp_path, monkeypatch
     db, o = _setup(tmp_path, monkeypatch)
     case_id = db.open_case(objective="obj", session_id="mgr-x", role="manager")
     real = db.append_flow_event_once
-    monkeypatch.setattr(db, "append_flow_event_once",
-                        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    monkeypatch.setattr(
+        db,
+        "append_flow_event_once",
+        lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")),
+    )
     with pytest.raises(tq.BackingStoreError):
         _submit(o, join_case_id=case_id, operation_id="j", source="runtime")
     monkeypatch.setattr(db, "append_flow_event_once", real)
@@ -459,5 +563,5 @@ def test_full_rerun_writes_each_event_once_member_shapes(tmp_path, monkeypatch, 
     db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, row["id"]))
     _pass(db, o)  # recovery re-runs the WHOLE procedure
     after = [e["event_type"] for e in db.list_flow_events(case_id)]
-    assert after[len(before):] == ["task.attached"], after
+    assert after[len(before) :] == ["task.attached"], after
     assert db.get_task(row["id"])["flow_run_id"] == case_id

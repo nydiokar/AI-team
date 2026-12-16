@@ -1,4 +1,5 @@
 """Controller jobs-list composition; ownership/filtering belongs to MeshDB."""
+
 from __future__ import annotations
 
 from pydantic import JsonValue
@@ -27,7 +28,8 @@ def list_controller_jobs(
         raise JobsUnavailableError("jobs_unavailable")
     with db.read_snapshot():
         return {
-            "running": db.list_jobs(status="running", session_id=session_id,
-                                    ownership=ownership, limit=limit),
+            "running": db.list_jobs(
+                status="running", session_id=session_id, ownership=ownership, limit=limit
+            ),
             "recent": db.list_jobs(session_id=session_id, ownership=ownership, limit=limit),
         }

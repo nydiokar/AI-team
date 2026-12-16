@@ -16,6 +16,7 @@ Design notes:
   - list_nodes() is cached with a short TTL so per-task dispatch doesn't hammer
     the server; this restores cheap node discovery lost by un-embedding.
 """
+
 from __future__ import annotations
 
 import json
@@ -24,11 +25,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import JsonValue
 
-from src.control.mesh_health import MeshHealth, get_mesh_health
+from src.control.mesh_health import MeshHealth
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +49,13 @@ class TaskServerClient:
         *,
         timeout: int = 10,
         node_cache_ttl: float = 5.0,
-        mesh_health: Optional[MeshHealth] = None,
+        mesh_health: MeshHealth | None = None,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._token = token
         self._timeout = timeout
         self._node_cache_ttl = node_cache_ttl
-        self._node_cache: Optional[List[Dict[str, Any]]] = None
+        self._node_cache: list[dict[str, Any]] | None = None
         self._node_cache_at: float = 0.0
         self._mesh_health: MeshHealth = mesh_health or MeshHealth()
 
@@ -62,13 +63,13 @@ class TaskServerClient:
     # Low-level transport
     # ------------------------------------------------------------------
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json",
         }
 
-    def _post(self, path: str, body: Any = None, timeout: Optional[int] = None) -> Optional[Any]:
+    def _post(self, path: str, body: Any = None, timeout: int | None = None) -> Any | None:
         data = json.dumps(body).encode() if body is not None else b""
         req = urllib.request.Request(
             f"{self._base}{path}", data=data, headers=self._headers(), method="POST"
@@ -81,13 +82,11 @@ class TaskServerClient:
             return None
 
     def _get(
-        self, path: str, params: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None
-    ) -> Optional[Any]:
+        self, path: str, params: dict[str, Any] | None = None, timeout: int | None = None
+    ) -> Any | None:
         url = f"{self._base}{path}"
         if params:
-            url += "?" + urllib.parse.urlencode(
-                {k: v for k, v in params.items() if v is not None}
-            )
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         req = urllib.request.Request(url, headers=self._headers(), method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self._timeout) as resp:
@@ -100,7 +99,7 @@ class TaskServerClient:
     # Health
     # ------------------------------------------------------------------
 
-    def get_health(self, timeout: int = 5) -> Optional[Dict[str, Any]]:
+    def get_health(self, timeout: int = 5) -> dict[str, Any] | None:
         """Return the /health body, or None if the server is unreachable."""
         return self._get("/health", timeout=timeout)
 
@@ -118,7 +117,7 @@ class TaskServerClient:
         self._mesh_health.record_check(healthy)
         return self._mesh_health.is_healthy()
 
-    def mesh_health_stats(self) -> Dict[str, Any]:
+    def mesh_health_stats(self) -> dict[str, Any]:
         """Return raw MeshHealth diagnostics (for embedding in /health etc.)."""
         return self._mesh_health.stats()
 
@@ -126,7 +125,7 @@ class TaskServerClient:
     # Nodes
     # ------------------------------------------------------------------
 
-    def list_nodes(self, *, use_cache: bool = True) -> List[Dict[str, Any]]:
+    def list_nodes(self, *, use_cache: bool = True) -> list[dict[str, Any]]:
         """Return all registered nodes. Cached for `node_cache_ttl` seconds.
 
         Returns [] on failure. On a cache miss that fails, the stale cache (if
@@ -134,7 +133,11 @@ class TaskServerClient:
         whole mesh look empty.
         """
         now = time.monotonic()
-        if use_cache and self._node_cache is not None and (now - self._node_cache_at) < self._node_cache_ttl:
+        if (
+            use_cache
+            and self._node_cache is not None
+            and (now - self._node_cache_at) < self._node_cache_ttl
+        ):
             return self._node_cache
 
         body = self._get("/nodes")
@@ -146,7 +149,7 @@ class TaskServerClient:
             return body
         return []
 
-    def get_node(self, node_id: str) -> Optional[Dict[str, Any]]:
+    def get_node(self, node_id: str) -> dict[str, Any] | None:
         for n in self.list_nodes():
             if n.get("node_id") == node_id:
                 return n
@@ -170,42 +173,45 @@ class TaskServerClient:
         node_id: str,
         label: str,
         *,
-        session_id: Optional[str] = None,
-        command: Optional[str] = None,
-        cwd: Optional[str] = None,
-        attach_pid: Optional[int] = None,
-        log_path: Optional[str] = None,
+        session_id: str | None = None,
+        command: str | None = None,
+        cwd: str | None = None,
+        attach_pid: int | None = None,
+        log_path: str | None = None,
         notify: bool = True,
         notify_agent: bool = False,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Register a watched job. Returns the job dict on success, None on failure.
 
         Pass `command` to have the worker spawn it (output captured to log), or
         `attach_pid` to attach to an already-running process (output: log_path only).
         """
-        return self._post("/jobs", {
-            "node_id": node_id,
-            "label": label,
-            "session_id": session_id,
-            "command": command,
-            "cwd": cwd,
-            "attach_pid": attach_pid,
-            "log_path": log_path,
-            "notify": notify,
-            "notify_agent": notify_agent,
-        })
+        return self._post(
+            "/jobs",
+            {
+                "node_id": node_id,
+                "label": label,
+                "session_id": session_id,
+                "command": command,
+                "cwd": cwd,
+                "attach_pid": attach_pid,
+                "log_path": log_path,
+                "notify": notify,
+                "notify_agent": notify_agent,
+            },
+        )
 
     def list_jobs(
         self,
-        node_id: Optional[str] = None,
-        status: Optional[str] = None,
-        session_id: Optional[str] = None,
-        ownership: Optional[str] = None,
+        node_id: str | None = None,
+        status: str | None = None,
+        session_id: str | None = None,
+        ownership: str | None = None,
         limit: int = 20,
         *,
         reliable: bool = False,
-    ) -> List[Dict[str, Any]]:
-        params: Dict[str, Any] = {"limit": limit}
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": limit}
         if node_id:
             params["node_id"] = node_id
         if status:
@@ -222,10 +228,15 @@ class TaskServerClient:
                 raise ValueError("jobs availability protocol unavailable")
             result = result.get("jobs")
         if reliable and (
-            not isinstance(result, list) or len(result) > limit or
-            any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or
-                not row["id"] or row.get("status") not in ("running", "done", "failed", "lost")
-                for row in result)
+            not isinstance(result, list)
+            or len(result) > limit
+            or any(
+                not isinstance(row, dict)
+                or not isinstance(row.get("id"), str)
+                or not row["id"]
+                or row.get("status") not in ("running", "done", "failed", "lost")
+                for row in result
+            )
         ):
             raise ValueError("jobs response unavailable or malformed")
         return result or []
@@ -239,7 +250,9 @@ class TaskServerClient:
         from .job_completion import JOB_COMPLETION_BATCH, JobCompletionPage
 
         query = urllib.parse.urlencode({"after_id": after_id, "limit": JOB_COMPLETION_BATCH})
-        req = urllib.request.Request(f"{self._base}/jobs/completions?{query}", headers=self._headers())
+        req = urllib.request.Request(
+            f"{self._base}/jobs/completions?{query}", headers=self._headers()
+        )
         with urllib.request.urlopen(req, timeout=self._timeout) as response:
             body = response.read(1048577)
         if len(body) > 1048576:
@@ -259,7 +272,7 @@ class TaskServerClient:
     # Tasks
     # ------------------------------------------------------------------
 
-    def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def get_task_status(self, task_id: str) -> dict[str, Any] | None:
         """Return the task row (status + result), or None if unreachable.
 
         Note: the task server has no dedicated GET /tasks/{id}; the gateway reads

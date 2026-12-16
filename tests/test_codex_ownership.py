@@ -1,4 +1,5 @@
 """Gateway-owned Codex queue and durable-claim invariants."""
+
 from __future__ import annotations
 
 import asyncio
@@ -143,8 +144,12 @@ def test_sweep_refuses_while_an_app_server_for_the_same_codex_home_is_alive(tmp_
 
     home, legacy = _swept_legacy_owner(tmp_path, monkeypatch)
     proc = tmp_path / "proc"
-    _fake_proc(proc, 4242, ["/usr/bin/node", "/opt/codex/bin/codex", "app-server", "--stdio"],
-               {"CODEX_HOME": str(home), "HOME": "/home/x"})
+    _fake_proc(
+        proc,
+        4242,
+        ["/usr/bin/node", "/opt/codex/bin/codex", "app-server", "--stdio"],
+        {"CODEX_HOME": str(home), "HOME": "/home/x"},
+    )
     with pytest.raises(LegacySweepRefused, match="4242"):
         sweep_legacy_owners(gone=lambda pid: True, proc_root=proc)
     assert legacy.thread_for("sess-1") == "thr-legacy"
@@ -178,7 +183,9 @@ def test_sweep_ignores_other_codex_homes_and_other_processes(tmp_path, monkeypat
 
     home, legacy = _swept_legacy_owner(tmp_path, monkeypatch)
     proc = tmp_path / "proc"
-    _fake_proc(proc, 10, ["/x/codex", "app-server", "--stdio"], {"CODEX_HOME": str(tmp_path / "other")})
+    _fake_proc(
+        proc, 10, ["/x/codex", "app-server", "--stdio"], {"CODEX_HOME": str(tmp_path / "other")}
+    )
     _fake_proc(proc, 11, ["/usr/bin/python3", "worker.py", "app-server"], None)  # not codex
     _fake_proc(proc, 12, ["/x/codex", "exec", "hi"], {"CODEX_HOME": str(home)})  # not app-server
     (proc / "self").mkdir()

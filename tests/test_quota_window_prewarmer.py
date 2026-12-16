@@ -17,17 +17,17 @@ No provider contact: the adapter is a fake, so nothing here can spend a token.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from src.services.quota_window_prewarmer import QuotaWindowPrewarmer
 
 
 def _iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class _FakeStore:
@@ -98,12 +98,15 @@ class _FakeCoordinator:
         self.observations += 1
 
 
-def _snapshot(*, reset_in_hours=None, used_percent=0.0, provider="claude",
-              bucket_id="five_hour"):
+def _snapshot(*, reset_in_hours=None, used_percent=0.0, provider="claude", bucket_id="five_hour"):
     row = {
-        "provider": provider, "bucket_id": bucket_id, "used_percent": used_percent,
-        "limit_reached": 0, "observed_at": _iso(_now()),
-        "telemetry_quality": "authoritative", "reset_at": None,
+        "provider": provider,
+        "bucket_id": bucket_id,
+        "used_percent": used_percent,
+        "limit_reached": 0,
+        "observed_at": _iso(_now()),
+        "telemetry_quality": "authoritative",
+        "reset_at": None,
     }
     if reset_in_hours is not None:
         row["reset_at"] = _iso(_now() + timedelta(hours=reset_in_hours))
@@ -127,6 +130,7 @@ def _mk(rows, **kw):
 # --------------------------------------------------------------------------- #
 # 1. The decision                                                              #
 # --------------------------------------------------------------------------- #
+
 
 def test_no_open_window_is_the_only_activation_trigger():
     warmer, _ = _mk(_closed_window())
@@ -162,14 +166,22 @@ def test_stale_or_incomplete_telemetry_does_not_activate():
         {**_snapshot(), "telemetry_quality": "unavailable"},
         {**_snapshot(), "used_percent": None},
         {**_snapshot(), "observed_at": _iso(_now() - timedelta(hours=1))},
-        {**_snapshot(), "telemetry_quality": "partial", "unavailable_reason": "claude_get_usage_stale_after_failure"},
+        {
+            **_snapshot(),
+            "telemetry_quality": "partial",
+            "unavailable_reason": "claude_get_usage_stale_after_failure",
+        },
     ):
         assert warmer.decide(row).action == "skip_no_telemetry"
 
 
 def test_fresh_inactive_claude_reading_remains_eligible():
     warmer, _ = _mk([])
-    row = {**_snapshot(), "telemetry_quality": "partial", "unavailable_reason": "quota_bucket_incomplete"}
+    row = {
+        **_snapshot(),
+        "telemetry_quality": "partial",
+        "unavailable_reason": "quota_bucket_incomplete",
+    }
     assert warmer.decide(row).action == "activate"
 
 
@@ -177,13 +189,14 @@ def test_fresh_inactive_claude_reading_remains_eligible():
 # 2. Verification against the provider                                         #
 # --------------------------------------------------------------------------- #
 
+
 def test_activation_is_verified_by_re_observing():
     warmer, coord = _mk(_closed_window())
 
     decision = asyncio.run(warmer.tick_once())
 
     assert coord.adapters[0].calls == 1
-    assert coord.observations == 2            # before deciding AND after acting
+    assert coord.observations == 2  # before deciding AND after acting
     assert decision.reason == "opened"
     assert warmer.state.consecutive_failures == 0
     assert warmer.read_status()["window_open"] is True
@@ -213,7 +226,7 @@ def test_telemetry_lag_is_re_read_before_the_activation_is_called_a_failure():
 
     decision = asyncio.run(warmer.tick_once())
 
-    assert coord.store.reads_after_open >= 2       # it looked again
+    assert coord.store.reads_after_open >= 2  # it looked again
     assert decision.reason == "opened"
     assert warmer.state.last_outcome == "opened"
     assert warmer.state.consecutive_failures == 0
@@ -229,17 +242,20 @@ def test_a_failed_turn_counts_as_a_failure():
 
 
 def test_repeated_failure_opens_the_circuit_and_stops_spending():
-    warmer, coord = _mk(_closed_window(),
-                        adapter={"ok": False, "opens_window": False},
-                        min_interval_sec=0, max_consecutive_failures=2)
+    warmer, coord = _mk(
+        _closed_window(),
+        adapter={"ok": False, "opens_window": False},
+        min_interval_sec=0,
+        max_consecutive_failures=2,
+    )
 
     asyncio.run(warmer.tick_once())
     asyncio.run(warmer.tick_once())
     calls_at_circuit = coord.adapters[0].calls
-    asyncio.run(warmer.tick_once())            # must NOT spend again
+    asyncio.run(warmer.tick_once())  # must NOT spend again
 
     assert warmer.state.circuit_open is True
-    assert warmer.state.circuit_recoverable is True   # a transient circuit
+    assert warmer.state.circuit_recoverable is True  # a transient circuit
     assert coord.adapters[0].calls == calls_at_circuit
     assert warmer.decide(_closed_window()[0]).action == "skip_circuit_open"
 
@@ -247,6 +263,7 @@ def test_repeated_failure_opens_the_circuit_and_stops_spending():
 # --------------------------------------------------------------------------- #
 # 2b. The transient circuit self-heals — "keep ticking" is the whole point     #
 # --------------------------------------------------------------------------- #
+
 
 def test_a_healthy_open_window_resets_the_failure_tally():
     """Failures separated by hours of a HEALTHY open window are not "consecutive"
@@ -307,7 +324,7 @@ def test_a_successful_half_open_trial_closes_the_circuit():
     warmer._open_circuit("consecutive_failures", recoverable=True)
     warmer.state.circuit_opened_at = _now() - timedelta(seconds=120)
 
-    decision = asyncio.run(warmer.tick_once())   # trial fires, opens a window
+    decision = asyncio.run(warmer.tick_once())  # trial fires, opens a window
 
     assert coord.adapters[0].calls == 1
     assert decision.reason == "opened"
@@ -316,13 +333,16 @@ def test_a_successful_half_open_trial_closes_the_circuit():
 
 
 def test_a_failed_half_open_trial_reopens_with_longer_backoff():
-    warmer, coord = _mk(_closed_window(),
-                        adapter={"ok": False, "opens_window": False},
-                        circuit_cooldown_sec=60, min_interval_sec=0)
+    warmer, coord = _mk(
+        _closed_window(),
+        adapter={"ok": False, "opens_window": False},
+        circuit_cooldown_sec=60,
+        min_interval_sec=0,
+    )
     warmer._open_circuit("consecutive_failures", recoverable=True)
     warmer.state.circuit_opened_at = _now() - timedelta(seconds=120)
 
-    asyncio.run(warmer.tick_once())              # the one trial fails
+    asyncio.run(warmer.tick_once())  # the one trial fails
 
     assert coord.adapters[0].calls == 1
     assert warmer.state.circuit_open is True
@@ -347,6 +367,7 @@ def test_cost_and_anchor_circuits_do_not_self_heal_on_an_open_window():
 # --------------------------------------------------------------------------- #
 # 3. Bounds                                                                    #
 # --------------------------------------------------------------------------- #
+
 
 def test_min_interval_holds_back_a_second_activation():
     warmer, _ = _mk(_closed_window(), min_interval_sec=3600)
@@ -399,13 +420,14 @@ def test_sleep_delay_is_clamped_to_a_sane_range():
 # 4. The spec's own falsification tests, run continuously                       #
 # --------------------------------------------------------------------------- #
 
+
 def test_anchor_drift_disables_activation():
     """Spec §7/§16: an ANCHORED window's boundary does not move once the window
     starts. If it moves forward while the previous boundary had NOT elapsed, the
     window is sliding — prewarming it is worthless, so activation stops."""
     warmer, _ = _mk([])
     first = _snapshot(reset_in_hours=4)
-    second = _snapshot(reset_in_hours=5)          # boundary moved, old not elapsed
+    second = _snapshot(reset_in_hours=5)  # boundary moved, old not elapsed
 
     assert warmer.note_anchor_drift(first) is False
     assert warmer.note_anchor_drift(second) is True
@@ -417,7 +439,7 @@ def test_an_ordinary_window_rollover_is_not_drift():
     """The boundary moving AFTER the old one elapsed is just the next window —
     the normal case, and it must not trip the detector."""
     warmer, _ = _mk([])
-    warmer.note_anchor_drift(_snapshot(reset_in_hours=-0.1))   # window just ended
+    warmer.note_anchor_drift(_snapshot(reset_in_hours=-0.1))  # window just ended
     assert warmer.note_anchor_drift(_snapshot(reset_in_hours=5)) is False
     assert warmer.state.circuit_open is False
 
@@ -444,6 +466,7 @@ def test_activation_cost_is_measured_from_provider_utilization():
 def test_two_cost_spikes_open_the_circuit():
     """A 'minimal' turn that burns real quota means the activation environment is
     not what we think it is — stop, don't tune."""
+
     class _FatAdapter(_FakeAdapter):
         async def activate(self, bucket_id="five_hour"):
             self.calls += 1
@@ -452,8 +475,9 @@ def test_two_cost_spikes_open_the_circuit():
 
     coord = _FakeCoordinator(_closed_window())
     coord.adapters = [_FatAdapter(coord.store)]
-    warmer = QuotaWindowPrewarmer(coordinator=coord, enabled=True, min_interval_sec=0,
-                                  max_activation_percent=2.0)
+    warmer = QuotaWindowPrewarmer(
+        coordinator=coord, enabled=True, min_interval_sec=0, max_activation_percent=2.0
+    )
 
     asyncio.run(warmer.tick_once())
     assert warmer.state.cost_spikes == 1
@@ -469,6 +493,7 @@ def test_two_cost_spikes_open_the_circuit():
 def test_unknown_principal_never_activates():
     """Spec §9A: without a known quota-owning identity we do not know whose
     window we would be starting."""
+
     class _AnonAdapter(_FakeAdapter):
         async def identify_principal(self):
             return type("P", (), {"label": "principal_unknown"})()

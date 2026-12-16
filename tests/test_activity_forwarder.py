@@ -13,11 +13,12 @@ working code — reverting is the riskier move). These tests lock its contract:
 
 All offline — no real HTTP, no WorkerAgent, no gateway.
 """
+
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 
@@ -28,11 +29,11 @@ class _FakeHTTP:
     """Records POSTs; can fail once, or gate the consumer thread on demand."""
 
     def __init__(self) -> None:
-        self.calls: List[Tuple[str, Any, int]] = []
+        self.calls: list[tuple[str, Any, int]] = []
         self._lock = threading.Lock()
         self.fail_once = False
         self._failed = False
-        self.gate: Optional[threading.Event] = None  # if set, post() blocks until released
+        self.gate: threading.Event | None = None  # if set, post() blocks until released
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
         if self.gate is not None:
@@ -49,8 +50,8 @@ class _FakeHTTP:
             return len(self.calls)
 
 
-def _activity(**over: Any) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
+def _activity(**over: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "event": "task_activity",
         "session_id": "s" * 12,
         "task_id": "task_abc",
@@ -88,9 +89,9 @@ def test_forwards_wellformed_task_activity():
     "payload",
     [
         {"event": "something_else", "session_id": "s", "label": "x"},  # wrong event type
-        _activity(session_id=None, task_id=None),                      # no id at all
-        _activity(label=None),                                         # no label
-        _activity(label=""),                                           # empty label
+        _activity(session_id=None, task_id=None),  # no id at all
+        _activity(label=None),  # no label
+        _activity(label=""),  # empty label
     ],
 )
 def test_ignores_non_activity_and_malformed(payload):

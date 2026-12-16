@@ -3,6 +3,7 @@
 Pure-function tests over a temp ``results/`` dir — no FastAPI, no network, no
 paid backend.
 """
+
 import json
 import time
 from pathlib import Path
@@ -39,8 +40,14 @@ def test_list_missing_dir_is_empty(tmp_path):
 
 
 def test_get_known_artifact(tmp_path):
-    _write(tmp_path, "task_x", files_modified=["x.py"], execution_time=1.5,
-           errors=[], parent_task_id=None)
+    _write(
+        tmp_path,
+        "task_x",
+        files_modified=["x.py"],
+        execution_time=1.5,
+        errors=[],
+        parent_task_id=None,
+    )
     got = artifacts.get_artifact(tmp_path, "task_x")
     assert got is not None
     assert got["task_id"] == "task_x"
@@ -74,12 +81,15 @@ def test_to_remote_files_prefers_file_changes(tmp_path):
     artifact = {
         "files_modified": ["flat.py"],
         "file_changes": [
-            {"path": "a.py", "change_type": "untracked", "git_status": "??",
-             "added_lines": 10, "deleted_lines": 0},
-            {"path": "b.py", "change_type": "modified", "added_lines": 3,
-             "deleted_lines": 1},
-            {"path": "c.py", "change_type": "deleted", "added_lines": 0,
-             "deleted_lines": 5},
+            {
+                "path": "a.py",
+                "change_type": "untracked",
+                "git_status": "??",
+                "added_lines": 10,
+                "deleted_lines": 0,
+            },
+            {"path": "b.py", "change_type": "modified", "added_lines": 3, "deleted_lines": 1},
+            {"path": "c.py", "change_type": "deleted", "added_lines": 0, "deleted_lines": 5},
         ],
     }
     files = artifacts.to_remote_files(artifact)

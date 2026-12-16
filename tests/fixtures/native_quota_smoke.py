@@ -3,6 +3,7 @@
 Run explicitly outside pytest with PYTHONPATH set to the repo root. The fixture
 provides a fake key and the only model endpoint. It never uses existing auth.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,30 +18,52 @@ from uuid import uuid4
 
 from src.backends.codex_native import CodexBackend
 from src.services.claude_usage_control import (
-    QUOTA_ACTIVATION_PROMPT, claude_quota_turn_quiet, open_claude_window_with_minimal_turn,
+    QUOTA_ACTIVATION_PROMPT,
+    claude_quota_turn_quiet,
+    open_claude_window_with_minimal_turn,
 )
 
 
 def responses_stream(model: str) -> bytes:
     item = {
-        "type": "message", "id": "msg_quota", "role": "assistant", "status": "completed",
+        "type": "message",
+        "id": "msg_quota",
+        "role": "assistant",
+        "status": "completed",
         "content": [{"type": "output_text", "text": "0", "annotations": []}],
     }
     response = {
-        "id": "resp_quota", "object": "response", "created_at": 1, "status": "completed",
-        "model": model, "output": [item],
+        "id": "resp_quota",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": model,
+        "output": [item],
         "usage": {
-            "input_tokens": 10, "output_tokens": 1, "total_tokens": 11,
+            "input_tokens": 10,
+            "output_tokens": 1,
+            "total_tokens": 11,
             "input_tokens_details": {"cached_tokens": 0},
             "output_tokens_details": {"reasoning_tokens": 0},
         },
     }
     events = [
-        {"type": "response.created", "response": {**response, "output": [], "status": "in_progress"}},
-        {"type": "response.output_item.added", "output_index": 0,
-         "item": {**item, "content": [], "status": "in_progress"}},
-        {"type": "response.output_text.delta", "item_id": item["id"],
-         "output_index": 0, "content_index": 0, "delta": "0"},
+        {
+            "type": "response.created",
+            "response": {**response, "output": [], "status": "in_progress"},
+        },
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {**item, "content": [], "status": "in_progress"},
+        },
+        {
+            "type": "response.output_text.delta",
+            "item_id": item["id"],
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "0",
+        },
         {"type": "response.output_item.done", "output_index": 0, "item": item},
         {"type": "response.completed", "response": response},
     ]
@@ -49,23 +72,43 @@ def responses_stream(model: str) -> bytes:
 
 def anthropic_stream(model: str) -> bytes:
     message = {
-        "id": "msg_quota", "type": "message", "role": "assistant", "model": model,
-        "content": [], "stop_reason": None, "stop_sequence": None,
+        "id": "msg_quota",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [],
+        "stop_reason": None,
+        "stop_sequence": None,
         "usage": {"input_tokens": 10, "output_tokens": 0},
     }
-    return event_stream([
-        {"type": "message_start", "message": message},
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "0"}},
-        {"type": "content_block_stop", "index": 0},
-        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-         "usage": {"output_tokens": 1}},
-        {"type": "message_stop"},
-    ])
+    return event_stream(
+        [
+            {"type": "message_start", "message": message},
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "0"},
+            },
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 1},
+            },
+            {"type": "message_stop"},
+        ]
+    )
 
 
 def event_stream(events: list[dict[str, Any]]) -> bytes:
-    return "".join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events).encode()
+    return "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+    ).encode()
 
 
 def main() -> None:
@@ -144,7 +187,9 @@ args = ["-c", "touch {root}/mcp-started"]
                 os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
                 os.environ.pop("CLAUDECODE", None)
                 run_id = uuid4().hex
-                result = asyncio.run(open_claude_window_with_minimal_turn(run_id=run_id, timeout=30))
+                result = asyncio.run(
+                    open_claude_window_with_minimal_turn(run_id=run_id, timeout=30)
+                )
                 assert result["ok"], result["error"]
                 assert len(requests) == 1, len(requests)
                 provider, request = requests[0]

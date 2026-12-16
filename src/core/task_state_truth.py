@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -75,7 +75,7 @@ def derive_task_execution_state(
     claim_lease_sec: int = 300,
 ) -> DerivedExecutionState:
     """Derive honest task execution state without querying external resources."""
-    current_time: datetime = _to_naive_utc(now or datetime.now(tz=timezone.utc))
+    current_time: datetime = _to_naive_utc(now or datetime.now(tz=UTC))
     task_id: str = _text(task_row.get("id"))
     status: str = _text(task_row.get("status"))
     raw_refs: dict[str, str] = {"task_id": task_id} if task_id else {}
@@ -135,7 +135,8 @@ def derive_task_execution_state(
             confidence="high",
             reason=(
                 f"managed turn outcome is uncertain and holds the session: {blocked[:200]}"
-                if blocked else "managed turn outcome is uncertain and holds the session"
+                if blocked
+                else "managed turn outcome is uncertain and holds the session"
             ),
             authoritative_source="mesh_task_status",
             observed_at=_first_text(task_row, "updated_at", "started_at"),
@@ -317,7 +318,10 @@ def derive_task_execution_state(
                 observed_at=_first_text(task_row, "started_at", "claimed_at") or None,
                 raw_refs=raw_refs,
             )
-        if claimed_at is not None and (current_time - claimed_at).total_seconds() <= claim_lease_sec:
+        if (
+            claimed_at is not None
+            and (current_time - claimed_at).total_seconds() <= claim_lease_sec
+        ):
             return DerivedExecutionState(
                 state="claimed",
                 confidence="medium",
@@ -429,7 +433,7 @@ def _parse_dt(value: object) -> datetime | None:
 def _to_naive_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
-    return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.astimezone(UTC).replace(tzinfo=None)
 
 
 def _add_seconds(value: datetime | None, seconds: int) -> str | None:
@@ -461,7 +465,6 @@ def _live_state_has_task(live_state: dict[str, object], task_id: str) -> bool:
         return True
     if isinstance(details, list):
         return any(
-            isinstance(item, dict) and str(item.get("task_id") or "") == task_id
-            for item in details
+            isinstance(item, dict) and str(item.get("task_id") or "") == task_id for item in details
         )
     return False

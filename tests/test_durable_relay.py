@@ -27,6 +27,7 @@ def _events(db: MeshDB, case_id: str, event_type: str) -> list:
 
 # --- reconcile --------------------------------------------------------------
 
+
 def test_reconcile_reports_case_truth_read_only(tmp_path, monkeypatch):
     """A104: reconcile is a read-only view over the inbox — it reports the Case
     truth and writes nothing."""
@@ -68,7 +69,9 @@ def test_reconcile_idempotent_across_reruns(tmp_path, monkeypatch):
     second = db.reconcile_worker_waits(fid)
     assert [r["task_id"] for r in first["resolved"]] == ["task_done"]
     assert second == first
-    db.append_flow_event(fid, "review.accepted", "manager", entity_type="task", entity_id="task_done")
+    db.append_flow_event(
+        fid, "review.accepted", "manager", entity_type="task", entity_id="task_done"
+    )
     third = db.reconcile_worker_waits(fid)
     assert third["resolved"] == [] and third["pending"] == []
 

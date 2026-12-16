@@ -83,6 +83,7 @@ def test_turn_control_carries_identity_and_carrier_decided_limits(monkeypatch):
     assert ctl.limits == TurnLimits(stall_sec=0.05, hard_cap_sec=0.2)
     assert ctl.expired() == ""
     import time
+
     time.sleep(0.06)
     assert ctl.expired() == "stalled"
     ctl.touch()

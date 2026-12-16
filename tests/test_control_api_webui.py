@@ -6,13 +6,13 @@ would otherwise get full control-API access. A device pairs once by opening
 ``/#token=...`` (fragment, never sent to the server) or typing it in the TokenGate.
 Tests point _web_dist_dir at a temp dir so they don't depend on a real frontend build.
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
-
+from src.services.session_store import SessionStore
 
 TOKEN = "test-webui-token"
 
@@ -92,11 +92,14 @@ def test_health_still_open(client):
     assert client.get("/health").json()["status"] == "ok"
 
 
-@pytest.mark.parametrize("attack", [
-    "/%2e%2e/%2e%2e/secret.txt",          # percent-encoded ../../
-    "/..%2f..%2fsecret.txt",               # mixed-encoded ../../
-    "/assets/%2e%2e/%2e%2e/secret.txt",    # escape from under /assets
-])
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "/%2e%2e/%2e%2e/secret.txt",  # percent-encoded ../../
+        "/..%2f..%2fsecret.txt",  # mixed-encoded ../../
+        "/assets/%2e%2e/%2e%2e/secret.txt",  # escape from under /assets
+    ],
+)
 def test_spa_fallback_blocks_path_traversal(monkeypatch, tmp_path, attack):
     """The SPA file resolver must confine reads to web/dist. A traversal payload
     (which the router does NOT normalize) must fall through to the SPA index, never
@@ -105,7 +108,8 @@ def test_spa_fallback_blocks_path_traversal(monkeypatch, tmp_path, attack):
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text(
-        "<!doctype html><head></head><body>app</body>", encoding="utf-8")
+        "<!doctype html><head></head><body>app</body>", encoding="utf-8"
+    )
     # A secret sibling of dist (stands in for .env / config) that must never leak.
     (tmp_path / "secret.txt").write_text("TOP_SECRET_TOKEN", encoding="utf-8")
     monkeypatch.setattr(control_api, "_web_dist_dir", lambda: dist)
@@ -139,20 +143,25 @@ def test_no_dist_skips_mount(monkeypatch, tmp_path):
 # app sees the real device IP; TestClient's ``client=`` models that post-middleware
 # view directly.
 
+
 def _client_from(monkeypatch, ip: str, base_url: str = "http://testserver") -> TestClient:
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     return TestClient(
         control_api.build_control_api(_StubOrchestrator()),
-        base_url=base_url, client=(ip, 50000),
+        base_url=base_url,
+        client=(ip, 50000),
     )
 
 
-@pytest.mark.parametrize("host,ip", [
-    ("gateway.example-tailnet.ts.net", "100.101.1.2"),   # via `tailscale serve` (XFF peer)
-    ("100.64.0.10:9003", "100.101.1.2"),            # direct tailnet bind, tailnet peer
-    ("100.99.1.1:9003", "100.101.1.2"),              # tailnet IP literal, bind host unset
-    ("[fd7a:115c:a1e0::1]:9003", "fd7a:115c:a1e0::5"),
-])
+@pytest.mark.parametrize(
+    "host,ip",
+    [
+        ("gateway.example-tailnet.ts.net", "100.101.1.2"),  # via `tailscale serve` (XFF peer)
+        ("100.64.0.10:9003", "100.101.1.2"),  # direct tailnet bind, tailnet peer
+        ("100.99.1.1:9003", "100.101.1.2"),  # tailnet IP literal, bind host unset
+        ("[fd7a:115c:a1e0::1]:9003", "fd7a:115c:a1e0::5"),
+    ],
+)
 def test_trusted_request_gets_token_injected(monkeypatch, fake_dist, host, ip):
     monkeypatch.setattr(control_api, "_control_api_bind_host", lambda: "100.64.0.10")
     c = _client_from(monkeypatch, ip)
@@ -163,17 +172,20 @@ def test_trusted_request_gets_token_injected(monkeypatch, fake_dist, host, ip):
         assert r.headers["cache-control"] == "no-store"
 
 
-@pytest.mark.parametrize("host,ip", [
-    ("evil.example.com", "100.101.1.2"),        # DNS rebinding: attacker-controlled name
-    ("100.64.0.10", "203.0.113.9"),            # trusted name, non-tailnet client
-    ("gateway.example-tailnet.ts.net", "192.168.1.20"),
-    ("192.168.1.5:9003", "100.101.1.2"),        # non-tailnet IP literal
-    # Loopback peer = a local process (e.g. a host-networked container or an SSRF
-    # through a local service), never a remote device: never trusted.
-    ("127.0.0.1:9003", "127.0.0.1"),
-    ("localhost:9003", "127.0.0.1"),
-    ("gateway.example-tailnet.ts.net", "127.0.0.1"),
-])
+@pytest.mark.parametrize(
+    "host,ip",
+    [
+        ("evil.example.com", "100.101.1.2"),  # DNS rebinding: attacker-controlled name
+        ("100.64.0.10", "203.0.113.9"),  # trusted name, non-tailnet client
+        ("gateway.example-tailnet.ts.net", "192.168.1.20"),
+        ("192.168.1.5:9003", "100.101.1.2"),  # non-tailnet IP literal
+        # Loopback peer = a local process (e.g. a host-networked container or an SSRF
+        # through a local service), never a remote device: never trusted.
+        ("127.0.0.1:9003", "127.0.0.1"),
+        ("localhost:9003", "127.0.0.1"),
+        ("gateway.example-tailnet.ts.net", "127.0.0.1"),
+    ],
+)
 def test_untrusted_request_never_gets_token(monkeypatch, fake_dist, host, ip):
     monkeypatch.setattr(control_api, "_control_api_bind_host", lambda: "100.64.0.10")
     c = _client_from(monkeypatch, ip)
@@ -183,10 +195,13 @@ def test_untrusted_request_never_gets_token(monkeypatch, fake_dist, host, ip):
     assert TOKEN not in r.text
 
 
-@pytest.mark.parametrize("host,base_url", [
-    ("100.64.0.10:9003", "http://100.64.0.10:9003"),        # dialing our tailnet IP
-    ("gateway.example-tailnet.ts.net", "http://testserver"),       # via serve: XFF = our own IP
-])
+@pytest.mark.parametrize(
+    "host,base_url",
+    [
+        ("100.64.0.10:9003", "http://100.64.0.10:9003"),  # dialing our tailnet IP
+        ("gateway.example-tailnet.ts.net", "http://testserver"),  # via serve: XFF = our own IP
+    ],
+)
 def test_self_originated_request_never_gets_token(monkeypatch, fake_dist, host, base_url):
     # A process ON the gateway host (host-networked container, local SSRF) shows up
     # with one of our own addresses as the peer — local, not a remote device.
@@ -198,7 +213,7 @@ def test_self_originated_request_never_gets_token(monkeypatch, fake_dist, host, 
 
 def test_is_local_address():
     assert control_api._is_local_address("127.0.0.1")
-    assert not control_api._is_local_address("203.0.113.9")   # TEST-NET-3, never local
+    assert not control_api._is_local_address("203.0.113.9")  # TEST-NET-3, never local
     assert not control_api._is_local_address("not-an-ip")
 
 

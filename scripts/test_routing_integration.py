@@ -4,6 +4,7 @@ Session routing now uses durable admission/activation/claim, never a gateway
 session execution loop. Keep this diagnostic entry point tied to those actual
 production seams.
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -19,7 +20,9 @@ def main() -> int:
         "tests/test_a102_carrier_contract.py",
     ]
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *targets, "--tb=short"], cwd=root, check=False,
+        [sys.executable, "-m", "pytest", *targets, "--tb=short"],
+        cwd=root,
+        check=False,
     ).returncode
 
 

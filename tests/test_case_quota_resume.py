@@ -26,7 +26,8 @@ duck-typed ``self`` — no paid CLI, no live backend, no network.
 import asyncio
 import json
 import socket
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -34,8 +35,8 @@ import pytest
 from src.control import db as db_mod
 from src.control.db import (
     CONTINUATION_MACHINE_SENTINEL,
-    MeshDB,
     QUOTA_RESUME_ACTION,
+    MeshDB,
     quota_resume_task_id,
 )
 from src.core import SessionStatus
@@ -50,17 +51,17 @@ from src.orchestrator import (
 )
 from tests.inbox_seed import seed_finished_child
 
-
 # --------------------------------------------------------------------------- #
 # Harness                                                                      #
 # --------------------------------------------------------------------------- #
 
+
 def _iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _flags(monkeypatch, *, auto="0", ceiling=None) -> None:
@@ -86,31 +87,48 @@ class _FakeCoordinator:
 
 
 def _spent_snapshot(reset_in_minutes=60, provider="claude"):
-    return [{
-        "provider": provider, "bucket_id": "five_hour", "used_percent": 100.0,
-        "limit_reached": 1, "observed_at": _iso(_now()),
-        "reset_at": _iso(_now() + timedelta(minutes=reset_in_minutes)),
-        "telemetry_quality": "authoritative",
-    }]
+    return [
+        {
+            "provider": provider,
+            "bucket_id": "five_hour",
+            "used_percent": 100.0,
+            "limit_reached": 1,
+            "observed_at": _iso(_now()),
+            "reset_at": _iso(_now() + timedelta(minutes=reset_in_minutes)),
+            "telemetry_quality": "authoritative",
+        }
+    ]
 
 
 def _restored_snapshot(provider="claude"):
-    """"The observer has SINCE seen the window healthy." ``observed_at`` is stamped
+    """ "The observer has SINCE seen the window healthy." ``observed_at`` is stamped
     just ahead of now on purpose: these fixtures are built before the pause they
     are meant to release, and a reading older than the refusal proves nothing
     about it (that confusion is exactly what proposed a resume 66 minutes early
     on 2026-08-19)."""
-    return [{
-        "provider": provider, "bucket_id": "five_hour", "used_percent": 12.0,
-        "limit_reached": 0, "observed_at": _iso(_now() + timedelta(seconds=5)),
-        "reset_at": _iso(_now() + timedelta(hours=4)),
-        "telemetry_quality": "authoritative",
-    }]
+    return [
+        {
+            "provider": provider,
+            "bucket_id": "five_hour",
+            "used_percent": 12.0,
+            "limit_reached": 0,
+            "observed_at": _iso(_now() + timedelta(seconds=5)),
+            "reset_at": _iso(_now() + timedelta(hours=4)),
+            "telemetry_quality": "authoritative",
+        }
+    ]
 
 
 class _FakeSession:
-    def __init__(self, sid, status=SessionStatus.AWAITING_INPUT, backend="claude",
-                 repo="/repo", machine_id="__local__", model="opus"):
+    def __init__(
+        self,
+        sid,
+        status=SessionStatus.AWAITING_INPUT,
+        backend="claude",
+        repo="/repo",
+        machine_id="__local__",
+        model="opus",
+    ):
         self.session_id = sid
         self.status = status
         self.backend = backend
@@ -204,7 +222,9 @@ class _Orch:
 
     def _recommended_resume_mode(self, session_id, *, paused_at=None):
         return TaskOrchestrator._recommended_resume_mode(
-            self, session_id, paused_at=paused_at,
+            self,
+            session_id,
+            paused_at=paused_at,
         )
 
     def _ensure_approval_service(self, db):
@@ -230,7 +250,10 @@ class _Orch:
 
     def _render_respawn_turn(self, case_id, objective, dead_session_id=None):
         return TaskOrchestrator._render_respawn_turn(
-            self, case_id, objective, dead_session_id,
+            self,
+            case_id,
+            objective,
+            dead_session_id,
         )
 
     def _render_wake_turn(self, case_id, presented):
@@ -271,11 +294,14 @@ class _Orch:
         return TaskOrchestrator._stash_task_meta(self, task, key, value)
 
     async def _enqueue_task(self, task):
-        self.deliveries.append({
-            "description": task.prompt, "session_id": task.metadata.get("session_id"),
-            "source": task.metadata.get("source"),
-            "producer": task.metadata.get(self._TURN_PRODUCER_META_KEY),
-        })
+        self.deliveries.append(
+            {
+                "description": task.prompt,
+                "session_id": task.metadata.get("session_id"),
+                "source": task.metadata.get("source"),
+                "producer": task.metadata.get(self._TURN_PRODUCER_META_KEY),
+            }
+        )
         return f"turn-{len(self.deliveries)}"
 
     async def _escalate_headless_case(self, db, case_id, session_id):
@@ -283,12 +309,19 @@ class _Orch:
 
     async def _escalate_case_continuation_cap(self, case_id, cap, generation):
         return await TaskOrchestrator._escalate_case_continuation_cap(
-            self, case_id, cap, generation,
+            self,
+            case_id,
+            cap,
+            generation,
         )
 
     async def _do_respawn_manager_for_case(self, db, case_id, generation, dead_sid):
         return await TaskOrchestrator._do_respawn_manager_for_case(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     async def _respawn_manager_managed(self, db, case_id, generation, dead_sid, objective):
@@ -300,7 +333,11 @@ class _Orch:
 
     async def _handle_dead_manager_session(self, db, case_id, generation, dead_sid):
         return await TaskOrchestrator._handle_dead_manager_session(
-            self, db, case_id, generation, dead_sid,
+            self,
+            db,
+            case_id,
+            generation,
+            dead_sid,
         )
 
     def _restore_reading_is_usable(self, quota, pause):
@@ -316,7 +353,11 @@ class _Orch:
 
     async def resume_case(self, case_id, *, mode=None, actor="operator", paused_task_id=None):
         return await TaskOrchestrator.resume_case(
-            self, case_id, mode=mode, actor=actor, paused_task_id=paused_task_id,
+            self,
+            case_id,
+            mode=mode,
+            actor=actor,
+            paused_task_id=paused_task_id,
         )
 
     def case_resume_state(self, case_id):
@@ -356,8 +397,9 @@ def _mk_db(tmp_path, monkeypatch) -> MeshDB:
 
 
 def _case(db: MeshDB, manager_sid: str, objective: str = "ship feature X") -> str:
-    return db.open_case(objective, manager_sid, role="manager",
-                        completion_criteria='{"round_cap": 5}')
+    return db.open_case(
+        objective, manager_sid, role="manager", completion_criteria='{"round_cap": 5}'
+    )
 
 
 def _pause(orch, db, case_id, sid, task_id="paused-turn"):
@@ -371,6 +413,7 @@ def _events(db, case_id, event_type):
 # --------------------------------------------------------------------------- #
 # 1. Classification honesty                                                    #
 # --------------------------------------------------------------------------- #
+
 
 def test_quota_pause_keeps_session_reusable_but_turn_still_failed():
     """The session must stay AWAITING_INPUT (nothing broke; the provider refused
@@ -388,10 +431,16 @@ def test_agent_text_about_rate_limits_is_not_a_quota_pause():
     agent was writing rate-limit code) must not be laundered into a pause: the
     predicate keys on the structured error_class only."""
     result = TaskResult(
-        task_id="t-text", success=False,
+        task_id="t-text",
+        success=False,
         output="I implemented the rate limit middleware, then the tool crashed.",
-        errors=["boom"], files_modified=[], execution_time=1.0,
-        timestamp=_iso(_now()), raw_stdout="", raw_stderr="", return_code=1,
+        errors=["boom"],
+        files_modified=[],
+        execution_time=1.0,
+        timestamp=_iso(_now()),
+        raw_stdout="",
+        raw_stderr="",
+        return_code=1,
         error_class="fatal",
     )
     assert is_quota_pause_result(result) is False
@@ -404,11 +453,17 @@ def test_rate_limit_event_classifies_as_usage_limit_and_does_not_retry():
     reopens in hours is not retry-eligible seconds later."""
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
     result = TaskResult(
-        task_id="t-rl", success=False, output="", errors=["limit"],
-        files_modified=[], execution_time=1.0, timestamp=_iso(_now()),
+        task_id="t-rl",
+        success=False,
+        output="",
+        errors=["limit"],
+        files_modified=[],
+        execution_time=1.0,
+        timestamp=_iso(_now()),
         raw_stdout='{"type":"rate_limit_event","rate_limit_info":'
-                   '{"status":"rejected","rateLimitType":"five_hour","resetsAt":1755450000}}',
-        raw_stderr="", return_code=1,
+        '{"status":"rejected","rateLimitType":"five_hour","resetsAt":1755450000}}',
+        raw_stderr="",
+        return_code=1,
     )
     assert TaskOrchestrator._classify_error(orch, result) == "usage_limit"
     assert TaskOrchestrator._get_retry_strategy(orch, "usage_limit")["max_retries"] == 0
@@ -417,6 +472,7 @@ def test_rate_limit_event_classifies_as_usage_limit_and_does_not_retry():
 # --------------------------------------------------------------------------- #
 # 2. The pause is durable, Manager-only, and single                            #
 # --------------------------------------------------------------------------- #
+
 
 def test_manager_quota_death_pauses_the_case(tmp_path, monkeypatch):
     _flags(monkeypatch)
@@ -480,6 +536,7 @@ def test_resume_closes_the_pause(tmp_path, monkeypatch):
 # 3. Restore is a telemetry fact, not a timer                                  #
 # --------------------------------------------------------------------------- #
 
+
 def test_quota_window_state_reads_the_provider_limit_bit(tmp_path, monkeypatch):
     orch = _Orch(_FakeStore(), snapshots=_spent_snapshot())
     state = orch.quota_window_state("claude")
@@ -518,6 +575,7 @@ def test_no_quota_instrument_is_not_exhausted():
 # 4. Restore proposes; it does not silently spend                              #
 # --------------------------------------------------------------------------- #
 
+
 def test_still_exhausted_owns_the_tick_without_asking(tmp_path, monkeypatch):
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
@@ -540,8 +598,11 @@ def test_restore_proposes_a_resume_with_an_estimate(tmp_path, monkeypatch):
 
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
 
-    pending = [a for a in orch.approval_service.list(status="pending", limit=50)
-               if a["action"] == CASE_RESUME_APPROVAL_ACTION]
+    pending = [
+        a
+        for a in orch.approval_service.list(status="pending", limit=50)
+        if a["action"] == CASE_RESUME_APPROVAL_ACTION
+    ]
     assert len(pending) == 1
     assert any(name == "case_resume_proposed" for name, _ in orch.emitted)
     # Proposing must not spend: no turn delivered, no session spawned.
@@ -559,8 +620,16 @@ def test_proposal_is_not_repeated_every_tick(tmp_path, monkeypatch):
     for _ in range(3):
         assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
 
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
 def test_rejected_proposal_closes_the_pause_instead_of_stalling_forever(tmp_path, monkeypatch):
@@ -613,8 +682,11 @@ def test_auto_resume_fires_without_asking_when_enabled(tmp_path, monkeypatch):
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
 
     assert len(orch.deliveries) == 1
-    assert not [a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]
+    assert not [
+        a
+        for a in orch.approval_service.list(limit=50)
+        if a["action"] == CASE_RESUME_APPROVAL_ACTION
+    ]
 
 
 def test_auto_resume_holds_back_above_the_usd_ceiling(tmp_path, monkeypatch):
@@ -632,17 +704,32 @@ def test_auto_resume_holds_back_above_the_usd_ceiling(tmp_path, monkeypatch):
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
 
     assert orch.deliveries == []
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
-@pytest.mark.parametrize("tokens,measured,expected_deliveries", [
-    (160000, True, 0),  # a cheap old-context alternative never prices a fresh boot
-    (20000, False, 0),  # a legacy proxy cannot authorize a bounded automatic spend
-    (20000, True, 1),
-])
+@pytest.mark.parametrize(
+    "tokens,measured,expected_deliveries",
+    [
+        (160000, True, 0),  # a cheap old-context alternative never prices a fresh boot
+        (20000, False, 0),  # a legacy proxy cannot authorize a bounded automatic spend
+        (20000, True, 1),
+    ],
+)
 def test_positive_auto_ceiling_requires_measured_in_place_cost(
-    tmp_path, monkeypatch, tokens: int, measured: bool, expected_deliveries: int,
+    tmp_path,
+    monkeypatch,
+    tokens: int,
+    measured: bool,
+    expected_deliveries: int,
 ) -> None:
     _flags(monkeypatch, auto="1", ceiling="2.0")
     db = _mk_db(tmp_path, monkeypatch)
@@ -651,13 +738,23 @@ def test_positive_auto_ceiling_requires_measured_in_place_cost(
     _record_cache_write(db, "mgr-1", tokens)
     if measured:
         with db._write() as conn:
-            conn.execute("UPDATE llm_turns SET metrics_json=?,projection_version=4 WHERE session_id=?", (
-                json.dumps({"turn_exit_context_tokens": tokens, "context_window_tokens": 200000}), "mgr-1"))
+            conn.execute(
+                "UPDATE llm_turns SET metrics_json=?,projection_version=4 WHERE session_id=?",
+                (
+                    json.dumps(
+                        {"turn_exit_context_tokens": tokens, "context_window_tokens": 200000}
+                    ),
+                    "mgr-1",
+                ),
+            )
     _pause(orch, db, case_id, "mgr-1")
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
     assert len(orch.deliveries) == expected_deliveries
-    approvals = [row for row in orch.approval_service.list(limit=50)
-                 if row["action"] == CASE_RESUME_APPROVAL_ACTION]
+    approvals = [
+        row
+        for row in orch.approval_service.list(limit=50)
+        if row["action"] == CASE_RESUME_APPROVAL_ACTION
+    ]
     assert len(approvals) == 1 - expected_deliveries
     if approvals:
         assert json.loads(approvals[0]["payload"])["estimate"]["cache_creation_tokens"] == tokens
@@ -666,6 +763,7 @@ def test_positive_auto_ceiling_requires_measured_in_place_cost(
 # --------------------------------------------------------------------------- #
 # 5. One leased resume — two entry points cannot make two Managers             #
 # --------------------------------------------------------------------------- #
+
 
 def test_manual_resume_is_a_continuation_not_a_fork(tmp_path, monkeypatch):
     _flags(monkeypatch)
@@ -678,9 +776,9 @@ def test_manual_resume_is_a_continuation_not_a_fork(tmp_path, monkeypatch):
     out = asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))
 
     assert out["ok"] is True and out["mode"] == "in_place"
-    assert out["session_id"] == "mgr-1"                      # SAME session
+    assert out["session_id"] == "mgr-1"  # SAME session
     assert {c["flow_run_id"] for c in db.list_open_cases()} == open_before  # NO new Case
-    assert orch.session_service.created == []                 # nothing spawned
+    assert orch.session_service.created == []  # nothing spawned
     assert len(_events(db, case_id, "flow.quota_resumed")) == 1
 
 
@@ -694,9 +792,13 @@ def test_second_resume_of_the_same_pause_loses_the_lease(tmp_path, monkeypatch):
     _pause(orch, db, case_id, "mgr-1")
 
     first = asyncio.run(orch.resume_case(case_id, mode="in_place"))
-    second = asyncio.run(orch.resume_case(
-        case_id, mode="in_place", paused_task_id="paused-turn",
-    ))
+    second = asyncio.run(
+        orch.resume_case(
+            case_id,
+            mode="in_place",
+            paused_task_id="paused-turn",
+        )
+    )
 
     assert first["ok"] is True
     assert second["ok"] is False and second["reason"] == "resume_in_flight"
@@ -739,8 +841,14 @@ def test_manual_resume_without_a_pause_is_leased_per_poke(tmp_path, monkeypatch)
 
     # A concurrent caller already owns the lease for this poke.
     lease_id = quota_resume_task_id(case_id, "manual:0")
-    db.enqueue_task(lease_id, session_id=None, machine_id=CONTINUATION_MACHINE_SENTINEL,
-                    backend="claude", action=QUOTA_RESUME_ACTION, payload={})
+    db.enqueue_task(
+        lease_id,
+        session_id=None,
+        machine_id=CONTINUATION_MACHINE_SENTINEL,
+        backend="claude",
+        action=QUOTA_RESUME_ACTION,
+        payload={},
+    )
     assert db.claim_task(lease_id, socket.gethostname()) is True
 
     blocked = asyncio.run(orch.resume_case(case_id, mode="in_place"))
@@ -759,8 +867,9 @@ def test_busy_manager_is_not_resumed(tmp_path, monkeypatch):
     (expensive) turn."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    orch = _Orch(_FakeStore(_FakeSession("mgr-1", status=SessionStatus.BUSY)),
-                 snapshots=_restored_snapshot())
+    orch = _Orch(
+        _FakeStore(_FakeSession("mgr-1", status=SessionStatus.BUSY)), snapshots=_restored_snapshot()
+    )
     case_id = _case(db, "mgr-1")
     _pause(orch, db, case_id, "mgr-1")
 
@@ -817,6 +926,7 @@ def test_resume_refuses_an_unknown_case(tmp_path, monkeypatch):
 # 6. The paused Case does not take the ordinary wake path                      #
 # --------------------------------------------------------------------------- #
 
+
 def test_paused_case_is_not_woken_even_when_a_wait_group_satisfies(tmp_path, monkeypatch):
     """The old behaviour: the ONLY way back was a satisfied wait-group, which is
     why resumption looked random. While the window is spent, a wake is just
@@ -826,9 +936,14 @@ def test_paused_case_is_not_woken_even_when_a_wait_group_satisfies(tmp_path, mon
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_spent_snapshot())
     case_id = _case(db, "mgr-1")
     db.arm_wait_group(case_id, "g1", "ALL", ["t1"])
-    db.append_flow_event(case_id, "task.finished", "worker",
-                         entity_type="task", entity_id="t1",
-                         payload={"outcome": "success"})
+    db.append_flow_event(
+        case_id,
+        "task.finished",
+        "worker",
+        entity_type="task",
+        entity_id="t1",
+        payload={"outcome": "success"},
+    )
     _pause(orch, db, case_id, "mgr-1")
 
     delivered = asyncio.run(TaskOrchestrator._continue_case_once(orch, db, case_id))
@@ -843,11 +958,17 @@ def test_unpaused_case_still_wakes_normally(tmp_path, monkeypatch):
     request in its agent inbox is delivered as ONE wake turn."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    db.upsert_session(Session(
-        session_id="mgr-1", backend="claude", repo_path="/repo",
-        status=SessionStatus.AWAITING_INPUT, created_at=_iso(_now()), updated_at=_iso(_now()),
-        machine_id=socket.gethostname(),
-    ))
+    db.upsert_session(
+        Session(
+            session_id="mgr-1",
+            backend="claude",
+            repo_path="/repo",
+            status=SessionStatus.AWAITING_INPUT,
+            created_at=_iso(_now()),
+            updated_at=_iso(_now()),
+            machine_id=socket.gethostname(),
+        )
+    )
     db.enroll_session("mgr-1")
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_spent_snapshot())
     case_id = _case(db, "mgr-1")
@@ -866,6 +987,7 @@ def test_unpaused_case_still_wakes_normally(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # 7. The estimate is honest                                                    #
 # --------------------------------------------------------------------------- #
+
 
 def _record_cache_write(db: MeshDB, session_id: str, cache_creation: int) -> None:
     """Insert the minimal turn + request telemetry the estimate reads."""
@@ -926,6 +1048,7 @@ def test_estimate_is_honest_when_unmeasurable(tmp_path, monkeypatch):
 # 8. The operator-facing state read                                            #
 # --------------------------------------------------------------------------- #
 
+
 def test_resume_state_reports_pause_quota_estimate_and_decision(tmp_path, monkeypatch):
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
@@ -961,14 +1084,22 @@ def test_resume_state_of_an_unpaused_case(tmp_path, monkeypatch):
 # 9. No quota observer — the refusal's own reset time governs the wait         #
 # --------------------------------------------------------------------------- #
 
+
 def _rate_limited_result(reset_epoch: int) -> TaskResult:
     """The live shape: the provider attaches its reset instant to the refusal."""
     return TaskResult(
-        task_id="paused-turn", success=False, output="", errors=["limit"],
-        files_modified=[], execution_time=5.0, timestamp=_iso(_now()),
+        task_id="paused-turn",
+        success=False,
+        output="",
+        errors=["limit"],
+        files_modified=[],
+        execution_time=5.0,
+        timestamp=_iso(_now()),
         raw_stdout='{"type":"rate_limit_event","rate_limit_info":'
-                   f'{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{reset_epoch}}}}}',
-        raw_stderr="", return_code=1, error_class="usage_limit",
+        f'{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{reset_epoch}}}}}',
+        raw_stderr="",
+        return_code=1,
+        error_class="usage_limit",
     )
 
 
@@ -1015,29 +1146,47 @@ def test_without_telemetry_an_elapsed_reset_proposes(tmp_path, monkeypatch):
     )
 
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
 # --------------------------------------------------------------------------- #
 # 10. Burst rate-limit vs spent subscription window are NOT the same thing     #
 # --------------------------------------------------------------------------- #
 
+
 def _text_failure(text: str) -> TaskResult:
     return TaskResult(
-        task_id="t-text-class", success=False, output="", errors=[text],
-        files_modified=[], execution_time=1.0, timestamp=_iso(_now()),
-        raw_stdout="", raw_stderr=text, return_code=1,
+        task_id="t-text-class",
+        success=False,
+        output="",
+        errors=[text],
+        files_modified=[],
+        execution_time=1.0,
+        timestamp=_iso(_now()),
+        raw_stdout="",
+        raw_stderr=text,
+        return_code=1,
     )
 
 
 def test_generic_burst_wording_stays_retry_eligible():
-    """"Rate limit exceeded. Please retry later." is the classic transient the
+    """ "Rate limit exceeded. Please retry later." is the classic transient the
     retry policy exists for — it is NOT evidence that the account's five-hour
     window is spent, and collapsing the two would silently stop retrying real
     transients."""
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
-    ec = TaskOrchestrator._classify_error(orch, _text_failure("Rate limit exceeded. Please retry later."))
+    ec = TaskOrchestrator._classify_error(
+        orch, _text_failure("Rate limit exceeded. Please retry later.")
+    )
     assert ec == "rate_limit"
     assert TaskOrchestrator._get_retry_strategy(orch, ec)["max_retries"] >= 1
 
@@ -1065,17 +1214,22 @@ def test_both_classes_pause_a_case():
 # 11. STALE telemetry must not fake a restore (the live defect)                #
 # --------------------------------------------------------------------------- #
 
+
 def _stale_healthy_snapshot(age_hours: float = 4.0):
     """The live shape on this host: the observer legitimately sleeps for hours
     (next_observe_delay_sec backs off to the next known reset), so its last
     reading can say "0% used" long after the window was actually spent."""
-    return [{
-        "provider": "claude", "bucket_id": "five_hour", "used_percent": 0.0,
-        "limit_reached": 0,
-        "observed_at": _iso(_now() - timedelta(hours=age_hours)),
-        "reset_at": _iso(_now() - timedelta(hours=age_hours) + timedelta(hours=2)),
-        "telemetry_quality": "authoritative",
-    }]
+    return [
+        {
+            "provider": "claude",
+            "bucket_id": "five_hour",
+            "used_percent": 0.0,
+            "limit_reached": 0,
+            "observed_at": _iso(_now() - timedelta(hours=age_hours)),
+            "reset_at": _iso(_now() - timedelta(hours=age_hours) + timedelta(hours=2)),
+            "telemetry_quality": "authoritative",
+        }
+    ]
 
 
 def test_stale_below_limit_telemetry_does_not_propose_before_the_real_reset(tmp_path, monkeypatch):
@@ -1104,15 +1258,24 @@ def test_a_reading_older_than_the_refusal_cannot_release_a_pause(tmp_path, monke
     refused the turn cannot know the window is spent."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=[{
-        "provider": "claude", "bucket_id": "five_hour", "used_percent": 68.0,
-        "limit_reached": 0, "observed_at": _iso(_now() - timedelta(minutes=35)),
-        "reset_at": None, "telemetry_quality": "authoritative",
-    }])
+    orch = _Orch(
+        _FakeStore(_FakeSession("mgr-1")),
+        snapshots=[
+            {
+                "provider": "claude",
+                "bucket_id": "five_hour",
+                "used_percent": 68.0,
+                "limit_reached": 0,
+                "observed_at": _iso(_now() - timedelta(minutes=35)),
+                "reset_at": None,
+                "telemetry_quality": "authoritative",
+            }
+        ],
+    )
     case_id = _case(db, "mgr-1")
     _pause(orch, db, case_id, "mgr-1")
 
-    assert db.case_quota_pause(case_id)["reset_at"] is None      # nothing to wait on
+    assert db.case_quota_pause(case_id)["reset_at"] is None  # nothing to wait on
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
     assert orch.approval_service is None or not orch.approval_service.list(limit=50)
 
@@ -1123,11 +1286,20 @@ def test_a_blind_pause_still_asks_once_the_longest_window_has_passed(tmp_path, m
     longest window this provider runs, then it asks anyway."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=[{
-        "provider": "claude", "bucket_id": "five_hour", "used_percent": 68.0,
-        "limit_reached": 0, "observed_at": _iso(_now() - timedelta(hours=12)),
-        "reset_at": None, "telemetry_quality": "authoritative",
-    }])
+    orch = _Orch(
+        _FakeStore(_FakeSession("mgr-1")),
+        snapshots=[
+            {
+                "provider": "claude",
+                "bucket_id": "five_hour",
+                "used_percent": 68.0,
+                "limit_reached": 0,
+                "observed_at": _iso(_now() - timedelta(hours=12)),
+                "reset_at": None,
+                "telemetry_quality": "authoritative",
+            }
+        ],
+    )
     case_id = _case(db, "mgr-1")
     _pause(orch, db, case_id, "mgr-1")
     db._conn().execute(
@@ -1137,8 +1309,16 @@ def test_a_blind_pause_still_asks_once_the_longest_window_has_passed(tmp_path, m
     db._conn().commit()
 
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
 def test_telemetry_observed_after_the_pause_can_release_it_early(tmp_path, monkeypatch):
@@ -1153,16 +1333,31 @@ def test_telemetry_observed_after_the_pause_can_release_it_early(tmp_path, monke
         _Task("paused-turn", case_id, "mgr-1"),
         _rate_limited_result(int((_now() + timedelta(hours=3)).timestamp())),
     )
-    orch.quota_coordinator = _FakeCoordinator([{
-        "provider": "claude", "bucket_id": "five_hour", "used_percent": 4.0,
-        "limit_reached": 0, "observed_at": _iso(_now() + timedelta(seconds=30)),
-        "reset_at": _iso(_now() + timedelta(hours=5)),
-        "telemetry_quality": "authoritative",
-    }])
+    orch.quota_coordinator = _FakeCoordinator(
+        [
+            {
+                "provider": "claude",
+                "bucket_id": "five_hour",
+                "used_percent": 4.0,
+                "limit_reached": 0,
+                "observed_at": _iso(_now() + timedelta(seconds=30)),
+                "reset_at": _iso(_now() + timedelta(hours=5)),
+                "telemetry_quality": "authoritative",
+            }
+        ]
+    )
 
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
 def test_pause_takes_the_current_windows_reset_from_the_last_reading(tmp_path, monkeypatch):
@@ -1181,7 +1376,7 @@ def test_pause_takes_the_current_windows_reset_from_the_last_reading(tmp_path, m
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
     case_id = _case(db, "mgr-1")
 
-    _pause(orch, db, case_id, "mgr-1")          # refusal carries no resetsAt
+    _pause(orch, db, case_id, "mgr-1")  # refusal carries no resetsAt
 
     recorded = _parse_iso_utc(db.case_quota_pause(case_id)["reset_at"])
     assert recorded is not None
@@ -1193,12 +1388,20 @@ def test_pause_ignores_a_reset_that_has_already_passed(tmp_path, monkeypatch):
     cannot be what we are waiting for, and recording it would be a no-op wait."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=[{
-        "provider": "claude", "bucket_id": "five_hour", "used_percent": 30.0,
-        "limit_reached": 0, "observed_at": _iso(_now() - timedelta(hours=6)),
-        "reset_at": _iso(_now() - timedelta(hours=1)),
-        "telemetry_quality": "authoritative",
-    }])
+    orch = _Orch(
+        _FakeStore(_FakeSession("mgr-1")),
+        snapshots=[
+            {
+                "provider": "claude",
+                "bucket_id": "five_hour",
+                "used_percent": 30.0,
+                "limit_reached": 0,
+                "observed_at": _iso(_now() - timedelta(hours=6)),
+                "reset_at": _iso(_now() - timedelta(hours=1)),
+                "telemetry_quality": "authoritative",
+            }
+        ],
+    )
     case_id = _case(db, "mgr-1")
 
     _pause(orch, db, case_id, "mgr-1")
@@ -1210,13 +1413,22 @@ def test_pause_ignores_a_reset_that_has_already_passed(tmp_path, monkeypatch):
 # 11b. The refusal states the reset IN WORDS — parse it, don't just print it    #
 # --------------------------------------------------------------------------- #
 
+
 def _worded_result(text: str) -> TaskResult:
     """A refusal with NO structured resetsAt — the live shape of a turn executed
     on a remote mesh node, where `rate_limit_event` never reaches the gateway."""
     return TaskResult(
-        task_id="paused-turn", success=False, output="", errors=[text],
-        files_modified=[], execution_time=5.0, timestamp=_iso(_now()),
-        raw_stdout="", raw_stderr=text, return_code=1, error_class="usage_limit",
+        task_id="paused-turn",
+        success=False,
+        output="",
+        errors=[text],
+        files_modified=[],
+        execution_time=5.0,
+        timestamp=_iso(_now()),
+        raw_stdout="",
+        raw_stderr=text,
+        return_code=1,
+        error_class="usage_limit",
     )
 
 
@@ -1227,21 +1439,23 @@ def test_worded_reset_on_the_refusal_becomes_the_recorded_instant(tmp_path, monk
     Case recorded `reset_at: null` and was proposed for resume 66 minutes early."""
     _flags(monkeypatch)
     db = _mk_db(tmp_path, monkeypatch)
-    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=None)   # no observer
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=None)  # no observer
     case_id = _case(db, "mgr-1")
     target = (_now().astimezone(ZoneInfo("Europe/Kiev")) + timedelta(hours=2)).replace(
-        minute=20, second=0, microsecond=0,
+        minute=20,
+        second=0,
+        microsecond=0,
     )
     words = f"You've hit your session limit · resets {target.strftime('%-I:%M%p').lower()} (Europe/Kiev)"
 
     orch._record_quota_pause(_Task("paused-turn", case_id, "mgr-1"), _worded_result(words))
 
     recorded = _parse_iso_utc(db.case_quota_pause(case_id)["reset_at"])
-    assert recorded == target.astimezone(timezone.utc)
+    assert recorded == target.astimezone(UTC)
 
 
 def test_unqualified_reset_wording_is_not_guessed(tmp_path, monkeypatch):
-    """"resets 4:30pm" with no zone is printed in the timezone of whatever
+    """ "resets 4:30pm" with no zone is printed in the timezone of whatever
     machine ran the CLI — often a remote node, not this gateway. Inventing a
     boundary hours off is worse than having none, so it stays unparsed."""
     _flags(monkeypatch)
@@ -1259,20 +1473,30 @@ def test_unqualified_reset_wording_is_not_guessed(tmp_path, monkeypatch):
 
 def test_worded_reset_parser_handles_the_clock_forms():
     kiev = ZoneInfo("Europe/Kiev")
-    now = datetime(2026, 8, 19, 16, 14, tzinfo=timezone.utc)          # 19:14 Kiev
+    now = datetime(2026, 8, 19, 16, 14, tzinfo=UTC)  # 19:14 Kiev
 
     # The live string: later today.
-    assert _reset_at_from_limit_text(
-        "· resets 8:20pm (Europe/Kiev)", now=now,
-    ) == datetime(2026, 8, 19, 17, 20, tzinfo=timezone.utc).isoformat()
+    assert (
+        _reset_at_from_limit_text(
+            "· resets 8:20pm (Europe/Kiev)",
+            now=now,
+        )
+        == datetime(2026, 8, 19, 17, 20, tzinfo=UTC).isoformat()
+    )
     # A morning time already past today means TOMORROW morning.
-    assert _parse_iso_utc(_reset_at_from_limit_text(
-        "resets 5:20am (Europe/Kiev)", now=now,
-    )) == datetime(2026, 8, 20, 5, 20, tzinfo=kiev).astimezone(timezone.utc)
+    assert _parse_iso_utc(
+        _reset_at_from_limit_text(
+            "resets 5:20am (Europe/Kiev)",
+            now=now,
+        )
+    ) == datetime(2026, 8, 20, 5, 20, tzinfo=kiev).astimezone(UTC)
     # Midnight/noon are the two the 12-hour clock gets wrong.
-    assert _parse_iso_utc(_reset_at_from_limit_text(
-        "resets 12:00am (Europe/Kiev)", now=now,
-    )) == datetime(2026, 8, 20, 0, 0, tzinfo=kiev).astimezone(timezone.utc)
+    assert _parse_iso_utc(
+        _reset_at_from_limit_text(
+            "resets 12:00am (Europe/Kiev)",
+            now=now,
+        )
+    ) == datetime(2026, 8, 20, 0, 0, tzinfo=kiev).astimezone(UTC)
     # Not a reset instant at all.
     assert _reset_at_from_limit_text("resets in 4 hours", now=now) is None
     assert _reset_at_from_limit_text("resets 8:20pm (Middle/Earth)", now=now) is None
@@ -1283,6 +1507,7 @@ def test_worded_reset_parser_handles_the_clock_forms():
 # 12. Resume mode is decided by the prompt cache, not by taste                 #
 # --------------------------------------------------------------------------- #
 
+
 def test_recent_pause_does_not_prove_cache_warmth(tmp_path, monkeypatch):
     """A 20-minute pause can exceed a 5-minute cache TTL; no free-hit assumption."""
     _flags(monkeypatch)
@@ -1290,9 +1515,13 @@ def test_recent_pause_does_not_prove_cache_warmth(tmp_path, monkeypatch):
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     _record_cache_write(db, "mgr-1", 250_000)
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now() - timedelta(minutes=20)),
-    ) == "fresh_manager"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now() - timedelta(minutes=20)),
+        )
+        == "fresh_manager"
+    )
 
 
 def test_mode_is_fresh_manager_for_a_cold_fat_session(tmp_path, monkeypatch):
@@ -1303,9 +1532,13 @@ def test_mode_is_fresh_manager_for_a_cold_fat_session(tmp_path, monkeypatch):
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     _record_cache_write(db, "mgr-1", 250_000)
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now() - timedelta(hours=4)),
-    ) == "fresh_manager"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now() - timedelta(hours=4)),
+        )
+        == "fresh_manager"
+    )
 
 
 def test_mode_is_in_place_for_a_cold_but_small_session(tmp_path, monkeypatch):
@@ -1316,13 +1549,19 @@ def test_mode_is_in_place_for_a_cold_but_small_session(tmp_path, monkeypatch):
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     _record_cache_write(db, "mgr-1", 20_000)
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now() - timedelta(hours=4)),
-    ) == "in_place"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now() - timedelta(hours=4)),
+        )
+        == "in_place"
+    )
 
 
 def _record_cache_write_seq(
-    db: MeshDB, session_id: str, writes: list[int],
+    db: MeshDB,
+    session_id: str,
+    writes: list[int],
 ) -> None:
     """Insert several turns (oldest→newest) each with its own cache write — the
     real shape of a Manager session: one fat context load then small deltas."""
@@ -1366,15 +1605,21 @@ def test_mode_sees_the_fat_early_write_not_just_recent_deltas(tmp_path, monkeypa
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     # Fat first turn, then many small deltas — the newest 5 are all small.
     _record_cache_write_seq(
-        db, "mgr-1", [220_000, 26_000, 31_000, 11_000, 29_000, 17_000, 20_000],
+        db,
+        "mgr-1",
+        [220_000, 26_000, 31_000, 11_000, 29_000, 17_000, 20_000],
     )
 
     est = orch.estimate_case_resume_cost("mgr-1")
     assert est["cache_creation_tokens"] == 220_000
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now() - timedelta(hours=4)),
-    ) == "fresh_manager"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now() - timedelta(hours=4)),
+        )
+        == "fresh_manager"
+    )
 
 
 def test_mode_is_fresh_manager_when_the_session_size_is_unknown(tmp_path, monkeypatch):
@@ -1384,9 +1629,13 @@ def test_mode_is_fresh_manager_when_the_session_size_is_unknown(tmp_path, monkey
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now() - timedelta(hours=4)),
-    ) == "fresh_manager"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now() - timedelta(hours=4)),
+        )
+        == "fresh_manager"
+    )
 
 
 def test_dead_session_is_always_fresh_manager(tmp_path, monkeypatch):
@@ -1395,14 +1644,19 @@ def test_dead_session_is_always_fresh_manager(tmp_path, monkeypatch):
     orch = _Orch(_FakeStore(_FakeSession("mgr-1", status=SessionStatus.CLOSED)))
     _record_cache_write(db, "mgr-1", 1_000)
 
-    assert orch._recommended_resume_mode(
-        "mgr-1", paused_at=_iso(_now()),
-    ) == "fresh_manager"
+    assert (
+        orch._recommended_resume_mode(
+            "mgr-1",
+            paused_at=_iso(_now()),
+        )
+        == "fresh_manager"
+    )
 
 
 # --------------------------------------------------------------------------- #
 # 13. The decision must REACH the operator (push + Telegram)                    #
 # --------------------------------------------------------------------------- #
+
 
 def test_a_proposal_notifies_the_operator(tmp_path, monkeypatch):
     """Quota returns hours later, usually with nobody watching the dashboard. A
@@ -1452,8 +1706,16 @@ def test_a_notification_failure_never_undoes_the_proposal(tmp_path, monkeypatch)
     orch.notifier.notify_case_resume_proposal = _boom
 
     assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
-    assert len([a for a in orch.approval_service.list(limit=50)
-                if a["action"] == CASE_RESUME_APPROVAL_ACTION]) == 1
+    assert (
+        len(
+            [
+                a
+                for a in orch.approval_service.list(limit=50)
+                if a["action"] == CASE_RESUME_APPROVAL_ACTION
+            ]
+        )
+        == 1
+    )
 
 
 def test_latest_context_replaces_historical_write_and_uses_its_model(tmp_path, monkeypatch):
@@ -1462,12 +1724,40 @@ def test_latest_context_replaces_historical_write_and_uses_its_model(tmp_path, m
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     _record_cache_write(db, "mgr-1", 250000)
     with db._write() as conn:
-        conn.execute("UPDATE llm_turns SET metrics_json=?, observed_models=?,projection_version=4 WHERE session_id=?", (
-            json.dumps({"turn_exit_context_tokens": 40000, "context_window_tokens": 200000}),
-            '["sonnet"]', "mgr-1"))
+        conn.execute(
+            "UPDATE llm_turns SET metrics_json=?, observed_models=?,projection_version=4 WHERE session_id=?",
+            (
+                json.dumps({"turn_exit_context_tokens": 40000, "context_window_tokens": 200000}),
+                '["sonnet"]',
+                "mgr-1",
+            ),
+        )
     estimate = orch.estimate_case_resume_cost("mgr-1")
     assert estimate["basis"] == "latest_request_context"
     assert estimate["model"] == "sonnet"
-    assert estimate["usd"] == .15
-    assert estimate["economics"]["context_used_ratio"] == .2
+    assert estimate["usd"] == 0.15
+    assert estimate["economics"]["context_used_ratio"] == 0.2
     assert orch._recommended_resume_mode("mgr-1") == "in_place"
+
+
+@pytest.mark.parametrize("invalid", ["{", "null", "[]", "123", '"legacy"'])
+def test_case_approval_lookup_skips_non_object_payloads(invalid: str) -> None:
+    for action, payload, lookup, lookup_key in (
+        (
+            "recover_manager",
+            {"case_id": "case", "generation": 2},
+            TaskOrchestrator._find_case_generation_approval,
+            ("recover_manager", "case", 2),
+        ),
+        (
+            CASE_RESUME_APPROVAL_ACTION,
+            {"case_id": "case", "paused_task_id": "paused"},
+            TaskOrchestrator._find_case_pause_approval,
+            ("case", "paused"),
+        ),
+    ):
+        rejected = {"action": action, "payload": json.dumps(payload), "status": "rejected"}
+        service = SimpleNamespace(
+            list=lambda **_: [{"action": action, "payload": invalid}, rejected]
+        )
+        assert lookup(SimpleNamespace(approval_service=service), *lookup_key) is rejected

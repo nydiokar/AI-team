@@ -4,13 +4,14 @@ The worker daemon shares the mesh SQLite file cross-process, so BEGIN IMMEDIATE 
 raise "database is locked" once busy_timeout is exhausted. A dropped control-plane
 write is lost/dishonest state, so acquisition is retried with bounded backoff.
 """
+
 import sqlite3
 
 import pytest
 
 from src.control.db import (
-    MeshDB,
     _WRITE_BEGIN_MAX_ATTEMPTS,
+    MeshDB,
 )
 
 
@@ -26,7 +27,7 @@ class _LockyConn:
             self.begins += 1
             if self.begins <= self.fail_times:
                 raise sqlite3.OperationalError("database is locked")
-        return None
+        return
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +61,7 @@ def test_begin_immediate_does_not_retry_non_lock_errors(tmp_path):
             if sql.strip().upper().startswith("BEGIN"):
                 self.begins += 1
                 raise sqlite3.OperationalError("near 'x': syntax error")
-            return None
+            return
 
     conn = _SyntaxConn()
     with pytest.raises(sqlite3.OperationalError):

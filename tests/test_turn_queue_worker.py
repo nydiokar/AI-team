@@ -16,9 +16,8 @@ the TARGET contract (design §§5-6, packet §7). Ground truth (Stage 0):
 Constructed with `WorkerAgent.__new__` to avoid env/config dependence; each test
 sets only the attributes it needs and asserts the missing/target behavior.
 """
-import asyncio
 
-import pytest
+import asyncio
 
 from src.worker.agent import WorkerAgent
 
@@ -92,7 +91,9 @@ def test_WRK02_scheduled_plus_executing_capped_at_twice_slots():
     """
     w = _bare_worker(max_concurrent=2)
     w.cfg = type("C", (), {"max_concurrent": 2})()
-    cap = _resolve(w, "_scheduling_capacity_available", "_can_schedule_more", "_has_scheduling_capacity")
+    cap = _resolve(
+        w, "_scheduling_capacity_available", "_can_schedule_more", "_has_scheduling_capacity"
+    )
     assert cap is not None, (
         "no bounded scheduling-capacity check; scheduled+executing is unbounded "
         "beyond the backend semaphore (design §6)"
@@ -152,7 +153,9 @@ def test_WRK04b_result_spool_receipt_matches_task_and_token():
     (design §6). RED: no spool + receipt-matching helper.
     """
     w = _bare_worker()
-    prune = _resolve(w, "_prune_result_spool_on_receipt", "_ack_result_spool", "_cleanup_result_receipt")
+    prune = _resolve(
+        w, "_prune_result_spool_on_receipt", "_ack_result_spool", "_cleanup_result_receipt"
+    )
     assert prune is not None, (
         "no receipt-matching spool cleanup; spool must survive an HTTP timeout "
         "and require a task/token-matched receipt (design §6)"

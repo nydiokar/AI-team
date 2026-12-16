@@ -67,10 +67,10 @@ def main():
     print()
 
     if backend == "claude":
-        print(f"Resume with:")
+        print("Resume with:")
         print(f"  claude --resume {backend_session_id}")
     elif backend == "codex":
-        print(f"Resume with:")
+        print("Resume with:")
         print(f"  codex --thread {backend_session_id}")
 
 

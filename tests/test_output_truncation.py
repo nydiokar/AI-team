@@ -10,14 +10,12 @@ paid Claude/Codex CLI is ever invoked):
   - the worker passes the FULL output through to the result dict,
   - the gateway's splitter then chunks it into multiple messages losslessly.
 """
-import asyncio
 
-import pytest
+import asyncio
 
 from src.core.interfaces import ExecutionResult
 from src.telegram.interface import TelegramInterface
 from src.worker import agent as worker_agent
-
 
 # A payload comfortably larger than the old 4000 cap and Telegram's 4096 limit.
 _LONG = "".join(f"line-{i:05d} the quick brown fox jumps over the lazy dog\n" for i in range(400))

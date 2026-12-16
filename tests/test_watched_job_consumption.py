@@ -1,4 +1,5 @@
 """A109: real receipt/queue transactions, no agent or subprocess execution."""
+
 from __future__ import annotations
 
 import threading
@@ -40,7 +41,8 @@ def test_consumed_before_poll_remains_consumed_after_restart(tmp_path, monkeypat
 
 
 def test_consumed_job_is_one_system_notice_and_not_completed_chat(tmp_path, monkeypatch):
-    from src.control import db as db_module, transcript
+    from src.control import db as db_module
+    from src.control import transcript
     from src.control.session_timeline import build_session_timeline
 
     db, orch = _env(tmp_path, monkeypatch)

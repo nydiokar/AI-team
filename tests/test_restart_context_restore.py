@@ -19,22 +19,20 @@ Covers `_maybe_inject_restart_recovery_context` and the DB helper
 
 All tests are hermetic — no real DB, no paid CLI, no filesystem writes.
 """
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
-import pytest
-
-from src.core.interfaces import Task, TaskType, TaskPriority, TaskStatus
-from src.core.interfaces import Session, SessionStatus
+from src.core.interfaces import Session, SessionStatus, Task, TaskPriority, TaskStatus, TaskType
 from src.orchestrator import TaskOrchestrator
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _task(
     prompt: str = "continue the work",
@@ -75,7 +73,7 @@ def _session(
 
 def _recent_ts(hours_ago: float = 1.0) -> str:
     """ISO timestamp N hours in the past (UTC-aware)."""
-    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+    return (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat()
 
 
 def _turns(n: int, reply_len: int = 100) -> list[dict]:
@@ -112,6 +110,7 @@ def _orch(session: Session | None = None, turns: list[dict] | None = None) -> Ta
 # ---------------------------------------------------------------------------
 # Guard conditions
 # ---------------------------------------------------------------------------
+
 
 def test_live_session_not_injected():
     """Healthy session (driver_status='live') must never be injected."""
@@ -178,6 +177,7 @@ def test_no_prior_turns_not_injected():
 # Happy path — injection fires
 # ---------------------------------------------------------------------------
 
+
 def test_injection_fires_on_lost_session_with_turns():
     """Core case: lost driver + prior turns → context block prepended."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -228,6 +228,7 @@ def test_turn_limit_respected():
 # ---------------------------------------------------------------------------
 # Character caps
 # ---------------------------------------------------------------------------
+
 
 def test_per_turn_char_cap():
     """Excessively long assistant reply is truncated at PER_TURN_CHARS."""
@@ -281,6 +282,7 @@ def test_total_chars_cap_adds_omission_marker():
 # Age gate
 # ---------------------------------------------------------------------------
 
+
 def test_stale_session_not_injected():
     """Most-recent turn older than MAX_AGE_HOURS → skip."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -306,6 +308,7 @@ def test_stale_session_not_injected():
 # Idempotency
 # ---------------------------------------------------------------------------
 
+
 def test_double_call_does_not_double_inject():
     """Calling the injector twice on the same task.id injects exactly once."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -324,6 +327,7 @@ def test_double_call_does_not_double_inject():
 # Error resilience
 # ---------------------------------------------------------------------------
 
+
 def test_db_error_is_swallowed():
     """If the DB turn fetch raises, the original prompt is left intact."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -339,6 +343,7 @@ def test_db_error_is_swallowed():
 # ---------------------------------------------------------------------------
 # DB helper unit test
 # ---------------------------------------------------------------------------
+
 
 def _insert_session(db, sid: str, ts: str) -> None:
     """Insert a minimal sessions row so mesh_tasks FK constraint passes."""
@@ -359,14 +364,14 @@ def test_get_session_turns_tail_returns_newest_first(tmp_path):
 
     db = MeshDB(str(tmp_path / "mesh.db"))
     sid = "sess_tail_test"
-    base_ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=timezone.utc).isoformat()
+    base_ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=UTC).isoformat()
     _insert_session(db, sid, base_ts)
 
     # Insert 5 completed turns with monotone timestamps.
     # mesh_tasks base columns: id, session_id, machine_id, backend, action, payload,
     # status, created_at, updated_at. prompt/reply_text are migration-added TEXT cols.
     for i in range(1, 6):
-        ts = datetime(2026, 7, 23, 10, i, 0, tzinfo=timezone.utc).isoformat()
+        ts = datetime(2026, 7, 23, 10, i, 0, tzinfo=UTC).isoformat()
         db._conn().execute(
             """
             INSERT INTO mesh_tasks
@@ -392,7 +397,7 @@ def test_get_session_turns_tail_excludes_incomplete(tmp_path):
 
     db = MeshDB(str(tmp_path / "mesh.db"))
     sid = "sess_excl_test"
-    ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=timezone.utc).isoformat()
+    ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=UTC).isoformat()
     _insert_session(db, sid, ts)
 
     db._conn().executemany(
@@ -403,9 +408,9 @@ def test_get_session_turns_tail_excludes_incomplete(tmp_path):
         VALUES (?, ?, 'claude', 'resume_session', '{}', ?, ?, ?, ?, ?)
         """,
         [
-            ("ok",   sid, "p1", "reply", "completed", ts, ts),
-            ("fail", sid, "p2", None,    "failed",    ts, ts),
-            ("wip",  sid, "p3", None,    "claimed",   ts, ts),
+            ("ok", sid, "p1", "reply", "completed", ts, ts),
+            ("fail", sid, "p2", None, "failed", ts, ts),
+            ("wip", sid, "p3", None, "claimed", ts, ts),
         ],
     )
     db._conn().commit()

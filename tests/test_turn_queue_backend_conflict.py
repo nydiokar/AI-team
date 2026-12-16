@@ -11,44 +11,68 @@ with a ``turn_queue_changed`` signal.
 m3 — a late managed reply the carrier can no longer bind falls through to the
 proactive-turn post with the session's REAL backend (not hard-coded claude).
 """
+
 from __future__ import annotations
 
+from datetime import UTC
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any
 
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
 import src.worker.agent as agent_mod
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
-    NODE, _ClientHTTP, _FakeBackend, _RecordingHTTP, _row, _run_one, _seed_turn, _worker, db,
+    NODE,
+    _ClientHTTP,
+    _FakeBackend,
+    _RecordingHTTP,
+    _row,
+    _run_one,
+    _seed_turn,
+    _worker,
 )
+from tests.test_turn_queue_carrier_integration import db as db
 
 
 class _Conflict(_FakeBackend):
-    async def __call__(self, *a: Any, **k: Any) -> Dict[str, Any]:
+    async def __call__(self, *a: Any, **k: Any) -> dict[str, Any]:
         await super().__call__(*a, **k)
-        return {"success": False, "output": "", "execution_time": 0.0,
-                "errors": ["not_submitted: OwnershipConflictError: codex_thread_busy"],
-                "error_class": "managed_conflict"}
+        return {
+            "success": False,
+            "output": "",
+            "execution_time": 0.0,
+            "errors": ["not_submitted: OwnershipConflictError: codex_thread_busy"],
+            "error_class": "managed_conflict",
+        }
 
 
 def test_m2_backend_conflict_is_visible_and_repeated_conflict_backs_off(db, tmp_path, monkeypatch):
     from src.control import turn_queue
 
-    signals: List[tuple] = []
+    signals: list[tuple] = []
     real_emit = turn_queue.emit_turn_queue_changed
-    monkeypatch.setattr(turn_queue, "emit_turn_queue_changed",
-                        lambda sid, change, **kw: (signals.append((sid, change, kw.get("status"))),
-                                                   real_emit(sid, change, **kw)))
+    monkeypatch.setattr(
+        turn_queue,
+        "emit_turn_queue_changed",
+        lambda sid, change, **kw: (
+            signals.append((sid, change, kw.get("status"))),
+            real_emit(sid, change, **kw),
+        ),
+    )
     monkeypatch.setattr(agent_mod, "_execute_task", _Conflict())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
     _seed_turn(db, "t-c", "sess-c")
 
     _run_one(w, "t-c")
     row = _row(db, "t-c")
-    assert row["status"] == "pending" and row["claim_token"] is None, "first refusal: retried at once"
-    assert row["blocked_reason"] == "backend_conflict: not_submitted: OwnershipConflictError: codex_thread_busy"
+    assert row["status"] == "pending" and row["claim_token"] is None, (
+        "first refusal: retried at once"
+    )
+    assert (
+        row["blocked_reason"]
+        == "backend_conflict: not_submitted: OwnershipConflictError: codex_thread_busy"
+    )
     assert row["blocked_attempts"] == 1
 
     _run_one(w, "t-c")
@@ -68,13 +92,17 @@ def test_m2_release_without_a_reason_keeps_the_unblocked_contract(db, tmp_path):
     token = db.claim_turn("t-n", w.cfg.node_id, "worker", w._incarnation_id)
     assert db.release_turn("t-n", token, backend_not_invoked=True, node_id=w.cfg.node_id)
     row = _row(db, "t-n")
-    assert row["status"] == "pending" and row["blocked_reason"] is None and row["blocked_attempts"] == 0
+    assert (
+        row["status"] == "pending"
+        and row["blocked_reason"] is None
+        and row["blocked_attempts"] == 0
+    )
 
 
 def test_m3_uncaptured_late_reply_posts_proactive_turn_with_the_real_backend(tmp_path):
     http = _RecordingHTTP()
     w = _worker(tmp_path, http, managed=True)
-    sinks: Dict[str, Any] = {}
+    sinks: dict[str, Any] = {}
 
     class _Backend:
         def __init__(self, name: str) -> None:
@@ -85,8 +113,15 @@ def test_m3_uncaptured_late_reply_posts_proactive_turn_with_the_real_backend(tmp
 
     w._backends = {"codex": _Backend("codex"), "opencode-server": _Backend("opencode-server")}
     w._setup_proactive_delivery()
-    late = SimpleNamespace(late_managed=True, managed_turn_uuid="uuid-unknown", output="late text",
-                           is_error=False, error_text="", backend_session_id="thr-1", raw_ndjson="")
+    late = SimpleNamespace(
+        late_managed=True,
+        managed_turn_uuid="uuid-unknown",
+        output="late text",
+        is_error=False,
+        error_text="",
+        backend_session_id="thr-1",
+        raw_ndjson="",
+    )
     sinks["codex"]("sess-x", late)
     sinks["opencode-server"]("sess-y", late)
     posts = {c[2]["session_id"]: c[2]["backend"] for c in http.calls if "proactive-turn" in c[1]}
@@ -105,7 +140,6 @@ class _Busy:
     def __init__(self, reason: str | None) -> None:
         self.reason = reason
 
-
     def is_quiescent(self, session: Any) -> bool:
         return False
 
@@ -120,24 +154,32 @@ class _BusyNoReason:
         return False
 
 
-def _backoff_sec(row: Dict[str, Any]) -> float:
-    from datetime import datetime, timezone
+def _backoff_sec(row: dict[str, Any]) -> float:
+    from datetime import datetime
 
-    return (datetime.fromisoformat(row["blocked_until"]) - datetime.now(timezone.utc)).total_seconds()
+    return (datetime.fromisoformat(row["blocked_until"]) - datetime.now(UTC)).total_seconds()
 
 
 def _reactivate(db, task_id: str) -> None:
     head = _row(db, task_id)
     srev = db.get_session(head["session_id"])["config_revision"]
     db._conn().execute("UPDATE mesh_tasks SET blocked_until = NULL WHERE id = ?", (task_id,))
-    assert db.activate_prepared_turn(
-        task_id, expected_revision=int(head["revision"]), expected_config_revision=int(srev),
-        action="resume_session", payload={"task_id": task_id, "prompt": "frozen prompt"},
-        machine_id=NODE,
-    ) == "activated"
+    assert (
+        db.activate_prepared_turn(
+            task_id,
+            expected_revision=int(head["revision"]),
+            expected_config_revision=int(srev),
+            action="resume_session",
+            payload={"task_id": task_id, "prompt": "frozen prompt"},
+            machine_id=NODE,
+        )
+        == "activated"
+    )
 
 
-def test_m2_pre_start_not_quiescent_release_carries_the_backend_reason_and_backs_off(db, tmp_path, monkeypatch):
+def test_m2_pre_start_not_quiescent_release_carries_the_backend_reason_and_backs_off(
+    db, tmp_path, monkeypatch
+):
     backend = _FakeBackend()
     monkeypatch.setattr(agent_mod, "_execute_task", backend)
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
@@ -147,26 +189,38 @@ def test_m2_pre_start_not_quiescent_release_carries_the_backend_reason_and_backs
     _run_one(w, "t-q")
     row = _row(db, "t-q")
     assert row["status"] == "pending" and row["claim_token"] is None
-    assert row["blocked_reason"] == "backend_conflict: session_not_quiescent: codex_owner_not_provably_gone"
+    assert (
+        row["blocked_reason"]
+        == "backend_conflict: session_not_quiescent: codex_owner_not_provably_gone"
+    )
     assert row["blocked_attempts"] == 1
     _run_one(w, "t-q")
     _run_one(w, "t-q")
     row = _row(db, "t-q")
-    assert row["status"] == "queued" and row["blocked_until"], "a wedged session must back off, not spin"
+    assert row["status"] == "queued" and row["blocked_until"], (
+        "a wedged session must back off, not spin"
+    )
     assert backend.rows == [], "the backend was never invoked"
 
 
-def test_m2_pre_start_not_quiescent_without_a_backend_reason_is_still_visible(db, tmp_path, monkeypatch):
+def test_m2_pre_start_not_quiescent_without_a_backend_reason_is_still_visible(
+    db, tmp_path, monkeypatch
+):
     monkeypatch.setattr(agent_mod, "_execute_task", _FakeBackend())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
     w._backends = {"claude": _BusyNoReason()}
     _seed_turn(db, "t-r", "sess-r")
     _run_one(w, "t-r")
     row = _row(db, "t-r")
-    assert row["status"] == "pending" and row["blocked_reason"] == "backend_conflict: session_not_quiescent"
+    assert (
+        row["status"] == "pending"
+        and row["blocked_reason"] == "backend_conflict: session_not_quiescent"
+    )
 
 
-def test_m2_backoff_grows_across_reactivation_for_the_same_reason_and_resets_on_progress(db, tmp_path, monkeypatch):
+def test_m2_backoff_grows_across_reactivation_for_the_same_reason_and_resets_on_progress(
+    db, tmp_path, monkeypatch
+):
     monkeypatch.setattr(agent_mod, "_execute_task", _Conflict())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
     _seed_turn(db, "t-g", "sess-g")
@@ -178,7 +232,9 @@ def test_m2_backoff_grows_across_reactivation_for_the_same_reason_and_resets_on_
 
     _reactivate(db, "t-g")
     row = _row(db, "t-g")
-    assert row["status"] == "pending" and row["blocked_attempts"] == 3, "activation must not reset the count"
+    assert row["status"] == "pending" and row["blocked_attempts"] == 3, (
+        "activation must not reset the count"
+    )
     _run_one(w, "t-g")
     row = _row(db, "t-g")
     assert row["status"] == "queued" and row["blocked_attempts"] == 4
@@ -231,7 +287,7 @@ def _max_loop_stall(coro_factory) -> float:
     import time
 
     async def scenario() -> float:
-        ticks: List[float] = []
+        ticks: list[float] = []
 
         async def ticker() -> None:
             while True:
@@ -284,7 +340,9 @@ def test_F3_flapping_refusal_details_of_one_class_still_back_off(db, tmp_path):
         tok = db.claim_turn("t-f", w.cfg.node_id, "worker", w._incarnation_id)
         assert tok is not None
         reason = "session_not_quiescent: native_status:" + ("active" if i % 2 else "unknown")
-        db.release_turn("t-f", tok, backend_not_invoked=True, node_id=w.cfg.node_id, blocked_reason=reason)
+        db.release_turn(
+            "t-f", tok, backend_not_invoked=True, node_id=w.cfg.node_id, blocked_reason=reason
+        )
         row = _row(db, "t-f")
         seen.append((row["status"], row["blocked_attempts"], row["blocked_reason"]))
     assert seen[0][:2] == ("pending", 1) and seen[1][:2] == ("pending", 2)

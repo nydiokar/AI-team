@@ -1,4 +1,5 @@
 """Exercise session navigation inference in a private, isolated database."""
+
 import argparse
 import asyncio
 import hashlib
@@ -38,12 +39,19 @@ class RecordingProvider(LlamaMetadataProvider):
         super().__init__(base_url, model, key, timeout)
         self.attempts: list[dict] = []
 
-    async def generate(self, source: str, *, manager_objective: bool = False, corrective: bool = False) -> Metadata:
-        attempt: dict = {"corrective": corrective, "prompt_sha256": prompt_hash(targeted=manager_objective, corrective=corrective)}
+    async def generate(
+        self, source: str, *, manager_objective: bool = False, corrective: bool = False
+    ) -> Metadata:
+        attempt: dict = {
+            "corrective": corrective,
+            "prompt_sha256": prompt_hash(targeted=manager_objective, corrective=corrective),
+        }
         self.attempts.append(attempt)
         start = time.perf_counter()
         try:
-            result = await super().generate(source, manager_objective=manager_objective, corrective=corrective)
+            result = await super().generate(
+                source, manager_objective=manager_objective, corrective=corrective
+            )
         except MetadataFailure as exc:
             attempt["failure"] = exc.reason
             raise
@@ -76,13 +84,15 @@ def check_archive(archive: Path) -> list[dict]:
                 baseline_state = "accepted"
             except MetadataFailure as exc:
                 baseline_state = exc.reason
-            evidence.append({
-                "case": case,
-                "archived": archived,
-                "archived_validation": baseline_state,
-                "settings": config["settings"],
-                "run": run,
-            })
+            evidence.append(
+                {
+                    "case": case,
+                    "archived": archived,
+                    "archived_validation": baseline_state,
+                    "settings": config["settings"],
+                    "run": run,
+                }
+            )
     return evidence
 
 
@@ -102,10 +112,17 @@ def select_case(db: MeshDB, case: dict) -> str:
         return sid
     sid = f"synthetic-{case['id']}"
     now = _now()
-    db.upsert_session(Session(sid, "codex", "/isolated", SessionStatus.IDLE, created_at=now, updated_at=now))
+    db.upsert_session(
+        Session(sid, "codex", "/isolated", SessionStatus.IDLE, created_at=now, updated_at=now)
+    )
     db.enqueue_task(
-        "synthetic-task-" + case["id"], sid, None, "codex", "create_session",
-        {"prompt": case["prompt"]}, status="completed",
+        "synthetic-task-" + case["id"],
+        sid,
+        None,
+        "codex",
+        "create_session",
+        {"prompt": case["prompt"]},
+        status="completed",
     )
     return sid
 
@@ -114,8 +131,12 @@ async def run(args: argparse.Namespace) -> None:
     evidence = check_archive(args.archive)
     if args.holdout:
         evidence = [
-            {"case": {"id": row["source_id"], "session_id": row["session_id"]},
-             "heldout": row, "run": "heldout", "settings": evidence[0]["settings"]}
+            {
+                "case": {"id": row["source_id"], "session_id": row["session_id"]},
+                "heldout": row,
+                "run": "heldout",
+                "settings": evidence[0]["settings"],
+            }
             for row in records(args.holdout)
         ]
     if args.case_id:
@@ -147,12 +168,18 @@ async def run(args: argparse.Namespace) -> None:
                 }
                 try:
                     source = _source(db._conn(), sid)
-                    expected_hash = entry["heldout"]["source_hash"] if "heldout" in entry else entry["archived"]["input_sha256"]
+                    expected_hash = (
+                        entry["heldout"]["source_hash"]
+                        if "heldout" in entry
+                        else entry["archived"]["input_sha256"]
+                    )
                     if "heldout" in entry and digest(source.text) != expected_hash:
                         raise ValueError(f"held-out source changed for {case['id']}")
                     result["source_comparison"] = (
-                        "exact" if digest(source.text) == expected_hash
-                        else "structured_manager" if source.manager
+                        "exact"
+                        if digest(source.text) == expected_hash
+                        else "structured_manager"
+                        if source.manager
                         else "different_origin"
                     )
                     result["source_id"] = source.ref
@@ -172,15 +199,22 @@ async def run(args: argparse.Namespace) -> None:
                     if job is not None:
                         provider.attempts.clear()
                         await worker.process(job)
-                        state = db._conn().execute(
-                            "SELECT state, failure FROM session_metadata WHERE session_id = ?", (sid,)
-                        ).fetchone()
+                        state = (
+                            db._conn()
+                            .execute(
+                                "SELECT state, failure FROM session_metadata WHERE session_id = ?",
+                                (sid,),
+                            )
+                            .fetchone()
+                        )
                         result["integration"] = state["state"]
                         result["attempts"] = provider.attempts[:]
                         if state["failure"]:
                             result["failure"] = state["failure"]
                         if worker.failures:
-                            await asyncio.sleep(max(0, worker.circuit_until - asyncio.get_running_loop().time()))
+                            await asyncio.sleep(
+                                max(0, worker.circuit_until - asyncio.get_running_loop().time())
+                            )
                     else:
                         result["integration"] = "missing_session_or_deferred"
                 output.write(json.dumps(result, ensure_ascii=False) + "\n")

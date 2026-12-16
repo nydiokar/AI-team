@@ -47,11 +47,15 @@ def test_resolve_codex_falls_back_to_standalone_install(monkeypatch, tmp_path):
     exe.write_bytes(b"")
     monkeypatch.setattr(process_utils.ntpath, "join", os.path.join)
 
-    assert process_utils.resolve_codex_executable({"PATH": "", "LOCALAPPDATA": str(tmp_path)}) == str(exe)
+    assert process_utils.resolve_codex_executable(
+        {"PATH": "", "LOCALAPPDATA": str(tmp_path)}
+    ) == str(exe)
 
 
 def test_resolve_codex_missing_returns_none(monkeypatch, tmp_path):
     monkeypatch.setattr(process_utils.sys, "platform", "win32")
     monkeypatch.setattr(process_utils.shutil, "which", lambda name, path=None: None)
 
-    assert process_utils.resolve_codex_executable({"PATH": "", "LOCALAPPDATA": str(tmp_path)}) is None
+    assert (
+        process_utils.resolve_codex_executable({"PATH": "", "LOCALAPPDATA": str(tmp_path)}) is None
+    )

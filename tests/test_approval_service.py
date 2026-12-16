@@ -1,5 +1,8 @@
 """Move H Box 2 — ApprovalService gate logic. No network, no paid backend."""
-import tempfile, os
+
+import os
+import tempfile
+
 import pytest
 
 from src.control.db import MeshDB
@@ -12,6 +15,7 @@ def _db():
 
 class _SpyWorkflow:
     """Records emitted workflow calls instead of emitting real events."""
+
     def __init__(self):
         self.requested = []
         self.granted = []

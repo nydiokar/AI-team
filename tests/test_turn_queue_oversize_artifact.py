@@ -1,4 +1,5 @@
 """The recovery artifact survives an oversize result and a carrier restart."""
+
 from __future__ import annotations
 
 import json
@@ -25,7 +26,9 @@ def test_oversize_result_is_preserved_outside_replay_spool(tmp_path: Path) -> No
     assert ManagedResultSpool(tmp_path).has_oversize_artifacts()
 
 
-def test_oversize_artifact_budget_is_finite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_oversize_artifact_budget_is_finite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import src.worker.managed_result_spool as spool_module
 
     monkeypatch.setattr(spool_module, "MAX_OVERSIZE_ARTIFACT_BYTES", 32)
@@ -43,21 +46,28 @@ def test_oversize_artifact_budget_is_finite(tmp_path: Path, monkeypatch: pytest.
 # it survives a carrier restart, and an operator resolution releases it.
 # --------------------------------------------------------------------------- #
 def test_oversize_artifact_held_through_restart_until_operator_resolves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
 
     from fastapi.testclient import TestClient
 
+    import src.control.db as db_mod
+    import src.control.node_registry as nr_mod
     import src.control.task_server as ts
     import src.worker.agent as agent_mod
     from src.control.db import MeshDB
     from tests.test_turn_queue_carrier_integration import (
-        NODE, _ClientHTTP, _FakeBackend, _row, _run_one, _seed_turn, _worker,
+        NODE,
+        TOKEN,
+        _ClientHTTP,
+        _FakeBackend,
+        _row,
+        _run_one,
+        _seed_turn,
+        _worker,
     )
-    import src.control.db as db_mod
-    import src.control.node_registry as nr_mod
-    from tests.test_turn_queue_carrier_integration import TOKEN
 
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(ts, "get_db", lambda: db)
@@ -112,9 +122,17 @@ def test_oversize_artifact_held_through_restart_until_operator_resolves(
 
     # Operator resolution (the exact evidence the resolve-recovery route records).
     db.resolve_recovery(
-        "t-ov", row["claim_token"],
-        {"source": "operator", "task_id": "t-ov", "quiescent": True, "terminal": True,
-         "terminal_status": "failed", "acknowledged_uncertain": True, "note": "read artifact"},
+        "t-ov",
+        row["claim_token"],
+        {
+            "source": "operator",
+            "task_id": "t-ov",
+            "quiescent": True,
+            "terminal": True,
+            "terminal_status": "failed",
+            "acknowledged_uncertain": True,
+            "note": "read artifact",
+        },
         resolved_status="failed",
     )
     asyncio.run(w2._reconcile_managed_claims())
@@ -126,7 +144,8 @@ def test_oversize_artifact_held_through_restart_until_operator_resolves(
 
 
 def test_resolved_oversize_artifacts_are_evicted_oldest_first_within_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import src.worker.managed_result_spool as spool_module
 

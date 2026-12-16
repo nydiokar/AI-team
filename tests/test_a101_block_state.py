@@ -14,36 +14,47 @@ rows) and asserted two ways:
 
 No managed-path behaviour is exercised or changed here; this is a pure read.
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
-
-import pytest
 
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
-NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=UTC).isoformat()
 SID = "sess-a101"
 CASE = "case-a101"
 
 
 def _db(tmp_path: Any) -> MeshDB:
     db = MeshDB(str(tmp_path / "mesh.db"))
-    db.upsert_session(Session(
-        session_id=SID, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+    db.upsert_session(
+        Session(
+            session_id=SID,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session(SID)
     return db
 
 
 def _enqueue(db: MeshDB, task_id: str = "turn-1", **kw: Any) -> str:
     adm = db.enqueue_turn(
-        task_id=task_id, session_id=SID, backend="claude", action="resume_session",
+        task_id=task_id,
+        session_id=SID,
+        backend="claude",
+        action="resume_session",
         payload={"task_id": task_id, "prompt": "continue"},
-        turn_source="human", turn_kind="instruction", **kw,
+        turn_source="human",
+        turn_kind="instruction",
+        **kw,
     )
     return getattr(adm, "task_id", None) or task_id
 
@@ -74,8 +85,9 @@ def test_quota_pause_surfaces_decision(tmp_path: Any) -> None:
     db = _db(tmp_path)
     db.create_flow_link(CASE, "session", SID, "manager")
     tid = _enqueue(db, flow_run_id=CASE)
-    db.append_flow_event(CASE, "flow.quota_paused", "system",
-                         entity_type="task", entity_id="cturn-x")
+    db.append_flow_event(
+        CASE, "flow.quota_paused", "system", entity_type="task", entity_id="cturn-x"
+    )
     assert _state(db) == {"blocked": True, "pause_reason": "quota", "resume_case_id": CASE}
     assert tid not in _head_ids(db)  # the real gate withholds it
 
@@ -123,8 +135,11 @@ def test_manager_rebound(tmp_path: Any) -> None:
     db.create_flow_link(CASE, "session", SID, "manager")
     tid = _enqueue(db, flow_run_id=CASE)
     db.create_flow_link(CASE, "session", "sess-new-manager", "manager")  # newer seat
-    assert _state(db) == {"blocked": True, "pause_reason": "manager_rebound",
-                          "resume_case_id": None}
+    assert _state(db) == {
+        "blocked": True,
+        "pause_reason": "manager_rebound",
+        "resume_case_id": None,
+    }
     assert tid not in _head_ids(db)
 
 
@@ -135,10 +150,14 @@ def test_carrier_offline(tmp_path: Any) -> None:
     db = _db(tmp_path)
     tid = _enqueue(db, flow_run_id=CASE)
     with db._write() as conn:
-        conn.execute("UPDATE mesh_tasks SET blocked_reason = 'carrier_offline:horse' WHERE id = ?",
-                     (tid,))
-    assert _state(db) == {"blocked": True, "pause_reason": "carrier_offline",
-                          "resume_case_id": None}
+        conn.execute(
+            "UPDATE mesh_tasks SET blocked_reason = 'carrier_offline:horse' WHERE id = ?", (tid,)
+        )
+    assert _state(db) == {
+        "blocked": True,
+        "pause_reason": "carrier_offline",
+        "resume_case_id": None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -167,8 +186,11 @@ def test_legacy_draining(tmp_path: Any) -> None:
             "queue_protocol,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
             ("legacy-x", SID, "claude", "resume_session", "{}", "claimed", 0, NOW, NOW),
         )
-    assert _state(db) == {"blocked": True, "pause_reason": "legacy_draining",
-                          "resume_case_id": None}
+    assert _state(db) == {
+        "blocked": True,
+        "pause_reason": "legacy_draining",
+        "resume_case_id": None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -208,6 +230,7 @@ def test_no_queued_row_not_blocked(tmp_path: Any) -> None:
 # --------------------------------------------------------------------------- #
 def test_turn_requests_route_exposes_block_state(tmp_path: Any, monkeypatch: Any) -> None:
     from fastapi.testclient import TestClient
+
     import src.control.db as db_mod
     from src.control import control_api
     from src.orchestrator import TaskOrchestrator
@@ -224,8 +247,9 @@ def test_turn_requests_route_exposes_block_state(tmp_path: Any, monkeypatch: Any
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
     client = TestClient(control_api.build_control_api(orch))
 
-    resp = client.get(f"/api/sessions/{SID}/turn-requests",
-                      headers={"Authorization": f"Bearer {token}"})
+    resp = client.get(
+        f"/api/sessions/{SID}/turn-requests", headers={"Authorization": f"Bearer {token}"}
+    )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["blocked"] is True

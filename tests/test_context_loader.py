@@ -1,6 +1,7 @@
 """
 Tests for results index maintenance and compact context loading.
 """
+
 from __future__ import annotations
 
 import json

@@ -9,7 +9,6 @@ from src.control import db as db_module
 from src.control.db import CaseCloseBlocked, MeshDB, ScopeForbiddenError
 from src.control.turn_queue import OwnershipConflictError
 
-
 _OWNER_INPUT = "Determine whether the registered output satisfies the owner requirement."
 _CLAIM = "The registered output satisfies the owner requirement."
 
@@ -18,7 +17,8 @@ def test_additive_protected_case_migration_preserves_legacy_cases(tmp_path, monk
     path = tmp_path / "legacy-mesh.db"
     get_migrations = db_module._get_migrations
     monkeypatch.setattr(
-        db_module, "_get_migrations",
+        db_module,
+        "_get_migrations",
         lambda: [(version, sql) for version, sql in get_migrations() if version < 52],
     )
     legacy = MeshDB(str(path))
@@ -32,10 +32,19 @@ def test_additive_protected_case_migration_preserves_legacy_cases(tmp_path, monk
     assert row is not None
     assert row["protected_case"] == 0
     assert row["active_revision"] is None
-    assert upgraded._conn().execute(
-        "SELECT COUNT(*) FROM case_intakes WHERE case_id=?", (case_id,),
-    ).fetchone()[0] == 0
-    assert upgraded._conn().execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == db_module._CURRENT_VERSION
+    assert (
+        upgraded._conn()
+        .execute(
+            "SELECT COUNT(*) FROM case_intakes WHERE case_id=?",
+            (case_id,),
+        )
+        .fetchone()[0]
+        == 0
+    )
+    assert (
+        upgraded._conn().execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        == db_module._CURRENT_VERSION
+    )
 
 
 def _protected_case(db: MeshDB) -> str:
@@ -67,9 +76,16 @@ def _terminal_job(db: MeshDB, case_id: str, job_id: str) -> str:
         ) VALUES (?, ?, ?, ?, ?, ?, 'done', 0, ?, ?, ?, ?)
         """,
         (
-            job_id, None, "node-1", "evidence job", "2026-12-04T00:00:00+00:00",
-            "2026-12-04T00:00:01+00:00", result, "2026-12-04T00:00:00+00:00",
-            "2026-12-04T00:00:01+00:00", case_id,
+            job_id,
+            None,
+            "node-1",
+            "evidence job",
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:01+00:00",
+            result,
+            "2026-12-04T00:00:00+00:00",
+            "2026-12-04T00:00:01+00:00",
+            case_id,
         ),
     )
     return db.resolve_case_evidence_ref(case_id, f"job:{job_id}").digest
@@ -84,8 +100,13 @@ def _submission(db: MeshDB, case_id: str, *, claim: str = _CLAIM) -> str:
         ) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)
         """,
         (
-            "assignment-1", case_id, "manager-session", "worker-session",
-            "registered output", "worker-task-1", "2026-12-04T00:00:01+00:00",
+            "assignment-1",
+            case_id,
+            "manager-session",
+            "worker-session",
+            "registered output",
+            "worker-task-1",
+            "2026-12-04T00:00:01+00:00",
         ),
     )
     db._conn().execute(
@@ -155,7 +176,10 @@ def test_protected_close_rejects_evidence_less_met_claim(tmp_path):
         db.close_case(
             case_id,
             criteria_reconciliation=[
-                {"criterion": "The registered output satisfies the owner requirement.", "status": "met"}
+                {
+                    "criterion": "The registered output satisfies the owner requirement.",
+                    "status": "met",
+                }
             ],
         )
 
@@ -165,8 +189,12 @@ def test_protected_close_requires_independent_case_receipt(tmp_path):
     case_id = _protected_case(db)
     _terminal_job(db, case_id, "job-1")
     _submission(db, case_id)
-    db.append_flow_event(case_id, "task.dispatched", "manager", entity_type="task", entity_id="task-extra-1")
-    db.append_flow_event(case_id, "task.dispatched", "manager", entity_type="task", entity_id="task-extra-2")
+    db.append_flow_event(
+        case_id, "task.dispatched", "manager", entity_type="task", entity_id="task-extra-1"
+    )
+    db.append_flow_event(
+        case_id, "task.dispatched", "manager", entity_type="task", entity_id="task-extra-2"
+    )
 
     with pytest.raises(CaseCloseBlocked):
         db.close_case(case_id)
@@ -216,7 +244,11 @@ def test_protected_contract_revision_rejects_stale_compare_and_swap(tmp_path):
         "expected_revision": 1,
         "interpretation": "Revised, owner-authorized interpretation.",
         "obligations": [
-            {"obligation_id": "owner-requirement", "requirement": "Revised requirement.", "required": True}
+            {
+                "obligation_id": "owner-requirement",
+                "requirement": "Revised requirement.",
+                "required": True,
+            }
         ],
         "actor_identity": "operator:web:user-1",
         "authorization_ref": "operator-capability-1",
@@ -227,10 +259,14 @@ def test_protected_contract_revision_rejects_stale_compare_and_swap(tmp_path):
     changed = {**update, "interpretation": "Different stale interpretation."}
     with pytest.raises(ValueError):
         db.revise_case_contract(case_id, **changed)
-    versions = db._conn().execute(
-        "SELECT revision, obligations_json FROM case_contract_revisions WHERE case_id=? ORDER BY revision",
-        (case_id,),
-    ).fetchall()
+    versions = (
+        db._conn()
+        .execute(
+            "SELECT revision, obligations_json FROM case_contract_revisions WHERE case_id=? ORDER BY revision",
+            (case_id,),
+        )
+        .fetchall()
+    )
     assert len(versions) == 2
     assert "The registered output satisfies" in versions[0]["obligations_json"]
     assert "Revised requirement." in versions[1]["obligations_json"]
@@ -244,8 +280,15 @@ def test_protected_contract_revision_refuses_live_or_unresolved_worker_assignmen
         "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "
         "worker_session_id, expected_deliverable, active_turn_id, state, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
-        (task_id, case_id, "manager-session", "worker-session", "verified result", task_id,
-         "2026-12-04T00:00:00+00:00"),
+        (
+            task_id,
+            case_id,
+            "manager-session",
+            "worker-session",
+            "verified result",
+            task_id,
+            "2026-12-04T00:00:00+00:00",
+        ),
     )
 
     with pytest.raises(ValueError, match="assignment.*active.*resolve"):
@@ -253,20 +296,27 @@ def test_protected_contract_revision_refuses_live_or_unresolved_worker_assignmen
             case_id,
             expected_revision=1,
             interpretation="Clarify the owner request.",
-            obligations=[{
-                "obligation_id": "owner-goal",
-                "requirement": "Verify the owner request and record the actual evidence.",
-                "required": True,
-            }],
+            obligations=[
+                {
+                    "obligation_id": "owner-goal",
+                    "requirement": "Verify the owner request and record the actual evidence.",
+                    "required": True,
+                }
+            ],
             actor_identity="operator:web:user-1",
             authorization_ref="operator-revision-2",
         )
 
     case = db.get_flow_run(case_id)
     assert case is not None and case["active_revision"] == 1
-    assignment = db._conn().execute(
-        "SELECT state FROM delegated_assignments WHERE assignment_id=?", (task_id,),
-    ).fetchone()
+    assignment = (
+        db._conn()
+        .execute(
+            "SELECT state FROM delegated_assignments WHERE assignment_id=?",
+            (task_id,),
+        )
+        .fetchone()
+    )
     assert assignment is not None and assignment["state"] == "active"
 
 
@@ -301,16 +351,23 @@ def test_protected_case_preserves_original_intake_across_revision_and_retry(tmp_
     assert original.owner_input == _OWNER_INPUT
     assert original.owner_digest == hashlib.sha256(_OWNER_INPUT.encode("utf-8")).hexdigest()
 
-    assert db.revise_case_contract(
-        case_id,
-        expected_revision=1,
-        interpretation="Authorized clarification of the owner objective.",
-        obligations=[
-            {"obligation_id": "owner-requirement", "requirement": "Clarified requirement.", "required": True}
-        ],
-        actor_identity="operator:web:user-1",
-        authorization_ref="operator-capability-1",
-    ) == 2
+    assert (
+        db.revise_case_contract(
+            case_id,
+            expected_revision=1,
+            interpretation="Authorized clarification of the owner objective.",
+            obligations=[
+                {
+                    "obligation_id": "owner-requirement",
+                    "requirement": "Clarified requirement.",
+                    "required": True,
+                }
+            ],
+            actor_identity="operator:web:user-1",
+            authorization_ref="operator-capability-1",
+        )
+        == 2
+    )
     revised = db.get_case_intake(case_id)
     assert revised.owner_input == original.owner_input
     assert revised.owner_digest == original.owner_digest
@@ -325,11 +382,13 @@ def test_protected_case_preserves_original_intake_across_revision_and_retry(tmp_
             source_ref="owner-turn-1",
             actor_identity="operator:web:user-1",
             invocation_id="invoke-1",
-            obligations=[{
-                "obligation_id": "owner-requirement",
-                "requirement": "A different requirement under the same invocation.",
-                "required": True,
-            }],
+            obligations=[
+                {
+                    "obligation_id": "owner-requirement",
+                    "requirement": "A different requirement under the same invocation.",
+                    "required": True,
+                }
+            ],
         )
 
 
@@ -379,23 +438,40 @@ def test_rework_receipt_revokes_original_worker_submission_capability(tmp_path):
     digest = _terminal_job(db, case_id, "job-1")
     _submission(db, case_id)
     token = db.issue_case_capability(
-        case_id=case_id, session_id="worker-session", role="worker", actions=["submit"],
-        assignment_id="assignment-1", revision=1,
+        case_id=case_id,
+        session_id="worker-session",
+        role="worker",
+        actions=["submit"],
+        assignment_id="assignment-1",
+        revision=1,
     )
     db.record_case_evidence_read(
-        case_id=case_id, submission_id="submission-1", revision=1,
-        session_id="reviewer-session", ref_id="job:job-1",
+        case_id=case_id,
+        submission_id="submission-1",
+        revision=1,
+        session_id="reviewer-session",
+        ref_id="job:job-1",
     )
     db.record_case_review_receipt(
-        case_id=case_id, receipt_id="rework-receipt", submission_id="submission-1",
-        revision=1, reviewer_id="reviewer-session", verdict="rework_requested",
-        inspected_digests={"job:job-1": digest}, challenge={"reason": "clarify result"},
+        case_id=case_id,
+        receipt_id="rework-receipt",
+        submission_id="submission-1",
+        revision=1,
+        reviewer_id="reviewer-session",
+        verdict="rework_requested",
+        inspected_digests={"job:job-1": digest},
+        challenge={"reason": "clarify result"},
     )
 
     with pytest.raises(ScopeForbiddenError):
         db.validate_case_capability(
-            token, case_id=case_id, session_id="worker-session", action="submit",
-            assignment_id="assignment-1", revision=1, role="worker",
+            token,
+            case_id=case_id,
+            session_id="worker-session",
+            action="submit",
+            assignment_id="assignment-1",
+            revision=1,
+            role="worker",
         )
 
 
@@ -417,8 +493,12 @@ def test_case_capability_rejects_wrong_case_and_expired_token(tmp_path):
 
     with pytest.raises(ScopeForbiddenError):
         db.validate_case_capability(
-            token, case_id=other_case_id, session_id="worker-session",
-            action="submit", assignment_id="assignment-1", revision=1,
+            token,
+            case_id=other_case_id,
+            session_id="worker-session",
+            action="submit",
+            assignment_id="assignment-1",
+            revision=1,
         )
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     db._conn().execute(
@@ -427,8 +507,12 @@ def test_case_capability_rejects_wrong_case_and_expired_token(tmp_path):
     )
     with pytest.raises(ScopeForbiddenError):
         db.validate_case_capability(
-            token, case_id=case_id, session_id="worker-session",
-            action="submit", assignment_id="assignment-1", revision=1,
+            token,
+            case_id=case_id,
+            session_id="worker-session",
+            action="submit",
+            assignment_id="assignment-1",
+            revision=1,
         )
 
 
@@ -454,8 +538,15 @@ def test_closure_review_rejects_stale_read_for_non_challenge_reference(tmp_path)
         "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "
         "worker_session_id, expected_deliverable, active_turn_id, state, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)",
-        ("assignment-1", case_id, "manager-session", "worker-session", "registered output",
-         "worker-task-1", "2026-12-04T00:00:01+00:00"),
+        (
+            "assignment-1",
+            case_id,
+            "manager-session",
+            "worker-session",
+            "registered output",
+            "worker-task-1",
+            "2026-12-04T00:00:01+00:00",
+        ),
     )
     db._conn().execute(
         "INSERT INTO assignment_dispositions (turn_id, payload) VALUES (?, ?)",
@@ -463,8 +554,10 @@ def test_closure_review_rejects_stale_read_for_non_challenge_reference(tmp_path)
     )
     db._conn().execute(
         "UPDATE assignment_dispositions SET payload=? WHERE turn_id=?",
-        (json.dumps({"disposition": "completed", "evidence": ["job:job-1", "job:job-2"]}),
-         "worker-task-1"),
+        (
+            json.dumps({"disposition": "completed", "evidence": ["job:job-1", "job:job-2"]}),
+            "worker-task-1",
+        ),
     )
     db.submit_case_evidence(
         case_id=case_id,
@@ -474,10 +567,12 @@ def test_closure_review_rejects_stale_read_for_non_challenge_reference(tmp_path)
         assignment_id="assignment-1",
         task_id="worker-task-1",
         submitter_id="worker-session",
-        claims=[{
-            "claim": _CLAIM,
-            "evidence_refs": ["job:job-1", "job:job-2"],
-        }],
+        claims=[
+            {
+                "claim": _CLAIM,
+                "evidence_refs": ["job:job-1", "job:job-2"],
+            }
+        ],
     )
     db.record_case_evidence_read(
         case_id=case_id,

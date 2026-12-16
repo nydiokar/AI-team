@@ -10,21 +10,21 @@ This is NOT a quota source. The quota coordinator reads only the canonical
 `get_usage` SDK control request (`src/services/claude_usage_control.py`); it
 never reads the file this script writes.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
-
+from typing import Any
 
 CAPTURE_SCHEMA_VERSION = "claude-statusline-capture-v1"
 DEFAULT_REFRESH_INTERVAL_SEC = 60
 
 
-def _bucket(data: Dict[str, Any], key: str) -> Dict[str, Any]:
+def _bucket(data: dict[str, Any], key: str) -> dict[str, Any]:
     rate_limits = data.get("rate_limits") if isinstance(data.get("rate_limits"), dict) else {}
     bucket = rate_limits.get(key) if isinstance(rate_limits.get(key), dict) else {}
     return {
@@ -64,7 +64,7 @@ def _settings_path() -> Path:
     return (Path.home() / ".claude" / "settings.json").resolve()
 
 
-def _load_json_object(path: Path) -> Dict[str, Any]:
+def _load_json_object(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -74,7 +74,7 @@ def _load_json_object(path: Path) -> Dict[str, Any]:
     return data
 
 
-def _desired_statusline(repo_root: Path) -> Dict[str, Any]:
+def _desired_statusline(repo_root: Path) -> dict[str, Any]:
     return {
         "type": "command",
         "command": _statusline_command(repo_root),
@@ -82,7 +82,7 @@ def _desired_statusline(repo_root: Path) -> Dict[str, Any]:
     }
 
 
-def _statusline_synced(settings: Dict[str, Any], repo_root: Path) -> bool:
+def _statusline_synced(settings: dict[str, Any], repo_root: Path) -> bool:
     return settings.get("statusLine") == _desired_statusline(repo_root)
 
 
@@ -100,12 +100,14 @@ def _sync_statusline_settings(*, apply: bool) -> int:
         return 1
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings["statusLine"] = desired
-    settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    settings_path.write_text(
+        json.dumps(settings, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     print(f"claude statusLine updated: {settings_path}")
     return 0
 
 
-def _command_arg(args: list[str], name: str) -> Optional[str]:
+def _command_arg(args: list[str], name: str) -> str | None:
     try:
         idx = args.index(name)
     except ValueError:
@@ -129,7 +131,7 @@ def main() -> int:
         return 0
 
     sanitized = {
-        "captured_at": datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+        "captured_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
         "capture_schema_version": CAPTURE_SCHEMA_VERSION,
         "source": "claude_code_status_line",
         "source_schema_version": "claude-code-status-line-input-v1",
@@ -139,7 +141,10 @@ def main() -> int:
         },
         "source_version": data.get("version"),
     }
-    target = Path(explicit_target or os.getenv("CLAUDE_STATUS_LINE_JSON_PATH", "state/claude_statusline_latest.json"))
+    target = Path(
+        explicit_target
+        or os.getenv("CLAUDE_STATUS_LINE_JSON_PATH", "state/claude_statusline_latest.json")
+    )
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(sanitized, sort_keys=True), encoding="utf-8")

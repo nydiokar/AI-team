@@ -18,20 +18,21 @@ carriers then claim the pending rows (Stage 3). Rules honoured:
   * Nothing is held per row after activation: no executor, coroutine or
     polling task per pending/running (local or remote) turn.
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import threading
 import time
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel
 
 from .turn_admission import ALLOWANCE, SharedWaitingAllowance
-
 from .turn_queue import emit_turn_queue_changed
 
 logger = logging.getLogger(__name__)
@@ -62,8 +63,8 @@ class PreparedTurn(BaseModel):
     model_config = {"extra": "forbid", "frozen": True}
 
     action: str
-    payload: Dict[str, Any]
-    machine_id: Optional[str] = None
+    payload: dict[str, Any]
+    machine_id: str | None = None
 
 
 class SchedulerPassResult(BaseModel):
@@ -76,7 +77,7 @@ class SchedulerPassResult(BaseModel):
     blocked: int = 0
     withdrawn: int = 0
     waiting: int = 0
-    next_wake_sec: Optional[float] = None
+    next_wake_sec: float | None = None
     slot_waiting: int = 0
     lineage_recovered: int = 0
     carrier_requeued: int = 0
@@ -93,16 +94,19 @@ class SchedulerPassResult(BaseModel):
     claimed: int = 0
 
 
-PrepareFn = Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[PreparedTurn]]
-RecoverFn = Callable[[Dict[str, Any]], Awaitable[bool]]
+PrepareFn = Callable[[dict[str, Any], dict[str, Any]], Awaitable[PreparedTurn]]
+RecoverFn = Callable[[dict[str, Any]], Awaitable[bool]]
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 async def _activate_head(
-    db: Any, prepare: PrepareFn, head: Dict[str, Any], limit: int,
+    db: Any,
+    prepare: PrepareFn,
+    head: dict[str, Any],
+    limit: int,
 ) -> tuple[str, str | None]:
     """Prepare (outside the txn) + conditionally activate one head. Returns
     ``(outcome, machine_id)`` where ``machine_id`` is the carrier node id when
@@ -121,13 +125,13 @@ async def _activate_head(
         except TurnObsolete as ob:
             try:
                 await asyncio.to_thread(
-                    lambda: db.withdraw_turn(
-                        task_id, int(row["revision"]),
-                        actor=f"scheduler:obsolete:{ob.reason}"[:128],
-                        # [A82 Stage 4d] a withdrawn job notification's audit
-                        # record commits in the same txn (both or neither).
-                        audit_reason=ob.reason,
-                    )
+                    db.withdraw_turn,
+                    task_id,
+                    int(row["revision"]),
+                    actor=f"scheduler:obsolete:{ob.reason}"[:128],
+                    # [A82 Stage 4d] a withdrawn job notification's audit
+                    # record commits in the same txn (both or neither).
+                    audit_reason=ob.reason,
                 )
             except Exception:  # noqa: BLE001 — raced (edited/moved); next pass re-reads
                 logger.debug("event=turn_obsolete_withdraw_race task_id=%s", task_id)
@@ -139,14 +143,19 @@ async def _activate_head(
             # visible reason (``carrier_offline: <node>``).
             reason = getattr(e, "blocked_reason", None)
             changed = await asyncio.to_thread(
-                db.mark_turn_blocked, task_id,
-                reason if isinstance(reason, str) and reason
+                db.mark_turn_blocked,
+                task_id,
+                reason
+                if isinstance(reason, str) and reason
                 else f"prepare_failed: {type(e).__name__}: {str(e)[:200]}",
             )
             if changed:  # log on state change only, not every retry
                 logger.warning("event=turn_prepare_failed task_id=%s err=%s", task_id, e)
                 emit_turn_queue_changed(
-                    str(head.get("session_id") or ""), "blocked", turn_id=task_id, status="queued",
+                    str(head.get("session_id") or ""),
+                    "blocked",
+                    turn_id=task_id,
+                    status="queued",
                 )
             return "blocked", None
         expected_config = int(current["config_revision"])
@@ -165,7 +174,8 @@ async def _activate_head(
             return outcome, machine_id_out
         # Revision/config moved under us: re-read the head and re-prepare.
         fresh = [
-            h for h in await asyncio.to_thread(db.select_eligible_turn_heads, limit)
+            h
+            for h in await asyncio.to_thread(db.select_eligible_turn_heads, limit)
             if str(h["id"]) == task_id
         ]
         if not fresh:
@@ -179,9 +189,9 @@ async def run_scheduler_pass(
     prepare: PrepareFn,
     *,
     limit: int = ACTIVATION_LIMIT_PER_PASS,
-    allowance: Optional[SharedWaitingAllowance] = None,
-    recover_lineage: Optional[RecoverFn] = None,
-    void_lineage: Optional[RecoverFn] = None,
+    allowance: SharedWaitingAllowance | None = None,
+    recover_lineage: RecoverFn | None = None,
+    void_lineage: RecoverFn | None = None,
 ) -> SchedulerPassResult:
     """One bounded activation pass. ``prepare(head, row)`` builds the
     execution payload for the full row (outside any transaction).
@@ -197,7 +207,9 @@ async def run_scheduler_pass(
                 if await recover_lineage(row):
                     result.lineage_recovered += 1
             except Exception as e:  # noqa: BLE001 — stays pending; retried later
-                logger.debug("event=turn_lineage_recovery_error task_id=%s err=%s", row.get("id"), e)
+                logger.debug(
+                    "event=turn_lineage_recovery_error task_id=%s err=%s", row.get("id"), e
+                )
     if void_lineage is not None:
         # [A82 Stage 4b] Void the Case lineage of withdrawn turns (session
         # close) that the live closer could not finish (a writer lease still
@@ -211,8 +223,9 @@ async def run_scheduler_pass(
             except Exception as e:  # noqa: BLE001 — stays void; retried later
                 result.void_outstanding += 1
                 logger.debug("event=turn_void_lineage_error task_id=%s err=%s", row.get("id"), e)
-    heads: List[Dict[str, Any]] = await asyncio.to_thread(
-        db.select_eligible_turn_heads, limit,
+    heads: list[dict[str, Any]] = await asyncio.to_thread(
+        db.select_eligible_turn_heads,
+        limit,
     )
     result.selected = len(heads)
     now_iso = _utc_now_iso()
@@ -224,7 +237,9 @@ async def run_scheduler_pass(
             try:
                 await asyncio.to_thread(
                     lambda: db.withdraw_turn(
-                        task_id, int(head["revision"]), actor="scheduler:expired",
+                        task_id,
+                        int(head["revision"]),
+                        actor="scheduler:expired",
                     )
                 )
                 result.withdrawn += 1
@@ -233,7 +248,10 @@ async def run_scheduler_pass(
                 continue
             # [A82 Stage 6 F3] post-commit UI invalidation (obsolete automation).
             emit_turn_queue_changed(
-                str(head.get("session_id") or ""), "withdrawn", turn_id=task_id, status="withdrawn",
+                str(head.get("session_id") or ""),
+                "withdrawn",
+                turn_id=task_id,
+                status="withdrawn",
             )
             continue
         outcome, activated_machine_id = await _activate_head(db, prepare, head, limit)
@@ -242,7 +260,9 @@ async def run_scheduler_pass(
             # obsolete automation withdrawn). Blocked heads signal only on a
             # reason CHANGE (in _activate_head), never every fallback tick.
             emit_turn_queue_changed(
-                str(head.get("session_id") or ""), outcome, turn_id=str(head["id"]),
+                str(head.get("session_id") or ""),
+                outcome,
+                turn_id=str(head["id"]),
                 status="pending" if outcome == "activated" else "withdrawn",
             )
         if outcome == "activated":
@@ -253,6 +273,7 @@ async def run_scheduler_pass(
             if activated_machine_id:
                 try:
                     from src.control.node_inspector import _nudge_worker as _nw
+
                     asyncio.create_task(_nw(activated_machine_id, db))
                 except Exception:  # noqa: BLE001 — nudge is best-effort
                     pass
@@ -271,14 +292,15 @@ async def run_scheduler_pass(
         await asyncio.to_thread(refresh)
     shared = allowance if allowance is not None else ALLOWANCE
     generation = shared.snapshot_generation()
-    totals: Dict[str, int] = await asyncio.to_thread(db.managed_waiting_totals)
+    totals: dict[str, int] = await asyncio.to_thread(db.managed_waiting_totals)
     # [A82 Stage 7] The legacy gate counts unstarted grants too: a carrier
     # release (claimed → pending) committed by an out-of-process task server
     # (MESH_EMBEDDED_SERVER=false) then never lowers the true figure below the
     # cache; a start only over-counts until the next (bounded) refresh.
     result.claimed = int(totals.get("claimed", 0))
     result.refresh_deferred = not shared.refresh_managed(
-        totals["count"] + result.claimed, generation,
+        totals["count"] + result.claimed,
+        generation,
     )
     result.waiting = int(totals["queued"])
     result.pending = int(totals["count"]) - int(totals["queued"])
@@ -287,7 +309,7 @@ async def run_scheduler_pass(
         wake = await asyncio.to_thread(db.next_turn_wake_at)
         if wake:
             try:
-                delay = (datetime.fromisoformat(wake) - datetime.now(tz=timezone.utc)).total_seconds()
+                delay = (datetime.fromisoformat(wake) - datetime.now(tz=UTC)).total_seconds()
                 result.next_wake_sec = max(0.05, delay)
             except ValueError:
                 result.next_wake_sec = None
@@ -295,9 +317,11 @@ async def run_scheduler_pass(
 
 
 def _next_timeout(
-    res: SchedulerPassResult, limit: int, safety_net_sec: float,
-    slot_backoff_sec: Optional[float] = None,
-) -> Optional[float]:
+    res: SchedulerPassResult,
+    limit: int,
+    safety_net_sec: float,
+    slot_backoff_sec: float | None = None,
+) -> float | None:
     """[A82 Stage 6 F1] A deferred allowance refresh keeps the bounded fallback
     wake: the admission that blocked it may end without committing (replay,
     DB-side refusal) and never hint, and legacy puts never hint either, so the
@@ -311,9 +335,11 @@ def _next_timeout(
 
 
 def _wake_timeout(
-    res: SchedulerPassResult, limit: int, safety_net_sec: float,
-    slot_backoff_sec: Optional[float] = None,
-) -> Optional[float]:
+    res: SchedulerPassResult,
+    limit: int,
+    safety_net_sec: float,
+    slot_backoff_sec: float | None = None,
+) -> float | None:
     """When to run the next pass without a hint: immediately if the pass hit
     its LIMIT (more eligible heads may remain); at the earliest time a delayed
     or backed-off head becomes eligible; for heads waiting on their own slot
@@ -383,11 +409,11 @@ class TurnChangeSubscription:
             self._pending = False
             self._event.clear()
 
-    async def wait(self, timeout: Optional[float]) -> bool:
+    async def wait(self, timeout: float | None) -> bool:
         try:
             await asyncio.wait_for(self._event.wait(), timeout=timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     def close(self) -> None:
@@ -422,10 +448,10 @@ class TurnScheduler:
         *,
         fallback_sec: float = FALLBACK_INTERVAL_SEC,
         limit: int = ACTIVATION_LIMIT_PER_PASS,
-        allowance: Optional[SharedWaitingAllowance] = None,
+        allowance: SharedWaitingAllowance | None = None,
         safety_net_sec: float = SAFETY_NET_SEC,
-        recover_lineage: Optional[RecoverFn] = None,
-        void_lineage: Optional[RecoverFn] = None,
+        recover_lineage: RecoverFn | None = None,
+        void_lineage: RecoverFn | None = None,
     ) -> None:
         self._db = db
         self._prepare = prepare
@@ -436,7 +462,7 @@ class TurnScheduler:
         self._slot_backoff_k = 0
         self._limit = limit
         self._allowance = allowance
-        self._changes: Optional[TurnChangeSubscription] = None
+        self._changes: TurnChangeSubscription | None = None
         self._running = False
         self._last_error_log = 0.0
         self.passes = 0
@@ -464,21 +490,28 @@ class TurnScheduler:
         try:
             while self._running:
                 changes.clear()
-                timeout: Optional[float] = None
+                timeout: float | None = None
                 try:
                     res = await run_scheduler_pass(
-                        self._db, self._prepare, limit=self._limit,
-                        allowance=self._allowance, recover_lineage=self._recover_lineage,
+                        self._db,
+                        self._prepare,
+                        limit=self._limit,
+                        allowance=self._allowance,
+                        recover_lineage=self._recover_lineage,
                         void_lineage=self._void_lineage,
                     )
                     self.passes += 1
                     if res.activated:
                         self._slot_backoff_k = 0
                     slot_backoff = min(
-                        self._fallback_sec * (2 ** self._slot_backoff_k), SLOT_BACKOFF_CAP_SEC,
+                        self._fallback_sec * (2**self._slot_backoff_k),
+                        SLOT_BACKOFF_CAP_SEC,
                     )
                     timeout = _next_timeout(
-                        res, self._limit, self._safety_net_sec, slot_backoff,
+                        res,
+                        self._limit,
+                        self._safety_net_sec,
+                        slot_backoff,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -501,7 +534,7 @@ class TurnScheduler:
 
 
 _ACTIVE_LOCK = threading.Lock()
-_ACTIVE: Optional[TurnScheduler] = None
+_ACTIVE: TurnScheduler | None = None
 
 
 def _register(scheduler: TurnScheduler) -> None:

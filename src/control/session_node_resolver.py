@@ -1,4 +1,5 @@
 """Resolve an unpinned session create onto a mesh node that owns the repo."""
+
 from __future__ import annotations
 
 import json
@@ -63,6 +64,7 @@ def resolve_unpinned_session_node(*, backend: str, repo_path: str) -> str | None
 
     try:
         from config import config
+
         if not config.mesh.enabled:
             return None
     except (AttributeError, ImportError, TypeError, ValueError) as exc:

@@ -22,10 +22,14 @@ def test_body_cap_concurrency_gate_rejects_before_second_request_body_is_read():
             await send({"type": "http.response.body", "body": b"ok"})
 
         middleware: BodyCapMiddleware = BodyCapMiddleware(
-            app, rules=[(r"/api/manager", 1024, 1)],
+            app,
+            rules=[(r"/api/manager", 1024, 1)],
         )
         scope: dict[str, object] = {
-            "type": "http", "method": "POST", "path": "/api/manager", "headers": [],
+            "type": "http",
+            "method": "POST",
+            "path": "/api/manager",
+            "headers": [],
         }
 
         async def receive():
@@ -63,10 +67,14 @@ def test_body_cap_stalled_pre_auth_body_expires_before_route_or_authentication()
             app_calls += 1
 
         middleware: BodyCapMiddleware = BodyCapMiddleware(
-            app, rules=[(r"/api/cases/[^/]+/submissions", 65536, 4)], read_deadline_sec=0.01,
+            app,
+            rules=[(r"/api/cases/[^/]+/submissions", 65536, 4)],
+            read_deadline_sec=0.01,
         )
         scope: dict[str, object] = {
-            "type": "http", "method": "POST", "path": "/api/cases/case-1/submissions",
+            "type": "http",
+            "method": "POST",
+            "path": "/api/cases/case-1/submissions",
             "headers": [],
         }
 
@@ -98,10 +106,14 @@ def test_body_cap_rejects_oversize_content_length_before_reading_body():
             app_calls += 1
 
         middleware: BodyCapMiddleware = BodyCapMiddleware(
-            app, rules=[(r"/api/cases", 4, 2)], read_deadline_sec=1,
+            app,
+            rules=[(r"/api/cases", 4, 2)],
+            read_deadline_sec=1,
         )
         scope: dict[str, object] = {
-            "type": "http", "method": "POST", "path": "/api/cases",
+            "type": "http",
+            "method": "POST",
+            "path": "/api/cases",
             "headers": [(b"content-length", b"5")],
         }
 
@@ -151,10 +163,20 @@ def test_control_api_installs_deadline_and_bounded_case_birth_body_gate():
     assert app.options["read_deadline_sec"] == _BODY_READ_DEADLINE_SEC
     assert (r"/api/turn-requests/[^/]+/resolve-recovery", 16 * 1024, 4) in app.options["rules"]
     assert (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4) in app.options["rules"]
-    assert (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4) in app.options["rules"]
+    assert (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4) in app.options[
+        "rules"
+    ]
     assert (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2) in app.options["rules"]
-    assert (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4) in app.options["rules"]
-    assert (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4) in app.options["rules"]
+    assert (
+        r"/api/sessions/[^/]+/turn-requests",
+        _TURN_REQUESTS_MAX_REQUEST_BYTES,
+        4,
+    ) in app.options["rules"]
+    assert (
+        r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)",
+        16 * 1024,
+        4,
+    ) in app.options["rules"]
     assert (r"/api/cases", _CASE_INTAKE_MAX_REQUEST_BYTES, 1) in app.options["rules"]
     assert (r"/api/cases/[^/]+/spec", _CASE_SPEC_MAX_REQUEST_BYTES, 1) in app.options["rules"]
     assert (r"/api/cases/[^/]+(?:/.*)?", 256 * 1024, 4) in app.options["rules"]
