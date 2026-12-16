@@ -20,7 +20,8 @@ from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from src.services.session_service import SessionService
 from src.services.session_store import SessionStore
-from tests.test_codex_managed_turns import h, managed_rows, owners  # noqa: F401  (fixture)
+from tests.test_codex_managed_turns import h as h  # noqa: F401  (fixture)
+from tests.test_codex_managed_turns import managed_rows, owners
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (db fixture)
     NODE,
     NOW,
@@ -28,8 +29,8 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (db fixtu
     _row,
     _sess,
     _worker,
-    db,
 )
+from tests.test_turn_queue_carrier_integration import db as db
 
 
 def _codex_carrier(tmp_path, http, backend, incarnation: str = "inc-1"):

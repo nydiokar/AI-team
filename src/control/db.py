@@ -2863,14 +2863,17 @@ class MeshDB:
 
     @staticmethod
     def _parse_dt(value: Any) -> datetime | None:
+        """Normalize stored timestamps to the claim reaper's legacy naive UTC clock."""
         if not value:
             return None
+        raw = str(value)
         try:
-            dt = datetime.fromisoformat(str(value))
-        except Exception:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
             try:
-                dt = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S.%f")
-            except Exception:
+                # The old writer allowed non-padded components; these values were UTC.
+                dt = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC)
+            except ValueError:
                 return None
         if dt.tzinfo is not None:
             return dt.astimezone(UTC).replace(tzinfo=None)

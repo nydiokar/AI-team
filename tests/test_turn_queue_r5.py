@@ -17,9 +17,9 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _run_one,
     _seed_session_turn,
     _worker,
-    db,
-    real_claude,
 )
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_integration import real_claude as real_claude
 from tests.test_turn_queue_carrier_recovery import _claims
 from tests.test_turn_queue_r2 import _managed_in_thread, _wait_query
 from tests.test_turn_queue_r4 import _END, _EOFClient

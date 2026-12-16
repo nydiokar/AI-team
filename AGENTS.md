@@ -62,7 +62,8 @@ When the objective is open-ended ("continue the project", "advance the work", "d
   uv run --locked pytest <targets> --run-e2e` — do not run it). Enforced by the `.claude/hooks/pytest_guard.py` PreToolUse
   hook; pick targets with the `running-targeted-tests` skill.
 - **Python verification.** Before closing a Python change, run `uv run --locked ruff check .`,
-  `uv run --locked ruff format --check .`, `uv run --locked python scripts/quality/check_types.py`,
+  `uv run --locked ruff format --check .`, `uv run --locked python scripts/quality/check_ruff_debt.py`,
+  `uv run --locked python scripts/quality/check_types.py`,
   and the targeted tests for the changed behavior. Run the architecture contract for ownership
   changes. See [Python quality](docs/PYTHON_QUALITY.md) for safe fixes and the full CI verification.
 - **Checking the running gateway.** Use `curl http://127.0.0.1:9003/health` — a read-only

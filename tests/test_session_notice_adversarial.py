@@ -14,7 +14,8 @@ from src.control.telemetry_store import TelemetryStore
 from src.core.telemetry import TelemetryContext, build_event
 from src.core.telemetry_adapters.claude_stream_json import ClaudeStreamJsonAdapter
 from tests.stage8a_legacy import enqueue_pre_cutover
-from tests.test_control_api import _auth, client, orch  # noqa: F401
+from tests.test_control_api import _auth, orch  # noqa: F401
+from tests.test_control_api import client as client
 from tests.test_transcript_read_a81 import _session
 
 

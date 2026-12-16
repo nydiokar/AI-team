@@ -559,7 +559,7 @@ def _token_json(raw: Any) -> dict[str, Any]:
         return raw
     try:
         out = json.loads(raw) if raw else {}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return out if isinstance(out, dict) else {}
 
@@ -2624,10 +2624,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         for row in self.approval_service.list(limit=200):
             if row.get("action") != action:
                 continue
-            try:
-                payload = json.loads(row.get("payload") or "{}")
-            except Exception:
-                continue
+            payload = _token_json(row.get("payload"))
             if payload.get("case_id") == case_id and payload.get("generation") == generation:
                 return row
         return None
@@ -3144,10 +3141,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         for row in self.approval_service.list(limit=200):
             if row.get("action") != CASE_RESUME_APPROVAL_ACTION:
                 continue
-            try:
-                payload = json.loads(row.get("payload") or "{}")
-            except Exception:
-                continue
+            payload = _token_json(row.get("payload"))
             if (
                 payload.get("case_id") == case_id
                 and str(payload.get("paused_task_id") or "") == paused_task_id
@@ -8645,7 +8639,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             # Normalize to absolute path so relative vs absolute variants
             # of the same file don't bypass the inflight dedup check.
-            path_key = str(Path(file_path).resolve())
+            path_key = str(await asyncio.to_thread(Path(file_path).resolve))
             if path_key in self._inflight_paths:
                 logger.info(f"event=task_skipped reason=already_inflight file={file_path}")
                 return

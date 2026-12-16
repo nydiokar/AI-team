@@ -807,3 +807,17 @@ def test_lifespan_skips_local_node_when_local_execution_disabled(tmp_path, monke
     monkeypatch.setattr(cfg.system, "local_execution_enabled", True)
     asyncio.run(_run())
     assert db.get_node(host) is not None, "self-node must still register when local execution is on"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-01-02T03:04:05.100000", "2026-01-02T03:04:05.100000"),
+        ("2026-01-02T05:04:05.100000+02:00", "2026-01-02T03:04:05.100000"),
+        ("2026-1-2 03:04:05.1", "2026-01-02T03:04:05.100000"),
+        ("invalid", None),
+    ],
+)
+def test_claim_clock_preserves_legacy_utc_comparisons(raw: str, expected: str | None) -> None:
+    parsed = MeshDB._parse_dt(raw)
+    assert (parsed.isoformat() if parsed else None) == expected

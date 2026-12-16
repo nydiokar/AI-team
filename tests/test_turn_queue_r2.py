@@ -30,8 +30,8 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _seed_turn,
     _spooled,
     _worker,
-    db,
 )
+from tests.test_turn_queue_carrier_integration import db as db
 from tests.test_turn_queue_carrier_recovery import fake_psutil
 from tests.test_turn_queue_sdk_ownership import (
     _assistant,

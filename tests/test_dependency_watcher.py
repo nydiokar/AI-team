@@ -71,3 +71,25 @@ async def test_watcher_dispatches_coroutine_callback() -> None:
     handler = TaskFileHandler(callback, loop)
     handler._process_file("example.task.md")
     assert await asyncio.wait_for(delivered, timeout=1) == "example.task.md"
+
+
+async def test_gateway_resolves_watched_path_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from types import SimpleNamespace
+
+    import src.orchestrator as orchestrator
+
+    event_loop_thread = threading.get_ident()
+    calls: list[int] = []
+
+    def resolve() -> str:
+        calls.append(threading.get_ident())
+        return "/normalized/task.md"
+
+    monkeypatch.setattr(orchestrator, "Path", lambda _: SimpleNamespace(resolve=resolve))
+    gateway = SimpleNamespace(_inflight_paths={"/normalized/task.md"})
+    await orchestrator.TaskOrchestrator._handle_new_task_file(gateway, "task.md")
+    assert len(calls) == 1
+    assert calls[0] != event_loop_thread

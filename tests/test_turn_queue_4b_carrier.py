@@ -34,9 +34,9 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _seed_session_turn,
     _sess,
     _worker,
-    db,
-    real_claude,
 )
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_integration import real_claude as real_claude
 from tests.test_turn_queue_carrier_recovery import _poll_once, _RecordingHTTP
 from tests.test_turn_queue_sdk_ownership import (
     _assistant,

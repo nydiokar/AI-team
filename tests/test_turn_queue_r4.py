@@ -25,10 +25,11 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _seed_turn,
     _spooled,
     _worker,
-    db,
-    real_claude,
 )
-from tests.test_turn_queue_carrier_recovery import _claims, admin  # noqa: F401
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_integration import real_claude as real_claude
+from tests.test_turn_queue_carrier_recovery import _claims  # noqa: F401
+from tests.test_turn_queue_carrier_recovery import admin as admin
 from tests.test_turn_queue_r2 import _managed_in_thread, _wait_query
 from tests.test_turn_queue_sdk_ownership import (
     _assistant,

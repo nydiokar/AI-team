@@ -137,14 +137,10 @@ def test_get_mesh_health_singleton(monkeypatch):
     monkeypatch.setattr(_s.config.mesh, "mesh_health_window_size", 10)
     monkeypatch.setattr(_s.config.mesh, "mesh_health_failure_threshold", 5)
 
-    from src.control.mesh_health import _health, get_mesh_health
+    from src.control import mesh_health
 
-    _health = None  # force re-creation from config
-    import importlib
+    monkeypatch.setattr(mesh_health, "_health", None)
 
-    mod = importlib.import_module("src.control.mesh_health")
-    mod._health = None
-
-    h1 = get_mesh_health()
-    h2 = get_mesh_health()
+    h1 = mesh_health.get_mesh_health()
+    h2 = mesh_health.get_mesh_health()
     assert h1 is h2  # same instance

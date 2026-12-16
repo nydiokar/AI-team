@@ -25,6 +25,7 @@ from datetime import datetime
 import pytest
 
 from src.control.db import MeshDB
+from src.control.turn_queue import OwnershipConflictError
 from src.core.interfaces import Session, SessionStatus
 
 NOW = datetime(2026, 9, 25, 12, 0, 0)
@@ -245,13 +246,8 @@ def test_OWN03_start_is_once_only_for_a_token(tmp_path):
         db, task_id="t-1", node_id="worker-a", carrier_kind="gateway_local", incarnation_id="inc-a"
     )
     _managed_start(db, task_id="t-1", claim_token=token)
-    # A different token must be refused (typed failure or falsy authorization).
-    refused = None
-    try:
-        refused = _managed_start(db, task_id="t-1", claim_token="some-other-token")
-    except Exception as e:  # noqa: BLE001
-        refused = False
-    assert not refused, "a foreign token was allowed to start an already-started turn"
+    with pytest.raises(OwnershipConflictError, match="foreign/superseded token"):
+        _managed_start(db, task_id="t-1", claim_token="some-other-token")
 
 
 # --------------------------------------------------------------------------- #

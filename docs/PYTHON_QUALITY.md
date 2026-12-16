@@ -16,6 +16,7 @@ Run from the repository root with uv 0.13.16.
 ```bash
 uv sync --locked --extra telegram
 uv run --locked ruff check .
+uv run --locked python scripts/quality/check_ruff_debt.py
 uv run --locked ruff check . --fix --no-unsafe-fixes
 uv run --locked ruff format .
 uv run --locked ruff format --check .
@@ -148,3 +149,64 @@ endpoint returned no rules. A repository administrator must protect
 `main` and require both `CI / test` and `CI / isolated-docker` to prevent
 merging or direct pushes around the checks. The workflow itself propagates
 a failure from every quality step.
+
+
+## Deferred Ruff regression gate
+
+CI checks `F811`, `F841`, `DTZ`, `ASYNC`, `S110`, `S112` and `BLE001`
+with the locked Ruff JSON reporter. These rules cover redefinitions, lost
+assignments, datetime representation, event-loop blocking, and exception
+handling. The original clean checks still run directly. F811 is strict
+there too after the fixture cleanup.
+
+The debt scan includes tracked Python files even if ignored, plus visible
+untracked Python files for local feedback. It uses an isolated Ruff policy
+and processes inline waivers as findings. The ledger records a repository
+path, rule, normalized message, and hash of the enclosing named scope and
+syntax. F811 includes the original declaration and drops the absolute
+origin line from its message. Formatting, comments and line movement do
+not increase debt. Meaningful edits to an inherited statement or exception
+handler can change its fingerprint. Resolve or review the affected finding
+before moving it to a new source identity.
+
+CI compares each occurrence in the committed ledger to the trusted base
+commit's ledger. The first rollout uses the immutable snapshot in
+`408fefe` while the base has no ledger. Adding ledger entries or restoring
+retired entries fails CI, even when the edited ledger matches the source.
+New findings print their location, rule and message. Once a finding is
+resolved, retire its entries before committing:
+
+```bash
+uv run --locked python scripts/quality/check_ruff_debt.py --reduce
+uv run --locked python scripts/quality/check_ruff_debt.py
+uv run --locked pytest --tb=short tests/test_ruff_debt_gate.py
+```
+
+The failure-injection test exercises a newly added finding hidden behind
+`noqa`, duplicate counts, ignore configuration, ledger expansion, stale
+entries and retirement against both bootstrap and regular base commits.
+Changes to the checker, selected policy or initial snapshot require review
+of the enforcement files themselves. Require the existing CI jobs and
+enforcement-file review through repository protections to make this policy
+mandatory for all merges.
+
+The initial isolated scan counted 1,367 findings, including pre-existing
+inline waivers. The follow-up retires 90 and leaves 1,277 inherited.
+Explicit pytest fixture re-exports preserve registration and retire 79
+F811 findings. The mesh-health singleton test no longer redefines an
+import, and the worker authorization test now expects the exact fencing
+exception. Approval recovery skips malformed stored objects and still
+recognizes rejected proposals. The claim reaper preserves legacy naive
+UTC subtraction while handling offsets, and watcher path resolution
+runs outside the event loop.
+
+Intentional cleanup boundaries still include best-effort scheduler nudges
+with polling as a backstop, rollback cleanup that preserves the primary
+error, and parser fallbacks for known historical formats. They stay
+visible in the ledger until their behavior is verified in context.
+
+| Risk | Remaining work |
+|---|---|
+| High | Watcher process ownership and blocking launch work. [Issue #363](https://github.com/nydiokar/AI-team/issues/363) |
+| High | Silent and broad failure handling in recovery, storage, scheduler, and authority configuration. [Issue #364](https://github.com/nydiokar/AI-team/issues/364) |
+| Moderate to low | Timestamp contracts, remaining filesystem and polling findings, and unused assignments. [Issue #365](https://github.com/nydiokar/AI-team/issues/365) |

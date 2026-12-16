@@ -18,9 +18,10 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _seed_turn,
     _spooled,
     _worker,
-    db,
 )
-from tests.test_turn_queue_carrier_recovery import _claims, _crashing_backend, admin  # noqa: F401
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_recovery import _claims, _crashing_backend  # noqa: F401
+from tests.test_turn_queue_carrier_recovery import admin as admin
 
 H = {"Authorization": f"Bearer {TOKEN}"}
 

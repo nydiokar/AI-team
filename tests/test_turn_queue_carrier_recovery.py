@@ -32,9 +32,9 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _sess,
     _spooled,
     _worker,
-    db,
-    real_claude,
 )
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_integration import real_claude as real_claude
 from tests.test_turn_queue_sdk_ownership import (
     _assistant,
     _emit_autonomous,

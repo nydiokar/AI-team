@@ -27,6 +27,7 @@ import asyncio
 import json
 import socket
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1737,3 +1738,26 @@ def test_latest_context_replaces_historical_write_and_uses_its_model(tmp_path, m
     assert estimate["usd"] == 0.15
     assert estimate["economics"]["context_used_ratio"] == 0.2
     assert orch._recommended_resume_mode("mgr-1") == "in_place"
+
+
+@pytest.mark.parametrize("invalid", ["{", "null", "[]", "123", '"legacy"'])
+def test_case_approval_lookup_skips_non_object_payloads(invalid: str) -> None:
+    for action, payload, lookup, lookup_key in (
+        (
+            "recover_manager",
+            {"case_id": "case", "generation": 2},
+            TaskOrchestrator._find_case_generation_approval,
+            ("recover_manager", "case", 2),
+        ),
+        (
+            CASE_RESUME_APPROVAL_ACTION,
+            {"case_id": "case", "paused_task_id": "paused"},
+            TaskOrchestrator._find_case_pause_approval,
+            ("case", "paused"),
+        ),
+    ):
+        rejected = {"action": action, "payload": json.dumps(payload), "status": "rejected"}
+        service = SimpleNamespace(
+            list=lambda **_: [{"action": action, "payload": invalid}, rejected]
+        )
+        assert lookup(SimpleNamespace(approval_service=service), *lookup_key) is rejected

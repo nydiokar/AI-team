@@ -31,8 +31,8 @@ from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures
     _run_one,
     _seed_turn,
     _worker,
-    db,
 )
+from tests.test_turn_queue_carrier_integration import db as db
 
 
 class _Conflict(_FakeBackend):

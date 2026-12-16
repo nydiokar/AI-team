@@ -60,13 +60,23 @@ def source_identity(
 
 
 def scan() -> dict[Fingerprint, list[Location]]:
+    paths = sorted(
+        {
+            name
+            for name in git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split(
+                "\0"
+            )
+            if Path(name).suffix in {".py", ".pyi"} and Path(name).is_file()
+        }
+    )
+    if not paths:
+        return {}
     result = subprocess.run(
         [
             sys.executable,
             "-m",
             "ruff",
             "check",
-            ".",
             "--select",
             RULES,
             "--isolated",
@@ -75,6 +85,8 @@ def scan() -> dict[Fingerprint, list[Location]]:
             "--ignore-noqa",
             "--output-format",
             "json",
+            "--",
+            *paths,
         ],
         capture_output=True,
         text=True,
@@ -143,7 +155,8 @@ def main() -> int:
     findings = scan()
     current = Counter({key: len(locations) for key, locations in findings.items()})
     allowed = load_baseline(BASELINE.read_text())
-    expansion = allowed - trusted_baseline(args.base, args.bootstrap) if args.base else Counter()
+    trusted = trusted_baseline(args.base, args.bootstrap) if args.base else allowed
+    expansion = allowed - trusted
     new = current - allowed
     resolved = allowed - current
     for path, rule, message, identity in sorted(new):
@@ -154,6 +167,8 @@ def main() -> int:
     for (path, rule, message, _identity), count in sorted(expansion.items()):
         print(f"{path}: unauthorized baseline addition ({count} × {rule}) {message}")
 
+    if resolved and not args.reduce:
+        print("Run python scripts/quality/check_ruff_debt.py --reduce to retire resolved entries.")
     if args.reduce and not new:
         BASELINE.write_text(
             "".join(
@@ -161,10 +176,10 @@ def main() -> int:
             )
         )
     print(
-        f"Ruff debt: {new.total()} new, {resolved.total()} resolved, "
+        f"Ruff debt: {new.total()} new, {(trusted - current).total()} resolved, "
         f"{(allowed & current).total()} inherited, {expansion.total()} unauthorized baseline additions"
     )
-    return int(bool(new or expansion))
+    return int(bool(new or expansion or (resolved and not args.reduce)))
 
 
 if __name__ == "__main__":
