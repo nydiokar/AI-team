@@ -3,13 +3,13 @@ digraph Autonomy {
   node [shape=box, style="rounded,filled", fontname="sans-serif", fontsize=11, margin=".18,.11", color="#285471", fillcolor="#e8f4fc", fontcolor="#102e43"];
   edge [arrowsize=.67, color="#42647b", fontname="sans-serif", fontsize=9, fontcolor="#21435b"];
   M0 [label="M0 · Baseline and fixtures\nT01–T02 · V01–V02"];
-  M1 [label="M1 · Protected Case acceptance\nT03–T05 · V03–V06, I01"];
-  M2 [label="M2 · Bounded recovery and progression\nT06–T09 · V07–V10, I02–I05"];
+  M1 [label="M1 · Intent through verified acceptance\nT03 → T05 → T04 · V03–V06, I01"];
+  M2 [label="M2 · Bounded recovery and progression\nT07 → T06 → T08 → T09 · V07–V10, I02–I05"];
   M3 [label="M3 · Three project profiles\nT10–T12 · V11–V13, E01–E03"];
-  M4 [label="M4 · Reviewer and carrier qualification\nT13–T14 · Q01–Q02"];
-  M5 [label="M5 · Useful work and repeated trials\nT15–T16 · E04, Q03–Q04", fillcolor="#d8eee4", color="#317050"];
+  M4 [label="M4 · Reviewer and carrier qualification\nT13 + T14 prechecks before protected commissioning\nQ01–Q02 before pilot enrollment"];
+  M5 [label="M5 · Useful work and repeated trials\nT15 → T16 · E04, Q03–Q04", fillcolor="#d8eee4", color="#317050"];
   A111 [label="A111 / #292\nExisting protected Case programme", fillcolor="#f4eefc", color="#66518a"];
-  proof [label="Existing release evidence\nA102 · A105 · #228", fillcolor="#f4eefc", color="#66518a"];
+  proof [label="Required field evidence\nA102 · A105 · #228", fillcolor="#f4eefc", color="#66518a"];
   profiles [label="Flow Markets synthetic research\nEngineering · evidence reconciliation", fillcolor="#f4eefc", color="#66518a"];
   M0 -> M1 -> M2 -> M3 -> M4 -> M5;
   { rank=same; A111; M1; }
