@@ -19,6 +19,9 @@ updated_at: "2026-12-05T14:01:12.158703+00:00"
 `218b6b4`, schema 53; both workers remain on a different build and were not restarted. The
 protected-Case feature flag remains default-off, and P3/P5/P6 remain open.
 **Issue:** [#292](https://github.com/nydiokar/AI-team/issues/292) — execution entry point; this packet owns scope/state/evidence.
+The [minimum software autonomy programme](../../docs/autonomous-agent-system/PROGRAMME.md)
+uses A111 stage receipts for its engineering lane. See [#352](https://github.com/nydiokar/AI-team/issues/352)
+for that Manager entry. Record compatible evidence here once, including the engineering half of P6.
 **Authorization:** operator-requested autonomous implementation, verification and shipping
 within this packet and the repository workflow. Make routine engineering decisions and
 finish each stage without renewed permission; reserved empirical/operational decisions

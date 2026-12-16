@@ -1,6 +1,6 @@
 # Minimum software autonomy and model assignment
 
-[Master specification](../AUTONOMOUS_AGENT_SYSTEM_SPEC.md) · [Full backlog](BACKLOG.md) · [Verification](VERIFICATION.md)
+[Programme entry and dispatch gates](PROGRAMME.md) · [Master specification](../AUTONOMOUS_AGENT_SYSTEM_SPEC.md) · [Full backlog](BACKLOG.md) · [Verification](VERIFICATION.md)
 
 Use this guide to dispatch the smallest usable engineering lane when compute, tokens and operator time are scarce. The 16 task IDs, full milestone dependencies and release gates still govern the full programme. A lane result attaches to the existing task with its exact scope. The Manager leaves the parent task open until all of its requirements pass.
 

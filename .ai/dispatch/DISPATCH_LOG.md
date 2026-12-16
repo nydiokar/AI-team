@@ -41,9 +41,19 @@ rollout; a separate investigation job does not gate starting the build.
 <a id="A119"></a>
 <a id="A120"></a>
 <a id="A121"></a>
+<a id="A122"></a>
+<a id="A123"></a>
+<a id="A124"></a>
+<a id="A125"></a>
+<a id="A126"></a>
 
 | # | Dispatch | Date | Level | Status | One-line |
 |---|---|---|---|---|---|
+| A122 | `AGENT_122_AUTONOMY_BASELINE.md` | 2026-12-16 | 3 | ready | [#352](https://github.com/nydiokar/AI-team/issues/352) · Start the minimum software autonomy programme with a pinned lane, writer map and independent engineering oracle. |
+| A123 | `AGENT_123_AUTONOMY_PROTECTED_CASE.md` | 2026-12-16 | 3 | blocked | After A122, consume A111 P1–P3 and prove one protected Case from intake through independent closure. |
+| A124 | `AGENT_124_AUTONOMY_PROGRESSION.md` | 2026-12-16 | 3 | blocked | After A123, prove enforced bounds, automatic progression, repair, recovery and actionable read-back through A111 P4. |
+| A125 | `AGENT_125_AUTONOMY_QUALIFICATION.md` | 2026-12-16 | 3 | blocked | After A124, qualify the exact engineering profile, reviewer and carrier with compatible A111/A102/A105 evidence. |
+| A126 | `AGENT_126_AUTONOMY_ENGINEERING_PILOT.md` | 2026-12-16 | 3 | blocked | After A125 and pilot authorization, verify useful engineering work and 24-hour settlement to close #352. |
 | A121 | `AGENT_121_UNIFIED_QUOTA_SUBSYSTEM.md` | 2026-12-01 | 3 | done 2026-12-08 — [issue #328](https://github.com/nydiokar/AI-team/issues/328) | Five verified Codex prewarm cycles on Kanebra. Live policy now observes the account with automatic activation disabled. |
 | A120 | `AGENT_120_UNIFIED_TURN_FAILURES.md` | 2026-11-27 | 3 | done on 2026-11-28, PR #315 (`804563b`) live on `4f5741d` — [issue #313](https://github.com/nydiokar/AI-team/issues/313) | Production gateway, task server and kanebra verified. The transcript keeps the failure reason and partial reply separate. Horse follow-up is operator-owned. |
 | A119 | `AGENT_119_OPENCODE_V2_FOUNDATION.md` | 2026-11-26 | 3 | done 2026-11-30 — PR #323 `81fb3ed`; [issue #310](https://github.com/nydiokar/AI-team/issues/310) | Paid-free probe and V2 contract fixtures; reply ownership and populated-store continuity gate runtime cutover. Audit: `docs/OPENCODE_V2_MIGRATION_AUDIT.md`. |
