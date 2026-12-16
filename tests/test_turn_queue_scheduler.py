@@ -298,22 +298,16 @@ def test_SCH06_query_plans_are_index_served(tmp_path):
             )
     _q(db, "a", "live")
     conn.execute("ANALYZE")
-    import inspect
+    from src.control.db import _MANAGED_OPEN_PREDICATE
 
-    src = inspect.getsource(MeshDB.select_eligible_turn_heads)
-    sql = src.split('f"""', 1)[1].split('"""', 1)[0]
-    from src.control.db import (
-        _MANAGED_AUTOMATION_ROW_SQL,
-        _MANAGED_CASE_BINDING_GATE_SQL,
-        _MANAGED_OPEN_PREDICATE,
-        _MANAGED_RETRY_GATE_SQL,
-    )
-
-    sql = sql.replace("{_MANAGED_OPEN_PREDICATE}", _MANAGED_OPEN_PREDICATE)
-    sql = sql.replace("{_MANAGED_AUTOMATION_ROW_SQL}", _MANAGED_AUTOMATION_ROW_SQL)
-    sql = sql.replace("{_MANAGED_RETRY_GATE_SQL}", _MANAGED_RETRY_GATE_SQL)
-    sql = sql.replace("{_MANAGED_CASE_BINDING_GATE_SQL}", _MANAGED_CASE_BINDING_GATE_SQL)
-    plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, (NOW, NOW, 25)))
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        db.select_eligible_turn_heads(25, now=NOW)
+    finally:
+        conn.set_trace_callback(None)
+    (sql,) = statements
+    plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql))
     assert "idx_mesh_turns_waiting" in plan, plan
     assert "SCAN mesh_tasks" not in plan.replace("SCAN mesh_tasks USING", ""), plan
     totals = " | ".join(

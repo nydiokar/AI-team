@@ -389,17 +389,31 @@ def test_plans_100k(tmp_path):
         session_id="a", body="live2", operation_id="live2", turn_source="human", fleet_cap=50
     )
     print("enqueue ms", (time.perf_counter() - t0) * 1000)
-    import inspect
+    # Explain the statements SQLite received, with the actual predicates and
+    # bound arguments, regardless of Python's quote and layout choices.
+    statements: list[str] = []
+    c.set_trace_callback(statements.append)
+    try:
+        (head,) = db.select_eligible_turn_heads(25, now=NOW)
+        assert (
+            db.activate_prepared_turn(
+                head["id"],
+                expected_revision=head["revision"],
+                expected_config_revision=head["config_revision"],
+                action="resume_session",
+                payload={},
+                machine_id=None,
+            )
+            == "activated"
+        )
+    finally:
+        c.set_trace_callback(None)
 
-    import src.control.db as dbmod
-
-    # The SQL bodies are f-strings that interpolate module-level gate fragments
-    # (e.g. `_MANAGED_RETRY_GATE_SQL`, Stage 4c/4e). Render them exactly as the
-    # f-string does at runtime instead of running the raw `{NAME}` source text.
-    src = inspect.getsource(MeshDB.select_eligible_turn_heads)
-    sql = src.split('f"""', 1)[1].split('"""', 1)[0].format_map(vars(dbmod))
-    heads_plan = plan(sql, (NOW, NOW, 25))
+    heads_sql = next(sql for sql in statements if sql.lstrip().startswith("SELECT t.id,"))
+    blocker_sql = next(
+        sql for sql in statements if sql.lstrip().startswith("SELECT 1 FROM mesh_tasks e")
+    )
+    heads_plan = plan(heads_sql, ())
     assert "idx_mesh_turns_waiting" in heads_plan, heads_plan
-    src = inspect.getsource(MeshDB.activate_prepared_turn)
-    bsql = src.split('f"""', 1)[1].split('"""', 1)[0].format_map(vars(dbmod))
-    assert "SCAN mesh_tasks" not in plan(bsql, ("a", "x")).replace("USING", "~")
+    blocker_plan = plan(blocker_sql, ())
+    assert "SCAN mesh_tasks" not in blocker_plan, blocker_plan

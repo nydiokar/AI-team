@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import time
 import uuid
 from datetime import UTC, datetime
@@ -780,8 +781,6 @@ class TelegramInterface:
     @staticmethod
     def _session_node_label(session: Session) -> str:
         """Friendly node label for a session: its machine_id, or 'this server'."""
-        import socket
-
         mid = (session.machine_id or "").strip()
         if not mid or mid == socket.gethostname():
             return "this server"
@@ -1221,7 +1220,6 @@ class TelegramInterface:
         """Node picker: server (local) + any online remote workers."""
         if not TELEGRAM_AVAILABLE:
             return None
-        import socket
 
         rows = [
             [
@@ -1900,8 +1898,6 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         try:
-            import socket
-
             from src.control.db import get_db
 
             db = get_db()
