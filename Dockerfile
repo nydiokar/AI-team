@@ -16,7 +16,7 @@ RUN pnpm build
 
 # Python dependencies are keyed only by the project metadata and lockfile, so
 # source edits reuse the dependency layer.
-FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.13.17 AS uv-bin
 
 FROM ${PYTHON_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
