@@ -5,11 +5,11 @@ acceptance gate is DEFERRED to a docker-capable environment** — see
 [Deferred gate](#deferred-gate-what-a-docker-host-must-run). Authored
 2026-09-25. Branch `feat/worker-container-acceptance`.
 
-**Current Python dependency path (2026-12-16):** `pyproject.toml` plus the
+**Current Python dependency path (2026-12-17):** `pyproject.toml` plus the
 hash-bearing `uv.lock`, installed by uv 0.13.16 during image builds. The
-`controller` target adds Telegram and Web Push; `worker-agents` inherits only
-core runtime dependencies. The optional Parquet and Ollama features are not
-installed in either production profile.
+`controller` target adds Telegram; Web Push and the dispatch Parquet data stack
+are required runtime dependencies in both controller and worker images. The
+Ollama feature remains optional and is not installed in either production profile.
 
 > This document is deliberately honest about what was proven where. Everything
 > under [Static invariants](#static-invariants-proven-here-no-docker) was run
@@ -38,9 +38,9 @@ The `Dockerfile` is multi-stage:
 | `node-runtime` | `node:22-bookworm-slim` | Node toolchain source |
 | `web-build` | `node-runtime` | Builds the web UI with pnpm |
 | `uv-bin` | `ghcr.io/astral-sh/uv:0.13.16` | Supplies the pinned uv executable to build stages |
-| `runtime` | `python:3.12-slim-bookworm` | Core runtime dependencies and application installed from `uv.lock` with `uv sync --locked`; includes the built web dist and no optional extras |
-| `controller` | `runtime` | Adds the Telegram and Web Push extras from the same lockfile |
-| `worker-agents` | `runtime` | Adds Node, coding-agent runtimes, and `curl`; has no Telegram, Web Push, dispatch-data, or Ollama extra |
+| `runtime` | `python:3.12-slim-bookworm` | Required runtime dependencies, including Web Push and dispatch Parquet data stack, installed from `uv.lock` with `uv sync --locked`; includes built web dist and no optional extras |
+| `controller` | `runtime` | Adds the Telegram extra from the same lockfile |
+| `worker-agents` | `runtime` | Adds Node, coding-agent runtimes, and `curl`; Telegram and Ollama remain absent |
 
 The worker is the **`worker-agents` target**. `deploy/compose.worker.yaml`
 builds `target: worker-agents` and runs `python worker_main.py`.

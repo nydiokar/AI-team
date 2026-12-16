@@ -68,7 +68,7 @@ this PC's hostname. Re-running is a no-op. `--node-id` must equal the
 # On the VPS:
 git clone <your repo url> ai-team && cd ai-team
 git checkout main            # or the release branch you deploy from
-uv sync --locked --no-default-groups --extra telegram --extra push
+uv sync --locked --no-default-groups --extra telegram
 ```
 
 Copy state from this PC to the VPS (sessions, mesh db, results as desired). Use

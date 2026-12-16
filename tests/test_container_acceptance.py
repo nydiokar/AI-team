@@ -146,24 +146,23 @@ def test_pyproject_and_lock_present() -> None:
     assert "name = \"claude-agent-sdk\"" in UV_LOCK.read_text()
 
 
-def test_optional_data_and_ollama_dependencies_stay_out_of_default_profiles(dockerfile: str) -> None:
+def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) -> None:
     pyproject = tomllib.loads(PYPROJECT.read_text())
+    dependencies = pyproject["project"]["dependencies"]
     optional = pyproject["project"]["optional-dependencies"]
     assert "ollama" in optional["llama"][0]
-    assert "pandas" in optional["dispatch"][0]
-    assert "pyarrow" in optional["dispatch"][1]
-    assert all(
-        not any(package in str(requirement).lower() for package in ("numpy", "pandas", "pyarrow", "ollama"))
-        for requirement in pyproject["project"]["dependencies"]
-    )
+    dependency_names = {str(requirement).split(">", 1)[0].split("[", 1)[0] for requirement in dependencies}
+    assert {"pywebpush", "pandas", "pyarrow"} <= dependency_names
+    assert "push" not in optional and "dispatch" not in optional
+    assert "ollama" not in dependency_names
     assert "FROM runtime AS worker-agents" in dockerfile
     assert "FROM runtime AS controller" in dockerfile
 
 
-def test_ci_profile_does_not_install_optional_data_or_ollama() -> None:
+def test_ci_profile_uses_required_push_dispatch_and_excludes_only_ollama() -> None:
     ci = CI_WORKFLOW.read_text()
-    assert "uv sync --locked --extra telegram --extra push" in ci
-    assert "--extra dispatch" not in ci and "--extra llama" not in ci
+    assert "uv sync --locked --extra telegram" in ci
+    assert "--extra push" not in ci and "--extra dispatch" not in ci and "--extra llama" not in ci
     assert "--all-extras" not in ci and "--all-groups" not in ci
 
 

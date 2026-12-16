@@ -23,7 +23,7 @@ jobs:
 
       - name: Install CI profile from the lockfile
         run: |
-          uv sync --locked --extra telegram --extra push
+          uv sync --locked --extra telegram
           uv pip check
 
       - name: Install backup integration tools

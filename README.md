@@ -53,7 +53,7 @@ Prerequisites: Python 3.12+, uv 0.13.16, pnpm (for the web UI), and at least one
 (Claude Code, Codex, or OpenCode).
 
 ```bash
-uv sync --locked --extra telegram --extra push
+uv sync --locked --extra telegram
 cp .env.example .env
 ```
 

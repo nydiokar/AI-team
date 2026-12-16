@@ -54,11 +54,11 @@ ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
 CMD ["python", "main.py"]
 
-# The controller owns Telegram and optional Web Push integrations. Worker images
-# inherit the core runtime directly and do not install these controller extras.
+# The controller owns Telegram. Web Push and the dispatch Parquet projection are
+# required runtime dependencies and are present in both controller and worker images.
 FROM runtime AS controller
 RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
-    uv sync --locked --no-default-groups --extra telegram --extra push --no-editable
+    uv sync --locked --no-default-groups --extra telegram --no-editable
 
 # Optional verification image. Run with a checkout mounted at /workspace and
 # --network none: loopback integration works without access to paid APIs or hosts.

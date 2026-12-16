@@ -44,10 +44,8 @@ from pathlib import Path
 
 import yaml
 
-# R1 (AI-Team port): the parquet query view needs pandas+pyarrow, which are NOT in this
-# Raspberry-Pi .venv (KISS/YAGNI + grep-first ethos — see AGENT_51 packet). Degrade to
-# markdown-view-only instead of crashing when they are absent. The .parquet query view is
-# explicitly deferred; the _DISPATCH_STATE.md eyeball table + --audit remain fully live.
+# The standard uv project environment includes pandas+pyarrow for the Parquet query view.
+# Retain a graceful Markdown-only fallback for intentionally trimmed/custom environments.
 try:
     import pandas as pd  # noqa: F401
     _HAVE_PANDAS = True

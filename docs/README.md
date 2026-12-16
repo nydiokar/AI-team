@@ -43,7 +43,7 @@ Prerequisites: Python 3.12+, uv 0.13.16, a supported local agent CLI, and pnpm f
 the web UI. Telegram is optional.
 
 ```bash
-uv sync --locked --extra telegram --extra push
+uv sync --locked --extra telegram
 cp .env.example .env
 ```
 
@@ -134,15 +134,13 @@ The Python 3.12 environment is locked by `uv.lock`; use uv 0.13.16.
 
 | Profile | Command |
 | --- | --- |
-| Development (default dev and test groups) | `uv sync --locked` |
-| CI (development/test plus Telegram and push integration checks) | `uv sync --locked --extra telegram --extra push` |
-| Controller | `uv sync --locked --no-default-groups --extra telegram --extra push` |
+| Development (default dev and test groups; includes Web Push and dispatch data stack) | `uv sync --locked` |
+| CI (development/test plus Telegram integration checks) | `uv sync --locked --extra telegram` |
+| Controller | `uv sync --locked --no-default-groups --extra telegram` |
 | Worker | `uv sync --locked --no-default-groups` |
-| Dispatch Parquet feature | `uv sync --locked --no-default-groups --extra dispatch` |
 | Ollama helper feature | `uv sync --locked --no-default-groups --extra llama` |
 
 Use `uv add package` for runtime dependencies, `uv add --dev package` for
-development tooling, and `uv add --optional dispatch package` only when adding
-a dependency to the explicitly optional Parquet feature. Commit the updated
+development tooling. Commit the updated
 `pyproject.toml` and `uv.lock` together. Prepared service environments run
 their interpreter directly; service startup does not resolve or install packages.

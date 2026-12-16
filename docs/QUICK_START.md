@@ -3,14 +3,14 @@
 ## 1. Install
 
 ```bash
-uv sync --locked --extra telegram --extra push
+uv sync --locked --extra telegram
 ```
 
 Optional (Telegram is enabled via the `telegram` extra above regardless — this
 one is for the legacy local-LLAMA path, not required for either UI):
 
 ```bash
-uv sync --locked --extra telegram --extra push --extra llama
+uv sync --locked --extra telegram --extra llama
 ```
 
 Build the Web UI (served by the gateway itself — see `docs/frontend/DEV_AND_BUILD.md`):

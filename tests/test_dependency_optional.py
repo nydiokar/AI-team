@@ -1,4 +1,4 @@
-"""Optional dependency integrations against local files and a local push relay."""
+"""Dispatch and Web Push integrations against local files and a local push relay."""
 
 import asyncio
 import base64

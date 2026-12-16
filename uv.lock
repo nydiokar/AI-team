@@ -26,25 +26,21 @@ dependencies = [
     { name = "claude-agent-sdk" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "pandas" },
     { name = "psutil" },
+    { name = "pyarrow" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
+    { name = "pywebpush" },
     { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "watchdog" },
 ]
 
 [package.optional-dependencies]
-dispatch = [
-    { name = "pandas" },
-    { name = "pyarrow" },
-]
 llama = [
     { name = "ollama" },
-]
-push = [
-    { name = "pywebpush" },
 ]
 telegram = [
     { name = "python-telegram-bot" },
@@ -69,19 +65,19 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.1" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "ollama", marker = "extra == 'llama'", specifier = ">=0.6.5" },
-    { name = "pandas", marker = "extra == 'dispatch'", specifier = ">=3.1.2" },
+    { name = "pandas", specifier = ">=3.1.2" },
     { name = "psutil", specifier = ">=7.2.2" },
-    { name = "pyarrow", marker = "extra == 'dispatch'", specifier = ">=26.0.1" },
+    { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "python-telegram-bot", marker = "extra == 'telegram'", specifier = ">=22.8" },
-    { name = "pywebpush", marker = "extra == 'push'", specifier = ">=2.5.0" },
+    { name = "pywebpush", specifier = ">=2.5.0" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
     { name = "watchdog", specifier = ">=7.1.1" },
 ]
-provides-extras = ["llama", "telegram", "push", "dispatch"]
+provides-extras = ["llama", "telegram"]
 
 [package.metadata.requires-dev]
 dev = [

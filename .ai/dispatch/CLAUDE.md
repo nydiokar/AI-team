@@ -9,8 +9,9 @@ the source of truth.** The folder is the registry — a file with no block is a 
 
 > **This project (AI-Team):** invoke the tool with the repo venv on Linux —
 > `uv run --locked python scripts/dispatch/dispatch_state.py <cmd>`. There is no pnpm wrapper here.
-> The Markdown board and `--audit` work without pandas. Install the optional `dispatch`
-> extra to regenerate the Parquet view. Never hand-edit either generated view.
+> The Markdown board and `--audit` work without pandas. The standard locked project
+> environment includes Pandas and PyArrow, so the Parquet query view is available by default.
+> Never hand-edit either generated view.
 
 ## The 3 commands (this is the whole workflow)
 | When | Run |
