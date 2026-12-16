@@ -11,7 +11,7 @@ These lock the invariants:
   * the Telegram "time ago"/render helpers no longer raise on a UTC-aware value.
 """
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from src.core.timeutil import now_iso, parse_iso
 
@@ -20,7 +20,7 @@ def test_now_iso_is_tz_aware():
     dt = parse_iso(now_iso())
     assert dt.tzinfo is not None
     # It is UTC (the storage convention), regardless of the host's local zone.
-    assert dt.utcoffset() == timezone.utc.utcoffset(None)
+    assert dt.utcoffset() == UTC.utcoffset(None)
 
 
 def test_now_iso_is_monotonic_and_comparable():
@@ -40,14 +40,14 @@ def test_parse_iso_naive_is_read_as_local_and_made_aware():
     dt = parse_iso(naive)
     assert dt.tzinfo is not None
     # Subtraction against an aware now must not raise.
-    _ = (datetime.now(timezone.utc) - dt).total_seconds()
+    _ = (datetime.now(UTC) - dt).total_seconds()
 
 
 def test_parse_iso_aware_is_preserved():
     aware = "2026-07-13T11:26:34+00:00"
     dt = parse_iso(aware)
     assert dt.tzinfo is not None
-    assert dt == datetime(2026, 7, 13, 11, 26, 34, tzinfo=timezone.utc)
+    assert dt == datetime(2026, 7, 13, 11, 26, 34, tzinfo=UTC)
 
 
 def test_telegram_age_helpers_survive_utc_aware_timestamps():

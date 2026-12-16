@@ -9,7 +9,7 @@ guard imported from the producer-1 suite).
 """
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -23,7 +23,7 @@ from tests.test_turn_queue_producer1 import (  # noqa: F401
     _client, _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 @pytest.fixture(autouse=True)

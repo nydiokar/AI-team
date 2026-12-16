@@ -19,13 +19,13 @@ returned tz-aware, so subtraction against a UTC-aware `now` never raises.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 
 def now_iso() -> str:
     """The single source of 'now' for any stored timestamp: UTC-aware ISO-8601
     (e.g. ``2026-07-13T10:15:42.123456+00:00``)."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def parse_iso(value: str) -> datetime:

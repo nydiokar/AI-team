@@ -19,7 +19,8 @@ import builtins
 import copy
 import hashlib
 import re
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
+from collections.abc import Iterable
 
 HTTP_VERBS: frozenset[str] = frozenset({'get', 'post', 'put', 'patch', 'delete', 'options', 'head', 'trace'})
 ROUTE_DECORATORS: frozenset[str] = HTTP_VERBS | {'api_route', 'route', 'websocket', 'websocket_route'}
@@ -40,7 +41,7 @@ def norm_path(path: str) -> str:
     return re.sub(r'\{[^}]*\}', '{}', path)
 
 
-def dotted(expr: ast.AST) -> Optional[str]:
+def dotted(expr: ast.AST) -> str | None:
     """Return 'a.b.c' for Name/Attribute chains, None for anything dynamic."""
     parts: list[str] = []
     while isinstance(expr, ast.Attribute):
@@ -52,11 +53,11 @@ def dotted(expr: ast.AST) -> Optional[str]:
     return None
 
 
-def _const_str(expr: Optional[ast.AST]) -> Optional[str]:
+def _const_str(expr: ast.AST | None) -> str | None:
     return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
 
 
-def _kw(call: ast.Call, name: str) -> Optional[ast.AST]:
+def _kw(call: ast.Call, name: str) -> ast.AST | None:
     return next((k.value for k in call.keywords if k.arg == name), None)
 
 
@@ -65,7 +66,7 @@ def _methods(call: ast.Call, verb: str) -> list[str]:
         return [verb.upper()]
     if verb in ('websocket', 'websocket_route'):
         return ['WS']
-    m: Optional[ast.AST] = _kw(call, 'methods')
+    m: ast.AST | None = _kw(call, 'methods')
     if isinstance(m, (ast.List, ast.Tuple, ast.Set)):
         vals: list[str] = [s.upper() for s in (_const_str(e) for e in m.elts) if s]
         if vals:
@@ -73,7 +74,7 @@ def _methods(call: ast.Call, verb: str) -> list[str]:
     return ['GET'] if m is None else ['<dynamic>']
 
 
-def _resolve_relative(module: str, is_pkg: bool, level: int, target: Optional[str]) -> str:
+def _resolve_relative(module: str, is_pkg: bool, level: int, target: str | None) -> str:
     pkg: list[str] = module.split('.') if is_pkg else module.split('.')[:-1]
     if level > 1:
         pkg = pkg[:len(pkg) - (level - 1)]
@@ -112,14 +113,14 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
             facts['defs'][-1]['access'] = acc
         facts['sql_limitations'].extend({'function': qual, **v} for v in limitations)
         if not is_class:
-            fp: Optional[dict[str, Any]] = fingerprint(node)
+            fp: dict[str, Any] | None = fingerprint(node)
             if fp:
                 facts['defs'][-1]['fp'] = fp
         for dec in node.decorator_list:
             walk(dec, scope, scope_kind, cond)
             if not is_class and isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) \
                     and dec.func.attr in ROUTE_DECORATORS:
-                p: Optional[ast.AST] = dec.args[0] if dec.args else _kw(dec, 'path')
+                p: ast.AST | None = dec.args[0] if dec.args else _kw(dec, 'path')
                 facts['routes'].append({'router': dotted(dec.func.value), 'scope': scope, 'line': dec.lineno,
                                         'path': _const_str(p), 'methods': _methods(dec, dec.func.attr),
                                         'handler': qual, 'handler_ref': None, 'conditional': cond})
@@ -141,10 +142,10 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                 if a.name != '*':
                     bind(a.asname or a.name, f'{base}.{a.name}', scope)
         elif isinstance(sub, (ast.Assign, ast.AnnAssign)) and isinstance(sub.value, ast.Call):
-            ctor: Optional[str] = dotted(sub.value.func)
+            ctor: str | None = dotted(sub.value.func)
             targets: list[ast.AST] = list(sub.targets) if isinstance(sub, ast.Assign) else [sub.target]
             if ctor and ctor.split('.')[-1] in ROUTER_CTORS:
-                pref: Optional[ast.AST] = _kw(sub.value, 'prefix')
+                pref: ast.AST | None = _kw(sub.value, 'prefix')
                 for t in targets:
                     if isinstance(t, ast.Name):
                         facts['routers'][f'{scope}:{t.id}'] = {
@@ -154,24 +155,24 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                             'line': sub.lineno, 'scope': scope, 'var': t.id}
         if isinstance(sub, ast.Call) and router_vars:
             # Calls that hand a router instance to another function (router passed as parameter).
-            pos: list[Optional[str]] = [a.id if isinstance(a, ast.Name) else None for a in sub.args]
+            pos: list[str | None] = [a.id if isinstance(a, ast.Name) else None for a in sub.args]
             kws: dict[str, str] = {k.arg: k.value.id for k in sub.keywords if k.arg and isinstance(k.value, ast.Name)}
             if {*pos, *kws.values()} & router_vars:
                 facts['router_args'].append({'func': dotted(sub.func), 'scope': scope, 'line': sub.lineno,
                                              'args': pos, 'kwargs': kws})
         if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-            recv: Optional[str] = dotted(sub.func.value)
+            recv: str | None = dotted(sub.func.value)
             attr: str = sub.func.attr
             if attr == 'include_router' and sub.args:
                 child: ast.AST = sub.args[0]
                 desc: dict[str, Any] = ({'kind': 'call', 'func': dotted(child.func)} if isinstance(child, ast.Call)
                                         else {'kind': 'ref', 'ref': dotted(child)})
-                pref2: Optional[ast.AST] = _kw(sub, 'prefix')
+                pref2: ast.AST | None = _kw(sub, 'prefix')
                 facts['includes'].append({'parent': recv, 'scope': scope, 'child': desc, 'line': sub.lineno,
                                           'prefix': (_const_str(pref2) or '') if pref2 is not None else '',
                                           'dynamic_prefix': pref2 is not None and _const_str(pref2) is None})
             elif attr in ('add_api_route', 'add_api_websocket_route') and sub.args:
-                ep: Optional[ast.AST] = sub.args[1] if len(sub.args) > 1 else _kw(sub, 'endpoint')
+                ep: ast.AST | None = sub.args[1] if len(sub.args) > 1 else _kw(sub, 'endpoint')
                 facts['routes'].append({'router': recv, 'scope': scope, 'line': sub.lineno,
                                         'path': _const_str(sub.args[0]),
                                         'methods': ['WS'] if 'websocket' in attr else _methods(sub, 'api_route'),
@@ -205,7 +206,7 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Composition: resolve routers, include_router chains and full paths.
 # ---------------------------------------------------------------------------
-def resolve_module(name: str, modules: set[str]) -> Optional[tuple[str, str]]:
+def resolve_module(name: str, modules: set[str]) -> tuple[str, str] | None:
     """Split an absolute dotted import into (scoped module, remaining attribute path).
 
     Imports may carry a prefix outside the indexed scope (e.g. 'src.' when indexing src/),
@@ -233,30 +234,30 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
     by_mod: dict[str, tuple[str, dict[str, Any]]] = {f['module']: (rel, f) for rel, f in files.items()}
     modules: set[str] = set(by_mod)
 
-    def router_in(mod: str, scope: str, name: str) -> Optional[tuple[str, str]]:
+    def router_in(mod: str, scope: str, name: str) -> tuple[str, str] | None:
         _, f = by_mod[mod]
         for s in _scope_chain(scope):
             if f'{s}:{name}' in f['routers']:
                 return mod, f'{s}:{name}'
         return None
 
-    def resolve_ref(mod: str, scope: str, ref: Optional[str]) -> Optional[tuple[str, str]]:
+    def resolve_ref(mod: str, scope: str, ref: str | None) -> tuple[str, str] | None:
         """Resolve a dotted expression to a router instance (module, 'scope:var')."""
         if not ref:
             return None
         head, _, rest = ref.partition('.')
         if not rest:
-            local: Optional[tuple[str, str]] = router_in(mod, scope, head)
+            local: tuple[str, str] | None = router_in(mod, scope, head)
             if local:
                 return local
-        target: Optional[str] = by_mod[mod][1]['imports'].get(head)
+        target: str | None = by_mod[mod][1]['imports'].get(head)
         if target:
-            hit: Optional[tuple[str, str]] = resolve_module(f'{target}.{rest}' if rest else target, modules)
+            hit: tuple[str, str] | None = resolve_module(f'{target}.{rest}' if rest else target, modules)
             if hit and hit[1] and '.' not in hit[1]:
                 return router_in(hit[0], '', hit[1])
         return None
 
-    def resolve_func(mod: str, scope: str, ref: Optional[str]) -> Optional[tuple[str, str]]:
+    def resolve_func(mod: str, scope: str, ref: str | None) -> tuple[str, str] | None:
         """Resolve a dotted callable to (module, def qual)."""
         if not ref:
             return None
@@ -268,9 +269,9 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 q: str = f'{s}.{head}' if s else head
                 if q in quals:
                     return mod, q
-        target: Optional[str] = f['imports'].get(head)
+        target: str | None = f['imports'].get(head)
         if target:
-            hit: Optional[tuple[str, str]] = resolve_module(f'{target}.{rest}' if rest else target, modules)
+            hit: tuple[str, str] | None = resolve_module(f'{target}.{rest}' if rest else target, modules)
             if hit and hit[1] and hit[1] in {d['qual'] for d in by_mod[hit[0]][1]['defs']}:
                 return hit
         return None
@@ -280,12 +281,12 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
     limitations: list[dict[str, Any]] = []
     for mod, (rel, f) in sorted(by_mod.items()):
         for inc in f['includes']:
-            parent: Optional[tuple[str, str]] = resolve_ref(mod, inc['scope'], inc['parent'])
-            child: Optional[tuple[str, str]] = None
+            parent: tuple[str, str] | None = resolve_ref(mod, inc['scope'], inc['parent'])
+            child: tuple[str, str] | None = None
             if inc['child']['kind'] == 'ref':
                 child = resolve_ref(mod, inc['scope'], inc['child']['ref'])
             else:
-                fn: Optional[tuple[str, str]] = resolve_func(mod, inc['scope'], inc['child']['func'])
+                fn: tuple[str, str] | None = resolve_func(mod, inc['scope'], inc['child']['func'])
                 if fn:
                     returned: list[str] = by_mod[fn[0]][1]['returns'].get(fn[1], [])
                     child = next((r for r in (router_in(fn[0], fn[1], v) for v in returned) if r), None)
@@ -321,24 +322,24 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 out.append((app, pre + ln['prefix'] + own, chain + [ln]))
         return out
 
-    def receivers(mod: str, scope: str, ref: Optional[str]) -> list[tuple[tuple[str, str], Optional[dict[str, Any]]]]:
+    def receivers(mod: str, scope: str, ref: str | None) -> list[tuple[tuple[str, str], dict[str, Any] | None]]:
         """Router instances a registration receiver can denote, incl. a router passed as a parameter."""
-        direct: Optional[tuple[str, str]] = resolve_ref(mod, scope, ref)
+        direct: tuple[str, str] | None = resolve_ref(mod, scope, ref)
         if direct:
             return [(direct, None)]
-        fdef: Optional[dict[str, Any]] = next((d for d in by_mod[mod][1]['defs'] if d['qual'] == scope), None)
+        fdef: dict[str, Any] | None = next((d for d in by_mod[mod][1]['defs'] if d['qual'] == scope), None)
         if not ref or '.' in ref or not fdef or ref not in fdef['params']:
             return []
         params: list[str] = fdef['params'][1:] if fdef['kind'] == 'method' else fdef['params']
-        found: list[tuple[tuple[str, str], Optional[dict[str, Any]]]] = []
+        found: list[tuple[tuple[str, str], dict[str, Any] | None]] = []
         for cmod, (crel, cf) in sorted(by_mod.items()):
             for call in cf['router_args']:
                 if resolve_func(cmod, call['scope'], call['func']) != (mod, scope):
                     continue
-                arg: Optional[str] = call['kwargs'].get(ref)
+                arg: str | None = call['kwargs'].get(ref)
                 if arg is None and ref in params and params.index(ref) < len(call['args']):
                     arg = call['args'][params.index(ref)]
-                hit: Optional[tuple[str, str]] = resolve_ref(cmod, call['scope'], arg)
+                hit: tuple[str, str] | None = resolve_ref(cmod, call['scope'], arg)
                 if hit:
                     found.append((hit, {'file': crel, 'line': call['line'], 'prefix': '', 'composer': call['scope'],
                                         'composer_mod': cmod, 'via': f'parameter {ref}'}))
@@ -348,16 +349,16 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
     for mod, (rel, f) in sorted(by_mod.items()):
         defs: dict[str, dict[str, Any]] = {d['qual']: d for d in f['defs']}
         for r in f['routes']:
-            handler_qual: Optional[str] = r['handler']
+            handler_qual: str | None = r['handler']
             handler_mod: str = mod
             if handler_qual is None and r['handler_ref']:
-                fn2: Optional[tuple[str, str]] = resolve_func(mod, r['scope'], r['handler_ref'])
+                fn2: tuple[str, str] | None = resolve_func(mod, r['scope'], r['handler_ref'])
                 if fn2:
                     handler_mod, handler_qual = fn2
             hrel: str = by_mod[handler_mod][0]
-            hdef: Optional[dict[str, Any]] = (defs if handler_mod == mod else
+            hdef: dict[str, Any] | None = (defs if handler_mod == mod else
                                               {d['qual']: d for d in by_mod[handler_mod][1]['defs']}).get(handler_qual or '')
-            early: Optional[int] = f.get('cond_returns', {}).get(r['scope'])
+            early: int | None = f.get('cond_returns', {}).get(r['scope'])
             base: dict[str, Any] = {
                 'conditional_registration': bool(r.get('conditional')) or (early is not None and early < r['line']),
                 'methods': r['methods'], 'raw_path': r['path'], 'file': rel, 'line': r['line'],
@@ -366,7 +367,7 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
                              'end_line': hdef['end_line'], 'async': hdef['async'], 'nested': hdef['nested']}
                             if hdef else None)}
             recvs = receivers(mod, r['scope'], r['router'])
-            variants: list[tuple[Optional[tuple[str, str]], Optional[tuple[str, str]], str, list[dict[str, Any]], str]] = []
+            variants: list[tuple[tuple[str, str] | None, tuple[str, str] | None, str, list[dict[str, Any]], str]] = []
             for rkey, via in recvs:
                 chains = mount_chains(rkey, frozenset())
                 for app, pre, chain in chains:
@@ -378,7 +379,7 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
             for rkey, app, pre, chain, status in variants:
                 if r['path'] is None:
                     status = 'dynamic_path'
-                full: Optional[str] = (pre + r['path']) if (r['path'] is not None and app) else r['path']
+                full: str | None = (pre + r['path']) if (r['path'] is not None and app) else r['path']
                 app_id: str = f'{by_mod[app[0]][0]}:{app[1]}' if app else ''
                 rrel: str = by_mod[rkey[0]][0] if rkey else ''
                 for meth in r['methods']:
@@ -412,7 +413,7 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # Call sites inside one function body (used for nested defs CBM did not index and to
 # annotate CBM edges with await/spawn facts).
 # ---------------------------------------------------------------------------
-def find_def(tree: ast.Module, line: int) -> Optional[ast.AST]:
+def find_def(tree: ast.Module, line: int) -> ast.AST | None:
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.lineno == line:
             return node
@@ -448,7 +449,7 @@ def _sql_scope_nodes(node: ast.AST) -> Iterable[ast.AST]:
 
 
 def _sql_text(expr: ast.AST, bindings: dict[str, SqlBinding]) -> SqlBinding:
-    literal: Optional[str] = _const_str(expr)
+    literal: str | None = _const_str(expr)
     if literal is not None:
         return literal, frozenset()
     if isinstance(expr, ast.Name):
@@ -511,7 +512,7 @@ def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     return bindings
 
 
-def _sql_name(token: str) -> Optional[str]:
+def _sql_name(token: str) -> str | None:
     if _SQL_DYNAMIC in token:
         return None
     first: str = token[:1]
@@ -558,7 +559,7 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
         if i >= end:
             reasons.add('missing SQL table expression')
             return i
-        name: Optional[str] = _sql_name(tokens[i])
+        name: str | None = _sql_name(tokens[i])
         if name is None:
             reasons.add('unresolved SQL table expression')
             return i
@@ -587,7 +588,7 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
             if at(lo) == 'recursive':
                 lo += 1
             while lo < end:
-                name: Optional[str] = _sql_name(tokens[lo])
+                name: str | None = _sql_name(tokens[lo])
                 if name is None:
                     reasons.add('unsupported SQL CTE name')
                     return False
@@ -623,11 +624,11 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
             table(lo + 2, end, 'delete', 'full', ctes)
 
         positions: list[int] = list(top(lo, end))
-        limit: Optional[int] = next((i for i in positions if at(i) == 'limit'), None)
+        limit: int | None = next((i for i in positions if at(i) == 'limit'), None)
         if limit is None or at(limit + 1) == '-' or at(limit + 1) in ('0', '1') and at(limit + 2) != ',':
             window: str = 'full'
         else:
-            order: Optional[int] = next((i for i in positions if at(i) == 'order' and at(i + 1) == 'by'), None)
+            order: int | None = next((i for i in positions if at(i) == 'order' and at(i + 1) == 'by'), None)
             newest: bool = order is not None and any(at(i) == 'desc' and order < i < limit for i in positions)
             window = 'newest_n' if newest else 'oldest_n'
         select_seen: bool = False
@@ -675,7 +676,7 @@ def sql_analysis(node: ast.AST, module_bindings: dict[str, SqlBinding]) -> tuple
             _declare_sql(part, bound, bindings)
         if not isinstance(part, ast.Call) or not isinstance(part.func, ast.Attribute) or part.func.attr not in _SQL_SINKS:
             continue
-        sql: Optional[ast.AST] = part.args[0] if part.args else _kw(part, 'sql')
+        sql: ast.AST | None = part.args[0] if part.args else _kw(part, 'sql')
         if sql is None:
             continue
         text, lines = _sql_text(sql, bindings)
@@ -724,7 +725,7 @@ class _Rename(ast.NodeTransformer):
     visit_FunctionDef = visit_AsyncFunctionDef = _fn  # noqa: N815
 
 
-def fingerprint(fn: ast.AST) -> Optional[dict[str, Any]]:
+def fingerprint(fn: ast.AST) -> dict[str, Any] | None:
     """Behaviour-shape fingerprint of a def: hash of the alpha-renamed body + callee set + arity.
 
     Equal hashes mean the same operations in the same order over the same non-local names, whatever the function,
@@ -775,7 +776,7 @@ def call_sites(fn: ast.AST) -> list[dict[str, Any]]:
     for n in nodes:
         if isinstance(n, ast.Call) and (dotted(n.func) or '').split('.')[-1] in SPAWN_CALLEES:
             for a in [*n.args, *(k.value for k in n.keywords)]:
-                ref: Optional[str] = dotted(a) if isinstance(a, (ast.Name, ast.Attribute)) else None
+                ref: str | None = dotted(a) if isinstance(a, (ast.Name, ast.Attribute)) else None
                 if isinstance(a, ast.Call):
                     spawned.add(id(a))
                 elif ref:
@@ -784,7 +785,7 @@ def call_sites(fn: ast.AST) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for n in nodes:
         if isinstance(n, ast.Call):
-            text: Optional[str] = dotted(n.func)
+            text: str | None = dotted(n.func)
             kind: str = 'spawned_call' if id(n) in spawned else ('call' if text else 'dynamic')
             out.append({'line': n.lineno, 'text': text or '<dynamic>', 'name': (text or '').split('.')[-1],
                         'awaited': id(n) in awaited, 'kind': kind})

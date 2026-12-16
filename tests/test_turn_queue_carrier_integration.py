@@ -81,8 +81,8 @@ class _ClientHTTP:
 
     def __init__(self, client: TestClient) -> None:
         self.client = client
-        self.calls: List[tuple] = []
-        self.faults: Dict[str, List[Any]] = {}
+        self.calls: list[tuple] = []
+        self.faults: dict[str, list[Any]] = {}
 
     def _fault(self, path: str) -> Any:
         for frag, queue in self.faults.items():
@@ -107,14 +107,14 @@ class _ClientHTTP:
         resp = self.client.post(path, json=body, headers={"Authorization": f"Bearer {TOKEN}"})
         return self._raise_or_return(path, resp)
 
-    def get(self, path: str, params: Optional[Dict[str, str]] = None, timeout: int = 10) -> Any:
+    def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
         self.calls.append(("GET", path, params))
         resp = self.client.get(path, params=params or {}, headers={"Authorization": f"Bearer {TOKEN}"})
         return self._raise_or_return(path, resp)
 
 
 def _worker(tmp_path, http, *, managed: bool = True, incarnation: str = "inc-1",
-            max_retained: Optional[int] = None) -> WorkerAgent:
+            max_retained: int | None = None) -> WorkerAgent:
     w = WorkerAgent.__new__(WorkerAgent)
     w.cfg = SimpleNamespace(
         node_id=NODE, backends=["claude"], max_concurrent=2, accept_unpinned=True,
@@ -168,7 +168,7 @@ class _FakeBackend:
     returns a remote-carrier result carrying a NATIVE backend session id."""
 
     def __init__(self, native_id: str = "native-remote-abc") -> None:
-        self.rows: List[Dict[str, Any]] = []
+        self.rows: list[dict[str, Any]] = []
         self.native_id = native_id
 
     async def __call__(self, task_row, backends, http=None, telemetry_sink=None, node_id="", ownership=None, on_process=None):
@@ -183,15 +183,15 @@ class _FakeBackend:
         }
 
 
-def _spooled(w: WorkerAgent) -> List[str]:
+def _spooled(w: WorkerAgent) -> list[str]:
     return [tid for tid, _tok, _env in w._result_spool.list_spooled()]
 
 
-def _row(db: MeshDB, task_id: str) -> Dict[str, Any]:
+def _row(db: MeshDB, task_id: str) -> dict[str, Any]:
     return dict(db._conn().execute("SELECT * FROM mesh_tasks WHERE id = ?", (task_id,)).fetchone())
 
 
-def _sess(db: MeshDB, sid: str) -> Dict[str, Any]:
+def _sess(db: MeshDB, sid: str) -> dict[str, Any]:
     return dict(db._conn().execute("SELECT * FROM sessions WHERE session_id = ?", (sid,)).fetchone())
 
 
@@ -347,7 +347,7 @@ def test_INT03_no_envelope_allowance_leaves_turn_pending_not_run(db, tmp_path, m
 # --------------------------------------------------------------------------- #
 class _RecordingHTTP:
     def __init__(self) -> None:
-        self.calls: List[tuple] = []
+        self.calls: list[tuple] = []
 
     def post(self, path, body=None, timeout=10):
         self.calls.append(("POST", path, body))
@@ -595,7 +595,7 @@ def real_claude(monkeypatch):
 
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    proactive: List[Any] = []
+    proactive: list[Any] = []
     sess._on_proactive = lambda key, outcome: proactive.append(outcome)
     # [A102 S1] One send now: the managed and legacy paths collapsed into the
     # single echo-correlated _SDKSession.send. There is no distinct send_managed.
@@ -755,7 +755,7 @@ def test_INT14_interface_default_is_fail_closed():
     from src.control.turn_queue import ManagedTurnOwnership, ManagedUnsupportedError
     from src.core.interfaces import CodingBackend, ExecutionResult
 
-    ran: List[str] = []
+    ran: list[str] = []
 
     class _LegacyOnly(CodingBackend):
         def create_session(self, session, *, telemetry_context=None, telemetry_sink=None):

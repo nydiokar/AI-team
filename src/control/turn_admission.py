@@ -26,7 +26,8 @@ import asyncio
 import logging
 import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Callable, Generator
 
 from pydantic import BaseModel, Field
 
@@ -70,9 +71,9 @@ class SharedWaitingAllowance:
         self._reserved = 0
         self._managed_cache = 0
         self._generation = 0
-        self._legacy_probe: Optional[Callable[[], int]] = None
+        self._legacy_probe: Callable[[], int] | None = None
 
-    def register_legacy_probe(self, probe: Optional[Callable[[], int]]) -> None:
+    def register_legacy_probe(self, probe: Callable[[], int] | None) -> None:
         with self.lock:
             self._legacy_probe = probe
 
@@ -93,7 +94,7 @@ class SharedWaitingAllowance:
         return legacy_qsize + self._managed_cache + self._reserved >= cap
 
     @contextmanager
-    def reserve(self, cap: int) -> Generator[Dict[str, int], None, None]:
+    def reserve(self, cap: int) -> Generator[dict[str, int], None, None]:
         """Reserve one waiting slot for a managed admission. Yields
         ``{"legacy": n}`` (legacy occupancy at reservation) for the DB
         transaction; the caller sets ``slot["committed"] = 1`` after a NEW row
@@ -108,7 +109,7 @@ class SharedWaitingAllowance:
                     reserved=self._reserved, cap=cap, retry_after=1,
                 )
             self._reserved += 1
-        slot: Dict[str, int] = {"legacy": legacy, "committed": 0}
+        slot: dict[str, int] = {"legacy": legacy, "committed": 0}
         try:
             yield slot
         finally:
@@ -158,46 +159,46 @@ class AdmissionRequest(BaseModel):
     model_config = {"extra": "forbid", "frozen": True}
 
     session_id: str = Field(min_length=1, max_length=256)
-    task_id: Optional[str] = Field(default=None, max_length=128)
+    task_id: str | None = Field(default=None, max_length=128)
     body: str = Field(max_length=262144)
-    payload: Dict[str, Any]
-    backend: Optional[str] = Field(default=None, max_length=64)
+    payload: dict[str, Any]
+    backend: str | None = Field(default=None, max_length=64)
     action: str = Field(default="resume_session", max_length=64)
     turn_source: str = Field(min_length=1, max_length=64)
     turn_kind: str = Field(default="instruction", max_length=32)
     operation_id: str = Field(min_length=1, max_length=256)
     idempotency_scope: str = Field(min_length=1, max_length=512)
     admission_hash: str = Field(min_length=1, max_length=128)
-    flow_run_id: Optional[str] = Field(default=None, max_length=128)
-    coalesce_key: Optional[str] = Field(default=None, max_length=256)
-    sender_session_id: Optional[str] = Field(default=None, max_length=256)
+    flow_run_id: str | None = Field(default=None, max_length=128)
+    coalesce_key: str | None = Field(default=None, max_length=256)
+    sender_session_id: str | None = Field(default=None, max_length=256)
     # [A82 Stage 5 rework] Hash of the validated sender capability (never the
     # raw token): re-checked (revoked / rotated / carrier) in the admission txn.
-    sender_capability_hash: Optional[str] = Field(default=None, max_length=128, repr=False)
+    sender_capability_hash: str | None = Field(default=None, max_length=128, repr=False)
     # [A104 I2] The session that REQUESTED this work (dispatch_worker): persisted
     # as the turn's sender so its completion is addressed to that agent's inbox.
-    requester_session_id: Optional[str] = Field(default=None, max_length=256)
+    requester_session_id: str | None = Field(default=None, max_length=256)
     # Verified human actor bound by a trusted ingress before managed admission.
     # Model-authored payload identities never populate this field.
-    actor_identity: Optional[str] = Field(default=None, max_length=256)
-    expected_deliverable: Optional[str] = Field(default=None, min_length=1, max_length=2000)
-    machine_id: Optional[str] = Field(default=None, max_length=256)
+    actor_identity: str | None = Field(default=None, max_length=256)
+    expected_deliverable: str | None = Field(default=None, min_length=1, max_length=2000)
+    machine_id: str | None = Field(default=None, max_length=256)
     # Durable "lineage pending" writer token (Case lineage written after the
     # commit, then finalized under CAS); None ⇒ no post-admission lineage.
-    lineage_token: Optional[str] = Field(default=None, max_length=64, repr=False)
+    lineage_token: str | None = Field(default=None, max_length=64, repr=False)
     # [A82 Stage 4c] Producer trigger token (a Case continuation token id)
     # linked to the admitted turn in the admission txn, with its durable facts.
-    producer_token: Optional[str] = Field(default=None, max_length=256)
-    producer_meta: Optional[Dict[str, Any]] = None
+    producer_token: str | None = Field(default=None, max_length=256)
+    producer_meta: dict[str, Any] | None = None
     # [A104 I4] Inbox messages a wake turn carries: claimed pending → delivered
     # in the admission txn (all or the admission rolls back).
-    inbox_message_ids: Optional[List[str]] = None
+    inbox_message_ids: list[str] | None = None
     # [A82 Stage 4d] Optional automation: a deadline after which it is
     # withdrawn (never run late) and idle-only admission (cache heartbeat).
-    expires_at: Optional[str] = Field(default=None, max_length=64)
+    expires_at: str | None = Field(default=None, max_length=64)
     idle_only: bool = False
     # [A82 Stage 4e] retry/lineage linkage (design §3: preserve parent_task_id).
-    parent_task_id: Optional[str] = Field(default=None, max_length=128)
+    parent_task_id: str | None = Field(default=None, max_length=128)
 
 
 def admit_turn(
@@ -205,7 +206,7 @@ def admit_turn(
     request: AdmissionRequest,
     *,
     fleet_cap: int,
-    allowance: Optional[SharedWaitingAllowance] = None,
+    allowance: SharedWaitingAllowance | None = None,
 ) -> TurnAdmission:
     """Synchronous admission (run it in a worker thread). Raises typed
     ``TurnQueueError``s; returns only after the durable row committed."""
@@ -260,7 +261,7 @@ async def admit_turn_async(
     request: AdmissionRequest,
     *,
     fleet_cap: int,
-    allowance: Optional[SharedWaitingAllowance] = None,
+    allowance: SharedWaitingAllowance | None = None,
 ) -> TurnAdmission:
     """Offload the bounded admission transaction from the event loop."""
     return await asyncio.to_thread(
@@ -316,19 +317,19 @@ def _queue_pause_committed(session_id: str, paused: bool) -> None:
     emit_turn_queue_changed(session_id, "paused" if paused else "resumed")
 
 
-def set_queue_paused_sync(db: Any, session_id: str, paused: bool) -> Dict[str, Any]:
+def set_queue_paused_sync(db: Any, session_id: str, paused: bool) -> dict[str, Any]:
     """[A82 Stage 6] THE operator queue pause/resume of an enrolled session,
     shared by every surface (web routes, web stop, Telegram stop/resume).
     Resume also releases an operator-stop hold; recovery, Case, provider and
     approval gates stay. Typed ``TurnQueueError`` on refusal."""
-    state: Dict[str, Any] = db.set_turn_queue_paused(session_id, paused)
+    state: dict[str, Any] = db.set_turn_queue_paused(session_id, paused)
     _queue_pause_committed(session_id, paused)
     return state
 
 
-async def set_queue_paused_async(db: Any, session_id: str, paused: bool) -> Dict[str, Any]:
+async def set_queue_paused_async(db: Any, session_id: str, paused: bool) -> dict[str, Any]:
     """Bounded (admission permit) async twin of :func:`set_queue_paused_sync`."""
-    state: Dict[str, Any] = await run_turn_mutation_async(
+    state: dict[str, Any] = await run_turn_mutation_async(
         lambda: db.set_turn_queue_paused(session_id, paused),
     )
     _queue_pause_committed(session_id, paused)

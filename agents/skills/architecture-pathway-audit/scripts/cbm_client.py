@@ -18,7 +18,8 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
+from collections.abc import Callable
 
 NO_WINDOW: int = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -27,15 +28,15 @@ class CBMError(RuntimeError):
     """CBM failed, timed out or returned an error result."""
 
 
-def find_executable(explicit: Optional[str] = None) -> str:
+def find_executable(explicit: str | None = None) -> str:
     """Resolve the CBM binary: --cbm, $CBM_BIN, PATH, then the default Windows/Unix install dirs."""
     configured: str | None = explicit if explicit is not None else os.getenv('CBM_BIN')
     if configured is not None:
         if Path(configured).is_file() and os.access(configured, os.X_OK):
             return configured
         raise CBMError(f'CBM executable is unavailable: {configured}')
-    candidates: list[Optional[str]] = [shutil.which('codebase-memory-mcp')]
-    local: Optional[str] = os.getenv('LOCALAPPDATA')
+    candidates: list[str | None] = [shutil.which('codebase-memory-mcp')]
+    local: str | None = os.getenv('LOCALAPPDATA')
     if local:
         candidates.append(str(Path(local) / 'Programs' / 'codebase-memory-mcp' / 'codebase-memory-mcp.exe'))
     candidates.append(str(Path.home() / '.local' / 'bin' / 'codebase-memory-mcp'))
@@ -73,9 +74,9 @@ class CBMClient:
         self.exe: str = exe
         self.timeout: float = timeout
         self.log: Callable[[str], None] = log
-        self.proc: Optional[subprocess.Popen[str]] = None
+        self.proc: subprocess.Popen[str] | None = None
         self.lock: threading.RLock = threading.RLock()
-        self.msgs: 'queue.Queue[Optional[dict[str, Any]]]' = queue.Queue()
+        self.msgs: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.next_id: int = 1
         self.calls: int = 0
         self.call_seconds: float = 0.0
@@ -89,7 +90,7 @@ class CBMClient:
                                      stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                                      errors='replace', bufsize=1, creationflags=NO_WINDOW)
         proc: subprocess.Popen[str] = self.proc
-        msgs: 'queue.Queue[Optional[dict[str, Any]]]' = self.msgs
+        msgs: queue.Queue[dict[str, Any] | None] = self.msgs
 
         def pump() -> None:
             assert proc.stdout is not None
@@ -126,7 +127,7 @@ class CBMClient:
             if left <= 0:
                 raise TimeoutError(f'CBM {method} timed out after {timeout:.0f}s')
             try:
-                msg: Optional[dict[str, Any]] = self.msgs.get(timeout=left)
+                msg: dict[str, Any] | None = self.msgs.get(timeout=left)
             except queue.Empty:
                 continue
             if msg is None:
@@ -162,7 +163,7 @@ class CBMClient:
 
     # -- tools ----------------------------------------------------------------
     def tool(
-        self, name: str, args: dict[str, Any], timeout: Optional[float] = None, *, deadline: float | None = None,
+        self, name: str, args: dict[str, Any], timeout: float | None = None, *, deadline: float | None = None,
     ) -> Any:
         """Call a CBM tool; one restart on a dead/hung process, never on a tool error."""
         with self.lock:
@@ -207,9 +208,9 @@ class CBMClient:
         truncates a page, so paging simply continues from the rows actually received.
         """
         rows: list[dict[str, Any]] = []
-        cursor: Optional[str] = None
+        cursor: str | None = None
         offset: int = 0
-        total: Optional[int] = None
+        total: int | None = None
         for _ in range(max_pages):
             args: dict[str, Any] = {'project': project, 'query': cypher, 'format': 'json', 'max_rows': page,
                                     # default budget returns ~90 rows; size it to the page (rows stay whole)

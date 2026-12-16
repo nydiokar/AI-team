@@ -11,7 +11,7 @@ Two properties of the transcript LIST read (`GET /api/sessions/{id}/messages` â†
      `idx_mesh_tasks_session_created` as a covered range scan â€” no temp-b-tree sort.
 """
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -22,7 +22,7 @@ from tests.stage8a_legacy import enqueue_pre_cutover
 
 
 def _session(session_id: str) -> Session:
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return Session(
         session_id=session_id,
         backend="claude",

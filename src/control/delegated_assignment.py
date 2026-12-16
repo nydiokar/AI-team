@@ -4,7 +4,8 @@ from __future__ import annotations
 import hmac
 import json
 import sqlite3
-from typing import Annotated, Literal, Mapping
+from typing import Annotated, Literal
+from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 

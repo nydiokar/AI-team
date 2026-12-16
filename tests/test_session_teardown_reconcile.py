@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -26,7 +26,7 @@ from src.core.process_utils import (
     terminate_snapshot,
 )
 
-NOW = datetime(2026, 10, 10, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 10, 10, 12, 0, 0, tzinfo=UTC).isoformat()
 
 
 def _gone(pid: int, timeout: float = 5.0) -> bool:
@@ -51,7 +51,7 @@ def test_terminal_session_ids_returns_only_closed_known_rows(tmp_path: Any) -> N
             session_id=sid, backend="claude", repo_path="/tmp/r",
             status=status, created_at=NOW, updated_at=NOW, machine_id="Horse",
         ))
-    got: List[str] = db.terminal_session_ids(["s-open", "s-closed", "s-unknown", "s-closed", ""])
+    got: list[str] = db.terminal_session_ids(["s-open", "s-closed", "s-unknown", "s-closed", ""])
     assert got == ["s-closed"]  # unknown ids are never proof of closure
     assert db.terminal_session_ids([]) == []
 
@@ -93,7 +93,7 @@ def test_snapshot_kills_grandchild_after_root_dies() -> None:
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process fixture")
 def test_reap_unowned_spares_owned_foreign_and_young() -> None:
     def spawn(**stamps: str) -> subprocess.Popen:
-        env: Dict[str, str] = {**os.environ, **stamps}
+        env: dict[str, str] = {**os.environ, **stamps}
         return subprocess.Popen(["sleep", "60"], env=env)
 
     ours = {WORKER_NODE_ENV: "node-a", WORKER_INCARNATION_ENV: "inc-1"}
@@ -126,14 +126,14 @@ def test_reap_unowned_spares_owned_foreign_and_young() -> None:
 # Worker reconcile: closes what the gateway reports closed, via backend.close
 # --------------------------------------------------------------------------- #
 class _FakeBackend:
-    def __init__(self, ids: List[str]) -> None:
+    def __init__(self, ids: list[str]) -> None:
         self.ids = ids
-        self.closed: List[str] = []
+        self.closed: list[str] = []
 
-    def live_session_ids(self) -> List[str]:
+    def live_session_ids(self) -> list[str]:
         return list(self.ids)
 
-    def owned_pids(self) -> List[int]:
+    def owned_pids(self) -> list[int]:
         return []
 
     def close(self, session: Any) -> None:
@@ -141,9 +141,9 @@ class _FakeBackend:
 
 
 class _FakeHTTP:
-    def __init__(self, closed: List[str]) -> None:
+    def __init__(self, closed: list[str]) -> None:
         self.closed = closed
-        self.posts: List[Any] = []
+        self.posts: list[Any] = []
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
         self.posts.append((path, body))

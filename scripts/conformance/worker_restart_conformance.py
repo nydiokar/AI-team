@@ -36,7 +36,8 @@ import os
 import sqlite3
 import sys
 from dataclasses import dataclass, field, asdict
-from typing import Callable, Optional
+from typing import Optional
+from collections.abc import Callable
 
 DB_PATH = os.path.expanduser("~/ai-team-data/controller/state/mesh.db")
 LOG_GLOBS = [
@@ -60,7 +61,7 @@ class Step:
     page: str                 # who/what gets messaged (or "—")
     evidence: str             # what the checker inspects
     diagnosis_if_absent: str  # how to pinpoint the failure
-    check: Optional[Callable] = field(default=None, repr=False)
+    check: Callable | None = field(default=None, repr=False)
 
 
 FROZEN_STEPS = [
@@ -153,7 +154,7 @@ def _log_lines(since: str, until: str):
     for pat in LOG_GLOBS:
         for path in sorted(glob.glob(pat)):
             try:
-                with open(path, "r", errors="replace") as fh:
+                with open(path, errors="replace") as fh:
                     for line in fh:
                         # events.ndjson lines carry a leading "timestamp"; orchestrator.log
                         # lines start with an ISO-ish stamp. Cheap window filter by substring.
@@ -323,7 +324,7 @@ def main():
             print("(pass --node <id> [--since ISO] [--until ISO] to evaluate a real incident)")
         return 0
 
-    now = _dt.datetime.now(_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.UTC)
     until = args.until or now.strftime("%Y-%m-%dT%H:%M:%S")
     since = args.since or (now - _dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S")
 

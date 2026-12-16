@@ -12,7 +12,8 @@ import subprocess
 from functools import cache
 from importlib import metadata
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
+from collections.abc import Iterable
 
 from pydantic import BaseModel
 
@@ -26,7 +27,7 @@ class BuildInfo(BaseModel):
     git_sha: str
 
 
-def _git_head_sha() -> Optional[str]:
+def _git_head_sha() -> str | None:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--short=7", "HEAD"],

@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Awaitable, Callable
 
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
+import builtins
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,7 @@ logger = logging.getLogger(__name__)
 # Called when an approval is APPROVED, with the approval row. May be sync or
 # async; the resolver awaits it if it returns an awaitable. Optional — a service
 # wired without one is a pure queue (the demo/queue case).
-OnApprove = Callable[[Dict[str, Any]], Optional[Awaitable[None]]]
+OnApprove = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
 class ApprovalService:
@@ -50,8 +52,8 @@ class ApprovalService:
     def __init__(
         self,
         db,
-        workflow: Optional[WorkflowService] = None,
-        on_approve: Optional[OnApprove] = None,
+        workflow: WorkflowService | None = None,
+        on_approve: OnApprove | None = None,
     ) -> None:
         self._db = db
         self._workflow = workflow or WorkflowService()
@@ -63,14 +65,14 @@ class ApprovalService:
         self,
         *,
         action: str,
-        session_id: Optional[str] = None,
-        task_id: Optional[str] = None,
+        session_id: str | None = None,
+        task_id: str | None = None,
         risk: str = "medium",
         reversible: bool = True,
         requested_by: str = "",
-        payload: Optional[Dict[str, Any]] = None,
-        expires_at: Optional[str] = None,
-        case_id: Optional[str] = None,
+        payload: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+        case_id: str | None = None,
     ) -> CommandResult:
         """Record a pending approval and emit ``approval.requested``.
 
@@ -123,11 +125,11 @@ class ApprovalService:
         self,
         *,
         approval_id: str,
-        task_id: Optional[str],
+        task_id: str | None,
         event_type: str,
         actor: str,
-        to_state: Optional[str] = None,
-        case_id: Optional[str] = None,
+        to_state: str | None = None,
+        case_id: str | None = None,
     ) -> None:
         """Best-effort Work-substrate record for an approval lifecycle change.
 
@@ -226,11 +228,11 @@ class ApprovalService:
 
     # -- reads -------------------------------------------------------------
 
-    def pending(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def pending(self, limit: int = 50) -> builtins.list[dict[str, Any]]:
         return self._db.list_approvals(status="pending", limit=limit)
 
-    def list(self, status: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def list(self, status: str | None = None, limit: int = 50) -> builtins.list[dict[str, Any]]:
         return self._db.list_approvals(status=status, limit=limit)
 
-    def get(self, approval_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, approval_id: str) -> dict[str, Any] | None:
         return self._db.get_approval(approval_id)

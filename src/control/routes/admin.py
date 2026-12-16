@@ -6,7 +6,8 @@ so tests that monkeypatch ``control_api`` keep reaching these handlers.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Union
+from typing import Any, Optional, Union
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -33,34 +34,34 @@ class FlagOut(BaseModel):
     """A single effective runtime flag."""
 
     flag_name: str
-    value: Union[bool, int, float, str, None]
+    value: bool | int | float | str | None
     raw_value: str
     value_type: str
     source: str
     effect_scope: str
     registry_writable: bool
     description: str
-    registry: Optional[dict] = None
-    env_value: Optional[str] = None
+    registry: dict | None = None
+    env_value: str | None = None
 
 
 class ApprovalOut(BaseModel):
     """A single approval request record."""
 
     id: str
-    session_id: Optional[str]
-    task_id: Optional[str]
+    session_id: str | None
+    task_id: str | None
     action: str
     risk: str
     reversible: int
     status: str
     requested_by: str
-    resolved_by: Optional[str]
-    payload: Optional[str]
+    resolved_by: str | None
+    payload: str | None
     created_at: str
-    resolved_at: Optional[str]
-    expires_at: Optional[str]
-    flow_run_id: Optional[str] = None
+    resolved_at: str | None
+    expires_at: str | None
+    flow_run_id: str | None = None
 
 
 class FlagsOut(CommandResult):
@@ -139,8 +140,8 @@ class GitCommitOut(BaseModel):
     """``POST /api/git/commit`` — commit result with safety blocking."""
 
     success: bool
-    branch_name: Optional[str]
-    commit_hash: Optional[str]
+    branch_name: str | None
+    commit_hash: str | None
     files_committed: list[str]
     sensitive_files_blocked: list[str]
     errors: list[str]
@@ -150,8 +151,8 @@ class GitCommitAllOut(BaseModel):
     """``POST /api/git/commit_all`` — commit-all result."""
 
     success: bool
-    branch_name: Optional[str]
-    commit_hash: Optional[str]
+    branch_name: str | None
+    commit_hash: str | None
     files_committed: list[str]
     errors: list[str]
 
@@ -292,7 +293,7 @@ def build_router(
 
     @router.get("/api/approvals", responses={200: {"model": ApprovalsOut, "description": "Approval requests."}})
     def api_list_approvals(
-        status: Optional[str] = Query(default="pending"),
+        status: str | None = Query(default="pending"),
         limit: int = Query(50, ge=1, le=200),
     ) -> JSONResponse:
         """The queryable pending queue (rebuilds the UI after a restart). Pass
@@ -306,7 +307,7 @@ def build_router(
     @router.post("/api/approvals", responses={200: {"model": ApprovalCreateOut, "description": "Created approval request."}})
     def api_request_approval(
         body: ApprovalRequestBody,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """Record a pending approval (the seam a gated action calls). Exposed so the
         queue is exercisable end-to-end before a backend emits these natively."""

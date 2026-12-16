@@ -77,10 +77,10 @@ def _register(client: TestClient, incarnation_id: str) -> None:
     assert r.status_code == 200, r.text
 
 
-def _seed_claimed(db: MeshDB, client: TestClient, n: int, incarnation_id: str) -> List[str]:
+def _seed_claimed(db: MeshDB, client: TestClient, n: int, incarnation_id: str) -> list[str]:
     """``n`` managed rows on ``n`` sessions, activated and CLAIMED (not
     started) — claimed rows are outside the waiting (queued+pending) count."""
-    tokens: List[str] = []
+    tokens: list[str] = []
     for i in range(n):
         sid, tid = f"sess-{i}", f"t-{i}"
         db.upsert_session(Session(
@@ -274,12 +274,12 @@ def test_S7_M1_spool_boot_replay_keeps_one_envelope_in_memory(tmp_path):
 # --------------------------------------------------------------------------- #
 # Stage 7 pressure finding — per-pass scheduler reads walked HISTORY
 # --------------------------------------------------------------------------- #
-def _history_plans(tmp_path, fn) -> List[str]:
+def _history_plans(tmp_path, fn) -> list[str]:
     from tests.test_turn_queue_stage7_pressure import _seed_history, _traced
 
     mdb = MeshDB(str(tmp_path / "hist.db"))
     _seed_history(mdb, 3000, waiting_sessions=3, per_session=2)  # + ANALYZE
-    plans: List[str] = []
+    plans: list[str] = []
     conn = mdb._conn()
     for sql in _traced(mdb, lambda: fn(mdb)):
         if "mesh_tasks" in sql and sql.lstrip().upper().startswith("SELECT"):

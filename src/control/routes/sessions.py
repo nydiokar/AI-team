@@ -12,7 +12,8 @@ import os
 import sqlite3
 import threading
 from contextlib import nullcontext
-from typing import Any, Callable, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional
+from collections.abc import Callable
 
 from fastapi import (
     APIRouter,
@@ -50,6 +51,7 @@ from src.control.routes._responses import CommandResult, TokenTotals
 from src.control.turn_queue import BackingStoreError
 from src.services.session_metadata import display_metadata, update_metadata
 from src.services.session_metadata_provider import valid_display_text
+from datetime import UTC
 
 _METADATA_WRITE_SLOTS = threading.BoundedSemaphore(4)
 _SESSIONS_READ_SLOTS = threading.BoundedSemaphore(4)
@@ -65,15 +67,15 @@ _TRANSCRIPT_READ_SLOTS = threading.BoundedSemaphore(4)
 class SessionReasonOut(BaseModel):
     kind: str
     confidence: str
-    detail: Optional[str] = None
+    detail: str | None = None
 
 
 class TurnQueueOut(BaseModel):
     queued: int
-    active_turn_id: Optional[str] = None
-    active_status: Optional[str] = None
+    active_turn_id: str | None = None
+    active_status: str | None = None
     paused: bool
-    hold: Optional[str] = None
+    hold: str | None = None
 
 
 class NavigationMetadataOut(BaseModel):
@@ -98,9 +100,9 @@ class SessionOut(BaseModel):
     machine_id: str
     backend_session_id: str
     last_backend_session_id: str
-    model: Optional[str] = None
-    effort: Optional[str] = None
-    default_model: Optional[str] = None
+    model: str | None = None
+    effort: str | None = None
+    default_model: str | None = None
     last_task_id: str
     last_summary: str
     navigation_metadata: NavigationMetadataOut | None = None
@@ -110,11 +112,11 @@ class SessionOut(BaseModel):
     origin_channel: str
     origin_kind: str
     updated_at: str
-    continued_from: Optional[str] = None
+    continued_from: str | None = None
     keep_pinned: bool
     keep_note: str
-    reason: Optional[SessionReasonOut] = None
-    turn_queue: Optional[TurnQueueOut] = None
+    reason: SessionReasonOut | None = None
+    turn_queue: TurnQueueOut | None = None
 
 
 class SessionListOut(BaseModel):
@@ -124,15 +126,15 @@ class SessionListOut(BaseModel):
 
 class CreateSessionOut(BaseModel):
     ok: bool
-    reason: Optional[str] = None
-    session: Optional[SessionOut] = None
+    reason: str | None = None
+    session: SessionOut | None = None
 
 
 class SessionMutationOut(CommandResult):
     """The ``{ok, reason}`` lifecycle envelope plus the mutated session view
     (``None`` on a structured refusal)."""
 
-    session: Optional[SessionOut] = None
+    session: SessionOut | None = None
 
 
 class CacheHeartbeatsOut(BaseModel):
@@ -156,30 +158,30 @@ class MessagesOut(BaseModel):
 
 class TimelineOut(BaseModel):
     items: list[dict]
-    next_cursor: Optional[str] = None
+    next_cursor: str | None = None
     generated_at: str
     coverage: dict
     context_fill: dict
     context_economics: dict
-    reason: Optional[dict] = None
+    reason: dict | None = None
 
 
 class CostEstimate(BaseModel):
     known: bool
-    model_priced: Optional[str] = None
-    reason: Optional[str] = None
+    model_priced: str | None = None
+    reason: str | None = None
     currency: str
-    usd_total: Optional[float] = None
-    usd_input: Optional[float] = None
-    usd_output: Optional[float] = None
-    usd_cache_write: Optional[float] = None
-    usd_cache_read: Optional[float] = None
-    rates: Optional[dict] = None
+    usd_total: float | None = None
+    usd_input: float | None = None
+    usd_output: float | None = None
+    usd_cache_write: float | None = None
+    usd_cache_read: float | None = None
+    rates: dict | None = None
 
 
 class UsageOut(BaseModel):
     session_id: str
-    model: Optional[str] = None
+    model: str | None = None
     tokens: TokenTotals
     cost: CostEstimate
     provider_cost: dict
@@ -190,23 +192,23 @@ class UsageOut(BaseModel):
 class InstructionsOut(BaseModel):
     ok: bool
     task_id: str
-    assignment_id: Optional[str] = None
-    session: Optional[SessionOut] = None
+    assignment_id: str | None = None
+    session: SessionOut | None = None
 
 
 class StopOut(BaseModel):
     ok: bool
     cancelled: bool
-    task_id: Optional[str] = None
+    task_id: str | None = None
 
 
 class CompactOut(BaseModel):
     ok: bool
     output: str
     errors: list
-    queued: Optional[bool] = None
-    task_id: Optional[str] = None
-    status: Optional[str] = None
+    queued: bool | None = None
+    task_id: str | None = None
+    status: str | None = None
 
 
 class UploadOut(BaseModel):
@@ -215,9 +217,9 @@ class UploadOut(BaseModel):
     size: int
     path: str
     delivery: str
-    task_id: Optional[str] = None
-    instruction: Optional[str] = None
-    staged_file: Optional[dict] = None
+    task_id: str | None = None
+    instruction: str | None = None
+    staged_file: dict | None = None
 
 
 class InspectOut(BaseModel):
@@ -247,7 +249,7 @@ def build_router(
     def api_sessions(
         request: Request,
         limit: int = Query(200, ge=1, le=1000),
-        keep_pinned: Optional[bool] = Query(default=None),
+        keep_pinned: bool | None = Query(default=None),
     ) -> JSONResponse:
         if not _SESSIONS_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="sessions_busy")
@@ -359,7 +361,7 @@ def build_router(
                          "description": "Active cache-keepalive heartbeats."}},
     )
     def api_cache_heartbeats(
-        session_id: Optional[str] = Query(default=None, max_length=_ID_STR_MAX),
+        session_id: str | None = Query(default=None, max_length=_ID_STR_MAX),
         limit: int = Query(100, ge=1, le=500),
     ) -> JSONResponse:
         db = core._db()
@@ -385,7 +387,7 @@ def build_router(
         expires_at = None
         if body.duration_sec:
             from datetime import datetime, timedelta, timezone
-            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=body.duration_sec)).isoformat()
+            expires_at = (datetime.now(UTC) + timedelta(seconds=body.duration_sec)).isoformat()
         hb = db.ensure_cache_heartbeat_owner(
             session_id,
             reason="manual",
@@ -451,7 +453,7 @@ def build_router(
     def api_session_timeline(
         session_id: str = Path(min_length=1, max_length=_ID_STR_MAX),
         limit: int = Query(50, ge=1, le=200),
-        cursor: Optional[str] = Query(default=None, max_length=64),
+        cursor: str | None = Query(default=None, max_length=64),
     ) -> JSONResponse:
         """Durable, bounded session activity timeline.
 
@@ -579,8 +581,8 @@ def build_router(
     async def api_instructions(
         body: InstructionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-        principal: Optional[str] = Header(default=None, alias=PRINCIPAL_HEADER),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        principal: str | None = Header(default=None, alias=PRINCIPAL_HEADER),
     ) -> JSONResponse:
         """Submit an instruction. With session_id it mirrors the Telegram session
         path (session → BUSY, source=web_session); otherwise a one-off."""
@@ -608,7 +610,7 @@ def build_router(
             if config.mesh.jobs_read_mode != "controller" or not config.mesh.enabled or interval <= 0:
                 raise HTTPException(status_code=503, detail="assignment_requires_shared_controller_and_wake_dispatcher")
 
-        protected_actor_identity: Optional[str] = None
+        protected_actor_identity: str | None = None
         if body.case_id:
             from src.control.db import get_db
 
@@ -714,7 +716,7 @@ def build_router(
     def api_create_session(
         body: CreateSessionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         if body.case_id:
             from src.control.db import get_db
@@ -849,7 +851,7 @@ def build_router(
             )
         except TurnQueueError as err:
             raise core._turn_queue_http(err)
-        body: Dict[str, Any] = {
+        body: dict[str, Any] = {
             "ok": bool(getattr(result, "success", False)),
             "output": getattr(result, "output", ""),
             "errors": list(getattr(result, "errors", []) or []),
@@ -983,7 +985,7 @@ def build_router(
     async def api_upload_file(
         session_id: str,
         file: UploadFile = File(...),
-        instruction: Optional[str] = Form(default=None),
+        instruction: str | None = Form(default=None),
     ) -> JSONResponse:
         """Upload a file to the session's uploads/ directory.
 

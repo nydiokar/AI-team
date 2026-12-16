@@ -48,7 +48,7 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.:\-]")
 _MAX_TOOL_NAME = 80
 
 # Tool-name → category mapping (Claude-native names).
-_TOOL_CATEGORIES: Dict[str, str] = {
+_TOOL_CATEGORIES: dict[str, str] = {
     "Bash": "shell",
     "Edit": "file_write",
     "MultiEdit": "file_write",
@@ -92,7 +92,7 @@ class ClaudeStreamJsonAdapter:
         self._sequence = 0
         self._tool_sequence = 0
         # Pending assistant usage that may be superseded by type=result usage.
-        self._pending_assistant_usage: Optional[Dict[str, Any]] = None
+        self._pending_assistant_usage: dict[str, Any] | None = None
         # Set to True once a type=result usage event is emitted so we know to
         # discard the pending assistant usage.
         self._result_usage_emitted = False
@@ -174,8 +174,8 @@ class ClaudeStreamJsonAdapter:
         self,
         line: str,
         *,
-        event_time: Optional[datetime] = None,
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None = None,
+    ) -> list[TelemetryEvent]:
         raw = (line or "").strip()
         if not raw:
             return []
@@ -236,7 +236,7 @@ class ClaudeStreamJsonAdapter:
             )
         ]
 
-    def coverage_events(self, *, event_time: Optional[datetime] = None) -> List[TelemetryEvent]:
+    def coverage_events(self, *, event_time: datetime | None = None) -> list[TelemetryEvent]:
         """Emit static coverage declarations for this adapter's capabilities."""
         return [
             self._event(
@@ -281,7 +281,7 @@ class ClaudeStreamJsonAdapter:
             ),
         ]
 
-    def flush_pending_usage(self, *, event_time: Optional[datetime] = None) -> List[TelemetryEvent]:
+    def flush_pending_usage(self, *, event_time: datetime | None = None) -> list[TelemetryEvent]:
         """Emit any pending assistant-level usage that was not superseded by result usage.
 
         Call this after processing all lines to ensure the usage event is emitted
@@ -303,7 +303,7 @@ class ClaudeStreamJsonAdapter:
             events.append(event)
         return events
 
-    def _flush_compaction(self, *, event_time: Optional[datetime]) -> List[TelemetryEvent]:
+    def _flush_compaction(self, *, event_time: datetime | None) -> list[TelemetryEvent]:
         """Retain a boundary even when the command has no next request sample."""
         if self._compaction_before is None:
             return []
@@ -320,12 +320,12 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_assistant(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=assistant``.  Store usage as pending; never emit yet."""
-        events: List[TelemetryEvent] = []
+        events: list[TelemetryEvent] = []
         if payload.get("parent_tool_use_id"):
             return events
         message = payload.get("message")
@@ -350,10 +350,10 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_result(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=result``.  Emit usage from here; discard assistant pending."""
         events = self._flush_compaction(event_time=event_time)
         reported_cost = payload.get("turn_cost_usd")
@@ -402,10 +402,10 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_tool_use(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=tool_use`` — emit tool.call.started; NEVER store input."""
         tool_id = str(payload.get("id") or "").strip()
         raw_name = str(payload.get("name") or "").strip()
@@ -428,10 +428,10 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_tool_result(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=tool_result`` — emit tool.call.completed; NEVER store content."""
         tool_id = str(payload.get("tool_use_id") or "").strip()
         # Never store payload.get("content") — it is tool result text.
@@ -452,9 +452,9 @@ class ClaudeStreamJsonAdapter:
 
     def _build_usage_event(
         self,
-        usage: Dict[str, Any],
+        usage: dict[str, Any],
         *,
-        event_time: Optional[datetime],
+        event_time: datetime | None,
         usage_source: str,
     ) -> TelemetryEvent:
         """Build a model.request.usage event from a Claude usage dict.
@@ -470,7 +470,7 @@ class ClaudeStreamJsonAdapter:
             usage.get("cache_creation_input_tokens", usage.get("cache_creation_tokens"))
         )
 
-        attributes: Dict[str, Any] = {
+        attributes: dict[str, Any] = {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cache_read_tokens": cache_read,
@@ -505,10 +505,10 @@ class ClaudeStreamJsonAdapter:
         self,
         event_name: str,
         *,
-        event_time: Optional[datetime],
-        attributes: Dict[str, Any],
-        tool_call_id: Optional[str] = None,
-        model_request_id: Optional[str] = None,
+        event_time: datetime | None,
+        attributes: dict[str, Any],
+        tool_call_id: str | None = None,
+        model_request_id: str | None = None,
     ) -> TelemetryEvent:
         self._sequence += 1
         return build_event(
@@ -529,7 +529,7 @@ class ClaudeStreamJsonAdapter:
         )
 
 
-def _int_or_none(value: Any) -> Optional[int]:
+def _int_or_none(value: Any) -> int | None:
     if value is None:
         return None
     return value if type(value) is int and 0 <= value <= 2**63 - 1 else None

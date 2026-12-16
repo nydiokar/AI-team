@@ -55,7 +55,7 @@ class WorkflowService:
     """
 
     def review_requested(self, *, session_id: str,
-                         task_id: Optional[str] = None,
+                         task_id: str | None = None,
                          reviewer: str = "", note: str = "") -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
@@ -65,7 +65,7 @@ class WorkflowService:
 
     def review_completed(self, *, session_id: str,
                         verdict: str,
-                        task_id: Optional[str] = None,
+                        task_id: str | None = None,
                         reviewer: str = "", note: str = "") -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
@@ -77,7 +77,7 @@ class WorkflowService:
 
     def handoff_created(self, *, session_id: str,
                        to: str,
-                       task_id: Optional[str] = None,
+                       task_id: str | None = None,
                        reason: str = "") -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
@@ -89,7 +89,7 @@ class WorkflowService:
 
     def approval_requested(self, *, session_id: str,
                           action: str,
-                          task_id: Optional[str] = None,
+                          task_id: str | None = None,
                           requested_by: str = "") -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
@@ -102,7 +102,7 @@ class WorkflowService:
     def approval_granted(self, *, session_id: str,
                         action: str,
                         granted: bool = True,
-                        task_id: Optional[str] = None,
+                        task_id: str | None = None,
                         approver: str = "") -> CommandResult:
         """Record an approval decision. ``granted=False`` records a denial on the
         same event (with ``granted: false``) so both outcomes share one name."""
@@ -117,7 +117,7 @@ class WorkflowService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _emit(name: str, *, session_id: str, task_id: Optional[str],
+    def _emit(name: str, *, session_id: str, task_id: str | None,
               **fields) -> None:
         """Emit one workflow event correlated to the session/task.
 

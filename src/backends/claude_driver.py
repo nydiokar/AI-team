@@ -111,7 +111,7 @@ class CacheStats:
         )
 
 
-def _plain_usage_dict(usage: Any) -> Optional[Dict[str, Any]]:
+def _plain_usage_dict(usage: Any) -> dict[str, Any] | None:
     """Return SDK usage as a plain dict, across SDK versions."""
     if usage is None:
         return None
@@ -151,7 +151,7 @@ _CONTEXT_OVERFLOW_MARKERS = (
 
 
 def classify_error_text(
-    text: str, *, subtype: str = "", api_error_status: Optional[int] = None,
+    text: str, *, subtype: str = "", api_error_status: int | None = None,
     rate_limit_rejected: bool = False,
 ) -> str:
     """Map a backend error result to an ExecutionResult.error_class.
@@ -377,7 +377,7 @@ class _TurnAccumulator:
     """
     last_assistant_text: str = ""
     backend_session_id: str = ""
-    ndjson_lines: List[str] = field(default_factory=list)
+    ndjson_lines: list[str] = field(default_factory=list)
     # True once this turn saw a REJECTED RateLimitEvent — the provider's own
     # structured refusal (A78 §3), a classification signal for the driver.
     rate_limit_rejected: bool = False
@@ -390,7 +390,7 @@ class _TurnAccumulator:
 # not-submitted conflict ⇒ the carrier releases it not-invoked ⇒ `cancelled`).
 # Keyed by the carrier's per-attempt uuid (globally unique); bounded.
 _ARMED_CANCEL_LOCK = threading.Lock()
-_ARMED_CANCELS: Dict[str, float] = {}
+_ARMED_CANCELS: dict[str, float] = {}
 _ARMED_CANCEL_CAP = 256
 
 
@@ -431,7 +431,7 @@ class _PendingTurn:
     future: "asyncio.Future"
     progress_cb: Any = None
     usage_cb: Callable[[dict[str, object], str], None] | None = None
-    turn_uuid: Optional[str] = None
+    turn_uuid: str | None = None
     echo_seen: bool = False
     # The managed caller hit its deadline; the eventual reply is routed as
     # ``late_managed`` instead of being set on an unread future.
@@ -461,7 +461,7 @@ class SDKStreamEndedError(RuntimeError):
         )
 
 
-def parse_cache_stats_from_ndjson(raw_stdout: str) -> Optional[CacheStats]:
+def parse_cache_stats_from_ndjson(raw_stdout: str) -> CacheStats | None:
     """Extract first usage stats from NDJSON stream output."""
     for line in raw_stdout.splitlines():
         line = line.strip()
@@ -501,10 +501,10 @@ class ClaudeDriver(ABC):
         session: Session,
         message: str,
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         telemetry_context: Any = None,
         telemetry_sink: "TelemetrySink | None" = None,
-        proc_env: Optional[Dict[str, str]] = None,
+        proc_env: dict[str, str] | None = None,
     ) -> ExecutionResult: ...
 
     @abstractmethod
@@ -513,10 +513,10 @@ class ClaudeDriver(ABC):
         session: Session,
         message: str,
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         telemetry_context: Any = None,
         telemetry_sink: "TelemetrySink | None" = None,
-        proc_env: Optional[Dict[str, str]] = None,
+        proc_env: dict[str, str] | None = None,
     ) -> ExecutionResult: ...
 
     @abstractmethod
@@ -525,7 +525,7 @@ class ClaudeDriver(ABC):
     @abstractmethod
     def close(self, session: Session) -> None: ...
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Per-session sender tool; only the SDK driver has one."""
         return False
 
@@ -560,15 +560,15 @@ def _manager_mcp_server_for_case_capability(
     token: str,
     *,
     birth: bool = False,
-) -> Optional[Dict[str, object]]:
+) -> dict[str, object] | None:
     """Build this session's Manager MCP config with its scoped Case token."""
     try:
         cfg = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
         raw = cfg.get("mcpServers", {}).get("manager")
         if not isinstance(raw, dict) or not raw.get("command"):
             return None
-        server: Dict[str, object] = dict(raw)
-        env: Dict[str, str] = {
+        server: dict[str, object] = dict(raw)
+        env: dict[str, str] = {
             str(key): str(value) for key, value in (raw.get("env") or {}).items()
         }
         env.update({
@@ -587,10 +587,10 @@ def _manager_mcp_server_for_case_capability(
 
 
 def _session_allowed_tools(
-    role: Optional[str] = None,
+    role: str | None = None,
     *,
     case_submission_enabled: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Assemble a Claude session's allowed-tool list: the built-in defaults, the
     UNIVERSAL base profile, and the role's own profile. Pure + gated so the grant
     logic is unit-testable without booting the SDK.
@@ -633,8 +633,8 @@ def _session_allowed_tools(
 
 
 def _governor_option_kwargs(
-    max_turns: Optional[int], max_budget_usd: Optional[float],
-) -> Dict[str, Any]:
+    max_turns: int | None, max_budget_usd: float | None,
+) -> dict[str, Any]:
     """[A53] The ClaudeAgentOptions governor kwargs for an SDK session.
 
     Returns ``max_turns`` / ``max_budget_usd`` ONLY when set to a positive value —
@@ -642,7 +642,7 @@ def _governor_option_kwargs(
     pre-A53 path. Pure + module-level so the enforcement wiring is unit-testable
     without booting the SDK. Both are first-class ClaudeAgentOptions fields; the
     SDK halts the session on breach (surfaced honestly, not a silent stall)."""
-    kw: Dict[str, Any] = {}
+    kw: dict[str, Any] = {}
     if isinstance(max_turns, int) and not isinstance(max_turns, bool) and max_turns > 0:
         kw["max_turns"] = max_turns
     if isinstance(max_budget_usd, (int, float)) and not isinstance(max_budget_usd, bool) and max_budget_usd > 0:
@@ -845,19 +845,19 @@ class _SDKSession:
         self,
         session_key: str,
         cwd: str,
-        model: Optional[str],
-        proc_env: Dict[str, str],
+        model: str | None,
+        proc_env: dict[str, str],
         *,
-        effort: Optional[str] = None,
-        resume: Optional[str] = None,
-        system_prompt: Optional[Dict[str, object]] = None,
-        allowed_tools: Optional[List[str]] = None,
-        setting_sources: Optional[List[str]] = None,
-        max_turns: Optional[int] = None,
-        max_budget_usd: Optional[float] = None,
-        cli_path: Optional[str] = None,
-        sender_slot: Optional[Any] = None,
-        case_capability: Optional[str] = None,
+        effort: str | None = None,
+        resume: str | None = None,
+        system_prompt: dict[str, object] | None = None,
+        allowed_tools: list[str] | None = None,
+        setting_sources: list[str] | None = None,
+        max_turns: int | None = None,
+        max_budget_usd: float | None = None,
+        cli_path: str | None = None,
+        sender_slot: Any | None = None,
+        case_capability: str | None = None,
         case_capability_birth: bool = False,
     ):
         self.session_key = session_key
@@ -901,21 +901,21 @@ class _SDKSession:
         self.case_capability_birth = case_capability_birth
         self.backend_session_id: str = ""
         self._lock = threading.Lock()  # serialises concurrent send_turn calls
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._client: Any = None  # ClaudeSDKClient
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._ready = threading.Event()
-        self._error: Optional[Exception] = None
+        self._error: Exception | None = None
         self._closed = False
         # Persistent stream reader + FIFO of unfulfilled user turns. The reader
         # drains receive_messages() continuously so a result is NEVER left
         # buffered to be mis-attributed to the next query (the -1 turn offset
         # bug). Every entry is touched only on the SDK loop thread.
-        self._reader_task: Optional["asyncio.Task"] = None
-        self._pending: "deque[_PendingTurn]" = deque()
+        self._reader_task: asyncio.Task | None = None
+        self._pending: deque[_PendingTurn] = deque()
         # Sink for autonomous turns (background-job continuations). Set by the
         # driver; called as on_proactive(session_key, outcome) off the loop.
-        self._on_proactive: Optional[Any] = None
+        self._on_proactive: Any | None = None
         # [A82 Stage 2] Native background-task lifecycle tracking for the
         # quiescence oracle (design §6, Stage 0 §3). The installed SDK 0.2.110
         # emits TaskUpdatedMessage / TaskNotificationMessage for run_in_background
@@ -923,12 +923,12 @@ class _SDKSession:
         # answer the CONJUNCTION Stage 0 requires. Touched only on the SDK loop
         # thread (reader) except the read in the oracle, which reads a plain dict
         # snapshot — a benign race that can only make the oracle MORE conservative.
-        self._bg_task_status: Dict[str, str] = {}
+        self._bg_task_status: dict[str, str] = {}
         # [A82 Stage 3 rework 4] Echo correlation state. `_turn_owner` is the
         # managed pending whose echoed UserMessage began the CURRENT CLI turn;
         # the next ResultMessage closes that turn and is served to it.
         # their echo, so a later echo still routes their reply as late_managed.
-        self._turn_owner: Optional["_PendingTurn"] = None
+        self._turn_owner: _PendingTurn | None = None
         # Every carrier turn requires the CLI's user-message echo for correlation.
         self._replay_user_messages: bool = True
         # [A82 Stage 3 rework 6] True once the reader loop has ended for ANY
@@ -1015,7 +1015,7 @@ class _SDKSession:
         from claude_agent_sdk import ClaudeAgentOptions
 
         tools = self.allowed_tools if self.allowed_tools is not None else _session_allowed_tools()
-        mcp_servers: Dict[str, Any] = {}
+        mcp_servers: dict[str, Any] = {}
         slot = getattr(self, "sender_slot", None)
         if slot is not None:
             from src.control.agent_sender import (
@@ -1369,7 +1369,7 @@ class _SDKSession:
                 error_text = "; ".join(str(e).strip() for e in errors if str(e).strip())
             error_text = error_text or result_text or subtype or "backend error result"
         usage = _plain_usage_dict(getattr(msg, "usage", None))
-        result_line: Dict[str, Any] = {"type": "result"}
+        result_line: dict[str, Any] = {"type": "result"}
         if subtype:
             result_line["subtype"] = subtype
         result_line["is_error"] = is_error
@@ -1500,8 +1500,8 @@ class _SDKSession:
                 pending.future.set_exception(err)
 
     async def _submit_turn(
-        self, message: str, *, turn_uuid: Optional[str] = None, progress_cb=None,
-        ticket: Optional[Dict[str, Any]] = None, local_command: bool = False,
+        self, message: str, *, turn_uuid: str | None = None, progress_cb=None,
+        ticket: dict[str, Any] | None = None, local_command: bool = False,
         usage_cb: Callable[[dict[str, object], str], None] | None = None,
     ) -> "TurnOutcome":
         """Send one user turn and await its terminal result.
@@ -1531,7 +1531,7 @@ class _SDKSession:
                 session_key=self.session_key, reason="not_submitted",
             )
         loop = asyncio.get_event_loop()
-        future: "asyncio.Future" = loop.create_future()
+        future: asyncio.Future = loop.create_future()
         pending = _PendingTurn(future=future, progress_cb=progress_cb, usage_cb=usage_cb)
         self._pending.append(pending)
         # [A82 Stage 3] A query is now outstanding — this is the quiescence
@@ -1648,7 +1648,7 @@ class _SDKSession:
         try:
             # One ticket per call binds the deadline abandon to THIS call's
             # pending entry (set on the loop at registration).
-            ticket: Dict[str, Any] = {"abandoned": False, "pending": None}
+            ticket: dict[str, Any] = {"abandoned": False, "pending": None}
             # The reader touches THIS turn's clock on every native message, so a
             # long but working turn is never given up on (only a stall / the
             # hard cap is) — and the limits are the carrier's, not the backend's.
@@ -1664,7 +1664,7 @@ class _SDKSession:
 
     async def _reserve_and_submit(
         self, message: str, turn: "TurnControl", progress_cb=None,
-        ticket: Optional[Dict[str, Any]] = None, local_command: bool = False,
+        ticket: dict[str, Any] | None = None, local_command: bool = False,
         usage_cb: Callable[[dict[str, object], str], None] | None = None,
     ) -> "TurnOutcome":
         """[A82 Stage 3 rework, M4] Quiescence reservation ON THE SDK LOOP.
@@ -1708,7 +1708,7 @@ class _SDKSession:
             usage_cb=usage_cb,
         )
 
-    def process_identity(self) -> Dict[str, Any]:
+    def process_identity(self) -> dict[str, Any]:
         """Wall-clock-immune identity of this session's CLI subprocess (see
         ``process_utils.process_identity``); empty when unknown."""
         proc = getattr(getattr(self._client, "_transport", None), "_process", None)
@@ -1826,7 +1826,7 @@ class _SDKSession:
         done.wait(5)
         return retired["v"]
 
-    def _abandon_managed_pending(self, ticket: Dict[str, Any]) -> None:
+    def _abandon_managed_pending(self, ticket: dict[str, Any]) -> None:
         """Deadline expired (runs on the loop). If the reply was served to the
         future between the caller's timeout and now (m5), route that outcome as
         late_managed instead of leaving it on an unread future; otherwise mark
@@ -1847,7 +1847,7 @@ class _SDKSession:
                 asyncio.create_task(self._run_proactive(outcome))
 
     def _submit_and_wait(
-        self, coro, turn: "TurnControl", ticket: Optional[Dict[str, Any]] = None
+        self, coro, turn: "TurnControl", ticket: dict[str, Any] | None = None
     ) -> "TurnOutcome":
         """[A102] Run the submit coroutine on the SDK loop and wait WITHOUT ever
         interrupting on failure (never ``cancel_inflight``). The wait ends only
@@ -1966,18 +1966,18 @@ class ClaudeSDKClientDriver(ClaudeDriver):
     """
 
     def __init__(self):
-        self._sessions: Dict[str, _SDKSession] = {}
+        self._sessions: dict[str, _SDKSession] = {}
         self._lock = threading.Lock()
         # Sink for autonomous (background-job continuation) turns. Injected by
         # the worker at startup; propagated to every _SDKSession. Signature:
         # on_proactive(session_key: str, outcome: TurnOutcome) -> None.
-        self._on_proactive: Optional[Any] = None
+        self._on_proactive: Any | None = None
         # [A82 Stage 5] session_id → agent_sender.SenderSlot (carrier memory).
-        self._sender_slots: Dict[str, Any] = {}
-        self._case_capabilities: Dict[str, str] = {}
+        self._sender_slots: dict[str, Any] = {}
+        self._case_capabilities: dict[str, str] = {}
         self._case_capability_births: set[str] = set()
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Set (or withdraw) THIS session's sender capability. The
         slot object is shared with the session's live SDK process, so a rotation
         or revocation takes effect on its next tool call without a respawn. A
@@ -1999,7 +1999,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         return True
 
     def provision_case_capability(
-        self, session_id: str, token: Optional[str], *, birth: bool = False,
+        self, session_id: str, token: str | None, *, birth: bool = False,
     ) -> bool:
         """Update this session's Case authority, resuming a quiet CLI if needed."""
         if not session_id:
@@ -2024,7 +2024,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 self._case_capability_births.discard(session_id)
         return True
 
-    def current_case_capability(self, session_id: str) -> Optional[str]:
+    def current_case_capability(self, session_id: str) -> str | None:
         """Return this process's existing per-session token for idempotent recovery."""
         with self._lock:
             return self._case_capabilities.get(session_id)
@@ -2037,7 +2037,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             for sess in self._sessions.values():
                 sess._on_proactive = sink
 
-    def _role_boot(self, session: Session) -> Tuple[Optional[Dict[str, object]], Optional[List[str]]]:
+    def _role_boot(self, session: Session) -> tuple[dict[str, object] | None, list[str] | None]:
         """[A38] Resolve (system_prompt, allowed_tools) for a role-bound session.
 
         Returns ``(None, None)`` — the default path — unless this session's
@@ -2082,15 +2082,15 @@ class ClaudeSDKClientDriver(ClaudeDriver):
     def _get_or_create(
         self,
         session: Session,
-        model: Optional[str],
-        effort: Optional[str],
-        proc_env: Dict[str, str],
-        resume_if_new: Optional[str] = None,
+        model: str | None,
+        effort: str | None,
+        proc_env: dict[str, str],
+        resume_if_new: str | None = None,
     ) -> _SDKSession:
         key = session.session_id
         # [A82 Stage 4b] Only the managed compaction passes this: a process it
         # spawns must continue the session's native conversation.
-        resume_id: Optional[str] = resume_if_new or None
+        resume_id: str | None = resume_if_new or None
         with self._lock:
             existing = self._sessions.get(key)
             if existing is not None and existing.effort != effort:
@@ -2161,9 +2161,9 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 # the runtime-flag seam (the controller snapshot on a worker), read
                 # here at session-process creation. Best-effort: a config glitch
                 # must never block a session boot.
-                gov_max_turns: Optional[int] = None
-                gov_max_budget: Optional[float] = None
-                cli_path: Optional[str] = None
+                gov_max_turns: int | None = None
+                gov_max_budget: float | None = None
+                cli_path: str | None = None
                 try:
                     from config import config as _cfg
                     from src.control.db import sdk_governor_ceilings
@@ -2191,7 +2191,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 self._sessions[key] = sdk_sess
         return self._sessions[key]
 
-    def _remove(self, session_key: str) -> Optional[_SDKSession]:
+    def _remove(self, session_key: str) -> _SDKSession | None:
         with self._lock:
             return self._sessions.pop(session_key, None)
 
@@ -2241,7 +2241,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         # unless a late reply is still being handed off.
         return sdk_sess.is_quiescent()
 
-    def _run_turn(self, session: Session, message: str, *, turn: "TurnControl", model: Optional[str], effort: Optional[str], proc_env: Dict[str, str], telemetry_context=None, telemetry_sink=None, local_command: bool = False, resume_if_new: Optional[str] = None) -> ExecutionResult:
+    def _run_turn(self, session: Session, message: str, *, turn: "TurnControl", model: str | None, effort: str | None, proc_env: dict[str, str], telemetry_context=None, telemetry_sink=None, local_command: bool = False, resume_if_new: str | None = None) -> ExecutionResult:
         start = time.time()
         try:
             sdk_sess = (
@@ -2435,8 +2435,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         message: str,
         *,
         turn: "TurnControl",
-        model: Optional[str] = None,
-        proc_env: Optional[Dict[str, str]] = None,
+        model: str | None = None,
+        proc_env: dict[str, str] | None = None,
     ) -> ExecutionResult:
         """[R1] One-shot (stateless) call rooted on the SDK client, NOT
         `claude -p`: a throwaway :class:`Session` run through the single turn
@@ -2486,12 +2486,12 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         """
         return len(self._sessions)
 
-    def live_session_ids(self) -> List[str]:
+    def live_session_ids(self) -> list[str]:
         """Pooled session ids — what the worker reconciles against the gateway.
         Lockless for the same reason as ``live_session_count``."""
         return list(self._sessions)
 
-    def owned_pids(self) -> List[int]:
+    def owned_pids(self) -> list[int]:
         """claude pids owned by pooled sessions (the orphan sweep spares these)."""
         return [s.pid for s in list(self._sessions.values()) if s.pid]
 
@@ -2507,7 +2507,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
 def _extract_text_blocks(blocks: Any) -> str:
     if not isinstance(blocks, list):
         return ""
-    parts: List[str] = []
+    parts: list[str] = []
     for block in blocks:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text")
@@ -2550,7 +2550,7 @@ def _parse_print_resume(stdout: str, stderr: str, returncode: int, elapsed: floa
     backend_session_id = known_session_id or ""
     output = stdout.strip()
     parsed_output = None
-    parsed_errors: List[str] = []
+    parsed_errors: list[str] = []
 
     if stdout:
         try:
@@ -2563,14 +2563,14 @@ def _parse_print_resume(stdout: str, stderr: str, returncode: int, elapsed: floa
                 parsed_errors = [str(item).strip() for item in maybe_errors if str(item).strip()]
         except Exception:
             assistant_text = ""
-            delta_parts: List[str] = []
-            final_result: Optional[Dict[str, Any]] = None
+            delta_parts: list[str] = []
+            final_result: dict[str, Any] | None = None
             for line in stdout.splitlines():
                 line = line.strip()
                 if not line.startswith("{"):
                     continue
                 try:
-                    d: Dict[str, Any] = json.loads(line)
+                    d: dict[str, Any] = json.loads(line)
                     if "session_id" in d:
                         backend_session_id = d["session_id"]
                     if d.get("type") == "assistant":

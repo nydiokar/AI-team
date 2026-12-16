@@ -50,6 +50,7 @@ from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401  (autouse fixtures)
     NOW, _managed_rows, _no_cli_spawn, _register_carrier, _sess, _setup, _submit,
 )
+from datetime import UTC
 
 LEGACY_ACTIONS = ("create_session", "resume_session", "compact_session")
 
@@ -346,7 +347,7 @@ def test_S8_06b_existing_retired_session_refuses_turns_before_carrier_lookup(tmp
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
     _opencode_session(db)
-    looked_up: List[str] = []
+    looked_up: list[str] = []
     o._managed_carrier_assignment = lambda s, b: looked_up.append(b) or "worker-a"
     with pytest.raises(tq.BackendRetiredError) as ei:
         _submit(o, session_id="oc-1")
@@ -372,7 +373,7 @@ def test_S8_06c_telegram_picker_and_command_refuse_the_cli_backend(tmp_path, mon
         data = [b.callback_data for row in tg._build_session_backend_markup().inline_keyboard for b in row]
         assert "session_new_backend:opencode" not in data
         assert "session_new_backend:opencode-server" in data
-    replies: List[str] = []
+    replies: list[str] = []
 
     async def reply_text(text: str, **_k: Any) -> None:
         replies.append(text)
@@ -535,7 +536,7 @@ def test_S8_09c_telegram_stop_runs_off_the_event_loop_F4(tmp_path, monkeypatch):
 
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
-    seen: List[bool] = []
+    seen: list[bool] = []
     real = o.stop_managed_session_turn
 
     def spy(session: Any, **kw: Any) -> Any:
@@ -559,8 +560,8 @@ def test_S8_09d_codex_close_keeps_a_held_or_forgotten_thread_loaded_N_A(monkeypa
 
     class _Client:
         def __init__(self) -> None:
-            self.unloaded: List[str] = []
-            self.archived: List[str] = []
+            self.unloaded: list[str] = []
+            self.archived: list[str] = []
 
         def unload(self, thread_id: str) -> None:
             self.unloaded.append(thread_id)
@@ -681,7 +682,7 @@ def test_S8_10_concurrent_ticks_respawn_exactly_one_manager_on_the_same_case(tmp
     open_before = {c["flow_run_id"] for c in db.list_open_cases()}
     sessions_before = db._conn().execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
 
-    async def _race() -> List[bool]:
+    async def _race() -> list[bool]:
         return list(await asyncio.gather(
             o._do_respawn_manager_for_case(db, case_id, 1, DEAD),
             o._do_respawn_manager_for_case(db, case_id, 1, DEAD),
@@ -768,7 +769,7 @@ def test_S8_12_draining_backoff_is_capped_F3(tmp_path, monkeypatch):
         _pass(db, o)
     row = db.get_task(tid)
     assert row["blocked_reason"] == "legacy_work_draining: legacy-live"
-    wait = (datetime.fromisoformat(row["blocked_until"]) - datetime.now(tz=timezone.utc)).total_seconds()
+    wait = (datetime.fromisoformat(row["blocked_until"]) - datetime.now(tz=UTC)).total_seconds()
     assert 0 < wait <= 15.0, wait  # resumes within ~15 s of the legacy row finishing
 
 
@@ -804,7 +805,7 @@ def test_S8_14_effects_failed_banner_clears_after_a_delivered_turn_F5(tmp_path, 
 
     env = _make_env(tmp_path, monkeypatch, chat_id=None)
 
-    def page() -> Dict[str, Any]:
+    def page() -> dict[str, Any]:
         return env.api.get("/api/sessions/sess-a84/turn-requests", headers=AUTH).json()
 
     def failing_turn(op: str) -> str:

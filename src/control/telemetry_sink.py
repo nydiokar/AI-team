@@ -10,7 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Iterable, List, Protocol
+from typing import List, Protocol
+from collections.abc import Iterable
 
 from src.control.telemetry_store import TelemetryStore
 from src.core.telemetry import (
@@ -99,7 +100,7 @@ class BufferedHttpTelemetrySink:
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self.detailed_events = bool(detailed_events)
         self.spool_max_age_days = max(1, int(spool_max_age_days))
-        self._events: List[TelemetryEvent] = []
+        self._events: list[TelemetryEvent] = []
         self._live_events: dict[str, TelemetryEvent] = {}
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
@@ -257,7 +258,7 @@ class BufferedHttpTelemetrySink:
             )
         return removed
 
-    def _batch_body(self, events: List[TelemetryEvent]) -> dict:
+    def _batch_body(self, events: list[TelemetryEvent]) -> dict:
         return {
             "batch_id": new_telemetry_id("batch"),
             "node_id": self.node_id,
@@ -265,11 +266,11 @@ class BufferedHttpTelemetrySink:
         }
 
     def _split_batches(
-        self, events: List[TelemetryEvent]
-    ) -> List[List[TelemetryEvent]]:
+        self, events: list[TelemetryEvent]
+    ) -> list[list[TelemetryEvent]]:
         """Bound batches by both event count and encoded request size."""
-        batches: List[List[TelemetryEvent]] = []
-        current: List[TelemetryEvent] = []
+        batches: list[list[TelemetryEvent]] = []
+        current: list[TelemetryEvent] = []
         for event in events:
             candidate = current + [event]
             body = self._batch_body(candidate)

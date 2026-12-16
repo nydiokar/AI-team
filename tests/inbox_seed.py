@@ -7,7 +7,7 @@ from src.control.db import MeshDB
 
 
 def seed_child(
-    db: MeshDB, case_id: Optional[str], task_id: str, *, requester: Optional[str],
+    db: MeshDB, case_id: str | None, task_id: str, *, requester: str | None,
     status: str = "running", token: str = "tok-seed", link: bool = True,
 ) -> None:
     """Insert one protocol-1 managed child turn (session_id NULL — no sessions FK),
@@ -29,7 +29,7 @@ def finish_child(db: MeshDB, task_id: str, *, status: str = "completed", token: 
 
 
 def seed_finished_child(
-    db: MeshDB, case_id: Optional[str], task_id: str, *, requester: Optional[str],
+    db: MeshDB, case_id: str | None, task_id: str, *, requester: str | None,
     status: str = "completed",
 ) -> None:
     seed_child(db, case_id, task_id, requester=requester)

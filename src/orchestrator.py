@@ -64,8 +64,9 @@ import re
 import socket
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, List, Any, Optional, Set, Tuple
-from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Dict, List, Any, Optional, Set, Tuple
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone, UTC
 from zoneinfo import ZoneInfo
 from src.core.timeutil import now_iso, parse_iso
 import uuid
@@ -113,7 +114,7 @@ if TYPE_CHECKING:
 #: because the account's quota/rate window is spent" — a PAUSE, not a failure of
 #: the agent or the harness. The single vocabulary every quota-aware branch reads
 #: (session status, Case pause record, resume proposal, retry policy).
-QUOTA_PAUSE_ERROR_CLASSES: Tuple[str, ...] = ("usage_limit", "rate_limit")
+QUOTA_PAUSE_ERROR_CLASSES: tuple[str, ...] = ("usage_limit", "rate_limit")
 
 #: [A97] Backend-provided error classes ``_classify_error`` takes as-is instead
 #: of re-reading text. The Claude driver derives them from structured signals
@@ -124,7 +125,7 @@ QUOTA_PAUSE_ERROR_CLASSES: Tuple[str, ...] = ("usage_limit", "rate_limit")
 #: for; other backend classes (``session_lost``, ``permission_block``,
 #: ``transient``, ...) are still re-derived from text. ``usage_limit`` is
 #: preferred too, but routed through ``_usage_limit_class``.
-PREFERRED_BACKEND_ERROR_CLASSES: Tuple[str, ...] = (
+PREFERRED_BACKEND_ERROR_CLASSES: tuple[str, ...] = (
     "max_turns", "upstream_error", "sdk_stream_closed", "context_overflow", "rate_limit", "auth",
 )
 
@@ -136,7 +137,7 @@ PREFERRED_BACKEND_ERROR_CLASSES: Tuple[str, ...] = (
 #: provider overload and must not be auto-retried into a loop. A turn in one of
 #: these classes that goes terminal (its in-process burst retries exhausted) keeps
 #: the session REUSABLE and PAUSES the Case on a short escalating backoff.
-TRANSIENT_PAUSE_ERROR_CLASSES: Tuple[str, ...] = ("upstream_error",)
+TRANSIENT_PAUSE_ERROR_CLASSES: tuple[str, ...] = ("upstream_error",)
 
 #: [transient-resume] The escalating fixed backoff (seconds) between auto-retries
 #: of a transient-paused Case. A 529 carries no ``resetsAt`` — the provider gives
@@ -144,7 +145,7 @@ TRANSIENT_PAUSE_ERROR_CLASSES: Tuple[str, ...] = ("upstream_error",)
 #: length: the Nth pause in the rolling window waits ``[N-1]`` seconds, and once N
 #: exceeds ``len(...)`` the retry budget is spent (``flow.transient_pause_exhausted``
 #: + escalate). Four attempts spanning ~8.5 min covers a typical overload window.
-TRANSIENT_PAUSE_BACKOFF_SEC: Tuple[int, ...] = (30, 60, 120, 300)
+TRANSIENT_PAUSE_BACKOFF_SEC: tuple[int, ...] = (30, 60, 120, 300)
 
 #: [transient-resume] Rolling window over which consecutive transient pauses are
 #: counted to pick the backoff / detect budget exhaustion. Long enough to hold the
@@ -178,7 +179,7 @@ def _case_approval_expiry() -> str:
         ttl = max(3600, int(os.getenv("CASE_APPROVAL_TTL_SEC", "") or ttl))
     except (TypeError, ValueError):
         pass
-    return (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+    return (datetime.now(UTC) + timedelta(seconds=ttl)).isoformat()
 
 CACHE_HEARTBEAT_PROMPT = (
     "[cache-heartbeat]\n"
@@ -334,7 +335,7 @@ def _cache_heartbeat_evidence_sufficient(db: Any, session_id: str) -> bool:
 #:                       ONLY correct choice when the old session is dead.
 #: Neither is a fork: both stay on the same ``flow_run_id`` and never re-open or
 #: re-scope the objective.
-CASE_RESUME_MODES: Tuple[str, ...] = ("in_place", "fresh_manager")
+CASE_RESUME_MODES: tuple[str, ...] = ("in_place", "fresh_manager")
 
 #: Prefer retaining a small conversation. No observed cache-expiry evidence is
 #: available here, so pause age must not imply a free/warm resume.
@@ -367,7 +368,7 @@ _QUOTA_BLIND_WAIT_MAX = timedelta(hours=5, minutes=30)
 _QUOTA_RESTORE_READING_GRACE = timedelta(seconds=60)
 
 
-def _reset_at_from_limit_text(text: str, *, now: Optional[datetime] = None) -> Optional[str]:
+def _reset_at_from_limit_text(text: str, *, now: datetime | None = None) -> str | None:
     """[quota-resume] The provider's own reset instant, recovered from the WORDS of
     its refusal, as a UTC ISO string — or ``None``.
 
@@ -403,23 +404,23 @@ def _reset_at_from_limit_text(text: str, *, now: Optional[datetime] = None) -> O
         hour = hour if hour == 12 else hour + 12
     elif hour == 12:
         hour = 0
-    current = (now or datetime.now(timezone.utc)).astimezone(zone)
+    current = (now or datetime.now(UTC)).astimezone(zone)
     candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if candidate < current - timedelta(minutes=5):
         candidate += timedelta(days=1)
     if candidate - current > _LIMIT_RESET_MAX_AHEAD:
         return None
-    return candidate.astimezone(timezone.utc).isoformat()
+    return candidate.astimezone(UTC).isoformat()
 
 
-def _parse_iso_utc(value: Any) -> Optional[datetime]:
+def _parse_iso_utc(value: Any) -> datetime | None:
     """[quota-resume] Tolerant ISO → tz-aware UTC datetime, ``None`` on anything
     unparseable. Quota telemetry is an EXTERNAL reading: a missing/garbage
     timestamp must degrade the decision, never raise into a dispatcher tick."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        return parse_iso(value.strip().replace("Z", "+00:00")).astimezone(timezone.utc)
+        return parse_iso(value.strip().replace("Z", "+00:00")).astimezone(UTC)
     except Exception:
         return None
 
@@ -527,7 +528,7 @@ def _reclassify_salvaged_turn_success(result: TaskResult) -> TaskResult:
     return result
 
 
-def _token_json(raw: Any) -> Dict[str, Any]:
+def _token_json(raw: Any) -> dict[str, Any]:
     """[A82 Stage 4e] A stored JSON column as a dict ({} when absent/garbled)."""
     if isinstance(raw, dict):
         return raw
@@ -580,7 +581,7 @@ def _session_status_after_result(result: TaskResult, *, cancel_requested: bool =
     return SessionStatus.ERROR
 
 
-def _session_dispatch_payload(session: Any) -> Dict[str, Any]:
+def _session_dispatch_payload(session: Any) -> dict[str, Any]:
     """Serialize a Session into the ``payload["session"]`` dict a worker node
     reconstructs via ``_make_session_from_payload``.
 
@@ -740,12 +741,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Task management
         self.task_queue = SessionTaskQueue(config.system.max_queue_size, self._codex_queue_key)
         self._codex_task_locks: dict[str, asyncio.Lock] = {}
-        self.active_tasks: Dict[str, Task] = {}
-        self.task_results: Dict[str, TaskResult] = {}
+        self.active_tasks: dict[str, Task] = {}
+        self.task_results: dict[str, TaskResult] = {}
         
         # System state
         self.running = False
-        self.worker_tasks: List[asyncio.Task] = []
+        self.worker_tasks: list[asyncio.Task] = []
         # Embedded mesh task server (started only when MESH_ENABLED) — shares the
         # gateway event loop so get_registry() is the same singleton dispatch uses.
         self._embedded_task_server = None
@@ -793,29 +794,29 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Job completion polling (T3)
         self._remote_job_completion_cursor = ""
         self._watched_jobs_cache_lock = threading.Lock()
-        self._watched_jobs_remote_cache: Dict[
-            tuple[Optional[str], Optional[str], int],
-            tuple[float, Dict[str, List[Dict[str, Any]]]],
+        self._watched_jobs_remote_cache: dict[
+            tuple[str | None, str | None, int],
+            tuple[float, dict[str, list[dict[str, Any]]]],
         ] = {}
         self._watched_jobs_remote_cache_ttl_sec = 2.0
         # Cancellation and runtime tracking
-        self._task_cancel_events: Dict[str, asyncio.Event] = {}
-        self._running_exec_tasks: Dict[str, asyncio.Task] = {}
+        self._task_cancel_events: dict[str, asyncio.Event] = {}
+        self._running_exec_tasks: dict[str, asyncio.Task] = {}
         self._shutdown_interrupted_tasks: set[str] = set()
-        self._stale_busy_reconcile_task: Optional[asyncio.Task] = None
+        self._stale_busy_reconcile_task: asyncio.Task | None = None
         self._mesh_reconcile_in_progress: bool = False
         # [M3.4] Wake-Dispatcher loop handle (autonomous Case continuation).
-        self._wake_dispatcher_task: Optional[asyncio.Task] = None
+        self._wake_dispatcher_task: asyncio.Task | None = None
         # [A82 Stage 4a] Managed turn-queue scheduler loop handle.
         self._turn_scheduler: Any = None
-        self._turn_scheduler_task: Optional[asyncio.Task] = None
+        self._turn_scheduler_task: asyncio.Task | None = None
         # [A84] Managed-completion effects consumer loop handle.
-        self._managed_effects_task: Optional[asyncio.Task] = None
+        self._managed_effects_task: asyncio.Task | None = None
         # [A82 Stage 8a] carrier-coverage monitor (see check_managed_carrier_coverage)
-        self._carrier_coverage_task: Optional[asyncio.Task] = None
+        self._carrier_coverage_task: asyncio.Task | None = None
         self._session_metadata_task: asyncio.Task[None] | None = None
-        self._managed_carrier_missing: Optional[List[Dict[str, Any]]] = None
-        self._retired_backend_sessions: Optional[int] = None
+        self._managed_carrier_missing: list[dict[str, Any]] | None = None
+        self._retired_backend_sessions: int | None = None
         
         # Initialize Telegram interface if configured
         self.telegram_interface = None
@@ -936,7 +937,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return ""
 
     @classmethod
-    def _extract_rate_limit_info(cls, result: TaskResult) -> Optional[Dict[str, Any]]:
+    def _extract_rate_limit_info(cls, result: TaskResult) -> dict[str, Any] | None:
         """Parse the first rejected rate_limit_event from raw_stdout NDJSON, or None.
         A raw_stdout that only mirrors the reply holds no stream events (A97)."""
         if stdout_is_reply_mirror(result):
@@ -958,7 +959,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return None
 
     @classmethod
-    def _extract_result_terminal_signal(cls, result: TaskResult) -> Tuple[str, Optional[int]]:
+    def _extract_result_terminal_signal(cls, result: TaskResult) -> tuple[str, int | None]:
         """Parse the terminal ``{"type": "result", ...}`` NDJSON line for the
         SDK's own structured ``subtype``/``api_error_status`` fields (mirrored
         into ``raw_stdout`` by ``claude_driver._outcome_from_result``). These
@@ -1019,7 +1020,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         is consulted only when no error-bearing text exists, so a result that
         carries its error nowhere else keeps today's reading.
         """
-        parts: List[str] = []
+        parts: list[str] = []
 
         def _append(value: Any) -> None:
             if value is None:
@@ -1046,7 +1047,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if result.success:
             return ""
 
-        texts: List[str] = [str(err).strip() for err in (result.errors or []) if str(err).strip()]
+        texts: list[str] = [str(err).strip() for err in (result.errors or []) if str(err).strip()]
         haystack = cls._failure_text(result)
         haystack_lower = haystack.lower()
 
@@ -1094,7 +1095,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if any(isinstance(e, str) and "interactive_prompt_detected" in e for e in (result.errors or [])):
             return "Claude needs interactive approval"
 
-        exit_code_text: Optional[str] = None
+        exit_code_text: str | None = None
         for text in texts:
             low = text.lower()
             if low.startswith("claude exited with code "):
@@ -1303,10 +1304,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 )
 
 
-    async def _recover_completed_session(self, session: Any, task_row: Dict[str, Any]) -> None:
+    async def _recover_completed_session(self, session: Any, task_row: dict[str, Any]) -> None:
         """Restore a session whose task completed in DB while the gateway was down."""
         result_raw = task_row.get("result")
-        result_dict: Dict[str, Any] = {}
+        result_dict: dict[str, Any] = {}
         if result_raw:
             try:
                 result_dict = json.loads(result_raw) if isinstance(result_raw, str) else result_raw
@@ -1511,7 +1512,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             await _reconcile_heartbeat_leases(db)
         return delivered
 
-    def _cache_heartbeat_owner_live(self, db, owner: Dict[str, Any]) -> bool:
+    def _cache_heartbeat_owner_live(self, db, owner: dict[str, Any]) -> bool:
         reason = str(owner.get("reason") or "")
         owner_id = str(owner.get("owner_id") or "")
         if reason == "manual" or reason == "agent_requested":
@@ -1565,7 +1566,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return True
         return False
 
-    def _cache_heartbeat_blocked_by_case_pause(self, db, hb: Dict[str, Any]) -> bool:
+    def _cache_heartbeat_blocked_by_case_pause(self, db, hb: dict[str, Any]) -> bool:
         """A Case pause owns the Manager; heartbeat must not race that machinery."""
         for owner in hb.get("owners") or []:
             if str(owner.get("status") or "") != "active":
@@ -1594,8 +1595,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             return True
 
     def _cache_heartbeat_session_eligible(
-        self, db, hb: Dict[str, Any], *, managed: bool = False,
-    ) -> Tuple[bool, str, Any]:
+        self, db, hb: dict[str, Any], *, managed: bool = False,
+    ) -> tuple[bool, str, Any]:
         """[A82 Stage 4d] ``managed`` (ENROLLED session): idleness comes from the
         ledger (``heartbeat_eligible``; re-checked inside the admission txn),
         never from in-memory active tasks or the BUSY/IDLE display status."""
@@ -1626,7 +1627,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return False, "case_pause_active", session
             next_due_at = str((refreshed or {}).get("next_due_at") or "")
             try:
-                if next_due_at and parse_iso(next_due_at) > datetime.now(timezone.utc):
+                if next_due_at and parse_iso(next_due_at) > datetime.now(UTC):
                     return False, "cache_fresh", session
             except Exception:
                 pass
@@ -1730,7 +1731,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return delivered
 
     async def _admit_managed_cache_heartbeat(
-        self, db, hb: Dict[str, Any], session: Any, lease_id: str, slot_epoch: int,
+        self, db, hb: dict[str, Any], session: Any, lease_id: str, slot_epoch: int,
     ) -> int:
         """[A82 Stage 4d] Producer 6 for an ENROLLED session: ONE idle-only
         managed heartbeat turn per heartbeat window. The window lease row
@@ -1767,7 +1768,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         beat_number = int(hb.get("beat_count") or 0) + 1
         expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=MANAGED_HEARTBEAT_TTL_SEC)
+            datetime.now(UTC) + timedelta(seconds=MANAGED_HEARTBEAT_TTL_SEC)
         ).isoformat()
         try:
             admission = await self.submit_instruction(
@@ -1824,7 +1825,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if db is None:
             return
         deadline = time.time() + 180.0
-        row: Optional[Dict[str, Any]] = None
+        row: dict[str, Any] | None = None
         timed_out = True
         while self.running and time.time() < deadline:
             await asyncio.sleep(2)
@@ -1850,7 +1851,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 {"heartbeat_id": heartbeat_id, "session_id": session_id, "task_id": wake_task_id},
             )
             return
-        result_dict: Dict[str, Any] = {}
+        result_dict: dict[str, Any] = {}
         if row and row.get("result"):
             try:
                 result_dict = json.loads(row.get("result") or "{}")
@@ -1900,8 +1901,8 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     async def _continue_case_once(
         self, db, case_id: str, *,
-        case_row: Optional[Dict[str, Any]] = None,
-        cur_max_event_id: Optional[int] = None,
+        case_row: dict[str, Any] | None = None,
+        cur_max_event_id: int | None = None,
     ) -> int:
         """[A104] Deliver every ready inbox message of ``case_id`` (one wake per
         recipient). Kept as the per-Case seam for direct callers; the
@@ -1914,8 +1915,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         return delivered
 
     async def _deliver_inbox(
-        self, db, recipient: str, case_id: Optional[str], *,
-        case_row: Optional[Dict[str, Any]] = None,
+        self, db, recipient: str, case_id: str | None, *,
+        case_row: dict[str, Any] | None = None,
         pauses_checked: bool = False,
     ) -> int:
         """[A104 I3/I4] Deliver ``recipient``'s ready messages (of ``case_id``, the
@@ -2009,8 +2010,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         return await self._admit_inbox_wake(db, recipient, case_id, session, ready, generation)
 
     async def _admit_inbox_wake(
-        self, db, recipient: str, case_id: Optional[str], session: Any,
-        messages: List[Any], generation: int,
+        self, db, recipient: str, case_id: str | None, session: Any,
+        messages: list[Any], generation: int,
     ) -> int:
         """Admit ONE managed wake turn carrying ``messages`` (claimed pending →
         delivered inside the admission txn). Deterministic id per attempt: a
@@ -2266,7 +2267,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 )
         return reaped
 
-    def _render_wake_turn(self, case_id: Optional[str], presented: List[str]) -> str:
+    def _render_wake_turn(self, case_id: str | None, presented: list[str]) -> str:
         """Compose the ONE coalesced Case-level wake message. Presents ALL
         newly-finished-unconsumed workers as a single turn (not one per worker)."""
         ids = ", ".join(presented) if presented else "(none)"
@@ -2298,7 +2299,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
 
 
-    async def _on_case_approval_resolved(self, row: Dict[str, Any]) -> None:
+    async def _on_case_approval_resolved(self, row: dict[str, Any]) -> None:
         """ApprovalService on_approve callback: the operator's decision is what
         RUNS the gated Case action (the service is a durable queue, not a blocked
         coroutine). Routes by ``action``; anything else on the shared approval
@@ -2339,7 +2340,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _find_case_generation_approval(
         self, action: str, case_id: str, generation: int,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Find any prior approval (pending OR resolved) for this exact
         (case_id, generation) — dedup key. Checking only 'pending' would let a
         REJECTED approval get silently re-requested on the very next tick, since
@@ -2357,7 +2358,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return row
         return None
 
-    def quota_window_state(self, provider: str = "claude") -> Dict[str, Any]:
+    def quota_window_state(self, provider: str = "claude") -> dict[str, Any]:
         """[quota-resume] The harness's honest answer to "is this provider's quota
         window spent, and when does it reopen?".
 
@@ -2385,7 +2386,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         instrument that may never report again is worse than proposing a resume
         the operator can decline.
         """
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "provider": provider, "exhausted": False, "reset_at": None,
             "observed_at": None, "used_percent": None, "bucket_id": None,
             "evidence": "no_telemetry",
@@ -2402,8 +2403,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except Exception:
             return out
-        now = datetime.now(timezone.utc)
-        best: Optional[Dict[str, Any]] = None
+        now = datetime.now(UTC)
+        best: dict[str, Any] | None = None
         for s in snapshots:
             if s.get("provider") != provider:
                 continue
@@ -2470,7 +2471,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     # the observed "operator started a session, then the engine started another".
     # =======================================================================
 
-    def _rate_limit_reset_iso(self, result: TaskResult) -> Optional[str]:
+    def _rate_limit_reset_iso(self, result: TaskResult) -> str | None:
         """The reset instant the PROVIDER attached to its own refusal
         (``rate_limit_event.rate_limit_info.resetsAt``, epoch seconds), as UTC
         ISO — or None. This is ground truth about one account's window and needs
@@ -2478,7 +2479,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         info = self._extract_rate_limit_info(result) or {}
         raw = info.get("resetsAt")
         try:
-            return datetime.fromtimestamp(int(raw), tz=timezone.utc).isoformat()
+            return datetime.fromtimestamp(int(raw), tz=UTC).isoformat()
         except (TypeError, ValueError, OSError, OverflowError):
             return None
 
@@ -2564,7 +2565,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             telemetry_reset = (
                 quota.get("reset_at")
                 if telemetry_parsed is not None
-                and telemetry_parsed > datetime.now(timezone.utc)
+                and telemetry_parsed > datetime.now(UTC)
                 else None
             )
             reset_at = (
@@ -2640,7 +2641,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # One open pause per Case: a second turn can fail the same way
                 # before the backoff fires — the first pause already owns the retry.
                 return
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             since_iso = (now - timedelta(seconds=TRANSIENT_PAUSE_WINDOW_SEC)).isoformat()
             prior = db.recent_transient_pause_count(case_id, since_iso)
             attempt = prior + 1
@@ -2705,7 +2706,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 getattr(task, "id", "?"), e,
             )
 
-    def estimate_case_resume_cost(self, session_id: Optional[str]) -> Dict[str, Any]:
+    def estimate_case_resume_cost(self, session_id: str | None) -> dict[str, Any]:
         """Cold in-place cache-write scenario, excluding new prompt and output.
 
         Prefer the latest measured request context and its observed model/time.
@@ -2713,7 +2714,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         cache write remains a labelled proxy that may be stale after compaction.
         This is not the price of a fresh Manager or a full future turn.
         """
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "known": False, "reason": "no_telemetry", "session_id": session_id,
             "model": None, "cache_creation_tokens": None, "usd": None,
             "basis": "max_session_turn_cache_creation",
@@ -2763,7 +2764,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
 
     def _recommended_resume_mode(
-        self, session_id: Optional[str], *, paused_at: Optional[str] = None,
+        self, session_id: str | None, *, paused_at: str | None = None,
     ) -> str:
         """Which resume mode the harness would pick.
 
@@ -2792,7 +2793,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _find_case_pause_approval(
         self, case_id: str, paused_task_id: str,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Any prior resume approval (pending OR resolved) for this exact pause.
         Keyed on the paused task: checking only 'pending' would let a REJECTED
         proposal be re-raised on the very next tick."""
@@ -2812,7 +2813,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return row
         return None
 
-    def case_resume_state(self, case_id: str) -> Dict[str, Any]:
+    def case_resume_state(self, case_id: str) -> dict[str, Any]:
         """[quota-resume] Everything the operator needs to decide about ONE Case:
         is it paused, why, when does quota come back, what would a resume cost,
         which mode is recommended, and is a decision already pending. Read-only —
@@ -2821,7 +2822,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.db import (
             case_quota_resume_auto, get_db,
         )
-        state: Dict[str, Any] = {
+        state: dict[str, Any] = {
             "case_id": case_id, "paused": False, "pause": None,
             "quota": self.quota_window_state("claude"),
             "manager_session_id": None, "manager_session_status": None,
@@ -2933,7 +2934,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # very next 30s tick, hours before quota actually returned, and approving
         # it bought another refused turn.
         recorded_reset = _parse_iso_utc(pause.get("reset_at"))
-        if recorded_reset is not None and recorded_reset > datetime.now(timezone.utc):
+        if recorded_reset is not None and recorded_reset > datetime.now(UTC):
             observed_at = _parse_iso_utc(quota.get("observed_at"))
             paused_at = _parse_iso_utc(pause.get("paused_at"))
             reopened_early = (
@@ -3065,7 +3066,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.warning("event=quota_resume_gate_failed case=%s err=%s", case_id, e)
             return False
 
-    def _restore_reading_is_usable(self, quota: Dict[str, Any], pause: Dict[str, Any]) -> bool:
+    def _restore_reading_is_usable(self, quota: dict[str, Any], pause: dict[str, Any]) -> bool:
         """[quota-resume] May THIS telemetry reading release a pause that carries no
         recorded reset instant?
 
@@ -3084,7 +3085,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         paused_at = _parse_iso_utc(pause.get("paused_at"))
         if paused_at is None:
             return True
-        if datetime.now(timezone.utc) - paused_at >= _QUOTA_BLIND_WAIT_MAX:
+        if datetime.now(UTC) - paused_at >= _QUOTA_BLIND_WAIT_MAX:
             return True
         observed_at = _parse_iso_utc(quota.get("observed_at"))
         if observed_at is None:
@@ -3118,7 +3119,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if pause is None:
             return False
         retry_at = _parse_iso_utc(pause.get("retry_at"))
-        if retry_at is not None and retry_at > datetime.now(timezone.utc):
+        if retry_at is not None and retry_at > datetime.now(UTC):
             return True  # backoff still running — holding, nothing to decide yet
 
         paused_task_id = str(pause.get("paused_task_id") or "")
@@ -3203,10 +3204,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         return True
 
     async def _admit_managed_recovery_turn(
-        self, db, *, session_id: str, cwd: Optional[str], backend: str,
-        token_id: str, token_action: str, token_payload: Dict[str, Any],
+        self, db, *, session_id: str, cwd: str | None, backend: str,
+        token_id: str, token_action: str, token_payload: dict[str, Any],
         turn_kind: str, prefix: str, description: str, source: str,
-        case_id: str, coalesce_key: str, parent_task_id: Optional[str] = None,
+        case_id: str, coalesce_key: str, parent_task_id: str | None = None,
     ) -> str:
         """[A82 Stage 4e] Admit a producer 5/7 turn as ONE managed turn whose
         durable trigger is the existing single-flight row (``token_id``, written
@@ -3247,7 +3248,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return await self._enqueue_task(task)
 
     async def _transient_retry_managed(
-        self, db, case_id: str, pause: Dict[str, Any], session: Any,
+        self, db, case_id: str, pause: dict[str, Any], session: Any,
     ) -> bool:
         """[A82 Stage 4e] Producer 5 (transient) for an ENROLLED Manager, once
         the pause's backoff elapsed. Trigger = the pause's resume token
@@ -3334,7 +3335,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return True
 
     def _render_transient_retry_turn(
-        self, db, case_id: str, pause: Dict[str, Any],
+        self, db, case_id: str, pause: dict[str, Any],
     ) -> str:
         """The auto-retry turn for a transient-paused Case.
 
@@ -3371,10 +3372,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         self,
         case_id: str,
         *,
-        mode: Optional[str] = None,
+        mode: str | None = None,
         actor: str = "operator",
-        paused_task_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        paused_task_id: str | None = None,
+    ) -> dict[str, Any]:
         """[quota-resume] THE resume path. One function, one lease, three callers
         (operator button, approved proposal, auto-restore).
 
@@ -3397,7 +3398,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             CONTINUATION_MACHINE_SENTINEL, QUOTA_RESUME_ACTION,
             get_db, quota_resume_task_id,
         )
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "ok": False, "reason": "", "case_id": case_id,
             "mode": mode or "", "session_id": None,
         }
@@ -3539,9 +3540,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
 
     async def _quota_resume_managed(
-        self, db, case_id: str, case_row: Dict[str, Any], pause: Optional[Dict[str, Any]],
-        paused_task_id: str, session: Any, actor: str, out: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        self, db, case_id: str, case_row: dict[str, Any], pause: dict[str, Any] | None,
+        paused_task_id: str, session: Any, actor: str, out: dict[str, Any],
+    ) -> dict[str, Any]:
         """[A82 Stage 4e] Producer 5 (quota, in place) for an ENROLLED Manager.
         Trigger = the pause's resume token ``qresume:{case}:{A}`` (a manual poke
         with no pause keys ``manual:{n}`` as before). For a pause-bound resume
@@ -3629,7 +3630,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         out.update(ok=True, session_id=sid, turn_id=str(admission))
         return out
 
-    def _render_quota_resume_turn(self, case_id: str, case_row: Dict[str, Any]) -> str:
+    def _render_quota_resume_turn(self, case_id: str, case_row: dict[str, Any]) -> str:
         """The in-place resume turn. Deliberately points the Manager at the LEDGER
         first: after a multi-hour pause its in-context picture of the Case is the
         stalest thing in the room, and re-deriving state from get_case_brief is
@@ -3650,7 +3651,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
 
     async def _handle_dead_manager_session(
-        self, db, case_id: str, generation: int, dead_session_id: Optional[str],
+        self, db, case_id: str, generation: int, dead_session_id: str | None,
     ) -> bool:
         """[Case-respawn approval gate] Decide whether to respawn now, wait, or
         ask the operator first. Same return contract as the respawn it wraps:
@@ -3727,7 +3728,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
 
     async def _do_respawn_manager_for_case(
-        self, db, case_id: str, generation: int, dead_session_id: Optional[str],
+        self, db, case_id: str, generation: int, dead_session_id: str | None,
     ) -> bool:
         """[A55 / M3.4 Job 3] Bring a role-full Manager back on a SATISFIED Case whose
         bound Manager session is dead — on the SAME Case, exactly once, never new work.
@@ -3831,7 +3832,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 node_id = str(dead_row.get("machine_id") or "") or "__local__"
                 repo_path = str(dead_row.get("repo_path") or "") or repo_path
                 backend = str(dead_row.get("backend") or "") or backend
-            new_sid = hashlib.sha256(f"{token_id}\0respawn".encode("utf-8")).hexdigest()[:12]
+            new_sid = hashlib.sha256(f"{token_id}\0respawn".encode()).hexdigest()[:12]
             new_session = (
                 self.session_store.get(new_sid)
                 if await asyncio.to_thread(db.get_session, new_sid) else None
@@ -3893,7 +3894,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _render_respawn_turn(
         self, case_id: str, objective: str,
-        dead_session_id: Optional[str] = None,
+        dead_session_id: str | None = None,
     ) -> str:
         """[A55] The role-full resume turn for a respawned Manager. Points it at the
         SAME Case to reconstruct (get_case_brief) and reconcile (reconcile_waits) — it
@@ -3947,7 +3948,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.debug("event=case_continuation_escalate_failed case=%s err=%s", case_id, e)
 
     async def _escalate_headless_case(
-        self, db, case_id: str, session_id: Optional[str],
+        self, db, case_id: str, session_id: str | None,
     ) -> None:
         """[M3.4] A satisfied Case whose Manager session is missing/closed can never
         self-continue — its finished workers are stranded. Record an idempotent
@@ -3979,7 +3980,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     async def interrupt_case(
         self, case_id: str, *, actor: str = "operator", reason: str = "operator_kill",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A53] Programmatic/operator KILL path for a Case.
 
         Cancels the Case's in-flight worker task(s) (reusing the cooperative
@@ -4048,7 +4049,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Manager's own-turn attach is created_by='system'; the root task is
         # role='root_task') — so filter on created_by to target only workers.
         # Best-effort; an already-cancelled/absent task returns False ⇒ idempotent.
-        cancelled: List[str] = []
+        cancelled: list[str] = []
         try:
             for link in db.list_flow_links(
                 flow_run_id=case_id, entity_type="task", role="task",
@@ -4102,7 +4103,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         state: str,
         actor: str = "operator",
         reason: str = "operator_state_change",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Operator state control for a Case.
 
         This is deliberately narrower than ``update_flow_run``: operators can
@@ -4152,7 +4153,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         dry_run: bool = False,
         reason: str = "manager_session_unavailable",
         close_terminal_orphans: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Operator cleanup for open Cases that have no active Manager session.
 
         Two dispositions, decided by whether the Manager can still come back:
@@ -4189,8 +4190,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             except Exception as e:
                 logger.warning("event=sweep_expire_approvals_failed err=%s", e)
 
-        candidates: List[Dict[str, Any]] = []
-        cleaned: List[Dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+        cleaned: list[dict[str, Any]] = []
         skipped: int = 0
         # A Manager in one of these is GONE for good ⇒ the Case is a terminal orphan.
         # PINNED_NODE_OFFLINE is deliberately NOT here: that node may return, so the
@@ -4211,8 +4212,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             status = str(row.get("status") or "").strip().lower()
 
             manager_session_id = db.case_manager_session_id(case_id)
-            orphan_reason: Optional[str] = None
-            manager_status: Optional[str] = None
+            orphan_reason: str | None = None
+            manager_status: str | None = None
             if not manager_session_id:
                 orphan_reason = "missing_manager_link"
             else:
@@ -4386,7 +4387,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                         new_incarnation=inc,
                     )
 
-    def _repair_managed_stale_busy(self, session: Any, row: Dict[str, Any]) -> bool:
+    def _repair_managed_stale_busy(self, session: Any, row: dict[str, Any]) -> bool:
         """[A82 Stage 6] A BUSY session whose last turn is MANAGED: an open
         ledger row (queued / slot holder incl. ``running`` and
         ``recovery_required``) is never an orphan — leave it. A terminal one
@@ -4544,7 +4545,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if db is None:
             return 0
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=ttl)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(seconds=ttl)).isoformat()
         rows = await asyncio.to_thread(db.list_idle_warm_workers, cutoff)
         reaped = 0
         for row in rows:
@@ -4595,7 +4596,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         return reaped
 
-    async def _reattach_remote_task(self, session: Any, task_row: Dict[str, Any]) -> None:
+    async def _reattach_remote_task(self, session: Any, task_row: dict[str, Any]) -> None:
         """Reattach to a remote task still in-flight after a gateway restart.
 
         The worker on `session.machine_id` kept running across our restart and
@@ -4726,7 +4727,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
             try:
                 await asyncio.wait_for(asyncio.sleep(30), timeout=30)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
 
     async def _poll_job_completions_once(self) -> int:
@@ -4790,9 +4791,9 @@ class TaskOrchestrator(ITaskOrchestrator):
     def list_watched_jobs(
         self,
         limit: int = 20,
-        session_id: Optional[str] = None,
-        ownership: Optional[str] = None,
-    ) -> Dict[str, List[Dict[str, Any]]]:
+        session_id: str | None = None,
+        ownership: str | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
         """Read controller authority, or the explicitly selected legacy union.
 
         The local Web UI can run on a machine whose MCP/worker points at a
@@ -4810,8 +4811,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 get_db(), limit=limit, session_id=session_id, ownership=ownership,
             )
 
-        running: List[Dict[str, Any]] = []
-        recent: List[Dict[str, Any]] = []
+        running: list[dict[str, Any]] = []
+        recent: list[dict[str, Any]] = []
         local_ownership = ownership
         remote_ownership = None if ownership == "unowned" else ownership
         remote_limit = max(limit, 50) if ownership == "unowned" else limit
@@ -4850,7 +4851,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             "recent": self._dedupe_jobs(recent, limit),
         }
 
-    def _normalize_job_ownership(self, jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _normalize_job_ownership(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Recompute UI reachability for watched-job session links.
 
         A remote task server can only compare a job's ``session_id`` against its
@@ -4858,7 +4859,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         whether that session is reachable in this UI, so remote ``orphaned``
         flags are advisory until reconciled here.
         """
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for job in jobs:
             item = dict(job)
             session_id = str(item.get("session_id") or "").strip()
@@ -4892,9 +4893,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         self,
         *,
         limit: int,
-        session_id: Optional[str],
-        ownership: Optional[str],
-    ) -> Dict[str, List[Dict[str, Any]]]:
+        session_id: str | None,
+        ownership: str | None,
+    ) -> dict[str, list[dict[str, Any]]]:
         from src.control.jobs_read_model import JobsUnavailableError
 
         if not hasattr(self, "_watched_jobs_cache_lock"):
@@ -4943,9 +4944,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         finally:
             self._watched_jobs_cache_lock.release()
 
-    def _dedupe_jobs(self, jobs: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    def _dedupe_jobs(self, jobs: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
         seen: set[str] = set()
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for job in jobs:
             job_id = str(job.get("id") or "")
             if not job_id or job_id in seen:
@@ -4956,7 +4957,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 break
         return out
 
-    def _job_notification_payload(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    def _job_notification_payload(self, job: dict[str, Any]) -> dict[str, Any]:
         job_id = str(job.get("id") or "")
         label = str(job.get("label") or job_id or "unknown")
         status = str(job.get("status") or "done")
@@ -4983,7 +4984,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         }
 
     def _record_managed_job_audit(
-        self, job: Dict[str, Any], session: Any, payload: Dict[str, Any],
+        self, job: dict[str, Any], session: Any, payload: dict[str, Any],
     ) -> None:
         """Idempotent, already-terminal audit; failures remain retryable receipts."""
         from src.control.db import get_db
@@ -5006,7 +5007,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
 
     async def _admit_managed_watched_job(
-        self, session: Any, payload: Dict[str, Any], description: str,
+        self, session: Any, payload: dict[str, Any], description: str,
     ) -> None:
         """[A82 Stage 4d] Producer 4 for an ENROLLED session: the job completion
         becomes ONE managed turn. Durable trigger identity = the job id
@@ -5062,7 +5063,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return
             raise
 
-    async def _process_terminal_job(self, job: Dict[str, Any]) -> None:
+    async def _process_terminal_job(self, job: dict[str, Any]) -> None:
         """Persist first observation, then attempt its independent effects.
 
         The durable receipt replaces the process-local processed set. External
@@ -5216,10 +5217,10 @@ class TaskOrchestrator(ITaskOrchestrator):
 
 
     @staticmethod
-    def _format_file_change_lines(result: TaskResult, limit: int = 20) -> List[str]:
+    def _format_file_change_lines(result: TaskResult, limit: int = 20) -> list[str]:
         changes = list(getattr(result, "file_changes", None) or [])
         if changes:
-            lines: List[str] = []
+            lines: list[str] = []
             for item in changes[:limit]:
                 path = item.get("path", "")
                 change_type = str(item.get("change_type", "modified")).capitalize()
@@ -5748,12 +5749,12 @@ class TaskOrchestrator(ITaskOrchestrator):
     def _make_task(
         self,
         description: str,
-        task_type: Optional[str] = None,
-        target_files: Optional[List[str]] = None,
-        session_id: Optional[str] = None,
-        cwd: Optional[str] = None,
+        task_type: str | None = None,
+        target_files: list[str] | None = None,
+        session_id: str | None = None,
+        cwd: str | None = None,
         source: str = "runtime",
-        extra_metadata: Optional[Dict] = None,
+        extra_metadata: dict | None = None,
     ) -> Task:
         """Create an in-memory task object for direct queueing."""
         task_id = f"task_{uuid.uuid4().hex[:8]}"
@@ -5777,7 +5778,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 task_type_enum = candidate
                 break
 
-        metadata: Dict = {
+        metadata: dict = {
             "session_id": session_id or "",
             "cwd": resolved_cwd,
             "source": source,
@@ -5904,7 +5905,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     {"priority": priority_val},
                 )
                 logger.info(f"Queued throttled runtime task: {task.id} ({task.type.value}, {priority_val})")
-            except asyncio.TimeoutError as exc:
+            except TimeoutError as exc:
                 logger.error(f"event=dropped_after_throttle task_id={task.id}")
                 self._emit_event("dropped_after_throttle", task, {"timeout": 5.0})
                 raise RuntimeError("Task queue is full") from exc
@@ -5922,7 +5923,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             and session.machine_id != host
         )
 
-    def _record_flow_run_start(self, task: Task) -> Optional[str]:
+    def _record_flow_run_start(self, task: Task) -> str | None:
         """Best-effort FlowRun dispatch-start record (A19, v0.4 §13 item 1).
 
         Writes one flow_runs row at dispatch-start. This is a RECORD only — no
@@ -6122,7 +6123,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self,
         session_id: str,
         case_id: str,
-        role: Optional[str] = None,
+        role: str | None = None,
     ) -> None:
         """[A36] Persist a session's DURABLE Case affiliation (best-effort).
 
@@ -6169,7 +6170,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
 
     def _persist_session_case(
-        self, session_id: str, case_id: Optional[str], role: Optional[str],
+        self, session_id: str, case_id: str | None, role: str | None,
     ) -> None:
         """Authoritative DB write of a session's Case affiliation (best-effort).
 
@@ -6213,9 +6214,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         objective: str,
         session_id: str,
         role: str = "manager",
-        completion_criteria: Optional[str] = None,
-        round_cap: Optional[int] = None,
-    ) -> Optional[str]:
+        completion_criteria: str | None = None,
+        round_cap: int | None = None,
+    ) -> str | None:
         """[A36] Orchestrator seam over ``db.open_case`` — the sanctioned Case birth.
 
         Creates a managed Case and durably affiliates the session to it. This is
@@ -6248,12 +6249,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         *,
         outcome: str = "closed",
         actor: str = "operator",
-        criteria_reconciliation: Optional[List[Dict[str, Any]]] = None,
-        continuation_plan: Optional[str] = None,
+        criteria_reconciliation: list[dict[str, Any]] | None = None,
+        continuation_plan: str | None = None,
         close_worker_sessions: bool = False,
         resolve_pending_approvals: bool = False,
         force: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A37] Orchestrator seam over ``db.close_case`` — authoritative closure.
 
         Returns ``{"ok", "closed", "reason"}``: ``ok`` False with a human ``reason``
@@ -6336,10 +6337,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         flow_run_id: str,
         *,
         verdict: str,
-        reason: Optional[str] = None,
-        task_id: Optional[str] = None,
+        reason: str | None = None,
+        task_id: str | None = None,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[M3.2] Orchestrator seam — record a Manager review verdict as a review.*
         flow_event on the Case audit trail.
 
@@ -6377,11 +6378,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         artifact_id: str,
         *,
         kind: str = "artifact",
-        title: Optional[str] = None,
-        uri: Optional[str] = None,
+        title: str | None = None,
+        uri: str | None = None,
         actor: str = "manager",
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """[A56/M4] Orchestrator seam — publish a durable artifact onto a Case
         (:func:`db.publish_artifact`). Mirrors the ``record_review`` seam. Returns
         the db layer's ``{"ok", ...}`` (or ``{"ok": False, "reason": "db_unavailable"}``)."""
@@ -6400,9 +6401,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         spec_id: str,
         spec_body: str,
         *,
-        title: Optional[str] = None,
+        title: str | None = None,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A56/M4] Orchestrator seam — author a spec onto a Case as durable evidence
         (:func:`db.publish_spec`). Mirrors the ``publish_artifact`` seam; flag-gated in
         the db layer. Returns the db ``{"ok", ...}`` or ``{"ok": False, "reason": "db_unavailable"}``."""
@@ -6416,11 +6417,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         self,
         flow_run_id: str,
         spec_id: str,
-        scores: Dict[str, Any],
+        scores: dict[str, Any],
         *,
         reviewer: str = "reviewer",
-        reason: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        reason: str | None = None,
+    ) -> dict[str, Any]:
         """[A56/M4] Orchestrator seam — score a spec against R1 by a separate
         plan-reviewer seat (:func:`db.record_spec_review`). The verdict is computed
         from the scores, not taken on trust. Mirrors the ``publish_artifact`` seam;
@@ -6438,10 +6439,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         self,
         flow_run_id: str,
         spec_id: str,
-        tasks: List[Dict[str, Any]],
+        tasks: list[dict[str, Any]],
         *,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A56/M4] Orchestrator seam — expand an APPROVED objective into a task-DAG
         of N ``task_attached`` links ON ONE CASE (:func:`db.decompose_case`). Refuses
         (writes nothing) unless the spec's latest scored review PASSED, and refuses a
@@ -6459,10 +6460,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         flow_run_id: str,
         wait_group_id: str,
         condition: str,
-        member_task_ids: List[str],
+        member_task_ids: list[str],
         *,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[M3.4] Orchestrator seam — arm a Manager wait-group over a dispatch set so
         the Wake-Dispatcher re-enters the Case when the group is satisfied.
 
@@ -6484,7 +6485,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         flow_run_id: str,
         *,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A46/M3.3] Orchestrator seam — reconcile a Case's outstanding worker waits
         against the durable ``task.finished`` events (resolve finished, report open).
 
@@ -6498,7 +6499,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return {"ok": False, "reason": "db_unavailable"}
         return db.reconcile_worker_waits(flow_run_id, actor=actor)
 
-    def agent_inbox_view(self, session_id: str) -> Dict[str, Any]:
+    def agent_inbox_view(self, session_id: str) -> dict[str, Any]:
         """[identity] What the agent inbox holds for ONE session — the caller's own,
         supplied by the whoami/check_inbox MCP tools from their process env.
 
@@ -6524,7 +6525,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         return {"ok": True, "session_id": sid, "resolved": resolved, "pending": pending,
                 **({"watched_jobs": jobs} if jobs else {})}
 
-    def get_case_brief(self, flow_run_id: str) -> Dict[str, Any]:
+    def get_case_brief(self, flow_run_id: str) -> dict[str, Any]:
         """[A54] Orchestrator seam — the full working state of a Case from the DB
         alone (:func:`db.get_case_brief`), for a Manager reconstructing after a
         context reset. Read-only; mirrors the ``reconcile_worker_waits`` seam.
@@ -6602,7 +6603,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 session_id, e,
             )
 
-    def _abandon_manager_boot(self, session_id: str, case_id: Optional[str]) -> None:
+    def _abandon_manager_boot(self, session_id: str, case_id: str | None) -> None:
         """[A82 pre-cutover rework, F2] Undo a Manager boot whose first turn was
         refused, through the existing close paths: the Case closed ``cancelled``
         (force: nothing will ever meet its criteria), then the session closed
@@ -6637,16 +6638,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         *,
         repo_path: str,
         backend: str = "claude",
-        model: Optional[str] = None,
+        model: str | None = None,
         node_id: str = "__local__",
-        completion_criteria: Optional[str] = None,
-        context_refs: Optional[List[str]] = None,
-        branch: Optional[str] = None,
-        continued_from: Optional[str] = None,
-        continue_inline: Optional[str] = None,
-        continues: Optional[str] = None,
-        protected_owner: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, Any]:
+        completion_criteria: str | None = None,
+        context_refs: list[str] | None = None,
+        branch: str | None = None,
+        continued_from: str | None = None,
+        continue_inline: str | None = None,
+        continues: str | None = None,
+        protected_owner: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """[A38] Boot a Manager session bound to one new Case (M3.1 vertical slice).
 
         Orchestrates: create a Session → ``open_case`` (stamps ``case_role='manager'``)
@@ -6678,13 +6679,13 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.turn_queue import TurnQueueError
 
         protected_db = get_db() if protected_owner is not None else None
-        protected_criteria: List[str] = [completion_criteria] if completion_criteria else []
-        protected_obligations: List[Dict[str, Any]] = [{
+        protected_criteria: list[str] = [completion_criteria] if completion_criteria else []
+        protected_obligations: list[dict[str, Any]] = [{
             "obligation_id": "owner-objective",
             "requirement": objective,
             "required": True,
         }]
-        existing_invocation: Optional[Dict[str, str | None]] = None
+        existing_invocation: dict[str, str | None] | None = None
         if protected_owner is not None:
             if protected_db is None:
                 return {"ok": False, "reason": "db_unavailable"}
@@ -6717,7 +6718,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 raise
 
         session = None
-        case_id: Optional[str] = None
+        case_id: str | None = None
         if existing_invocation is not None:
             case_id = str(existing_invocation["case_id"])
             session_id = str(existing_invocation.get("manager_session_id") or "")
@@ -6805,7 +6806,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # takes precedence over `continues` (a prior task_id) — the injector enforces the
         # same precedence, once-guard, fence-defusing, and hard char cap. Absent both ⇒
         # extra_metadata is None ⇒ byte-identical legacy boot turn.
-        fork_meta: Optional[Dict[str, str]] = None
+        fork_meta: dict[str, str] | None = None
         if isinstance(continue_inline, str) and continue_inline.strip():
             fork_meta = {"continue_inline": continue_inline}
         elif isinstance(continues, str) and continues.strip():
@@ -6816,7 +6817,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             if intake is None:
                 self._abandon_manager_boot(session.session_id, case_id)
                 return {"ok": False, "reason": "protected_case_intake_unavailable"}
-            protected_context: Dict[str, Any] = {
+            protected_context: dict[str, Any] = {
                 "case_id": case_id,
                 "owner_input": intake.owner_input,
                 "owner_digest": intake.owner_digest,
@@ -6900,7 +6901,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     # _flow_terminal_outcome()     — write terminal stage + emit terminal event
     # ===========================================================================
 
-    def _record_flow_stage(self, flow_run_id: Optional[str], stage: str) -> None:
+    def _record_flow_stage(self, flow_run_id: str | None, stage: str) -> None:
         """Best-effort FlowRun stage-transition update (A19). Swallows failures.
 
         SHADOW ONLY: this WRITES current_stage; nothing reads it to decide what
@@ -6920,12 +6921,12 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _record_flow_link(
         self,
-        flow_run_id: Optional[str],
+        flow_run_id: str | None,
         entity_type: str,
         entity_id: str,
         role: str,
-        created_by: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        created_by: str | None = None,
+        metadata: dict[str, Any] | None = None,
         *,
         strict: bool = False,
     ) -> None:
@@ -6959,14 +6960,14 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _record_flow_event(
         self,
-        flow_run_id: Optional[str],
+        flow_run_id: str | None,
         event_type: str,
         actor: str,
-        from_state: Optional[str] = None,
-        to_state: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[str] = None,
-        payload: Optional[Dict[str, Any]] = None,
+        from_state: str | None = None,
+        to_state: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        payload: dict[str, Any] | None = None,
         *,
         strict: bool = False,
         once: bool = False,
@@ -7032,7 +7033,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     _DISPATCHED_BY_META_KEY = "__dispatched_by"
     _DISPATCH_FILE_META_KEY = "__dispatch_file"
 
-    def _dispatch_lineage_fields(self, task: "Task") -> Dict[str, str]:
+    def _dispatch_lineage_fields(self, task: "Task") -> dict[str, str]:
         """[M2] Extract the flow_runs lineage columns from a child task's metadata.
 
         Reads the lineage keys a spawn site stamped on the child (via
@@ -7043,7 +7044,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             meta = getattr(task, "metadata", None) or {}
-            fields: Dict[str, str] = {}
+            fields: dict[str, str] = {}
             parent = meta.get(self._PARENT_FLOW_RUN_META_KEY)
             if parent:
                 fields["parent_flow_run_id"] = parent
@@ -7062,9 +7063,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         child_task: "Task",
         parent_task: Optional["Task"] = None,
         *,
-        parent_flow_run_id: Optional[str] = None,
-        dispatched_by: Optional[str] = None,
-        dispatch_file: Optional[str] = None,
+        parent_flow_run_id: str | None = None,
+        dispatched_by: str | None = None,
+        dispatch_file: str | None = None,
     ) -> None:
         """[M2] Stamp dispatch-lineage onto a CHILD task before it is enqueued.
 
@@ -7165,11 +7166,11 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _emit_task_finished(
         self,
-        task_id: Optional[str],
+        task_id: str | None,
         *,
         success: bool,
         error_class: str = "",
-        flow_run_id: Optional[str] = None,
+        flow_run_id: str | None = None,
         once: bool = False,
     ) -> None:
         """Emit the SINGLE durable terminal fact (``task.finished``) for a task.
@@ -7228,24 +7229,24 @@ class TaskOrchestrator(ITaskOrchestrator):
     async def submit_instruction(
         self,
         description: str,
-        task_type: Optional[str] = None,
-        target_files: Optional[List[str]] = None,
-        session_id: Optional[str] = None,
-        cwd: Optional[str] = None,
+        task_type: str | None = None,
+        target_files: list[str] | None = None,
+        session_id: str | None = None,
+        cwd: str | None = None,
         source: str = "telegram",
-        extra_metadata: Optional[Dict] = None,
+        extra_metadata: dict | None = None,
         parent_task: Optional["Task"] = None,
-        parent_flow_run_id: Optional[str] = None,
-        dispatched_by: Optional[str] = None,
-        dispatch_file: Optional[str] = None,
-        join_case_id: Optional[str] = None,
-        operation_id: Optional[str] = None,
-        turn_queue_enrolled: Optional[bool] = None,
-        sender_session_id: Optional[str] = None,
-        sender_case_id: Optional[str] = None,
-        sender_capability_hash: Optional[str] = None,
-        requester_session_id: Optional[str] = None,
-        actor_identity: Optional[str] = None,
+        parent_flow_run_id: str | None = None,
+        dispatched_by: str | None = None,
+        dispatch_file: str | None = None,
+        join_case_id: str | None = None,
+        operation_id: str | None = None,
+        turn_queue_enrolled: bool | None = None,
+        sender_session_id: str | None = None,
+        sender_case_id: str | None = None,
+        sender_capability_hash: str | None = None,
+        requester_session_id: str | None = None,
+        actor_identity: str | None = None,
     ) -> str:
         """Direct runtime entrypoint for Telegram/CLI instructions.
 
@@ -7306,7 +7307,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, bool(turn_queue_enrolled))
         return await self._enqueue_task(task)
 
-    async def compact_session(self, session_id: str, operation_id: Optional[str] = None):
+    async def compact_session(self, session_id: str, operation_id: str | None = None):
         """Send /compact to the backend for the given session, collapsing context."""
         from src.core.interfaces import ExecutionResult
         session = self.session_store.get(session_id)
@@ -7330,7 +7331,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             "session compaction requires the durable turn queue", session_id=session_id,
         )
 
-    def load_compact_context(self, task_id: str) -> Dict[str, Any]:
+    def load_compact_context(self, task_id: str) -> dict[str, Any]:
         """Load compact, prompt-ready context for a given task_id.
 
         Delegates to a lightweight internal loader that reads the latest
@@ -7440,7 +7441,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     from src.core.timeutil import parse_iso
                     import datetime as _dt
                     age_h = (
-                        _dt.datetime.now(_dt.timezone.utc) - parse_iso(most_recent_ts)
+                        _dt.datetime.now(_dt.UTC) - parse_iso(most_recent_ts)
                     ).total_seconds() / 3600
                     if age_h > self._RESTART_CTX_MAX_AGE_HOURS:
                         logger.info(
@@ -7740,7 +7741,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         logger.info(f"Task worker {worker_name} started")
         
         while self.running:
-            queued_task: Optional[Task] = None
+            queued_task: Task | None = None
             try:
                 # Get task from queue with timeout
                 task = await asyncio.wait_for(
@@ -7915,7 +7916,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # Send notification via the central notification dispatcher
                 try:
                     session_id_for_notify = (task.metadata or {}).get("session_id", "").strip()
-                    notify_chat_id: Optional[int] = None
+                    notify_chat_id: int | None = None
                     if session_id_for_notify:
                         _s = self.session_store.get(session_id_for_notify)
                         if _s:
@@ -7931,7 +7932,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     logger.warning(f"Failed to send completion notification: {e}")
                 
                 # Write artifacts
-                artifact_path: Optional[str] = None
+                artifact_path: str | None = None
                 try:
                     self._write_artifacts(task.id, result, task=task)
                     artifact_path = str(Path(config.system.results_dir) / f"{task.id}.json")
@@ -8027,7 +8028,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     pass
                 # Mark task as done in queue
                 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No tasks available, continue
                 continue
             except asyncio.CancelledError:
@@ -8100,7 +8101,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             retry_delay = 1.0
             backoff_mult = max(1, getattr(config.validation, "backoff_multiplier", 2))
             attempt = 0
-            last_result: Optional[TaskResult] = None
+            last_result: TaskResult | None = None
             next_spawn_reason = "initial"
             # Per-task timeout override via frontmatter metadata `timeout_sec`, else system default
             try:
@@ -8189,9 +8190,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 self._running_exec_tasks[task.id] = exec_task
                 # Wait for whichever happens first
                 wait_set = {exec_task}
-                cancel_waiter: Optional[asyncio.Task] = None
-                timeout_waiter: Optional[asyncio.Task] = None
-                heartbeat_task: Optional[asyncio.Task] = None
+                cancel_waiter: asyncio.Task | None = None
+                timeout_waiter: asyncio.Task | None = None
+                heartbeat_task: asyncio.Task | None = None
                 try:
                     if cancel_ev is not None:
                         cancel_waiter = asyncio.create_task(cancel_ev.wait())
@@ -8501,7 +8502,7 @@ created: {task.created}
 """
         return content
 
-    def _write_artifacts(self, task_id: str, result: TaskResult, task: Optional[Task] = None):
+    def _write_artifacts(self, task_id: str, result: TaskResult, task: Task | None = None):
         """Persist results and summaries to disk"""
         results_dir = Path(config.system.results_dir)
         summaries_dir = Path(config.system.summaries_dir)
@@ -8687,7 +8688,7 @@ created: {task.created}
     # cancel_task()           — hard-cancel a queued or running task
     # ===========================================================================
 
-    def _get_retry_strategy(self, error_class: str) -> Dict[str, Any]:
+    def _get_retry_strategy(self, error_class: str) -> dict[str, Any]:
         """Return retry strategy for an error class.
 
         Fields: max_retries, initial_delay, backoff_multiplier
@@ -8717,9 +8718,9 @@ created: {task.created}
             return {"max_retries": max(2, default_max), "initial_delay": 2.0, "backoff_multiplier": max(2, default_mult)}
         return {"max_retries": default_max, "initial_delay": 1.0, "backoff_multiplier": default_mult}
 
-    def _suggest_actions(self, error_class: str, result: TaskResult) -> List[str]:
+    def _suggest_actions(self, error_class: str, result: TaskResult) -> list[str]:
         """Return actionable hints for common failure classes."""
-        actions: List[str] = []
+        actions: list[str] = []
         ec = (error_class or "").lower()
         if ec == "interactive":
             actions.append("Enable skip-permissions or trust the folder; ensure non-interactive flags.")
@@ -8881,7 +8882,7 @@ created: {task.created}
     # _send_task_heartbeats()   — periodic Telegram progress pings during long tasks
     # ===========================================================================
 
-    def _emit_event(self, name: str, task: Optional[Task] = None, extra: Optional[Dict[str, Any]] = None) -> None:
+    def _emit_event(self, name: str, task: Task | None = None, extra: dict[str, Any] | None = None) -> None:
         """Append a single NDJSON event line to logs/events.ndjson.
 
         Thin wrapper over the shared observability spine. Preserves the legacy
@@ -8891,7 +8892,7 @@ created: {task.created}
         context automatically.
         """
         from src.core.observability import emit_event as _emit
-        fields: Dict[str, Any] = {}
+        fields: dict[str, Any] = {}
         task_id = None
         if task is not None:
             task_id = task.id
@@ -8909,11 +8910,11 @@ created: {task.created}
         self,
         name: str,
         task: Task,
-        attributes: Optional[Dict[str, Any]] = None,
+        attributes: dict[str, Any] | None = None,
         *,
-        invocation_id: Optional[str] = None,
-        backend: Optional[str] = None,
-        model: Optional[str] = None,
+        invocation_id: str | None = None,
+        backend: str | None = None,
+        model: str | None = None,
         flush: bool = False,
     ) -> None:
         """Best-effort normalized telemetry through the controller sink."""
@@ -8982,10 +8983,10 @@ created: {task.created}
     def create_task_from_description(
         self,
         description: str,
-        task_type: Optional[str] = None,
-        target_files: Optional[List[str]] = None,
-        session_id: Optional[str] = None,
-        cwd: Optional[str] = None,
+        task_type: str | None = None,
+        target_files: list[str] | None = None,
+        session_id: str | None = None,
+        cwd: str | None = None,
     ) -> str:
         """Create and persist a `.task.md` task from a natural language description.
 
@@ -9083,7 +9084,7 @@ Generated from user description: {description}
 
         return task_id
 
-    def _parse_description_simple(self, description: str) -> Dict[str, Any]:
+    def _parse_description_simple(self, description: str) -> dict[str, Any]:
         """Minimal task wrapper around a raw user instruction."""
         return {
             "type": "analyze",
@@ -9096,7 +9097,7 @@ Generated from user description: {description}
     async def _send_task_heartbeats(
         self,
         task: Task,
-        session: Optional[Any],
+        session: Any | None,
         start_time: float,
         interval_sec: int,
         timeout_s: int,
@@ -9134,10 +9135,10 @@ Generated from user description: {description}
     # _extract_tool_summary()   — parse tool-use stats from raw_stdout.
     # ===========================================================================
 
-    def _mesh_status(self) -> Dict[str, Any]:
+    def _mesh_status(self) -> dict[str, Any]:
         """Return operator-facing mesh mode without probing live services."""
-        online_nodes: Optional[int] = None
-        total_nodes: Optional[int] = None
+        online_nodes: int | None = None
+        total_nodes: int | None = None
         db_available: bool = False
         if config.mesh.enabled:
             try:
@@ -9170,7 +9171,7 @@ Generated from user description: {description}
             "session_affinity_required": True,
         }
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get comprehensive orchestrator status"""
         resolver = PathResolver.from_config()
         return {
@@ -9286,7 +9287,7 @@ Generated from user description: {description}
 
 
 
-    def _dispatch_remote_close(self, session: Any, node_id: Optional[str] = None) -> None:
+    def _dispatch_remote_close(self, session: Any, node_id: str | None = None) -> None:
         """Enqueue a fire-and-forget close_session task pinned to the session's
         owning node so the remote worker tears down its live backend session and
         frees the claude process.
@@ -9573,7 +9574,7 @@ Generated from user description: {description}
         actor_identity = str(meta.pop(self._CASE_ACTOR_META_KEY, "") or "").strip() or None
         explicit = str(meta.pop(self._TURN_REQUESTER_META_KEY, "") or "").strip()
         requester = ""
-        requester_unresolved: Optional[Dict[str, Any]] = None
+        requester_unresolved: dict[str, Any] | None = None
         if source == "automation_session" and not sender_session_id:
             # [A104 R1] Who asked for this work. A self-asserted id (mcp_manager's
             # env) is TRUSTED ONLY IF VALID — it can be stale; otherwise resolve it
@@ -9737,7 +9738,7 @@ Generated from user description: {description}
         return task.id
 
     async def _admit_managed_producer_turn(
-        self, task: Task, sid: str, producer: Dict[str, Any],
+        self, task: Task, sid: str, producer: dict[str, Any],
     ) -> str:
         """[A82 Stage 4c] Admit a Case continuation as ONE managed turn with a
         DURABLE trigger identity: the turn id is derived from (token, session,
@@ -9872,7 +9873,7 @@ Generated from user description: {description}
 
     def _managed_lineage_converge(
         self, task: Task, db: Any, fence: Callable[[], None],
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """ONE convergent, idempotent managed-lineage procedure keyed on the task
         id — the live writer and recovery run exactly this. It mirrors EVERY
         write of the legacy ``_record_flow_run_start`` (A19/A36/A38/A26/A29/A47):
@@ -9906,7 +9907,7 @@ Generated from user description: {description}
         managed = bool(meta.get(self._MANAGED_CASE_META_KEY))
         join_case_id = str(meta.get(self._JOIN_CASE_META_KEY) or "").strip()
 
-        def affiliate(case_id: str, role: Optional[str]) -> None:
+        def affiliate(case_id: str, role: str | None) -> None:
             if not session_id:
                 return
             cur = db.get_session(session_id) or {}
@@ -9923,7 +9924,7 @@ Generated from user description: {description}
 
         attach_case_id = str(meta.get(self._ATTACH_CASE_META_KEY) or "").strip()
 
-        def member(case_id: str, joined: bool) -> Tuple[Optional[str], Optional[str]]:
+        def member(case_id: str, joined: bool) -> tuple[str | None, str | None]:
             fence()
             self._stash_task_meta(task, self._CASE_ID_META_KEY, case_id)
             self._record_flow_link(
@@ -10023,7 +10024,7 @@ Generated from user description: {description}
             )
         return fid, fid
 
-    async def _write_managed_lineage(self, task: Task, turn_id: str, token: str) -> Tuple[str, Optional[str]]:
+    async def _write_managed_lineage(self, task: Task, turn_id: str, token: str) -> tuple[str, str | None]:
         """Run the convergent lineage procedure under the lease fence, then
         finalize (CAS). Returns ("done" | "withdrawn", flow_run_id). Raises a
         typed 503 on any DB error or a lost lease (the row stays lineage-pending
@@ -10093,7 +10094,7 @@ Generated from user description: {description}
                 )
             await asyncio.sleep(0.05)
 
-    async def _recover_managed_lineage(self, row: Dict[str, Any]) -> bool:
+    async def _recover_managed_lineage(self, row: dict[str, Any]) -> bool:
         """Scheduler / replay lineage recovery for a lineage-pending row whose
         writer lease expired: CAS-claim it, rebuild the task from the persisted
         intent (``__join_case_id`` / lineage keys are in its metadata), write the
@@ -10124,7 +10125,7 @@ Generated from user description: {description}
     # ------------------------------------------------------------------ #
     _COMPACTION_PROMPT = "/compact"
 
-    async def _admit_managed_compaction(self, session: Any, operation_id: Optional[str]) -> Any:
+    async def _admit_managed_compaction(self, session: Any, operation_id: str | None) -> Any:
         """Admit ONE managed compaction turn (``turn_kind='compaction'``,
         action ``compact_session``) for an enrolled session. It is serialized
         by the session's active slot like any managed turn — it never runs
@@ -10202,7 +10203,7 @@ Generated from user description: {description}
 
     def _cancel_managed_turn_if_managed(
         self, task_id: str, *, actor: str = "operator", hold_session: bool = False,
-    ) -> Optional[bool]:
+    ) -> bool | None:
         """Operator cancel of ONE managed turn through the token-fenced ledger
         path (``MeshDB.request_turn_cancel``). None ⇒ not a managed row (the
         caller keeps the legacy path; no read at all while nothing is
@@ -10242,7 +10243,7 @@ Generated from user description: {description}
 
     def stop_managed_session_turn(
         self, session: Any, *, pause_queue: bool = False,
-    ) -> Optional[Tuple[bool, Optional[str]]]:
+    ) -> tuple[bool, str | None] | None:
         """[A82 Stage 4b] "Stop" for an ENROLLED session: cancel the turn that
         OWNS the active slot, read from the ledger (never ``last_task_id``,
         never a queued id). Returns (cancelled, task_id), or None for an
@@ -10276,7 +10277,7 @@ Generated from user description: {description}
         tid = str(active["id"])
         return (bool(self._cancel_managed_turn_if_managed(tid, hold_session=True)), tid)
 
-    def _close_managed_session(self, session: Any) -> Optional[str]:
+    def _close_managed_session(self, session: Any) -> str | None:
         """``SessionService.close_session`` hook. None ⇒ unenrolled (legacy
         close, no read while nothing is enrolled). For an ENROLLED session:
 
@@ -10383,14 +10384,14 @@ Generated from user description: {description}
                 db.clear_session_case_if(str(link.get("entity_id") or ""), fid)
         return bool(db.mark_lineage_voided(turn_id)) or db.turn_lineage_state(turn_id) == "voided"
 
-    async def _void_withdrawn_lineage_async(self, row: Dict[str, Any]) -> bool:
+    async def _void_withdrawn_lineage_async(self, row: dict[str, Any]) -> bool:
         """Scheduler sweep entry (off the event loop)."""
         return await asyncio.to_thread(self._void_withdrawn_lineage, str(row["id"]))
 
     _LINEAGE_LEASE_SEC = 30.0
     _LINEAGE_REPLAY_WAIT_SEC = 5.0
 
-    def _managed_intent_payload(self, task: Task) -> Dict[str, Any]:
+    def _managed_intent_payload(self, task: Task) -> dict[str, Any]:
         """Bounded sender intent + task spec (not the prepared execution payload)."""
         return {
             "task_id": task.id,
@@ -10407,7 +10408,7 @@ Generated from user description: {description}
             },
         }
 
-    def _task_from_managed_row(self, row: Dict[str, Any]) -> Task:
+    def _task_from_managed_row(self, row: dict[str, Any]) -> Task:
         """Rebuild the runtime Task from a managed row's CURRENT persisted intent
         (prompt column = winning revision; payload = task spec + metadata)."""
         intent = row.get("payload")
@@ -10436,7 +10437,7 @@ Generated from user description: {description}
         )
 
     async def _prepare_managed_turn(
-        self, head: Dict[str, Any], row: Dict[str, Any],
+        self, head: dict[str, Any], row: dict[str, Any],
     ) -> "PreparedTurn":
         """Scheduler preparation seam (design §4/§5): rebuild the task from the
         CURRENT revision's intent, assemble restart/compact context ONCE for it,
@@ -10502,7 +10503,7 @@ Generated from user description: {description}
             payload["task"] = spec
         return PreparedTurn(action=action, payload=payload, machine_id=machine_id)
 
-    async def _managed_turn_obsolete(self, row: Dict[str, Any]) -> Optional[str]:
+    async def _managed_turn_obsolete(self, row: dict[str, Any]) -> str | None:
         """[A82 Stage 4c] Activation-time revalidation of queued AUTOMATION work
         (design §3.10/§7) — rows admitted under the automation principal
         (Manager dispatch, Case continuation). Human/operator/runtime turns never
@@ -10556,7 +10557,7 @@ Generated from user description: {description}
             return "manager_rebound"
         return await self._inbox_wake_obsolete(db, row) if continuation else None
 
-    async def _inbox_wake_obsolete(self, db: Any, row: Dict[str, Any]) -> Optional[str]:
+    async def _inbox_wake_obsolete(self, db: Any, row: dict[str, Any]) -> str | None:
         """[A104 I3] THE SAME read the producer used: a wake is still worth running
         iff a message it carries is still in flight on it (not acked by a tagged
         review, not killed)."""
@@ -10573,7 +10574,7 @@ Generated from user description: {description}
         marked blocked and retried) until the respawn procedure binds it, so
         the role boot never runs without case_role=manager."""
 
-    async def _managed_recovery_obsolete(self, db: Any, row: Dict[str, Any]) -> Optional[str]:
+    async def _managed_recovery_obsolete(self, db: Any, row: dict[str, Any]) -> str | None:
         """[A82 Stage 4e] Activation-time revalidation of a queued retry R
         (producer 5) or respawn first turn (producer 7). Obsolete when its
         trigger token is no longer linked, the TOKEN's Case is blocked /
@@ -10625,7 +10626,7 @@ Generated from user description: {description}
                 return "pause_superseded"
         return None
 
-    async def _managed_heartbeat_obsolete(self, db: Any, row: Dict[str, Any]) -> Optional[str]:
+    async def _managed_heartbeat_obsolete(self, db: Any, row: dict[str, Any]) -> str | None:
         """[A82 Stage 4d] Activation-time revalidation of a queued cache
         heartbeat: withdrawn unless its window lease is still linked, the
         session is still idle by the ledger (no other open work, not held /
@@ -10713,7 +10714,7 @@ Generated from user description: {description}
                 "execution is retired; start a new session", session_id=session_id,
             )
 
-    def _require_session_carrier_mode(self, session_id: Optional[str]) -> None:
+    def _require_session_carrier_mode(self, session_id: str | None) -> None:
         """Raise ``CarrierRequiredError`` for a session turn in a deployment
         without a managed carrier (see ``_REFUSE_SESSION_TURNS_WITHOUT_MESH``)."""
         if self._REFUSE_SESSION_TURNS_WITHOUT_MESH and not config.mesh.enabled:
@@ -10741,7 +10742,7 @@ Generated from user description: {description}
             node_id, live=False,
         )
 
-    def _managed_admission_carrier(self, session: Any, backend: str) -> Tuple[str, Optional[str]]:
+    def _managed_admission_carrier(self, session: Any, backend: str) -> tuple[str, str | None]:
         """Admission-time carrier: ``(node_id, None)`` for a live carrier, or
         ``(node_id, blocked_reason)`` when the offline-carrier policy admits
         the turn queued for a registered-but-offline carrier. Any other
@@ -10762,7 +10763,7 @@ Generated from user description: {description}
         except CarrierOfflineError as offline:
             return str(offline.context.get("node_id") or ""), offline.blocked_reason
 
-    async def _mark_admitted_carrier_offline(self, admission: Any, reason: Optional[str]) -> None:
+    async def _mark_admitted_carrier_offline(self, admission: Any, reason: str | None) -> None:
         """Make a freshly admitted turn's ``carrier_offline`` reason visible at
         once (bounded backoff). Best-effort: the scheduler sets the same reason
         on its next activation attempt, so a failed write loses nothing."""
@@ -10857,7 +10858,7 @@ Generated from user description: {description}
                 logger.warning("event=managed_carrier_coverage_failed err=%s", e)
             await asyncio.sleep(interval_sec)
 
-    def check_managed_carrier_coverage(self) -> List[Dict[str, Any]]:
+    def check_managed_carrier_coverage(self) -> list[dict[str, Any]]:
         """[A82 Stage 8a] The (carrier, backend) pairs of open sessions that NO
         live managed carrier covers — their turns are refused (503) or wait
         queued (offline-carrier policy). Logs ``event=managed_carrier_missing``
@@ -10872,9 +10873,9 @@ Generated from user description: {description}
         db = get_db()
         if db is None:
             return []
-        missing: List[Dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
         retired = 0
-        live: Dict[str, List[str]] = {}
+        live: dict[str, list[str]] = {}
         for route in db.open_session_routes():
             backend = str(route.get("backend") or "")
             if is_retired_backend(backend):
@@ -11057,8 +11058,8 @@ Generated from user description: {description}
         return bool(await asyncio.to_thread(db.transition_turn_effects, task_id, "notified", final))
 
     async def _notify_managed_turn(
-        self, db: Any, row: Dict[str, Any], result: TaskResult, attempts: int,
-    ) -> Tuple[str, int, bool]:
+        self, db: Any, row: dict[str, Any], result: TaskResult, attempts: int,
+    ) -> tuple[str, int, bool]:
         """[A84] The notify critical section: take the fence (CAS
         ``pending``→``notifying`` stamping ``"<epoch>:<nonce>"``), send with a
         timeout, and move the row out of ``notifying`` — every move out is
@@ -11084,7 +11085,7 @@ Generated from user description: {description}
         except asyncio.CancelledError:
             logger.warning("event=managed_notify_cancelled_in_flight task_id=%s", task_id)
             raise
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # The send may have gone out: unknown ⇒ never retried.
             await asyncio.to_thread(
                 db.transition_turn_effects, task_id, "notifying", "notified",
@@ -11113,8 +11114,8 @@ Generated from user description: {description}
         return "sent", attempts, False
 
     def _managed_turn_effect_inputs(
-        self, row: Dict[str, Any],
-    ) -> Tuple[Task, TaskResult, str]:
+        self, row: dict[str, Any],
+    ) -> tuple[Task, TaskResult, str]:
         """[A84] Pure: the runtime Task, the TaskResult rebuilt from the
         persisted (legacy-shaped) result and the turn's Case id."""
         task = self._task_from_managed_row(row)
@@ -11156,15 +11157,15 @@ Generated from user description: {description}
         return task, result, case_id
 
     def _apply_managed_turn_projections(
-        self, db: Any, row: Dict[str, Any], task: Task, result: TaskResult, case_id: str,
-    ) -> List[str]:
+        self, db: Any, row: dict[str, Any], task: Task, result: TaskResult, case_id: str,
+    ) -> list[str]:
         """[A84] The idempotent effects (run in a worker thread). Each is
         isolated; the failures are returned for the bounded retry."""
         from src.control.telemetry_store import TelemetryStore
 
         tid = str(row["id"])
         sid = str(row.get("session_id") or "")
-        errors: List[str] = []
+        errors: list[str] = []
         stored_reply = str(row.get("reply_text") or "").strip()
         if result.success:
             full_out = stored_reply or self._session_reply_text(result).strip()
@@ -11223,10 +11224,10 @@ Generated from user description: {description}
     def _mesh_dispatch_payload(
         self,
         task: Task,
-        session_id: Optional[str],
+        session_id: str | None,
         session: Any,
         host: str,
-    ) -> Tuple[str, Dict[str, Any]]:
+    ) -> tuple[str, dict[str, Any]]:
         """The carrier-executable ``(action, payload)`` for ``task`` — shared by the
         legacy shadow-write (``_mesh_enqueue_task``) and the A82 managed activation
         preparation, so both paths dispatch the identical shape. Pure except for one
@@ -11258,7 +11259,7 @@ Generated from user description: {description}
             action = "resume_session"
         else:
             action = "run_oneoff"
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "prompt": task.prompt,
             "task_id": task.id,
             "action": action,
@@ -11380,14 +11381,14 @@ Generated from user description: {description}
         self,
         task: Task,
         result: "TaskResult",
-        artifact_path: Optional[str],
+        artifact_path: str | None,
         reason: str,
     ) -> None:
         """Persist a completed task for later DB reconciliation."""
         try:
             spool_dir = self._mesh_reconcile_dir()
             spool_dir.mkdir(parents=True, exist_ok=True)
-            payload: Dict[str, Any] = {
+            payload: dict[str, Any] = {
                 "schema_version": 1,
                 "task": {
                     "id": task.id,
@@ -11441,7 +11442,7 @@ Generated from user description: {description}
                 e,
             )
 
-    def _task_from_reconcile_payload(self, payload: Dict[str, Any]) -> Task:
+    def _task_from_reconcile_payload(self, payload: dict[str, Any]) -> Task:
         data = payload.get("task") or {}
         try:
             task_type = TaskType(data.get("type") or TaskType.FIX.value)
@@ -11469,7 +11470,7 @@ Generated from user description: {description}
             metadata=dict(data.get("metadata") or {}),
         )
 
-    def _result_from_reconcile_payload(self, payload: Dict[str, Any]) -> TaskResult:
+    def _result_from_reconcile_payload(self, payload: dict[str, Any]) -> TaskResult:
         data = payload.get("result") or {}
         result = TaskResult(
             task_id=str(data.get("task_id") or (payload.get("task") or {}).get("id") or ""),
@@ -11496,11 +11497,11 @@ Generated from user description: {description}
     def _ensure_reconcile_task_row(self, db: Any, task: Task, result: TaskResult) -> None:
         if db.get_task(task.id):
             return
-        metadata: Dict[str, Any] = task.metadata or {}
+        metadata: dict[str, Any] = task.metadata or {}
         session_id = str(metadata.get("session_id") or "").strip() or None
         backend_name = str(getattr(result, "backend_name", "") or metadata.get("backend") or "claude")
         action = "resume_session" if session_id else "run_oneoff"
-        machine_id: Optional[str] = None
+        machine_id: str | None = None
         if session_id:
             try:
                 session = self.session_store.get(session_id)
@@ -11526,7 +11527,7 @@ Generated from user description: {description}
             status="completed" if result.success else "failed",
         )
 
-    def reconcile_spooled_mesh_completions(self, limit: int = 100) -> Dict[str, int]:
+    def reconcile_spooled_mesh_completions(self, limit: int = 100) -> dict[str, int]:
         """Replay completed task DB mirrors that were spooled during DB outage."""
         if self._mesh_reconcile_in_progress:
             return {"checked": 0, "reconciled": 0, "failed": 0}
@@ -11591,7 +11592,7 @@ Generated from user description: {description}
             )
         return {"checked": checked, "reconciled": reconciled, "failed": failed}
 
-    def mesh_reconcile_status(self, limit: int = 1000) -> Dict[str, Any]:
+    def mesh_reconcile_status(self, limit: int = 1000) -> dict[str, Any]:
         """Summarize pending DB-completion reconcile spool files for operators."""
         spool_dir = self._mesh_reconcile_dir()
         if not spool_dir.exists():
@@ -11608,8 +11609,8 @@ Generated from user description: {description}
         pending: int = 0
         reconciled: int = 0
         invalid: int = 0
-        oldest_pending_at: Optional[str] = None
-        latest_reconciled_at: Optional[str] = None
+        oldest_pending_at: str | None = None
+        latest_reconciled_at: str | None = None
         for path in sorted(spool_dir.glob("*.json"), key=lambda p: p.stat().st_mtime):
             if total >= max(1, limit):
                 break
@@ -11729,7 +11730,7 @@ Generated from user description: {description}
         except Exception as e:
             logger.warning("event=proactive_notify_failed session_id=%s err=%s", session_id, e)
 
-    def _mesh_complete_task(self, task: Task, result: "TaskResult", artifact_path: Optional[str]) -> None:
+    def _mesh_complete_task(self, task: Task, result: "TaskResult", artifact_path: str | None) -> None:
         """Shadow-write the task result into mesh_tasks — the canonical, file-free store.
 
         Two writes:
@@ -11834,14 +11835,14 @@ class _ContextLoader:
         self,
         index_path: Path,
         results_dir: Path,
-        db_factory: Optional[Callable[[], Any]] = None,
+        db_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._index_path = index_path
         self._results_dir = results_dir
         self._db_factory = db_factory
 
-    def load(self, task_id: str) -> Dict[str, Any]:
-        default: Dict[str, Any] = {
+    def load(self, task_id: str) -> dict[str, Any]:
+        default: dict[str, Any] = {
             "task_id": task_id,
             "source": "none",
             "prompt": "",
@@ -11862,7 +11863,7 @@ class _ContextLoader:
             pass
         return default
 
-    def _load_db_row(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def _load_db_row(self, task_id: str) -> dict[str, Any] | None:
         if self._db_factory is None:
             return None
         try:
@@ -11874,8 +11875,8 @@ class _ContextLoader:
         except Exception:
             return None
 
-    def _load_artifact(self, task_id: str) -> Optional[Dict[str, Any]]:
-        artifact_path: Optional[Path] = None
+    def _load_artifact(self, task_id: str) -> dict[str, Any] | None:
+        artifact_path: Path | None = None
         if self._index_path.exists():
             try:
                 idx = json.loads(self._index_path.read_text(encoding="utf-8"))
@@ -11895,7 +11896,7 @@ class _ContextLoader:
         data = json.loads(artifact_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
 
-    def _from_db_row(self, task_id: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    def _from_db_row(self, task_id: str, row: dict[str, Any]) -> dict[str, Any]:
         result = self._json_obj(row.get("result"))
         parsed_output = self._json_obj(row.get("parsed_output_json"))
         files_modified = self._json_list(row.get("files_modified_json")) or self._json_list(
@@ -11929,7 +11930,7 @@ class _ContextLoader:
             "errors": [self._text(e)[:300] for e in errors[:self.ERROR_LIMIT]],
         }
 
-    def _from_artifact(self, task_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _from_artifact(self, task_id: str, data: dict[str, Any]) -> dict[str, Any]:
         parsed_output = data.get("parsed_output") if isinstance(data.get("parsed_output"), dict) else {}
         summary = self._summary_from_parsed(parsed_output) or self._text(data.get("output"))
         errors = self._json_list(data.get("errors"))
@@ -11949,11 +11950,11 @@ class _ContextLoader:
             "errors": [self._text(e)[:300] for e in errors[:self.ERROR_LIMIT]],
         }
 
-    def _summary_from_parsed(self, parsed_output: Dict[str, Any]) -> str:
+    def _summary_from_parsed(self, parsed_output: dict[str, Any]) -> str:
         content = parsed_output.get("content")
         return content if isinstance(content, str) else ""
 
-    def _json_obj(self, value: Any) -> Dict[str, Any]:
+    def _json_obj(self, value: Any) -> dict[str, Any]:
         if isinstance(value, dict):
             return value
         if isinstance(value, str) and value.strip():
@@ -11964,7 +11965,7 @@ class _ContextLoader:
                 return {}
         return {}
 
-    def _json_list(self, value: Any) -> List[Any]:
+    def _json_list(self, value: Any) -> list[Any]:
         if isinstance(value, list):
             return value
         if isinstance(value, str) and value.strip():

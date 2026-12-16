@@ -116,7 +116,7 @@ class ValidationEngine(IValidationEngine):
     def validate_llama_output(self, input_text: str, output: str, task_type: TaskType) -> ValidationResult:
         similarity = self._similarity(input_text, output)
         entropy = _shannon_entropy(output)
-        issues: List[str] = []
+        issues: list[str] = []
 
         similarity_threshold = self.config.similarity_threshold
         entropy_threshold = self.config.entropy_threshold
@@ -135,12 +135,12 @@ class ValidationEngine(IValidationEngine):
         valid = len(issues) == 0
         return ValidationResult(valid=valid, similarity=similarity, entropy=entropy, issues=issues)
 
-    def validate_task_result(self, result: TaskResult, expected_files: List[str], task_type: TaskType | None = None) -> ValidationResult:
+    def validate_task_result(self, result: TaskResult, expected_files: list[str], task_type: TaskType | None = None) -> ValidationResult:
         # Use output entropy as a weak signal of degenerate replies
         entropy = _shannon_entropy(result.output or "")
 
         # Basic consistency checks
-        issues: List[str] = []
+        issues: list[str] = []
         if result.success is False and not result.errors:
             issues.append("failed_without_errors")
 

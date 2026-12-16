@@ -13,7 +13,7 @@ SCH07 loop: hint wakes; fallback only while queued rows exist; nothing per row
 SCH08 expired system intent is withdrawn; humans never expire
 """
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -22,7 +22,7 @@ from src.control import turn_scheduler as ts
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
-NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC).isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +89,7 @@ def test_SCH01_delayed_head_holds_only_its_own_session(tmp_path):
     db = _db(tmp_path)
     _session(db, "a")
     _session(db, "b")
-    future = (datetime.now(tz=timezone.utc) + timedelta(hours=1)).isoformat()
+    future = (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat()
     a1 = _q(db, "a", "a1", not_before=future, turn_source="system")
     a2 = _q(db, "a", "a2")
     b1 = _q(db, "b", "b1")
@@ -319,7 +319,7 @@ def test_SCH07_loop_hint_and_lazy_fallback(tmp_path):
         assert len(asyncio.all_tasks()) <= baseline_tasks + 1
         # A delayed head wakes the loop at its own eligibility time.
         _session(db, "later")
-        soon = (datetime.now(tz=timezone.utc) + timedelta(seconds=0.4)).isoformat()
+        soon = (datetime.now(tz=UTC) + timedelta(seconds=0.4)).isoformat()
         t_late = _q(db, "later", "x", not_before=soon, turn_source="system")
         ts.notify_turn_queue_changed()
         for _ in range(40):
@@ -339,7 +339,7 @@ def test_SCH08_expired_system_intent_withdrawn_humans_kept(tmp_path):
     db = _db(tmp_path)
     _session(db, "a")
     _session(db, "b")
-    past = (datetime.now(tz=timezone.utc) - timedelta(minutes=1)).isoformat()
+    past = (datetime.now(tz=UTC) - timedelta(minutes=1)).isoformat()
     sys_t = _q(db, "a", "hb", expires_at=past, turn_source="system")
     hum_t = _q(db, "b", "human", expires_at=past)
     res = _pass(db, _Prep())
@@ -400,7 +400,7 @@ def test_SCH09b_backoff_is_exponential_capped_and_edit_rearms(tmp_path):
     for _ in range(10):
         db.mark_turn_blocked(t, "prepare_failed: X")
         until = db.get_task(t)["blocked_until"]
-        delays.append((datetime.fromisoformat(until) - datetime.now(tz=timezone.utc)).total_seconds())
+        delays.append((datetime.fromisoformat(until) - datetime.now(tz=UTC)).total_seconds())
     assert 2 < delays[0] < 3.5 and 5 < delays[1] < 6.5
     assert max(delays) <= dbm._TURN_BLOCK_BACKOFF_CAP_SEC + 1
     assert db.select_eligible_turn_heads(25) == []

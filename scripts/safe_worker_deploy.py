@@ -76,7 +76,7 @@ def _assert_env_file_private(env_file: str) -> None:
         )
 
 
-def _run(cmd: List[str], *, env: Dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
     print("+", " ".join(cmd))
     cp = subprocess.run(
         cmd,
@@ -95,20 +95,20 @@ def _run(cmd: List[str], *, env: Dict[str, str] | None = None, check: bool = Tru
     return cp
 
 
-def _required_env(names: List[str]) -> None:
+def _required_env(names: list[str]) -> None:
     missing = [name for name in names if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"missing required env: {', '.join(missing)}")
 
 
-def _headers() -> Dict[str, str]:
+def _headers() -> dict[str, str]:
     return {
         "Authorization": f"Bearer {os.environ['WORKER_TOKEN']}",
         "Content-Type": "application/json",
     }
 
 
-def _http_get(path: str, params: Dict[str, str] | None = None, timeout: int = 10) -> Any:
+def _http_get(path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
     base = os.environ["CONTROLLER_URL"].rstrip("/")
     url = f"{base}{path}"
     if params:
@@ -118,7 +118,7 @@ def _http_get(path: str, params: Dict[str, str] | None = None, timeout: int = 10
         return json.loads(resp.read())
 
 
-def _http_post(path: str, body: Dict[str, Any], timeout: int = 10) -> Any:
+def _http_post(path: str, body: dict[str, Any], timeout: int = 10) -> Any:
     base = os.environ["CONTROLLER_URL"].rstrip("/")
     req = urllib.request.Request(
         f"{base}{path}",
@@ -130,7 +130,7 @@ def _http_post(path: str, body: Dict[str, Any], timeout: int = 10) -> Any:
         return json.loads(resp.read())
 
 
-def _node_row(node_id: str) -> Dict[str, Any] | None:
+def _node_row(node_id: str) -> dict[str, Any] | None:
     try:
         nodes = _http_get("/nodes")
     except Exception:
@@ -141,8 +141,8 @@ def _node_row(node_id: str) -> Dict[str, Any] | None:
     return None
 
 
-def _check_tools(backends: List[str]) -> None:
-    problems: List[str] = []
+def _check_tools(backends: list[str]) -> None:
+    problems: list[str] = []
     if "codex" in backends:
         node_hint = os.environ.get("CODEX_NODE_PATH") or os.environ.get("NODE_EXE")
         path_value = os.environ.get("PATH") or os.environ.get("Path") or ""
@@ -196,7 +196,7 @@ print("worker_startup_preflight_ok")
     _run([sys.executable, "-c", code.strip()])
 
 
-def _preflight(backends: List[str]) -> None:
+def _preflight(backends: list[str]) -> None:
     _required_env(["WORKER_NODE_ID", "WORKER_TOKEN", "WORKER_TAILSCALE_IP", "CONTROLLER_URL", "WORKER_BACKENDS"])
     _run([sys.executable, "-m", "py_compile", "worker_main.py", "src/worker/agent.py", "src/worker/config.py"])
     _run([sys.executable, "-m", "py_compile", "src/backends/codex_native.py", "src/backends/claude_code.py",
@@ -210,14 +210,14 @@ def _pm2_delete(app: str) -> None:
     _run([_pm2_cmd(), "delete", app], check=False)
 
 
-def _canary_environment(node_id: str, port: int, base_env: Dict[str, str] | None = None) -> Dict[str, str]:
+def _canary_environment(node_id: str, port: int, base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Build the canary environment without letting .env overwrite its identity.
 
     worker_main.py loads a configured AI_TEAM_ENV_FILE with override=True. The
     canary inherits that file's production WORKER_NODE_ID unless the configured
     path is removed; the default .env load then preserves our process overrides.
     """
-    env: Dict[str, str] = (base_env if base_env is not None else os.environ).copy()
+    env: dict[str, str] = (base_env if base_env is not None else os.environ).copy()
     env.pop("AI_TEAM_ENV_FILE", None)
     env.update(
         {
@@ -257,9 +257,9 @@ def _start_canary(app: str, node_id: str, port: int) -> None:
     )
 
 
-def _wait_for_node(node_id: str, timeout_sec: int) -> Dict[str, Any]:
+def _wait_for_node(node_id: str, timeout_sec: int) -> dict[str, Any]:
     deadline = time.time() + timeout_sec
-    last: Dict[str, Any] | None = None
+    last: dict[str, Any] | None = None
     while time.time() < deadline:
         row = _node_row(node_id)
         if row:

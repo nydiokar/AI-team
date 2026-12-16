@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -18,16 +18,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class NodeCapabilities:
-    backends: List[str] = field(default_factory=list)
+    backends: list[str] = field(default_factory=list)
     max_concurrent: int = 2
     projects_root: str = ""
-    repos: List[dict] = field(default_factory=list)  # [{name, path}] snapshot from worker
+    repos: list[dict] = field(default_factory=list)  # [{name, path}] snapshot from worker
     # Backend-owned model descriptors: {backend: [{name, is_default, efforts}]}
-    models: Dict[str, List[dict]] = field(default_factory=dict)
+    models: dict[str, list[dict]] = field(default_factory=dict)
     # [A82 Stage 3] Managed turn-queue capability as REGISTERED by the carrier.
     # Default legacy-only; protocol-1 rows are offered only for managed_backends.
-    queue_protocols: List[int] = field(default_factory=lambda: [0])
-    managed_backends: List[str] = field(default_factory=list)
+    queue_protocols: list[int] = field(default_factory=lambda: [0])
+    managed_backends: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -37,11 +37,11 @@ class NodeInfo:
     api_port: int
     capabilities: NodeCapabilities
     status: str = "online"                  # online | offline
-    last_heartbeat: Optional[datetime] = None
-    registered_at: Optional[datetime] = None
-    live_state: Optional[dict] = None       # last heartbeat snapshot: slots, active_tasks
-    live_state_updated_at: Optional[datetime] = None
-    incarnation_id: Optional[str] = None   # minted by DB on every register; used by reaper
+    last_heartbeat: datetime | None = None
+    registered_at: datetime | None = None
+    live_state: dict | None = None       # last heartbeat snapshot: slots, active_tasks
+    live_state_updated_at: datetime | None = None
+    incarnation_id: str | None = None   # minted by DB on every register; used by reaper
 
     @classmethod
     def from_dict(cls, d: dict) -> "NodeInfo":
@@ -89,11 +89,11 @@ class NodeRegistry:
     """
 
     def __init__(self, heartbeat_timeout_sec: int = 90, notify_callback=None) -> None:
-        self._nodes: Dict[str, NodeInfo] = {}
+        self._nodes: dict[str, NodeInfo] = {}
         self._timeout_sec = heartbeat_timeout_sec
         # Optional async callable(node_id, failed_tasks) for Telegram notification
         self._notify = notify_callback
-        self._expiry_task: Optional[asyncio.Task] = None
+        self._expiry_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -113,7 +113,7 @@ class NodeRegistry:
     # ------------------------------------------------------------------
 
     def register(self, info: NodeInfo) -> None:
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         info.status = "online"
         info.last_heartbeat = now
         info.registered_at = now
@@ -154,14 +154,14 @@ class NodeRegistry:
     def heartbeat(
         self,
         node_id: str,
-        live_state: Optional[dict] = None,
-        models: Optional[Dict[str, List[dict]]] = None,
+        live_state: dict | None = None,
+        models: dict[str, list[dict]] | None = None,
     ) -> bool:
         """Update last_heartbeat and optional live_state. Returns False if node is unknown."""
         node = self._nodes.get(node_id)
         if node is None:
             return False
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         # [A82 pre-cutover rework, F6] offline / heartbeat-stale → online.
         returned = node.status != "online" or node.last_heartbeat is None \
             or (now - node.last_heartbeat).total_seconds() > self._timeout_sec
@@ -181,16 +181,16 @@ class NodeRegistry:
     # Queries
     # ------------------------------------------------------------------
 
-    def get(self, node_id: str) -> Optional[NodeInfo]:
+    def get(self, node_id: str) -> NodeInfo | None:
         return self._nodes.get(node_id)
 
-    def list_all(self) -> List[NodeInfo]:
+    def list_all(self) -> list[NodeInfo]:
         return list(self._nodes.values())
 
     def is_empty(self) -> bool:
         return not bool(self._nodes)
 
-    def list_capable(self, backend: str) -> List[NodeInfo]:
+    def list_capable(self, backend: str) -> list[NodeInfo]:
         """Return online nodes that support `backend`."""
         return [
             node
@@ -199,20 +199,20 @@ class NodeRegistry:
         ]
 
     @staticmethod
-    def _live_state_age_sec(node: NodeInfo) -> Optional[float]:
+    def _live_state_age_sec(node: NodeInfo) -> float | None:
         if node.live_state_updated_at is None:
             return None
         updated = node.live_state_updated_at
         if updated.tzinfo is None:
-            updated = updated.replace(tzinfo=timezone.utc)
-        return (datetime.now(tz=timezone.utc) - updated).total_seconds()
+            updated = updated.replace(tzinfo=UTC)
+        return (datetime.now(tz=UTC) - updated).total_seconds()
 
     @classmethod
     def _fresh_slot_snapshot(
         cls,
         node: NodeInfo,
         max_live_state_age_sec: int,
-    ) -> Optional[tuple[int, int]]:
+    ) -> tuple[int, int] | None:
         """Return (used, total) for fresh live_state, or None when unknown/stale."""
         if not isinstance(node.live_state, dict):
             return None
@@ -233,14 +233,14 @@ class NodeRegistry:
         backend: str,
         *,
         max_live_state_age_sec: int = 90,
-    ) -> Optional[NodeInfo]:
+    ) -> NodeInfo | None:
         """Pick an online capable node, preferring fresh live_state with free slots."""
         candidates = self.list_capable(backend)
         if not candidates:
             return None
 
-        fresh_available: List[tuple[float, int, NodeInfo]] = []
-        unknown: List[NodeInfo] = []
+        fresh_available: list[tuple[float, int, NodeInfo]] = []
+        unknown: list[NodeInfo] = []
         for index, node in enumerate(candidates):
             slots = self._fresh_slot_snapshot(node, max_live_state_age_sec)
             if slots is None:
@@ -270,7 +270,7 @@ class NodeRegistry:
             pass
 
     async def _expire_stale_nodes(self) -> None:
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         for node in list(self._nodes.values()):
             if node.status != "online":
                 continue
@@ -291,7 +291,7 @@ class NodeRegistry:
                     except Exception as e:
                         logger.warning("event=notify_failed node_id=%s err=%s", node.node_id, e)
 
-    def _fail_offline_tasks(self, node_id: str) -> List[str]:
+    def _fail_offline_tasks(self, node_id: str) -> list[str]:
         """Mark claimed tasks for an offline node as failed_node_offline. Returns task ids."""
         try:
             from src.control.db import get_db
@@ -316,7 +316,7 @@ class NodeRegistry:
     # DB helpers — best-effort, never raise
     # ------------------------------------------------------------------
 
-    def _db_upsert(self, node: NodeInfo) -> tuple[Optional[str], Optional[str]]:
+    def _db_upsert(self, node: NodeInfo) -> tuple[str | None, str | None]:
         try:
             from src.control.db import get_db
             db = get_db()
@@ -349,8 +349,8 @@ class NodeRegistry:
     def _db_heartbeat(
         self,
         node_id: str,
-        live_state: Optional[dict] = None,
-        models: Optional[Dict[str, List[dict]]] = None,
+        live_state: dict | None = None,
+        models: dict[str, list[dict]] | None = None,
     ) -> None:
         try:
             from src.control.db import get_db
@@ -438,7 +438,7 @@ class NodeRegistry:
 # Module-level singleton — imported by task_server and orchestrator
 # ---------------------------------------------------------------------------
 
-_registry: Optional[NodeRegistry] = None
+_registry: NodeRegistry | None = None
 
 
 def get_registry() -> NodeRegistry:

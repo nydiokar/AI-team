@@ -57,7 +57,7 @@ def _shift_iso(ts: str, delta_seconds: float) -> str:
         return ts
 
 
-def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:
@@ -65,7 +65,7 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _confined(base_dir: Path, name: str, suffix: str) -> Optional[Path]:
+def _confined(base_dir: Path, name: str, suffix: str) -> Path | None:
     """Resolve ``base_dir/<name><suffix>`` confined to ``base_dir`` (no traversal).
 
     A session id is an opaque token (hex slug) — it must never contain a path
@@ -80,7 +80,7 @@ def _confined(base_dir: Path, name: str, suffix: str) -> Optional[Path]:
     return None
 
 
-def _clean_result(text: str, success: bool, errors: Optional[List[str]] = None) -> str:
+def _clean_result(text: str, success: bool, errors: list[str] | None = None) -> str:
     """Normalize a stored result string; be honest about empty/failed turns."""
     t = (text or "").strip()
     if t:
@@ -107,7 +107,7 @@ def _extract_result_from_ndjson(raw_stdout: str) -> str:
     full reply. The ``turn.completed`` line has usage but no text.
     """
     result_text = ""
-    codex_parts: List[str] = []
+    codex_parts: list[str] = []
 
     for line in raw_stdout.splitlines():
         line = line.strip()
@@ -138,7 +138,7 @@ def _extract_result_from_ndjson(raw_stdout: str) -> str:
     return ""
 
 
-def _result_text_from_artifact(art: Dict[str, Any]) -> str:
+def _result_text_from_artifact(art: dict[str, Any]) -> str:
     """Full untruncated result text from an artifact file.
 
     Priority:
@@ -171,7 +171,7 @@ def _result_text_from_artifact(art: Dict[str, Any]) -> str:
     return _clean_result(text, bool(art.get("success")), art.get("errors") or [])
 
 
-def _usage_from_artifact(art: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _usage_from_artifact(art: dict[str, Any]) -> dict[str, Any] | None:
     """Token usage for the turn (codex turn.completed), from parsed_output or the
     raw NDJSON stdout. None when the backend didn't report usage."""
     parsed = art.get("parsed_output")
@@ -186,7 +186,7 @@ def _usage_from_artifact(art: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _instruction_from_artifact(art: Dict[str, Any]) -> str:
+def _instruction_from_artifact(art: dict[str, Any]) -> str:
     """Best-effort instruction text from an artifact (FALLBACK only).
 
     Prefers ``task.prompt`` (full, written for turns created after the fix); falls
@@ -202,10 +202,10 @@ def _instruction_from_artifact(art: Dict[str, Any]) -> str:
     return title
 
 
-def _load_artifact_index(results_dir: Path, session_id: str) -> Dict[str, Dict[str, Any]]:
+def _load_artifact_index(results_dir: Path, session_id: str) -> dict[str, dict[str, Any]]:
     """Map task_id → artifact dict for this session (used only as a fallback for
     old turns). Read lazily/once; tolerant of a missing results dir."""
-    index: Dict[str, Dict[str, Any]] = {}
+    index: dict[str, dict[str, Any]] = {}
     if not results_dir.is_dir():
         return index
     for p in results_dir.glob("*.json"):
@@ -269,7 +269,7 @@ def _failed_turn(row: dict, reply: str) -> tuple[str, dict]:
 
 def _turns_from_db(
     session_id: str, limit: int,
-) -> List[Dict[str, Any]] | Literal["enrolled_empty"] | None:
+) -> list[dict[str, Any]] | Literal["enrolled_empty"] | None:
     """Project the session's task ledger into conversation turns.
 
     Returns a turn list when the DB can serve the conversation, or ``None`` to
@@ -319,7 +319,7 @@ def _turns_from_db(
         except Exception as exc:
             logger.debug("transcript_session_snapshot_read_failed session_id=%s err=%s", session_id, exc)
 
-    turns: List[Dict[str, Any]] = []
+    turns: list[dict[str, Any]] = []
     for r in rows:
         status = str(r.get("status") or "")
         # [A82 Stage 6] A managed turn still WAITING in the session queue (or
@@ -432,9 +432,9 @@ def _turns_from_db(
 
 
 def _turn_from_history(
-    entry: Dict[str, Any],
-    artifacts: Dict[str, Dict[str, Any]],
-) -> Dict[str, Any]:
+    entry: dict[str, Any],
+    artifacts: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
     """One conversation turn from a session ``task_history`` entry.
 
     Full ``user_message`` and ``result_summary`` when present (the rich schema);
@@ -485,7 +485,7 @@ def _turn_from_history(
 
 def _recover_enrolled_transcript(
     session_path: Path, session_id: str, limit: int,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Use bounded, positive completion evidence from this session's snapshot."""
     from src.control.db import get_db
 
@@ -530,7 +530,7 @@ def get_transcript(
     sessions_dir: Path,
     session_id: str,
     limit: int = 50,
-) -> Optional[List[Dict[str, Any]]]:
+) -> list[dict[str, Any]] | None:
     """Reconstruct a session's conversation, oldest→newest, full-text.
 
     Source of truth is ``sessions_dir/<id>.json`` → ``task_history``. ``results_dir``
@@ -572,7 +572,7 @@ def get_transcript(
     # any task_history result_summary that was written truncated (pre-fix turns).
     artifacts = _load_artifact_index(results_dir, session_id)
 
-    turns: List[Dict[str, Any]] = []
+    turns: list[dict[str, Any]] = []
     for entry in history:
         if not isinstance(entry, dict):
             continue

@@ -89,7 +89,7 @@ async def _nudge_worker(node_id: str, db: Any) -> None:
     await asyncio.to_thread(nudge_node_direct, node_id, db)
 
 
-def node_status(node_id: str) -> Optional[str]:
+def node_status(node_id: str) -> str | None:
     """Canonical "is this a registered mesh node, and what is its status?" lookup.
 
     Returns the node's status (``"online"`` / ``"offline"``) or ``None`` when the
@@ -123,7 +123,7 @@ def node_status(node_id: str) -> Optional[str]:
     return info.status if info is not None else None
 
 
-def session_node(session: Any) -> Optional[str]:
+def session_node(session: Any) -> str | None:
     """Return the node_id a session is pinned to, or None if it runs locally.
 
     Canonical "where does this session's repo live?" predicate, shared by every
@@ -151,7 +151,7 @@ def session_node(session: Any) -> Optional[str]:
 class NodeInspector:
     """Runs repo inspection ops against the node that owns a session."""
 
-    def is_remote(self, session: Any) -> Optional[str]:
+    def is_remote(self, session: Any) -> str | None:
         """Return the owning node_id if the session lives on an online remote
         node, else None (meaning: run locally). Raises InspectError when the
         owning node is registered but offline — the honesty floor.
@@ -166,7 +166,7 @@ class NodeInspector:
             )
         return node_id
 
-    async def run(self, session: Any, op: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def run(self, session: Any, op: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Execute an inspection op for `session`. Returns the op result dict.
 
         Raises InspectError on offline node / dispatch failure / timeout.
@@ -188,8 +188,8 @@ class NodeInspector:
         node_id: str,
         op: str,
         repo_path: str,
-        params: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
         from src.control.db import get_db
 
         db = get_db()
@@ -259,7 +259,7 @@ class NodeInspector:
             await asyncio.sleep(_POLL_INTERVAL_SEC)
 
     @staticmethod
-    def _extract_result(row: Dict[str, Any]) -> Dict[str, Any]:
+    def _extract_result(row: dict[str, Any]) -> dict[str, Any]:
         import json
         raw = row.get("result")
         try:
@@ -274,7 +274,7 @@ class NodeInspector:
         return {"error": "Worker returned no inspection result."}
 
 
-_inspector: Optional[NodeInspector] = None
+_inspector: NodeInspector | None = None
 
 
 def get_inspector() -> NodeInspector:

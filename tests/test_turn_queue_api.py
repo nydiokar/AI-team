@@ -24,6 +24,7 @@ from src.control import control_api
 from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
 from src.control.turn_queue import BackingStoreError, TurnAdmission
+from datetime import UTC
 
 
 TOKEN = "test-turnqueue-token"
@@ -139,7 +140,7 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
         lambda candidate: candidate == f"Bearer {TOKEN}",
     )
     expected_actor = "operator:web:" + hashlib.sha256(
-        f"Bearer {TOKEN}".encode("utf-8"),
+        f"Bearer {TOKEN}".encode(),
     ).hexdigest()[:24]
 
     async def enrolled(_session_id):
@@ -171,7 +172,7 @@ def _save_test_session(orch, *, case_role: str | None = None) -> None:
     from src.core.interfaces import Session, SessionStatus
     from datetime import datetime, timezone
 
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     orch.session_service.store.save(
         Session(
             session_id="sess-1",

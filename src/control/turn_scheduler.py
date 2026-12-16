@@ -25,8 +25,9 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional
+from datetime import datetime, timezone, UTC
+from typing import Any, Dict, List, Optional
+from collections.abc import Awaitable, Callable, Iterator
 
 from pydantic import BaseModel
 
@@ -62,8 +63,8 @@ class PreparedTurn(BaseModel):
     model_config = {"extra": "forbid", "frozen": True}
 
     action: str
-    payload: Dict[str, Any]
-    machine_id: Optional[str] = None
+    payload: dict[str, Any]
+    machine_id: str | None = None
 
 
 class SchedulerPassResult(BaseModel):
@@ -76,7 +77,7 @@ class SchedulerPassResult(BaseModel):
     blocked: int = 0
     withdrawn: int = 0
     waiting: int = 0
-    next_wake_sec: Optional[float] = None
+    next_wake_sec: float | None = None
     slot_waiting: int = 0
     lineage_recovered: int = 0
     carrier_requeued: int = 0
@@ -93,16 +94,16 @@ class SchedulerPassResult(BaseModel):
     claimed: int = 0
 
 
-PrepareFn = Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[PreparedTurn]]
-RecoverFn = Callable[[Dict[str, Any]], Awaitable[bool]]
+PrepareFn = Callable[[dict[str, Any], dict[str, Any]], Awaitable[PreparedTurn]]
+RecoverFn = Callable[[dict[str, Any]], Awaitable[bool]]
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 async def _activate_head(
-    db: Any, prepare: PrepareFn, head: Dict[str, Any], limit: int,
+    db: Any, prepare: PrepareFn, head: dict[str, Any], limit: int,
 ) -> tuple[str, str | None]:
     """Prepare (outside the txn) + conditionally activate one head. Returns
     ``(outcome, machine_id)`` where ``machine_id`` is the carrier node id when
@@ -179,9 +180,9 @@ async def run_scheduler_pass(
     prepare: PrepareFn,
     *,
     limit: int = ACTIVATION_LIMIT_PER_PASS,
-    allowance: Optional[SharedWaitingAllowance] = None,
-    recover_lineage: Optional[RecoverFn] = None,
-    void_lineage: Optional[RecoverFn] = None,
+    allowance: SharedWaitingAllowance | None = None,
+    recover_lineage: RecoverFn | None = None,
+    void_lineage: RecoverFn | None = None,
 ) -> SchedulerPassResult:
     """One bounded activation pass. ``prepare(head, row)`` builds the
     execution payload for the full row (outside any transaction).
@@ -211,7 +212,7 @@ async def run_scheduler_pass(
             except Exception as e:  # noqa: BLE001 — stays void; retried later
                 result.void_outstanding += 1
                 logger.debug("event=turn_void_lineage_error task_id=%s err=%s", row.get("id"), e)
-    heads: List[Dict[str, Any]] = await asyncio.to_thread(
+    heads: list[dict[str, Any]] = await asyncio.to_thread(
         db.select_eligible_turn_heads, limit,
     )
     result.selected = len(heads)
@@ -271,7 +272,7 @@ async def run_scheduler_pass(
         await asyncio.to_thread(refresh)
     shared = allowance if allowance is not None else ALLOWANCE
     generation = shared.snapshot_generation()
-    totals: Dict[str, int] = await asyncio.to_thread(db.managed_waiting_totals)
+    totals: dict[str, int] = await asyncio.to_thread(db.managed_waiting_totals)
     # [A82 Stage 7] The legacy gate counts unstarted grants too: a carrier
     # release (claimed → pending) committed by an out-of-process task server
     # (MESH_EMBEDDED_SERVER=false) then never lowers the true figure below the
@@ -287,7 +288,7 @@ async def run_scheduler_pass(
         wake = await asyncio.to_thread(db.next_turn_wake_at)
         if wake:
             try:
-                delay = (datetime.fromisoformat(wake) - datetime.now(tz=timezone.utc)).total_seconds()
+                delay = (datetime.fromisoformat(wake) - datetime.now(tz=UTC)).total_seconds()
                 result.next_wake_sec = max(0.05, delay)
             except ValueError:
                 result.next_wake_sec = None
@@ -296,8 +297,8 @@ async def run_scheduler_pass(
 
 def _next_timeout(
     res: SchedulerPassResult, limit: int, safety_net_sec: float,
-    slot_backoff_sec: Optional[float] = None,
-) -> Optional[float]:
+    slot_backoff_sec: float | None = None,
+) -> float | None:
     """[A82 Stage 6 F1] A deferred allowance refresh keeps the bounded fallback
     wake: the admission that blocked it may end without committing (replay,
     DB-side refusal) and never hint, and legacy puts never hint either, so the
@@ -312,8 +313,8 @@ def _next_timeout(
 
 def _wake_timeout(
     res: SchedulerPassResult, limit: int, safety_net_sec: float,
-    slot_backoff_sec: Optional[float] = None,
-) -> Optional[float]:
+    slot_backoff_sec: float | None = None,
+) -> float | None:
     """When to run the next pass without a hint: immediately if the pass hit
     its LIMIT (more eligible heads may remain); at the earliest time a delayed
     or backed-off head becomes eligible; for heads waiting on their own slot
@@ -383,11 +384,11 @@ class TurnChangeSubscription:
             self._pending = False
             self._event.clear()
 
-    async def wait(self, timeout: Optional[float]) -> bool:
+    async def wait(self, timeout: float | None) -> bool:
         try:
             await asyncio.wait_for(self._event.wait(), timeout=timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     def close(self) -> None:
@@ -422,10 +423,10 @@ class TurnScheduler:
         *,
         fallback_sec: float = FALLBACK_INTERVAL_SEC,
         limit: int = ACTIVATION_LIMIT_PER_PASS,
-        allowance: Optional[SharedWaitingAllowance] = None,
+        allowance: SharedWaitingAllowance | None = None,
         safety_net_sec: float = SAFETY_NET_SEC,
-        recover_lineage: Optional[RecoverFn] = None,
-        void_lineage: Optional[RecoverFn] = None,
+        recover_lineage: RecoverFn | None = None,
+        void_lineage: RecoverFn | None = None,
     ) -> None:
         self._db = db
         self._prepare = prepare
@@ -436,7 +437,7 @@ class TurnScheduler:
         self._slot_backoff_k = 0
         self._limit = limit
         self._allowance = allowance
-        self._changes: Optional[TurnChangeSubscription] = None
+        self._changes: TurnChangeSubscription | None = None
         self._running = False
         self._last_error_log = 0.0
         self.passes = 0
@@ -464,7 +465,7 @@ class TurnScheduler:
         try:
             while self._running:
                 changes.clear()
-                timeout: Optional[float] = None
+                timeout: float | None = None
                 try:
                     res = await run_scheduler_pass(
                         self._db, self._prepare, limit=self._limit,
@@ -501,7 +502,7 @@ class TurnScheduler:
 
 
 _ACTIVE_LOCK = threading.Lock()
-_ACTIVE: Optional[TurnScheduler] = None
+_ACTIVE: TurnScheduler | None = None
 
 
 def _register(scheduler: TurnScheduler) -> None:

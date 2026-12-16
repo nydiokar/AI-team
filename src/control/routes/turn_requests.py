@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
@@ -207,8 +208,8 @@ def build_router(
 
     async def _turn_request_principal(
         request: Request,
-        creds: Optional[HTTPAuthorizationCredentials] = Security(bearer),
-    ) -> Optional[Any]:
+        creds: HTTPAuthorizationCredentials | None = Security(bearer),
+    ) -> Any | None:
         """[A82 Stage 5] The admission resource's two auth scopes (packet §3.13).
         ``Authorization: AITeamSender <capability>`` ⇒ a scoped agent sender,
         validated against THIS target before the body is parsed (returns the
@@ -227,7 +228,7 @@ def build_router(
                                                  "(the handler responds 202 Accepted)."}})
     async def api_create_turn_request(
         session_id: str, request: Request,
-        sender: Optional[Any] = Depends(_turn_request_principal),
+        sender: Any | None = Depends(_turn_request_principal),
     ) -> JSONResponse:
         """Acknowledge a managed instruction only after canonical admission.
         The body (byte-capped by ``BodyCapMiddleware``) is read and validated
@@ -245,7 +246,7 @@ def build_router(
             idem = request.headers.get("idempotency-key")
             if idem is not None and idem != body.operation_id:
                 raise HTTPException(status_code=422, detail={"ok": False, "reason": "operation_id_mismatch"})
-        protected_actor_identity: Optional[str] = None
+        protected_actor_identity: str | None = None
         if sender is None and session.case_role == "manager":
             protected_actor_identity = core._web_owner_actor_identity(
                 request.headers.get("authorization", ""),
@@ -265,7 +266,7 @@ def build_router(
         # [A82 Stage 6] The receipt reads the COMMITTED row (a replay reports the
         # current status/revision, e.g. after an edit) — never the request.
         db = core._db()
-        row: Optional[Dict[str, Any]] = None
+        row: dict[str, Any] | None = None
         if db is not None:
             try:
                 row = await asyncio.to_thread(db.get_turn_request, str(admitted))
@@ -324,7 +325,7 @@ def build_router(
             raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_if_match"})
         return int(tag)
 
-    async def _operator_human_turn(db: Any, task_id: str) -> Dict[str, Any]:
+    async def _operator_human_turn(db: Any, task_id: str) -> dict[str, Any]:
         row = await asyncio.to_thread(db.get_turn_request, task_id)
         if row is None:
             raise HTTPException(status_code=404, detail={"ok": False, "reason": "turn_not_found"})
@@ -342,7 +343,7 @@ def build_router(
 
         db = _require_queue_db()
         try:
-            page: Dict[str, Any] = db.list_turn_requests(session_id, after_sequence=cursor, limit=limit)
+            page: dict[str, Any] = db.list_turn_requests(session_id, after_sequence=cursor, limit=limit)
         except TurnQueueError as err:
             raise core._turn_queue_http(err)
         return TurnRequestPageOut.model_validate({

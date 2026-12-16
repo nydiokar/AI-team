@@ -68,7 +68,7 @@ _TERMINAL = {SUCCEEDED, FAILED, CANCELLED}
 
 def derive_task_state(
     mesh_status: str,
-    session_status: Optional[str] = None,
+    session_status: str | None = None,
 ) -> str:
     """Canonical UI task state from the mesh status, overlaid by session status.
 

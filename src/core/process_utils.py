@@ -11,7 +11,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
+from collections.abc import Iterable
 
 try:
     import psutil
@@ -19,7 +20,7 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 
-def ensure_node_on_path(env: Optional[dict] = None) -> dict:
+def ensure_node_on_path(env: dict | None = None) -> dict:
     """Return an env dict with Node.js directories prepended to PATH on Windows.
 
     Node-based CLIs (codex, opencode) installed via npm use ``.cmd`` shims
@@ -70,7 +71,7 @@ def ensure_node_on_path(env: Optional[dict] = None) -> dict:
     return env
 
 
-def resolve_codex_executable(env: dict) -> Optional[str]:
+def resolve_codex_executable(env: dict) -> str | None:
     """Locate the codex binary: ``env`` PATH first, then the standalone installer's default
     (``%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin\\codex.exe``). The installer only edits the
     user PATH, which a long-lived PM2 process never re-reads — so the fallback is what keeps a
@@ -118,7 +119,7 @@ def process_matches_entrypoint(
     *,
     started: float = 0.0,
     app_root: Path,
-    entrypoint: Optional[Path] = None,
+    entrypoint: Path | None = None,
 ) -> bool:
     """Check whether a live process looks like the same gateway app."""
     if not pid_exists(pid):
@@ -226,7 +227,7 @@ def terminate_snapshot(procs: list, timeout: float = 5.0) -> int:
     return len(alive)
 
 
-def _is_running(proc: "psutil.Process") -> bool:
+def _is_running(proc: psutil.Process) -> bool:
     try:
         return bool(proc.is_running()) and proc.status() != psutil.STATUS_ZOMBIE
     except Exception:
@@ -301,7 +302,7 @@ def reap_unowned_worker_children(
     owned_pids: Iterable[int],
     *,
     min_age_sec: float = 600.0,
-    parent_pid: Optional[int] = None,
+    parent_pid: int | None = None,
     names: Iterable[str] = ("claude", "claude.exe"),
 ) -> list[int]:
     """Kill THIS worker's own backend children that no pooled session owns.
@@ -355,14 +356,14 @@ def _procfs_available() -> bool:
     return os.path.isdir("/proc/self") and os.path.exists("/proc/sys/kernel/random/boot_id")
 
 
-def _read_boot_id() -> Optional[str]:
+def _read_boot_id() -> str | None:
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
     except OSError:
         return None
 
 
-def _read_starttime_ticks(pid: int) -> Optional[int]:
+def _read_starttime_ticks(pid: int) -> int | None:
     """Field 22 of /proc/<pid>/stat: start time in clock ticks since boot —
     boot-relative, so immune to wall-clock steps (no-RTC boards, NTP)."""
     try:
@@ -397,7 +398,7 @@ def process_identity(pid: int) -> dict:
     return ident
 
 
-def process_gone_proof(recorded: dict) -> Optional[dict]:
+def process_gone_proof(recorded: dict) -> dict | None:
     """Proof that the recorded process no longer exists, or None (fail closed).
 
     Linux: absent ``/proc/<pid>`` ⇒ ``absent``; different ``boot_id`` ⇒

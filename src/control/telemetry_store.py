@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import socket
-from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from datetime import datetime, timezone, UTC
+from typing import Any, Dict, List, Optional
+from collections.abc import Iterable
 
 from src.control.db import MeshDB
 from src.core.telemetry import (
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _json(value: Any) -> str:
@@ -34,8 +35,8 @@ class TelemetryStore:
         self.db = db
 
     def insert_events(
-        self, events: Iterable[TelemetryEvent | Dict[str, Any]], *, rebuild: bool = True
-    ) -> Dict[str, Any]:
+        self, events: Iterable[TelemetryEvent | dict[str, Any]], *, rebuild: bool = True
+    ) -> dict[str, Any]:
         validated = [
             event if isinstance(event, TelemetryEvent) else TelemetryEvent.model_validate(event)
             for event in events
@@ -157,8 +158,8 @@ class TelemetryStore:
             self.rebuild_turn(turn_id)
 
     def list_events(
-        self, turn_id: str, *, after: Optional[str] = None, limit: int = 1000
-    ) -> List[Dict[str, Any]]:
+        self, turn_id: str, *, after: str | None = None, limit: int = 1000
+    ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 5000))
         if after:
             rows = self.db._conn().execute(
@@ -180,7 +181,7 @@ class TelemetryStore:
                 """,
                 (turn_id, limit),
             ).fetchall()
-        result: List[Dict[str, Any]] = []
+        result: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
             try:
@@ -232,7 +233,7 @@ class TelemetryStore:
                 (PROJECTION_VERSION, _json(sorted(flags)), _now(), turn_id),
             )
 
-    def rebuild_turn(self, turn_id: str) -> Optional[Dict[str, Any]]:
+    def rebuild_turn(self, turn_id: str) -> dict[str, Any] | None:
         events = self._all_events(turn_id)
         if not events:
             return None
@@ -470,7 +471,7 @@ class TelemetryStore:
                 )
         return projection
 
-    def _all_events(self, turn_id: str) -> List[Dict[str, Any]]:
+    def _all_events(self, turn_id: str) -> list[dict[str, Any]]:
         """Internal unbounded read used for accounting; public APIs remain paged."""
         rows = self.db._conn().execute(
             """
@@ -480,7 +481,7 @@ class TelemetryStore:
             """,
             (turn_id,),
         ).fetchall()
-        result: List[Dict[str, Any]] = []
+        result: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
             try:
@@ -495,17 +496,17 @@ class TelemetryStore:
         *,
         event_retention_days: int,
         summary_retention_days: int,
-        now: Optional[datetime] = None,
-    ) -> Dict[str, int]:
+        now: datetime | None = None,
+    ) -> dict[str, int]:
         """Apply detailed-event and summary retention transactionally per turn."""
-        current = now or datetime.now(tz=timezone.utc)
+        current = now or datetime.now(tz=UTC)
         event_cutoff = current.timestamp() - max(1, event_retention_days) * 86400
         summary_cutoff = current.timestamp() - max(1, summary_retention_days) * 86400
         event_cutoff_text = datetime.fromtimestamp(
-            event_cutoff, tz=timezone.utc
+            event_cutoff, tz=UTC
         ).isoformat()
         summary_cutoff_text = datetime.fromtimestamp(
-            summary_cutoff, tz=timezone.utc
+            summary_cutoff, tz=UTC
         ).isoformat()
         summary_rows = self.db._conn().execute(
             """
@@ -556,7 +557,7 @@ class TelemetryStore:
             """,
             (event_cutoff_text,),
         ).fetchall()
-        pruned_turn_ids: List[str] = []
+        pruned_turn_ids: list[str] = []
         for row in event_rows:
             retained_turn_id = str(row["turn_id"])
             flags = self._decode_flags(row["data_quality_json"])
@@ -598,7 +599,7 @@ class TelemetryStore:
             "orphan_processes_deleted": max(0, orphaned),
         }
 
-    def get_turn(self, turn_id: str) -> Optional[Dict[str, Any]]:
+    def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         row = self.db._conn().execute(
             "SELECT * FROM llm_turns WHERE turn_id = ?", (turn_id,)
         ).fetchone()
@@ -609,13 +610,13 @@ class TelemetryStore:
     def list_turns(
         self,
         *,
-        session_id: Optional[str] = None,
-        status: Optional[str] = None,
-        backend: Optional[str] = None,
+        session_id: str | None = None,
+        status: str | None = None,
+        backend: str | None = None,
         limit: int = 100,
-    ) -> List[Dict[str, Any]]:
-        where: List[str] = []
-        params: List[Any] = []
+    ) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
         for column, value in (
             ("session_id", session_id),
             ("final_status", status),
@@ -637,7 +638,7 @@ class TelemetryStore:
 
     def list_model_usage(
         self, *, backend: str, limit: int = 200, aggregation: str = "sum"
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Return recent request usage grouped by model in one bounded query.
 
         The window is the backend's newest turns, matching ``list_turns``. First
@@ -693,7 +694,7 @@ class TelemetryStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def get_invocations(self, turn_id: str) -> List[Dict[str, Any]]:
+    def get_invocations(self, turn_id: str) -> list[dict[str, Any]]:
         rows = self.db._conn().execute(
             """
             SELECT * FROM llm_invocations
@@ -720,7 +721,7 @@ class TelemetryStore:
             result.append(item)
         return result
 
-    def get_model_requests(self, turn_id: str) -> List[Dict[str, Any]]:
+    def get_model_requests(self, turn_id: str) -> list[dict[str, Any]]:
         rows = self.db._conn().execute(
             """
             SELECT * FROM llm_model_requests
@@ -740,7 +741,7 @@ class TelemetryStore:
             result.append(item)
         return result
 
-    def get_processes(self, turn_id: str) -> List[Dict[str, Any]]:
+    def get_processes(self, turn_id: str) -> list[dict[str, Any]]:
         rows = self.db._conn().execute(
             """
             SELECT p.*, ip.invocation_id, ip.relationship
@@ -763,7 +764,7 @@ class TelemetryStore:
             result.append(item)
         return result
 
-    def diagnostics(self, turn_id: str) -> Optional[Dict[str, Any]]:
+    def diagnostics(self, turn_id: str) -> dict[str, Any] | None:
         turn = self.get_turn(turn_id)
         if turn is None:
             return None
@@ -774,12 +775,12 @@ class TelemetryStore:
             "processes": self.get_processes(turn_id),
         }
 
-    def graph(self, turn_id: str, *, expand_tools: bool = False) -> Optional[Dict[str, Any]]:
+    def graph(self, turn_id: str, *, expand_tools: bool = False) -> dict[str, Any] | None:
         diagnostics = self.diagnostics(turn_id)
         if diagnostics is None:
             return None
         turn = diagnostics["turn"]
-        nodes: List[Dict[str, Any]] = [
+        nodes: list[dict[str, Any]] = [
             {
                 "id": f"turn:{turn_id}",
                 "kind": "turn",
@@ -788,7 +789,7 @@ class TelemetryStore:
                 "metrics": turn["metrics"],
             }
         ]
-        edges: List[Dict[str, str]] = []
+        edges: list[dict[str, str]] = []
 
         for invocation in diagnostics["invocations"]:
             invocation_id = invocation["invocation_id"]
@@ -873,11 +874,11 @@ class TelemetryStore:
             for event in self.list_events(turn_id, limit=5000)
             if event["event_name"].startswith("tool.call.")
         ]
-        completed_tools: Dict[str, Dict[str, Any]] = {}
+        completed_tools: dict[str, dict[str, Any]] = {}
         for event in tool_events:
             if event.get("tool_call_id"):
                 completed_tools[event["tool_call_id"]] = event
-        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        grouped: dict[str, list[dict[str, Any]]] = {}
         for event in completed_tools.values():
             grouped.setdefault(event.get("invocation_id") or "", []).append(event)
         for invocation_id, tools in grouped.items():
@@ -923,11 +924,11 @@ class TelemetryStore:
     def reconcile(
         self,
         *,
-        turn_id: Optional[str] = None,
+        turn_id: str | None = None,
         since_hours: float = 1.0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Close stale running turns from authoritative terminal mesh-task state."""
-        params: List[Any] = []
+        params: list[Any] = []
         where = ["t.final_status IN ('queued', 'running')"]
         # [A84] A turn-scoped call aggregates only that turn's events (it runs
         # once per managed outcome); the unscoped form is unchanged.
@@ -937,8 +938,8 @@ class TelemetryStore:
             where.append("t.turn_id = ?")
             params.append(turn_id)
         if since_hours > 0:
-            cutoff = datetime.now(tz=timezone.utc).timestamp() - since_hours * 3600
-            cutoff_text = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
+            cutoff = datetime.now(tz=UTC).timestamp() - since_hours * 3600
+            cutoff_text = datetime.fromtimestamp(cutoff, tz=UTC).isoformat()
             where.append("COALESCE(e.latest_received_at, t.updated_at) <= ?")
             params.append(cutoff_text)
         rows = self.db._conn().execute(
@@ -957,8 +958,8 @@ class TelemetryStore:
             params,
         ).fetchall()
 
-        reconciled: List[str] = []
-        skipped: List[Dict[str, str]] = []
+        reconciled: list[str] = []
+        skipped: list[dict[str, str]] = []
         for row in rows:
             candidate_id = str(row["turn_id"])
             task = self.db.get_task(candidate_id)
@@ -980,7 +981,7 @@ class TelemetryStore:
                 )
                 continue
 
-            result: Dict[str, Any] = {}
+            result: dict[str, Any] = {}
             try:
                 result = json.loads(task.get("result") or "{}")
             except (TypeError, json.JSONDecodeError):
@@ -1000,7 +1001,7 @@ class TelemetryStore:
             )
             backend = task.get("backend") or None
             node_id = socket.gethostname()
-            events: List[TelemetryEvent] = []
+            events: list[TelemetryEvent] = []
 
             for process in self.get_processes(candidate_id):
                 if process.get("status") in ("spawned", "running"):
@@ -1078,7 +1079,7 @@ class TelemetryStore:
 
         return {"reconciled": reconciled, "skipped": skipped}
 
-    def _latest_invocation_id(self, turn_id: str) -> Optional[str]:
+    def _latest_invocation_id(self, turn_id: str) -> str | None:
         row = self.db._conn().execute(
             """
             SELECT invocation_id
@@ -1125,7 +1126,7 @@ class TelemetryStore:
             decoded = []
         return {str(item) for item in decoded if item}
 
-    def _enrich_cross_turn_context(self, turn: Dict[str, Any]) -> None:
+    def _enrich_cross_turn_context(self, turn: dict[str, Any]) -> None:
         """Compare context only when session and backend-session continuity is proven."""
         metrics = turn["metrics"]
         session_id = turn.get("session_id")
@@ -1201,7 +1202,7 @@ class TelemetryStore:
                 )
 
     @staticmethod
-    def _decode_turn(row: Dict[str, Any]) -> Dict[str, Any]:
+    def _decode_turn(row: dict[str, Any]) -> dict[str, Any]:
         from src.services.context_economics import context_metrics
         for key, default in (
             ("observed_models", []),

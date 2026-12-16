@@ -39,7 +39,7 @@ MANAGER_TOOL_PROFILE: str = "manager_v1"
 # loader — the first loop's procedure is inlined in the role prompt. These names
 # are role metadata only; executable procedures live as native project skills in
 # `.claude/skills/<skill>/SKILL.md` (loaded by role sessions via setting_sources).
-MANAGER_SKILLS: List[str] = [
+MANAGER_SKILLS: list[str] = [
     "ground-and-frame",
     "open-or-decompose-case",
     "dispatch-worker",
@@ -51,7 +51,7 @@ MANAGER_SKILLS: List[str] = [
 
 # Decisions the Manager may return at a review gate (§decision vocabulary).
 ManagerDecisionKind = Literal["close", "rework", "derive", "block", "escalate"]
-MANAGER_ALLOWED_DECISIONS: List[str] = ["close", "rework", "derive", "block", "escalate"]
+MANAGER_ALLOWED_DECISIONS: list[str] = ["close", "rework", "derive", "block", "escalate"]
 
 # Canonical role artifact, resolved relative to the repo root (this file is
 # src/core/roles.py ⇒ repo root is parents[2]).
@@ -79,7 +79,7 @@ WORKER_TOOL_PROFILE: str = "worker_v1"
 # the role prompt (worker.md), exactly like the Manager's first loop. This list
 # is intentionally EMPTY rather than aspirational; shared procedures reach workers as
 # native project skills in `.claude/skills/`, not through this list.
-WORKER_SKILLS: List[str] = []
+WORKER_SKILLS: list[str] = []
 
 # worker.md mirrors manager.md: the concrete task arrives per-dispatch as the
 # dispatch envelope (the first assignment turn), never in this file. Loaded
@@ -103,7 +103,7 @@ _WORKER_ROLE_DOC: Path = (
 # role) without touching that gating.
 SCIENTIFIC_GOVERNOR_ROLE_ID: str = "scientific_governor"
 SCIENTIFIC_GOVERNOR_TOOL_PROFILE: str = WORKER_TOOL_PROFILE
-SCIENTIFIC_GOVERNOR_SKILLS: List[str] = []
+SCIENTIFIC_GOVERNOR_SKILLS: list[str] = []
 
 _SCIENTIFIC_GOVERNOR_ROLE_DOC: Path = (
     Path(__file__).resolve().parents[2]
@@ -128,7 +128,7 @@ ROLE_TOOL_PROFILES: dict[str, str] = {
 }
 
 
-def tool_profile_for_role(role_id: Optional[str]) -> str:
+def tool_profile_for_role(role_id: str | None) -> str:
     """The (non-base) tool profile for ``role_id`` — least-privilege by default.
 
     An unknown/unmapped/absent role resolves to ``WORKER_TOOL_PROFILE`` (base only),
@@ -146,9 +146,9 @@ class AgentRoleDefinition(BaseModel):
 
     role_id: str
     system_instructions: str
-    declared_skills: List[str] = Field(default_factory=list)
+    declared_skills: list[str] = Field(default_factory=list)
     tool_profile: str
-    output_contract: Optional[str] = None
+    output_contract: str | None = None
 
 
 class ManagerInvocation(BaseModel):
@@ -157,11 +157,11 @@ class ManagerInvocation(BaseModel):
 
     case_id: str
     objective: str
-    session_id: Optional[str] = None
-    context_refs: List[str] = Field(default_factory=list)
-    branch: Optional[str] = None
+    session_id: str | None = None
+    context_refs: list[str] = Field(default_factory=list)
+    branch: str | None = None
     trigger: str = "operator"
-    allowed_decisions: List[str] = Field(default_factory=lambda: list(MANAGER_ALLOWED_DECISIONS))
+    allowed_decisions: list[str] = Field(default_factory=lambda: list(MANAGER_ALLOWED_DECISIONS))
 
 
 class ManagerDecision(BaseModel):
@@ -169,7 +169,7 @@ class ManagerDecision(BaseModel):
 
     decision: ManagerDecisionKind
     rationale: str
-    evidence: List[str] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
 
 
 def load_manager_role() -> AgentRoleDefinition:
@@ -266,7 +266,7 @@ def render_first_assignment(inv: ManagerInvocation) -> str:
     This is the ONLY place the objective/Case/branch/trigger enter the session —
     as a user turn, never as the system role.
     """
-    lines: List[str] = [
+    lines: list[str] = [
         "You are being invoked as the Manager for a new objective.",
         f"Case: {inv.case_id}",
         f"Objective: {inv.objective}",

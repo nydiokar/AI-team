@@ -37,7 +37,7 @@ from src.core.roles import (
 # without granting it here makes the capability unreachable. The CI pin tests
 # (test_claude_driver_manager_tools.py) fail the build if base_v1/manager_v1 drift
 # from the advertised jobs/manager surfaces.
-_PROFILE_TOOLS: Dict[str, List[str]] = {
+_PROFILE_TOOLS: dict[str, list[str]] = {
     BASE_TOOL_PROFILE: [
         # Read-only, caller-only identity (no args, no network) — every agent may
         # ask "what is my own session id?".
@@ -77,7 +77,7 @@ _PROFILE_TOOLS: Dict[str, List[str]] = {
 CASE_SUBMISSION_TOOL_NAME = "mcp__manager__submit_case_evidence"
 
 
-def claude_system_prompt(role: AgentRoleDefinition) -> Dict[str, object]:
+def claude_system_prompt(role: AgentRoleDefinition) -> dict[str, object]:
     """Build Claude's ``system_prompt`` value: the Claude Code preset with the
     role's stable instructions appended (SDK ``SystemPromptPreset`` shape)."""
     return {
@@ -87,7 +87,7 @@ def claude_system_prompt(role: AgentRoleDefinition) -> Dict[str, object]:
     }
 
 
-def static_profile_tools() -> Dict[str, List[str]]:
+def static_profile_tools() -> dict[str, list[str]]:
     """A deep copy of the STATIC profile→tools map (the seed + fail-closed fallback).
 
     The dynamic overlay (``src.backends.tool_profile_source``) layers on top of this;
@@ -96,7 +96,7 @@ def static_profile_tools() -> Dict[str, List[str]]:
     return {profile: list(tools) for profile, tools in _PROFILE_TOOLS.items()}
 
 
-def profile_tool_names(profile: str) -> List[str]:
+def profile_tool_names(profile: str) -> list[str]:
     """Concrete Claude tool names for any declared tool profile — the ONE resolver.
 
     Unknown profile ⇒ empty list (least privilege). This is the general seam the
@@ -106,12 +106,12 @@ def profile_tool_names(profile: str) -> List[str]:
     return list(_PROFILE_TOOLS.get(profile, []))
 
 
-def base_tool_names() -> List[str]:
+def base_tool_names() -> list[str]:
     """Static ``base_v1`` (universal) tool names layered under every role."""
     return profile_tool_names(BASE_TOOL_PROFILE)
 
 
-def manager_tool_names() -> List[str]:
+def manager_tool_names() -> list[str]:
     """Static ``manager_v1`` tool names — no role object / file read required.
 
     Used by the driver's tool-assembly so scoping a manager session's grant does
@@ -120,6 +120,6 @@ def manager_tool_names() -> List[str]:
     return profile_tool_names(MANAGER_TOOL_PROFILE)
 
 
-def worker_tool_names() -> List[str]:
+def worker_tool_names() -> list[str]:
     """Static ``worker_v1`` tool names; assignment capabilities are granted separately."""
     return profile_tool_names(WORKER_TOOL_PROFILE)

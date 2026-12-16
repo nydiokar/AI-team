@@ -2,7 +2,7 @@
 never kill anything.
 Pure SQL/math over the isolated MeshDB (conftest) — no paid backend, so it is
 cheap and safe under the TEST COST GUARD."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +14,7 @@ from src.services.cost_alerts import check_cost_alerts
 
 from test_cost_read_model import _auth, _seed, _StubOrchestrator, TOKEN
 
-NOW = datetime(2026, 8, 3, 15, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 8, 3, 15, 0, tzinfo=UTC)
 
 
 @pytest.fixture

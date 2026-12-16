@@ -8,12 +8,12 @@
 Real file-backed ``MeshDB`` and the REAL task-server reaper entry point. No
 CLI is spawned (test cost guard).
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
-NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC)
 GRACE = 1800
 MAX_AGE = 604800
 TS = "2026-10-02T00:00:00+00:00"

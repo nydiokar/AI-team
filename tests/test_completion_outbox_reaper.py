@@ -46,7 +46,7 @@ the reaper is no longer flag- or mode-gated (requested children, any Case).
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from typing import Any, Optional
 
 import pytest
@@ -66,7 +66,7 @@ from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401
 # Helpers                                                                      #
 # --------------------------------------------------------------------------- #
 def _stale_ts(seconds_ago: int) -> str:
-    return (datetime.now(tz=timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()
+    return (datetime.now(tz=UTC) - timedelta(seconds=seconds_ago)).isoformat()
 
 
 def _db(tmp_path: Any) -> MeshDB:
@@ -81,7 +81,7 @@ def _open_outbox_case(db: MeshDB, monkeypatch: pytest.MonkeyPatch, session_id="m
 def _seed_lost_child(
     db: MeshDB,
     task_id: str,
-    case_id: Optional[str],
+    case_id: str | None,
     *,
     token: str = "tok-1",
     status: str = "running",
@@ -89,7 +89,7 @@ def _seed_lost_child(
     claimer_incarnation: str = "inc-1",
     age_sec: int = 400,
     link_as_child: bool = True,
-    requester: Optional[str] = "mgr-sess",
+    requester: str | None = "mgr-sess",
 ) -> None:
     """A protocol-1 managed Case worker child, REQUESTED by ``requester`` (its
     ``sender_session_id``), that was claimed by a carrier which is now gone/stale:

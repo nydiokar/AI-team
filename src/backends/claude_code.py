@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 from src.backends.claude_driver import _parse_print_resume  # noqa: E402
 
 
-def _resolve_model(session: Session) -> Optional[str]:
+def _resolve_model(session: Session) -> str | None:
     """Resolve the model for this session via the shared catalog logic."""
     try:
         from config.models import resolve_model
@@ -53,7 +53,7 @@ _STATUS_LABELS = {
 }
 
 
-def _run_git(cwd: str, args: List[str], timeout: int = 10) -> Optional[str]:
+def _run_git(cwd: str, args: list[str], timeout: int = 10) -> str | None:
     try:
         result = subprocess.run(
             ["git", *args],
@@ -104,13 +104,13 @@ def _file_fingerprint(root: str, rel_path: str) -> str:
             return "<unreadable>"
 
 
-def _snapshot_worktree(cwd: str) -> Dict[str, Dict[str, str]]:
+def _snapshot_worktree(cwd: str) -> dict[str, dict[str, str]]:
     """Capture the current dirty worktree state keyed by repo-relative path."""
     stdout = _run_git(cwd, ["status", "--porcelain=v1"])
     if stdout is None:
         return {}
 
-    snapshot: Dict[str, Dict[str, str]] = {}
+    snapshot: dict[str, dict[str, str]] = {}
     for raw_line in stdout.splitlines():
         line = raw_line.rstrip()
         if not line:
@@ -132,7 +132,7 @@ def _line_count(path: Path) -> int:
         return 0
 
 
-def _current_diff_stats(cwd: str, path: str, status_code: str) -> Dict[str, Optional[int]]:
+def _current_diff_stats(cwd: str, path: str, status_code: str) -> dict[str, int | None]:
     """Return current diff stats for a path.
 
     These stats are net stats against the repo baseline. For files that were
@@ -157,8 +157,8 @@ def _current_diff_stats(cwd: str, path: str, status_code: str) -> Dict[str, Opti
     return {"added": None, "deleted": None}
 
 
-def _compute_turn_changes(cwd: str, before: Dict[str, Dict[str, str]], after: Dict[str, Dict[str, str]]) -> List[Dict[str, Any]]:
-    changes: List[Dict[str, Any]] = []
+def _compute_turn_changes(cwd: str, before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+    changes: list[dict[str, Any]] = []
     for path in sorted(after.keys()):
         prev = before.get(path)
         curr = after[path]
@@ -200,7 +200,7 @@ class ClaudeCodeBackend(CodingBackend):
     def _maybe_emit_telemetry(
         self,
         result: ExecutionResult,
-        telemetry_context: Optional[TelemetryContext],
+        telemetry_context: TelemetryContext | None,
         telemetry_sink: Any,
     ) -> None:
         """Post-process raw_stdout and upload telemetry events (M3 Claude adapter).
@@ -247,7 +247,7 @@ class ClaudeCodeBackend(CodingBackend):
     def _log_driver_turn(self, action: str, session_id: str) -> None:
         logger.info("event=driver_turn action=%s session_id=%s driver=sdk", action, session_id)
 
-    def _finish(self, session: Session, result: ExecutionResult, before_snapshot: Dict[str, Dict[str, str]], telemetry_context, telemetry_sink) -> ExecutionResult:
+    def _finish(self, session: Session, result: ExecutionResult, before_snapshot: dict[str, dict[str, str]], telemetry_context, telemetry_sink) -> ExecutionResult:
         """Shared post-turn processing for the session ops: observe driver /
         cache state, diff the worktree, and emit telemetry."""
         self._observe_driver_state(session, result)
@@ -324,7 +324,7 @@ class ClaudeCodeBackend(CodingBackend):
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
 
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Per-session sender tool on the SDK driver only."""
         return self._driver.provision_sender_capability(session_id, token)
 
@@ -340,7 +340,7 @@ class ClaudeCodeBackend(CodingBackend):
         probe = getattr(self._driver, "is_session_quiescent", None)
         return bool(callable(probe) and probe(session.session_id))
 
-    def run_oneoff(self, cwd: str, message: str, *, turn: Optional[TurnControl] = None, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def run_oneoff(self, cwd: str, message: str, *, turn: TurnControl | None = None, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
         """[R1] A thin one-off: a throwaway SDK session running ``message`` as its
         first prompt (``create_session`` semantics), with its own ``turn_control``."""
         turn = turn or turn_control(str(uuid.uuid4()))
@@ -387,12 +387,12 @@ class ClaudeCodeBackend(CodingBackend):
         counter = getattr(self._driver, "live_session_count", None)
         return counter() if callable(counter) else 0
 
-    def live_session_ids(self) -> List[str]:
+    def live_session_ids(self) -> list[str]:
         """Pooled live session ids (SDK driver only; else none)."""
         ids = getattr(self._driver, "live_session_ids", None)
         return ids() if callable(ids) else []
 
-    def owned_pids(self) -> List[int]:
+    def owned_pids(self) -> list[int]:
         """claude pids owned by pooled sessions (SDK driver only; else none)."""
         pids = getattr(self._driver, "owned_pids", None)
         return pids() if callable(pids) else []
@@ -427,7 +427,7 @@ class ClaudeCodeBackend(CodingBackend):
         return _parse_print_resume(stdout, stderr, returncode, elapsed, known_session_id)
 
     @staticmethod
-    def _build_proc_env(session_id: Optional[str], telemetry_context: Optional[TelemetryContext]) -> dict:
+    def _build_proc_env(session_id: str | None, telemetry_context: TelemetryContext | None) -> dict:
         proc_env = ensure_node_on_path()
         if session_id:
             proc_env["SESSION_ID"] = session_id

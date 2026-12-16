@@ -14,8 +14,8 @@ from src.core import observability
 from src.services.session_store import SessionStore
 
 
-def _capture() -> List[Dict[str, Any]]:
-    events: List[Dict[str, Any]] = []
+def _capture() -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
     observability.register_event_forwarder(lambda e: events.append(e))
     return events
 

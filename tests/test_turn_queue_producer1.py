@@ -16,7 +16,7 @@ P1-09 Telegram: enrolled reply is "Queued", session not set BUSY; refusal is hon
 """
 import asyncio
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -29,7 +29,7 @@ from src.core.interfaces import Session, SessionStatus
 from src.core.session_task_queue import SessionTaskQueue
 from src.orchestrator import HarnessAdmissionBlocked, TaskOrchestrator
 
-NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC).isoformat()
 
 
 @pytest.fixture(autouse=True)

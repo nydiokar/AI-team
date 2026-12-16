@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
@@ -43,10 +43,10 @@ from src.core.interfaces import Session, SessionStatus
 from src.core.session_task_queue import SessionTaskQueue
 from src.orchestrator import TaskOrchestrator
 
-NOW: str = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW: str = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC).isoformat()
 TOKEN: str = "a84-admin"
-AUTH: Dict[str, str] = {"Authorization": f"Bearer {TOKEN}"}
-WAUTH: Dict[str, str] = {"Authorization": "Bearer wtok"}
+AUTH: dict[str, str] = {"Authorization": f"Bearer {TOKEN}"}
+WAUTH: dict[str, str] = {"Authorization": "Bearer wtok"}
 SID: str = "sess-a84"
 CHAT: int = 4242
 
@@ -67,11 +67,11 @@ class _Notifier:
     """Records every ``notify_task_outcome`` call (the real dispatcher's seam)."""
 
     def __init__(self) -> None:
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
         self.fail: int = 0  # raise on the next N calls
 
     async def notify_task_outcome(self, task_id: str, result: Any, *, session: Any = None,
-                                  chat_id: Optional[int] = None, prefix: str = "") -> None:
+                                  chat_id: int | None = None, prefix: str = "") -> None:
         self.calls.append({"task_id": task_id, "success": bool(result.success),
                            "output": result.output, "chat_id": chat_id,
                            "session_id": getattr(session, "session_id", None)})
@@ -83,7 +83,7 @@ class _Notifier:
 class _Env:
     def __init__(self, gw: MeshDB, ts_db: MeshDB, orch: TaskOrchestrator,
                  api: TestClient, carrier: TestClient, notifier: _Notifier,
-                 reconciled: List[str], summaries: List[str]) -> None:
+                 reconciled: list[str], summaries: list[str]) -> None:
         self.gw = gw
         self.ts_db = ts_db
         self.orch = orch
@@ -117,7 +117,7 @@ class _Env:
         tid = self.create(body, op)
         self.schedule()
         tok = self.claim_start(tid)
-        envelope: Dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
+        envelope: dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
                                     "output": f"reply to {body}"}
         envelope.update(result)
         r = self.carrier.post(f"/tasks/{tid}/result-managed", headers=WAUTH, json=envelope)
@@ -127,15 +127,15 @@ class _Env:
     def drain(self) -> int:
         return asyncio.run(self.orch._drain_managed_turn_effects_once(self.gw))
 
-    def row(self, tid: str) -> Dict[str, Any]:
+    def row(self, tid: str) -> dict[str, Any]:
         return dict(self.gw._conn().execute("SELECT * FROM mesh_tasks WHERE id = ?", (tid,)).fetchone())
 
-    def session_row(self) -> Dict[str, Any]:
+    def session_row(self) -> dict[str, Any]:
         return dict(self.gw._conn().execute(
             "SELECT * FROM sessions WHERE session_id = ?", (SID,)).fetchone())
 
 
-def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: Optional[int]) -> _Env:
+def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: int | None) -> _Env:
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
     from src.control import telemetry_store
@@ -168,13 +168,13 @@ def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: Option
     o._emit_turn_telemetry = lambda name, task, data=None, **k: None
     notifier = _Notifier()
     o.notifier = notifier
-    summaries: List[str] = []
+    summaries: list[str] = []
     o._write_session_summary = lambda session, result: summaries.append(session.session_id)
     o._append_session_event = lambda sid, tid, result: None
-    reconciled: List[str] = []
+    reconciled: list[str] = []
     real_reconcile = telemetry_store.TelemetryStore.reconcile
 
-    def _spy(self: Any, *, turn_id: Optional[str] = None, since_hours: float = 1.0) -> Dict[str, Any]:
+    def _spy(self: Any, *, turn_id: str | None = None, since_hours: float = 1.0) -> dict[str, Any]:
         reconciled.append(str(turn_id))
         return real_reconcile(self, turn_id=turn_id, since_hours=since_hours)
 
@@ -199,13 +199,13 @@ def _age_fence(env: _Env, tid: str, seconds: float = 3600.0) -> None:
     env.gw._conn().commit()
 
 
-def _driver(env: _Env) -> Tuple[Any, ...]:
+def _driver(env: _Env) -> tuple[Any, ...]:
     s = env.session_row()
     return (s["driver_type"], s["driver_status"], s["cache_health"],
             s["cache_unhealthy_count"], s["previous_backend_session_ids"])
 
 
-REAL_DRIVER: Dict[str, Any] = {
+REAL_DRIVER: dict[str, Any] = {
     "driver_type": "sdk", "driver_status": "lost", "cache_health": "unhealthy",
     "cache_unhealthy_count": 2, "previous_backend_session_ids": ["old-1"],
     "backend_session_id": "native-1",
@@ -224,7 +224,7 @@ def web(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Env:
 
 # E01 ----------------------------------------------------------------------- #
 def test_E01_telegram_turn_runs_every_effect_exactly_once(tg: _Env) -> None:
-    usage: Dict[str, Any] = {"input_tokens": 11, "output_tokens": 7}
+    usage: dict[str, Any] = {"input_tokens": 11, "output_tokens": 7}
     tid = tg.run_turn(
         "hello", "op-1", files_modified=["a.py", "b.py"], usage=usage,
         telemetry_invocation_id="inv-1", driver_type="sdk", driver_status="live",
@@ -382,7 +382,7 @@ def test_E06_failing_idempotent_effect_retries_without_renotifying(
 ) -> None:
     tid = tg.run_turn("db blip", "op-d")
     real = tg.gw.project_turn_session
-    fails: List[int] = [1]
+    fails: list[int] = [1]
 
     def _flaky(*a: Any, **k: Any) -> bool:
         if fails[0]:
@@ -495,7 +495,7 @@ def test_E11_consumer_loop_discovers_cross_process_completion(
 def _finish(env: _Env, tid: str, **result: Any) -> None:
     env.schedule()
     tok = env.claim_start(tid)
-    envelope: Dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
+    envelope: dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
                                 "output": "ok"}
     envelope.update(result)
     r = env.carrier.post(f"/tasks/{tid}/result-managed", headers=WAUTH, json=envelope)
@@ -567,7 +567,7 @@ def test_R2b_stop_before_the_fence_keeps_the_row_pending(
     tid = tg.run_turn("a", "op-a")
     real = tg.orch._apply_managed_turn_projections
 
-    def _slow(*a: Any, **k: Any) -> List[str]:
+    def _slow(*a: Any, **k: Any) -> list[str]:
         import time
         time.sleep(0.3)
         return real(*a, **k)
@@ -598,7 +598,7 @@ def test_R3_second_consumer_never_steals_an_in_flight_fence(tg: _Env) -> None:
 
     tg.notifier.notify_task_outcome = _slow  # type: ignore[method-assign]
 
-    async def _race() -> Tuple[bool, bool]:
+    async def _race() -> tuple[bool, bool]:
         a = asyncio.create_task(tg.orch._run_managed_turn_effects(tg.gw, tid))
         await asyncio.sleep(0.2)
         b = await tg.orch._run_managed_turn_effects(tg.ts_db, tid)  # a 2nd gateway
@@ -619,7 +619,7 @@ def test_R4_poisoned_rows_fail_visibly_and_never_starve_good_rows(tg: _Env) -> N
     assert tg.drain() == 1
     base = tg.row(seed)
     conn = tg.gw._conn()
-    poisoned: List[str] = []
+    poisoned: list[str] = []
     for i in range(MANAGED_EFFECTS_BATCH + 1):
         r = dict(base, id=f"poison-{i:02d}", payload="{garbled", effects_state="pending",
                  effects_attempts=0, effects_error=None,
@@ -767,7 +767,7 @@ def test_R9_turn_scoped_reconcile_never_aggregates_all_llm_events(tg: _Env) -> N
     over the whole llm_events table."""
     from src.control.telemetry_store import TelemetryStore
 
-    seen: List[str] = []
+    seen: list[str] = []
     conn = tg.gw._conn()
     conn.set_trace_callback(seen.append)
     try:
@@ -806,7 +806,7 @@ def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
 
     tid = tg.run_turn("contended", "op-n2")
     real_t, real_g = tg.gw.transition_turn_effects, tg.gw.get_task
-    left: List[int] = [MANAGED_EFFECTS_MAX_ATTEMPTS + 2]
+    left: list[int] = [MANAGED_EFFECTS_MAX_ATTEMPTS + 2]
 
     def _fence(task_id: str, from_state: str, to_state: str, **kw: Any) -> bool:
         if to_state == "notifying" and left[0] > 0:
@@ -814,7 +814,7 @@ def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
             raise BackingStoreError("managed transition_turn_effects deadline exceeded")
         return real_t(task_id, from_state, to_state, **kw)
 
-    flaky_reads: List[int] = [2]
+    flaky_reads: list[int] = [2]
 
     def _get(task_id: str) -> Any:
         if flaky_reads[0] > 0:

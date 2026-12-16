@@ -12,7 +12,8 @@ import hashlib
 import json
 import sqlite3
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Optional
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
@@ -60,7 +61,7 @@ class CloseCaseOut(BaseModel):
     not an HTTP error."""
     ok: bool
     closed: bool
-    reason: Optional[str] = None
+    reason: str | None = None
 
 
 class RecordReviewOut(BaseModel):
@@ -149,7 +150,7 @@ class WatchedJobWait(BaseModel):
 
 class ReviewSummary(BaseModel):
     verdict: str
-    reason: Optional[str]
+    reason: str | None
     event_type: str
 
 
@@ -180,7 +181,7 @@ class AgentInboxOut(CommandResult):
 
 
 class ArmWaitGroupOut(CommandResult):
-    event_id: Optional[int] = None
+    event_id: int | None = None
 
 
 class JobWatchOut(CommandResult):
@@ -222,14 +223,14 @@ class RecordSpecReviewOut(CommandResult):
 class DecomposeCaseOut(CommandResult):
     task_keys: list[str]
     order: list[str]
-    link_ids: list[Optional[int]]
+    link_ids: list[int | None]
 
 
 class WorkerBrief(BaseModel):
     task_id: str
     finished: bool
-    outcome: Optional[str]
-    latest_review: Optional[ReviewSummary]
+    outcome: str | None
+    latest_review: ReviewSummary | None
 
 
 class WaitGroupBrief(BaseModel):
@@ -244,15 +245,15 @@ class WaitGroupBrief(BaseModel):
 class CaseBrief(BaseModel):
     case_id: str
     objective: str
-    status: Optional[str]
-    current_stage: Optional[str]
+    status: str | None
+    current_stage: str | None
     completion_criteria: list[dict]
     round_cap: int
     rounds_used: int
     rounds_remaining: int
     workers: list[WorkerBrief]
     worker_session_ids: list[str]
-    latest_review: Optional[ReviewSummary]
+    latest_review: ReviewSummary | None
     open_waits: list[str]
     ready_waits: list[str]
     wait_groups: list[WaitGroupBrief]
@@ -270,8 +271,8 @@ class InterruptCaseOut(CommandResult):
 
 class OrphanCandidate(BaseModel):
     case_id: str
-    manager_session_id: Optional[str]
-    manager_status: Optional[str]
+    manager_session_id: str | None
+    manager_status: str | None
     reason: str
     disposition: str
 
@@ -290,22 +291,22 @@ class OrphanSweepOut(CommandResult):
 
 
 class SetCaseStateOut(CommandResult):
-    changed: Optional[bool] = None
+    changed: bool | None = None
     status: str
-    cancelled_tasks: Optional[list[str]] = None
-    already: Optional[bool] = None
+    cancelled_tasks: list[str] | None = None
+    already: bool | None = None
 
 
 class CaseResumeStateOut(BaseModel):
     case_id: str
     paused: bool
-    pause: Optional[dict]
+    pause: dict | None
     quota: dict
-    manager_session_id: Optional[str]
-    manager_session_status: Optional[str]
+    manager_session_id: str | None
+    manager_session_status: str | None
     recommended_mode: str
-    estimate: Optional[dict]
-    pending_approval: Optional[dict]
+    estimate: dict | None
+    pending_approval: dict | None
     auto: bool
     enabled: bool
     modes: list[str]
@@ -389,7 +390,7 @@ def build_router(
     async def api_manager(
         body: ManagerInvokeBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """[A38] Invoke a Manager: create a Case-owning session, open one Case, and
         deliver the objective as its first assignment. Translates an admission block
@@ -397,7 +398,7 @@ def build_router(
         from src.control.turn_queue import TurnQueueError
         from src.orchestrator import HarnessAdmissionBlocked
 
-        manager_cache_key: Optional[str] = idempotency_key
+        manager_cache_key: str | None = idempotency_key
         if config.mesh.protected_cases_enabled:
             if not body.objective.strip() or len(body.objective.encode("utf-8")) > 8192:
                 raise HTTPException(
@@ -428,7 +429,7 @@ def build_router(
             ).hexdigest()
             credential_digest: str = hashlib.sha256(authorization.encode("utf-8")).hexdigest()
             manager_cache_key = hashlib.sha256(
-                f"{credential_digest}:{idempotency_key}:{body_digest}".encode("utf-8"),
+                f"{credential_digest}:{idempotency_key}:{body_digest}".encode(),
             ).hexdigest()
 
         async with idem_guard_async("manager", manager_cache_key) as cached:
@@ -571,7 +572,7 @@ def build_router(
         case_id: str,
         body: CaseReviewBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """[M3.2] Record a Manager review verdict (accepted|rework_requested|waived)
         as the canonical ``review.*`` flow_event on the Case audit trail. Mirrors
@@ -627,7 +628,7 @@ def build_router(
         case_id: str,
         body: ProtectedSubmissionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """Record one immutable worker result against its assigned obligation."""
         capability = require_case_capability(request, case_id, "worker", "submit")
@@ -808,7 +809,7 @@ def build_router(
         case_id: str,
         body: ProtectedContractRevisionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         capability = getattr(request.state, "case_capability", None)
         operator_identity: str = ""

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -159,7 +159,7 @@ def test_naive_timestamps_are_rejected():
             event_id="evt_1",
             event_name="turn.started",
             event_time=datetime.now(),
-            observed_time=datetime.now(timezone.utc),
+            observed_time=datetime.now(UTC),
             node_id="node",
             emitter_process_instance_id="proc",
             source="gateway",

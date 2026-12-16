@@ -46,6 +46,7 @@ from src.core import observability
 from src.control.app_metrics import RequestTimingMiddleware
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
+from datetime import UTC
 
 
 
@@ -196,9 +197,9 @@ AUTOMATION_PRINCIPAL = "automation"
 
 
 async def _submit_managed_instruction(
-    orchestrator: Any, body: Any, session: Any, idempotency_key: Optional[str],
-    principal: Optional[str] = None,
-    protected_actor_identity: Optional[str] = None,
+    orchestrator: Any, body: Any, session: Any, idempotency_key: str | None,
+    principal: str | None = None,
+    protected_actor_identity: str | None = None,
 ) -> str:
     """[A82 Stage 4a] Producer 1 (web) → managed admission. The web
     Idempotency-Key is the durable operation id (replay-safe across restarts)."""
@@ -217,7 +218,7 @@ async def _submit_managed_instruction(
         if not isinstance(acceptance, dict):
             raise HTTPException(status_code=409, detail="Protected Case contract context is unavailable")
         obligations: list[dict[str, Any]] = list(acceptance.get("obligations") or [])
-        inherited_context: Dict[str, Any] = {
+        inherited_context: dict[str, Any] = {
             "case_id": body.case_id,
             "owner_input": acceptance.get("owner_input"),
             "owner_digest": acceptance.get("owner_digest"),
@@ -322,7 +323,7 @@ async def _submit_agent_instruction(orchestrator: Any, body: Any, session: Any, 
         raise http
 
 
-def _is_json_content_type(value: Optional[str]) -> bool:
+def _is_json_content_type(value: str | None) -> bool:
     """FastAPI's strict declared-body rule: ``application/json`` or any
     ``+json`` subtype (parameters such as charset allowed); missing ⇒ False."""
     if not value:
@@ -337,7 +338,7 @@ def _is_json_content_type(value: Optional[str]) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
-def _parse_turn_request_body(raw: bytes, content_type: Optional[str] = None) -> "TurnRequestCreateBody":
+def _parse_turn_request_body(raw: bytes, content_type: str | None = None) -> TurnRequestCreateBody:
     """[A82 Stage 5 rework] Validate the create-route body AFTER the auth
     dependency ran (FastAPI decodes a declared body before dependencies, so
     unauthenticated garbage would be 422 instead of 401). Same 422 shape —
@@ -404,37 +405,37 @@ _KEEP_BODY_MAX_BYTES = 4096
 
 class UploadedFileAttachment(BaseModel):
     path: str
-    staged_file: Optional[Dict[str, str]] = None
+    staged_file: dict[str, str] | None = None
 
 
 class InstructionBody(BaseModel):
     description: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
-    session_id: Optional[str] = None
-    cwd: Optional[str] = None
-    target_files: Optional[List[str]] = None
-    upload_attachment: Optional[UploadedFileAttachment] = None
+    session_id: str | None = None
+    cwd: str | None = None
+    target_files: list[str] | None = None
+    upload_attachment: UploadedFileAttachment | None = None
     # [A32] Optional Manager→worker lineage. When a Manager session dispatches a
     # worker via mcp_manager, it passes its own flow_run id (the case). Stamped
     # onto the child's flow_runs row. Absent/None on every normal Telegram/Web request.
-    parent_flow_run_id: Optional[str] = None
+    parent_flow_run_id: str | None = None
     # [A38] Manager→worker MEMBERSHIP. When set, the worker task JOINS this existing
     # Case (a `task` link on it) instead of birthing a child Case — the M3.1 default
     # for a Manager dispatching into its own Case. Absent/None on every normal request.
-    case_id: Optional[str] = None
+    case_id: str | None = None
     # [A104 I2] The ai-team session that REQUESTED this work (mcp_manager
     # dispatch_worker sends its own SESSION_ID). Only honoured on an automation
     # dispatch; a completion is then addressed to that session's inbox. Absent on
     # every operator request and on an un-redeployed mcp_manager (the gateway then
     # resolves the requester server-side, role-free).
-    requester_session_id: Optional[str] = Field(default=None, max_length=128)
-    expected_deliverable: Optional[str] = Field(default=None, min_length=1, max_length=2000)
+    requester_session_id: str | None = Field(default=None, max_length=128)
+    expected_deliverable: str | None = Field(default=None, min_length=1, max_length=2000)
     # [Session-fork] Verbatim digest of the marked messages carried over from a
     # forked session. When present it is injected ONCE, fence-defused and re-clamped
     # (keeping the most recent tail) as a reference-only `<prior_context>` block on
     # THIS turn's prompt (see orchestrator._maybe_inject_compact_context). Bounded
     # here (§7) so an oversized payload cannot be a DoS vector — but generously, so a
     # real fork carries in full. Absent on every normal turn ⇒ byte-identical.
-    continue_inline: Optional[str] = Field(default=None, max_length=_CONTINUE_INLINE_MAX)
+    continue_inline: str | None = Field(default=None, max_length=_CONTINUE_INLINE_MAX)
 
 
 class TurnRequestCreateBody(BaseModel):
@@ -481,18 +482,18 @@ class TurnRequestSummaryOut(BaseModel):
     status: str
     revision: int
     queue_sequence: int
-    queue_position: Optional[int] = None
-    turn_source: Optional[str] = None
-    turn_kind: Optional[str] = None
-    sender_session_id: Optional[str] = None
-    blocked_reason: Optional[str] = None
-    created_at: Optional[str] = None
-    activated_at: Optional[str] = None
-    started_at: Optional[str] = None
+    queue_position: int | None = None
+    turn_source: str | None = None
+    turn_kind: str | None = None
+    sender_session_id: str | None = None
+    blocked_reason: str | None = None
+    created_at: str | None = None
+    activated_at: str | None = None
+    started_at: str | None = None
     preview: str = ""
 
     @classmethod
-    def from_row(cls, row: Dict[str, Any]) -> "TurnRequestSummaryOut":
+    def from_row(cls, row: dict[str, Any]) -> TurnRequestSummaryOut:
         return cls.model_validate({**row, "turn_id": row["id"]})
 
 
@@ -500,19 +501,19 @@ class TurnRequestPageOut(BaseModel):
     """[A82 Stage 6] Cursor page of one session's open managed turns, in run
     order, plus the queue-level state (counts, active slot, operator pause)."""
 
-    turns: List[TurnRequestSummaryOut]
+    turns: list[TurnRequestSummaryOut]
     count: int
     queued: int
-    active_turn_id: Optional[str] = None
-    active_status: Optional[str] = None
-    next_cursor: Optional[int] = None
+    active_turn_id: str | None = None
+    active_status: str | None = None
+    next_cursor: int | None = None
     enrolled: bool
     paused: bool
-    hold: Optional[str] = None
+    hold: str | None = None
     # [A82 Stage 8a] Finished turns of this session whose post-commit effects
     # (notification / history / telemetry) ended ``failed`` + the latest one.
     effects_failed: int = 0
-    effects_failed_turn_id: Optional[str] = None
+    effects_failed_turn_id: str | None = None
     # [A101] Read-only projection of why the head managed turn is held, and the
     # Case a quota pause can be resumed on. Pure mirror of the scheduler gates —
     # it carries NO new behaviour; it only lets the session window surface the
@@ -520,23 +521,23 @@ class TurnRequestPageOut(BaseModel):
     # ``pause_reason`` ∈ {operator_hold, operator_pause, quota, transient, retry,
     # manager_rebound, carrier_offline, backoff, legacy_draining, lineage}.
     blocked: bool = False
-    pause_reason: Optional[str] = None
-    resume_case_id: Optional[str] = None
+    pause_reason: str | None = None
+    resume_case_id: str | None = None
 
 
 class TurnRequestDetailOut(TurnRequestSummaryOut):
     """[A82 Stage 6] The one-item read: the full editable intent (body)."""
 
     body: str = ""
-    completed_at: Optional[str] = None
-    flow_run_id: Optional[str] = None
+    completed_at: str | None = None
+    flow_run_id: str | None = None
     # [A82 Stage 8a] A84 post-commit effects outcome of a finished turn
     # (``failed`` = the reply/notification may never have reached the user).
-    effects_state: Optional[str] = None
-    effects_error: Optional[str] = None
+    effects_state: str | None = None
+    effects_error: str | None = None
 
     @classmethod
-    def from_row(cls, row: Dict[str, Any]) -> "TurnRequestDetailOut":
+    def from_row(cls, row: dict[str, Any]) -> TurnRequestDetailOut:
         body: str = str(row.get("body") or "")
         preview: str = body.encode("utf-8")[:2048].decode("utf-8", errors="ignore")
         return cls.model_validate({**row, "turn_id": row["id"], "preview": preview})
@@ -551,12 +552,12 @@ class TurnRequestReceiptOut(BaseModel):
     task_id: str
     status: str
     revision: int
-    queue_sequence: Optional[int] = None
-    queue_position: Optional[int] = None
-    accepted_at: Optional[str] = None
+    queue_sequence: int | None = None
+    queue_position: int | None = None
+    accepted_at: str | None = None
     idempotent_replay: bool = False
-    source: Optional[str] = None
-    sender_session_id: Optional[str] = None
+    source: str | None = None
+    sender_session_id: str | None = None
 
 
 class TurnQueueControlOut(BaseModel):
@@ -564,29 +565,29 @@ class TurnQueueControlOut(BaseModel):
 
     session_id: str
     paused: bool
-    hold: Optional[str] = None
+    hold: str | None = None
 
 
 class CreateSessionBody(BaseModel):
     backend: str
     repo_path: str
-    model: Optional[str] = None
-    node_id: Optional[str] = None
-    case_id: Optional[str] = None
+    model: str | None = None
+    node_id: str | None = None
+    case_id: str | None = None
     # [Worker role] Explicit opt-in role-boot signal ('worker'). Absent ⇒ tier-0
     # (byte-identical). dispatch_worker(role='worker') threads it to here so the
     # created worker session boots role-ful; nothing else sets it.
-    role_boot: Optional[str] = None
+    role_boot: str | None = None
     # [Session-fork] Session→session lineage. When this create is a FORK (continue a
     # stalled session as a fresh one), the source session id is passed here and
     # stamped on the new session for a navigable thread. Purely session-axis — it
     # does NOT touch Case membership or role. Absent on a normal create.
-    continued_from: Optional[str] = None
+    continued_from: str | None = None
 
 
 class KeepSessionBody(BaseModel):
     keep_pinned: bool
-    keep_note: Optional[str] = Field(default="", max_length=_KEEP_NOTE_MAX)
+    keep_note: str | None = Field(default="", max_length=_KEEP_NOTE_MAX)
 
 
 class ManagerInvokeBody(BaseModel):
@@ -594,11 +595,11 @@ class ManagerInvokeBody(BaseModel):
     objective: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
     repo_path: str
     backend: str = "claude"
-    model: Optional[str] = None
-    node_id: Optional[str] = None
-    completion_criteria: Optional[str] = Field(default=None, max_length=_MAX_INSTRUCTION_CHARS)
-    context_refs: Optional[List[str]] = None
-    branch: Optional[str] = None
+    model: str | None = None
+    node_id: str | None = None
+    completion_criteria: str | None = Field(default=None, max_length=_MAX_INSTRUCTION_CHARS)
+    context_refs: list[str] | None = None
+    branch: str | None = None
     # [Manager-fork] Seed the Manager boot turn with a prior conversation. All three
     # default None ⇒ byte-identical legacy boot (no lineage, no prior-context block).
     #   continued_from — session→session lineage pointer (navigable thread; no context carry).
@@ -606,9 +607,9 @@ class ManagerInvokeBody(BaseModel):
     #     reference-only <prior_context> block on the Manager's first assignment turn.
     #   continues — a prior task_id; the gateway builds the bounded prior-context server-side.
     # continue_inline / continues reuse the proven compact-context injector verbatim.
-    continued_from: Optional[str] = None
-    continue_inline: Optional[str] = Field(default=None, max_length=_CONTINUE_INLINE_MAX)
-    continues: Optional[str] = None
+    continued_from: str | None = None
+    continue_inline: str | None = Field(default=None, max_length=_CONTINUE_INLINE_MAX)
+    continues: str | None = None
 
 
 class CaseCloseBody(BaseModel):
@@ -617,8 +618,8 @@ class CaseCloseBody(BaseModel):
     as met or waived-with-reason so an honest close can proceed.
     ``continuation_plan`` records the Manager's next-priority handoff."""
     outcome: str = "closed"
-    criteria_reconciliation: Optional[List[Dict[str, Any]]] = None
-    continuation_plan: Optional[str] = Field(default=None, max_length=8000)
+    criteria_reconciliation: list[dict[str, Any]] | None = None
+    continuation_plan: str | None = Field(default=None, max_length=8000)
     # Operator escape hatch: cancel the Case's dangling pending approvals (an
     # ignored respawn/resume proposal) so an explicit close is not wedged by
     # "unresolved required approval". Default False ⇒ Manager/auto close unchanged.
@@ -632,8 +633,8 @@ class CaseReviewBody(BaseModel):
     and the Wake-Dispatcher reads it as a consumption signal so an out-of-band review
     is not re-surfaced as a redundant continuation wake."""
     verdict: str
-    reason: Optional[str] = Field(default=None, max_length=_REASON_MAX)
-    task_id: Optional[str] = Field(default=None, max_length=_ID_STR_MAX)
+    reason: str | None = Field(default=None, max_length=_REASON_MAX)
+    task_id: str | None = Field(default=None, max_length=_ID_STR_MAX)
 
 
 class CaseWaitGroupBody(BaseModel):
@@ -643,7 +644,7 @@ class CaseWaitGroupBody(BaseModel):
     worker tasks. A single-worker default is ANY over one member."""
     wait_group_id: str
     condition: str = "ANY"
-    member_task_ids: List[str]
+    member_task_ids: list[str]
 
 
 class CasePublishArtifactBody(BaseModel):
@@ -652,9 +653,9 @@ class CasePublishArtifactBody(BaseModel):
     optional; ``metadata`` is verbatim JSON evidence."""
     artifact_id: str = Field(max_length=_ID_STR_MAX)
     kind: str = Field(default="artifact", max_length=_ID_STR_MAX)
-    title: Optional[str] = Field(default=None, max_length=_TITLE_MAX)
-    uri: Optional[str] = Field(default=None, max_length=_URI_MAX)
-    metadata: Optional[Dict[str, Any]] = None
+    title: str | None = Field(default=None, max_length=_TITLE_MAX)
+    uri: str | None = Field(default=None, max_length=_URI_MAX)
+    metadata: dict[str, Any] | None = None
 
 
 class CaseSpecBody(BaseModel):
@@ -662,7 +663,7 @@ class CaseSpecBody(BaseModel):
     ``body`` is the authored spec text; ``title`` is an optional short label."""
     spec_id: str = Field(max_length=_ID_STR_MAX)
     body: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
-    title: Optional[str] = Field(default=None, max_length=_TITLE_MAX)
+    title: str | None = Field(default=None, max_length=_TITLE_MAX)
 
 
 class CaseSpecReviewBody(BaseModel):
@@ -670,8 +671,8 @@ class CaseSpecReviewBody(BaseModel):
     is the spec being scored; ``scores`` maps each rubric dimension to 0–2; ``reason``
     is an optional note; ``reviewer`` names the (separate) reviewing seat."""
     spec_id: str = Field(max_length=_ID_STR_MAX)
-    scores: Dict[str, Any]
-    reason: Optional[str] = Field(default=None, max_length=_REASON_MAX)
+    scores: dict[str, Any]
+    reason: str | None = Field(default=None, max_length=_REASON_MAX)
     reviewer: str = Field(default="reviewer", max_length=_ID_STR_MAX)
 
 
@@ -680,14 +681,14 @@ class CaseDecomposeBody(BaseModel):
     ``spec_id`` is the approved spec; ``tasks`` is the list of task nodes, each
     ``{task_key, objective, depends_on: [...], ...hints}``."""
     spec_id: str
-    tasks: List[Dict[str, Any]]
+    tasks: list[dict[str, Any]]
 
 
 class CaseInterruptBody(BaseModel):
     """[A53] Kill a Case: cancel its in-flight worker task(s), mark it blocked
     (resumable), record flow.interrupted, escalate once. ``reason`` is an optional
     short label for the interruption (defaults to 'operator_kill')."""
-    reason: Optional[str] = Field(default=None, max_length=_REASON_MAX)
+    reason: str | None = Field(default=None, max_length=_REASON_MAX)
 
 
 class CaseOrphanSweepBody(BaseModel):
@@ -700,7 +701,7 @@ class CaseOrphanSweepBody(BaseModel):
     """
     dry_run: bool = False
     limit: int = Field(default=200, ge=1, le=500)
-    reason: Optional[str] = Field(default="manager_session_unavailable", max_length=64)
+    reason: str | None = Field(default="manager_session_unavailable", max_length=64)
     close_terminal_orphans: bool = True
 
 
@@ -709,7 +710,7 @@ class CaseStateBody(BaseModel):
     ``open`` and ``blocked``. Terminal close/cancel semantics stay on their
     dedicated paths."""
     state: str = Field(max_length=32)
-    reason: Optional[str] = Field(default="operator_state_change", max_length=256)
+    reason: str | None = Field(default="operator_state_change", max_length=256)
 
 
 class CaseResumeBody(BaseModel):
@@ -719,7 +720,7 @@ class CaseResumeBody(BaseModel):
     (``_recommended_resume_mode``). Bounded tiny body — the resume itself is
     single-flight leased server-side, so a double-click cannot start two
     Managers."""
-    mode: Optional[str] = Field(default=None, max_length=32)
+    mode: str | None = Field(default=None, max_length=32)
 
 
 class CaseOperatorCloseBody(BaseModel):
@@ -729,7 +730,7 @@ class CaseOperatorCloseBody(BaseModel):
     waived by default so cleanup can terminate stale work without marking it as
     objective success or weakening the Manager close contract.
     """
-    reason: Optional[str] = Field(default="operator_manual_cancel", max_length=256)
+    reason: str | None = Field(default="operator_manual_cancel", max_length=256)
     waive_completion_criteria: bool = True
 
 
@@ -741,17 +742,17 @@ class CaseOpenBody(BaseModel):
     that ``close_case`` later demands."""
     objective: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
     session_id: str
-    completion_criteria: Optional[str] = Field(default=None, max_length=_MAX_INSTRUCTION_CHARS)
+    completion_criteria: str | None = Field(default=None, max_length=_MAX_INSTRUCTION_CHARS)
     role: str = "manager"
     # [M3.4/A52] Optional autonomous-continuation round cap; folded into
     # completion_criteria as {"round_cap": N} by db.open_case (no new column).
     # Must be positive — a non-positive cap is rejected (422) rather than silently
     # widened to the engine default, mirroring the MCP tool's own validation.
-    round_cap: Optional[int] = Field(default=None, gt=0)
+    round_cap: int | None = Field(default=None, gt=0)
 
 
 class BindBody(BaseModel):
-    chat_id: Optional[int] = None
+    chat_id: int | None = None
 
 
 class TurnRecoveryResolveBody(BaseModel):
@@ -765,35 +766,35 @@ class TurnRecoveryResolveBody(BaseModel):
     # The operator explicitly accepts that the backend outcome is unproven
     # (required for a started/held turn; not needed to requeue an unstarted one).
     acknowledge_uncertain: bool = False
-    native_revision: Optional[int] = Field(default=None, ge=0, strict=True)
+    native_revision: int | None = Field(default=None, ge=0, strict=True)
 
 
 class RuntimeFlagBody(BaseModel):
     # [A62] Required (null only for a nullable flag). Strict members keep the JSON
     # type intact; the route validates it against the flag's declared value_type
     # (db.coerce_runtime_flag_value) and answers a mismatch with 422.
-    value: Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]
-    set_by: Optional[str] = Field(default=None, max_length=128)
+    value: StrictBool | StrictInt | StrictFloat | StrictStr | None
+    set_by: str | None = Field(default=None, max_length=128)
 
 
 class CacheHeartbeatBody(BaseModel):
     reason: str = Field(max_length=500)
-    duration_sec: Optional[int] = Field(default=None, gt=0, le=86400)
+    duration_sec: int | None = Field(default=None, gt=0, le=86400)
     max_beats: int = Field(default=6, gt=0, le=15)
 
 
 class ModelBody(BaseModel):
-    model: Optional[str] = None
+    model: str | None = None
 
 
 class EffortBody(BaseModel):
-    effort: Optional[str] = Field(default=None, max_length=16)
+    effort: str | None = Field(default=None, max_length=16)
 
 
 class ApprovalRequestBody(BaseModel):
     action: str
-    session_id: Optional[str] = None
-    task_id: Optional[str] = None
+    session_id: str | None = None
+    task_id: str | None = None
     risk: str = "medium"
     reversible: bool = True
     requested_by: str = ""
@@ -812,7 +813,7 @@ class PushKeys(BaseModel):
 class PushSubscribeBody(BaseModel):
     endpoint: str
     keys: PushKeys
-    label: Optional[str] = None
+    label: str | None = None
 
 
 class PushUnsubscribeBody(BaseModel):
@@ -821,14 +822,14 @@ class PushUnsubscribeBody(BaseModel):
 
 class InspectBody(BaseModel):
     op: str
-    path: Optional[str] = None
-    limit: Optional[int] = None
-    sort_by_recent: Optional[bool] = None
+    path: str | None = None
+    limit: int | None = None
+    sort_by_recent: bool | None = None
 
 
 class GitCommitBody(BaseModel):
     task_id: str
-    task_description: Optional[str] = Field(default=None, max_length=_REASON_MAX)
+    task_description: str | None = Field(default=None, max_length=_REASON_MAX)
     create_branch: bool = True
     push_branch: bool = False
 
@@ -840,7 +841,7 @@ class UploadResult(BaseModel):
     path: str
 
 
-def _session_payload(session, *, with_queue: bool = False) -> Optional[Dict[str, Any]]:
+def _session_payload(session, *, with_queue: bool = False) -> dict[str, Any] | None:
     """Render a Session as the canonical SessionView dict (or None).
     [A82 Stage 6] ``with_queue`` adds the ledger-derived turn-queue overlay
     (enrolled admission responses: the truthful session state)."""
@@ -856,7 +857,7 @@ def _session_payload(session, *, with_queue: bool = False) -> Optional[Dict[str,
     return view.to_dict()
 
 
-def _fork_carry_meta(continue_inline: Optional[str]) -> Optional[Dict[str, str]]:
+def _fork_carry_meta(continue_inline: str | None) -> dict[str, str] | None:
     """[Session-fork] Wrap a fork carry-over digest as task extra_metadata, or None.
 
     Returns ``{"continue_inline": <digest>}`` only when a non-blank string is present
@@ -867,7 +868,7 @@ def _fork_carry_meta(continue_inline: Optional[str]) -> Optional[Dict[str, str]]
     return None
 
 
-def _command_envelope(result) -> Dict[str, Any]:
+def _command_envelope(result) -> dict[str, Any]:
     """Uniform JSON for a CommandResult: {ok, reason, session}."""
     env = {
         "ok": result.ok,
@@ -927,7 +928,7 @@ def _explicit_dashboard_token() -> str:
         return os.getenv("DASHBOARD_TOKEN", "")
 
 
-def _is_explicit_dashboard_credential(authorization: Optional[str]) -> bool:
+def _is_explicit_dashboard_credential(authorization: str | None) -> bool:
     """Whether this request proves the explicit, non-mesh dashboard credential."""
     explicit: str = _explicit_dashboard_token()
     worker: str = _worker_token()
@@ -941,7 +942,7 @@ def _is_explicit_dashboard_credential(authorization: Optional[str]) -> bool:
     )
 
 
-def _web_owner_actor_identity(authorization: str) -> Optional[str]:
+def _web_owner_actor_identity(authorization: str) -> str | None:
     """Attribute a Web owner turn only to the explicit dashboard credential."""
     from config import config as app_config
 
@@ -1064,7 +1065,7 @@ def _is_tailnet(addr: str) -> bool:
     return any(ip in net for net in _TAILNET_NETS)
 
 
-def _token_accepted(supplied: Optional[str]) -> bool:
+def _token_accepted(supplied: str | None) -> bool:
     """True iff ``supplied`` matches either accepted mesh-internal credential:
     the dashboard token (web-UI / gateway-local) or the shared mesh WORKER_TOKEN.
     Callers must first confirm a token is configured (``_dashboard_token()``);
@@ -1092,7 +1093,7 @@ async def event_stream_frames(
     since: int = 0,
     is_disconnected=None,
     sleep=None,
-    max_iterations: Optional[int] = None,
+    max_iterations: int | None = None,
     keepalive_every: int = 20,
 ):
     """Async generator of SSE frame strings tailing events.ndjson (U4).
@@ -1149,7 +1150,7 @@ async def event_stream_frames(
         await sleep()
 
 
-def _bearer_from_header(request) -> Optional[str]:
+def _bearer_from_header(request) -> str | None:
     """Extract a Bearer token from the Authorization header, if present."""
     auth = request.headers.get("Authorization") or ""
     if auth.startswith("Bearer "):
@@ -1165,7 +1166,7 @@ def _heartbeat_timeout_sec() -> int:
         return 90
 
 
-def _annotate_node_liveness(node: Dict[str, Any]) -> None:
+def _annotate_node_liveness(node: dict[str, Any]) -> None:
     """Derive ``live`` + ``heartbeat_age_sec`` from ``last_heartbeat`` (DB fallback).
 
     Only used when the in-process registry is empty (standalone-mesh / fallback
@@ -1184,8 +1185,8 @@ def _annotate_node_liveness(node: Dict[str, Any]) -> None:
     try:
         hb = datetime.fromisoformat(str(raw))
         if hb.tzinfo is None:
-            hb = hb.replace(tzinfo=timezone.utc)
-        now = datetime.now(tz=timezone.utc)
+            hb = hb.replace(tzinfo=UTC)
+        now = datetime.now(tz=UTC)
         age = (now - hb).total_seconds()
         node["heartbeat_age_sec"] = round(age, 1)
         node["live"] = age <= _heartbeat_timeout_sec()
@@ -1209,7 +1210,7 @@ def _telemetry_store():
     return TelemetryStore(db)
 
 
-def _results_dir() -> "Path":
+def _results_dir() -> Path:
     """The artifact directory (config.system.results_dir), as a Path."""
     from pathlib import Path
     try:
@@ -1219,14 +1220,14 @@ def _results_dir() -> "Path":
         return Path("results")
 
 
-def _upload_staging_root() -> "Path":
+def _upload_staging_root() -> Path:
     """Gateway staging directory for files that must be pulled by remote workers."""
     from pathlib import Path
     return Path(__file__).resolve().parents[2] / "state" / "uploads"
 
 
-def _instruction_extra_metadata(body: InstructionBody) -> Optional[Dict[str, Any]]:
-    metadata: Dict[str, Any] = dict(_fork_carry_meta(body.continue_inline) or {})
+def _instruction_extra_metadata(body: InstructionBody) -> dict[str, Any] | None:
+    metadata: dict[str, Any] = dict(_fork_carry_meta(body.continue_inline) or {})
     if body.expected_deliverable:
         metadata["__expected_deliverable"] = body.expected_deliverable
     if body.upload_attachment and body.upload_attachment.staged_file:
@@ -1245,7 +1246,7 @@ def _upload_attached_instruction(instruction: str, file_path: str) -> str:
 def _upload_error(status_code: int, reason: str, detail: str = "") -> HTTPException:
     """Structured upload failure: the repo-wide ``{"ok": False, "reason": ...}`` envelope
     (stable machine ``reason`` + optional human ``detail``) instead of a bare 500."""
-    body: Dict[str, Any] = {"ok": False, "reason": reason}
+    body: dict[str, Any] = {"ok": False, "reason": reason}
     if detail:
         body["detail"] = detail
     return HTTPException(status_code=status_code, detail=body)
@@ -1256,8 +1257,8 @@ async def _store_session_upload(
     session: Any,
     raw_name: str,
     content: bytes,
-    instruction: Optional[str] = None,
-) -> Dict[str, Any]:
+    instruction: str | None = None,
+) -> dict[str, Any]:
     import os as _os
     import re as _re
     import shutil as _shutil
@@ -1493,7 +1494,7 @@ async def _store_session_upload(
     }
 
 
-def _sessions_dir() -> "Path":
+def _sessions_dir() -> Path:
     """The per-session record directory (``state/sessions/<id>.json``).
 
     Anchored the same way SessionStore does (``<project_root>/state/sessions``).
@@ -1600,7 +1601,7 @@ def build_control_api(orchestrator) -> FastAPI:
 
     async def _require_auth(
         request: Request,
-        creds: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+        creds: HTTPAuthorizationCredentials | None = Security(_bearer),
     ) -> None:
         # HTTPBearer rejects custom schemes before the dependency runs. Protected
         # Case capabilities intentionally use their own scheme, so parse the raw
@@ -1704,12 +1705,12 @@ def build_control_api(orchestrator) -> FastAPI:
     # serialized PER KEY. We hand out a per-key lock (created under a small registry
     # lock); same-key requests serialize on it so the second caller blocks until the
     # first stores its response, then hits the cache. Different keys never contend.
-    _idem: "OrderedDict[tuple, Dict[str, Any]]" = OrderedDict()
+    _idem: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
     _IDEM_MAX = 512
     _idem_registry_lock = threading.Lock()
-    _idem_key_locks: "OrderedDict[tuple, threading.Lock]" = OrderedDict()
+    _idem_key_locks: OrderedDict[tuple, threading.Lock] = OrderedDict()
 
-    def _idem_put(route: str, key: Optional[str], resp: Dict[str, Any]) -> None:
+    def _idem_put(route: str, key: str | None, resp: dict[str, Any]) -> None:
         if not key:
             return
         with _idem_registry_lock:
@@ -1758,7 +1759,7 @@ def build_control_api(orchestrator) -> FastAPI:
             return lock
 
     @contextmanager
-    def _idem_guard(route: str, key: Optional[str]):
+    def _idem_guard(route: str, key: str | None):
         """Serialize the check-execute-store sequence for a single (route, key) in a
         SYNC endpoint (FastAPI runs these in a threadpool, so a blocking lock is safe).
 
@@ -1775,7 +1776,7 @@ def build_control_api(orchestrator) -> FastAPI:
             yield cached
 
     @asynccontextmanager
-    async def _idem_guard_async(route: str, key: Optional[str]):
+    async def _idem_guard_async(route: str, key: str | None):
         """Async counterpart of _idem_guard for ``async def`` endpoints, which run ON
         the event loop. A threading.Lock held across ``await`` would block the loop
         thread and deadlock a second same-key request; an asyncio.Lock yields instead."""
@@ -1812,7 +1813,7 @@ def build_control_api(orchestrator) -> FastAPI:
     return app
 
 
-def _web_dist_dir() -> "Path":
+def _web_dist_dir() -> Path:
     """Path to the built Web UI (web/dist), relative to the repo root."""
     from pathlib import Path
     # control_api.py is src/control/control_api.py → repo root is parents[2].
@@ -1897,7 +1898,7 @@ def _mount_web_ui(app: FastAPI) -> None:
     logger.info("event=web_ui_mounted dir=%s", dist)
 
 
-def _live_nodes() -> List[Dict[str, Any]]:
+def _live_nodes() -> list[dict[str, Any]]:
     """Prefer the in-process registry; fall back to the DB read with liveness.
 
     Registry-populated (embedded task server running): every node is live with a
@@ -1916,7 +1917,7 @@ def _live_nodes() -> List[Dict[str, Any]]:
         from src.control.node_registry import get_registry
         reg = get_registry()
         if not reg.is_empty():
-            out: List[Dict[str, Any]] = []
+            out: list[dict[str, Any]] = []
             for info in reg.list_all():
                 d = info.to_dict()
                 if _is_gateway_self_node(d):

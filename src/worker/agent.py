@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -77,7 +77,7 @@ def _bound_output(text: str) -> str:
     return text[:limit] + marker
 
 
-def _usage_from_execution_result(raw: Any) -> Optional[Dict[str, Any]]:
+def _usage_from_execution_result(raw: Any) -> dict[str, Any] | None:
     try:
         from src.services.result_text import extract_usage_from_ndjson
         return extract_usage_from_ndjson(getattr(raw, "raw_stdout", "") or "")
@@ -96,7 +96,7 @@ def _tail_text(text: str, *, max_chars: int = 4000) -> str:
 
 def _backend_error_detail(raw: Any) -> str:
     """Build a bounded diagnostic block for normal backend failure results."""
-    parts: List[str] = []
+    parts: list[str] = []
     return_code = getattr(raw, "return_code", None)
     if return_code not in (None, 0):
         parts.append(f"exit_code={return_code}")
@@ -174,7 +174,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def _unix_boot_time() -> Optional[float]:
+def _unix_boot_time() -> float | None:
     try:
         for line in Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("btime "):
@@ -184,7 +184,7 @@ def _unix_boot_time() -> Optional[float]:
     return None
 
 
-def _process_identity(pid: int) -> Dict[str, Any]:
+def _process_identity(pid: int) -> dict[str, Any]:
     """Return best-effort process identity for a PID.
 
     The watcher uses this only as a safety check after restarts. PID existence
@@ -254,7 +254,7 @@ def _process_identity(pid: int) -> Dict[str, Any]:
         return {"alive": True, "error": f"unix process query failed: {e}"}
 
 
-def _job_identity_mismatch(job: Dict[str, Any], identity: Dict[str, Any]) -> str:
+def _job_identity_mismatch(job: dict[str, Any], identity: dict[str, Any]) -> str:
     """Return a human-readable mismatch reason, or empty string when acceptable."""
     if not identity.get("alive"):
         return identity.get("error") or "pid not found"
@@ -282,7 +282,7 @@ def _job_identity_mismatch(job: Dict[str, Any], identity: Dict[str, Any]) -> str
     return ""
 
 
-def _read_log_tail(log_path: Optional[str], max_lines: int = 20, max_chars: int = 2000) -> str:
+def _read_log_tail(log_path: str | None, max_lines: int = 20, max_chars: int = 2000) -> str:
     """Read the last N lines of a log file for the completion notification."""
     if not log_path:
         return ""
@@ -300,7 +300,7 @@ def _read_log_tail(log_path: Optional[str], max_lines: int = 20, max_chars: int 
         return ""
 
 
-def _collect_exit_code(pid: int) -> Optional[int]:
+def _collect_exit_code(pid: int) -> int | None:
     """Try to get the exit code of a finished process on Windows.
 
     On Unix, waitpid can collect it. On Windows we use process handle
@@ -339,13 +339,13 @@ class _HTTP:
         self._base = base_url.rstrip("/")
         self._token = token
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json",
         }
 
-    def _request(self, method: str, path: str, *, data: Optional[bytes], timeout: int) -> Any:
+    def _request(self, method: str, path: str, *, data: bytes | None, timeout: int) -> Any:
         request_id = uuid.uuid4().hex[:12]
         headers = self._headers()
         headers["X-AI-Team-Request-ID"] = request_id
@@ -375,7 +375,7 @@ class _HTTP:
         data = json.dumps(body).encode() if body is not None else b""
         return self._request("POST", path, data=data, timeout=timeout)
 
-    def get(self, path: str, params: Optional[Dict[str, str]] = None, timeout: int = 10) -> Any:
+    def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
         url = f"{self._base}{path}"
         if params:
             url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
@@ -404,7 +404,7 @@ class _HTTP:
 async def _post_result_until_accepted(
     http: _HTTP,
     path: str,
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     *,
     label: str,
     max_runtime_sec: int = 600,
@@ -446,7 +446,7 @@ async def _post_result_until_accepted(
 
 def _mark_nudge_received(
     poll_event: asyncio.Event,
-    heartbeat_event: Optional[asyncio.Event] = None,
+    heartbeat_event: asyncio.Event | None = None,
 ) -> None:
     """Wake worker loops that should react immediately to a gateway nudge."""
     poll_event.set()
@@ -458,7 +458,7 @@ async def _run_nudge_listener(
     host: str,
     port: int,
     poll_event: asyncio.Event,
-    heartbeat_event: Optional[asyncio.Event] = None,
+    heartbeat_event: asyncio.Event | None = None,
     worker_token: str = "",
 ) -> None:
     """Accept nudges and fixed, token-authenticated backend auth RPCs."""
@@ -592,12 +592,12 @@ async def _run_nudge_listener(
 # Backend instantiation
 # ---------------------------------------------------------------------------
 
-def _make_backends() -> Dict[str, Any]:
+def _make_backends() -> dict[str, Any]:
     from src.backends.registry import build_backends
     return build_backends()
 
 
-def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any]] = None) -> Dict[str, List[Dict[str, Any]]]:
+def _discover_node_models(backends: list[str], instances: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     """Discover model descriptors from the CLIs installed on this worker.
 
     The gateway must not invent or merge model names: an empty result for a
@@ -609,7 +609,7 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
     """
     from config.models import available_options as _available_options
 
-    discovered: Dict[str, List[Dict[str, Any]]] = {}
+    discovered: dict[str, list[dict[str, Any]]] = {}
     if "codex" in backends:
         try:
             runtime = (instances or {}).get("codex")
@@ -642,7 +642,7 @@ def _discover_node_models(backends: List[str], instances: Optional[Dict[str, Any
 # Session helper
 # ---------------------------------------------------------------------------
 
-def _make_session_from_payload(payload: Dict[str, Any]) -> Any:
+def _make_session_from_payload(payload: dict[str, Any]) -> Any:
     """Reconstruct a Session-like object from the task payload."""
     from src.services import SessionStore
     from src.core.interfaces import Session, SessionStatus
@@ -657,8 +657,8 @@ def _make_session_from_payload(payload: Dict[str, Any]) -> Any:
         backend=session_dict.get("backend", "claude"),
         repo_path=session_dict.get("repo_path", ""),
         status=SessionStatus.BUSY,
-        created_at=session_dict.get("created_at", datetime.now(tz=timezone.utc).isoformat()),
-        updated_at=datetime.now(tz=timezone.utc).isoformat(),
+        created_at=session_dict.get("created_at", datetime.now(tz=UTC).isoformat()),
+        updated_at=datetime.now(tz=UTC).isoformat(),
         machine_id=session_dict.get("machine_id", ""),
         backend_session_id=session_dict.get("backend_session_id", ""),
         model=session_dict.get("model") or None,
@@ -691,12 +691,12 @@ class StagedFileMissing(Exception):
 
 
 async def _fetch_staged_file(
-    staged: Dict[str, Any],
-    payload: Dict[str, Any],
+    staged: dict[str, Any],
+    payload: dict[str, Any],
     http: "_HTTP",
     delete: bool = True,
     strict: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Fetch a staged file from the controller and save it into the session's uploads dir.
 
     Returns the local path string on success, None on failure.
@@ -733,7 +733,7 @@ async def _fetch_staged_file(
     return str(dest)
 
 
-async def _delete_staged_file(staged: Dict[str, Any], http: "_HTTP") -> None:
+async def _delete_staged_file(staged: dict[str, Any], http: "_HTTP") -> None:
     """Best-effort removal of the controller's staged copy."""
     file_id = staged.get("file_id", "")
     try:
@@ -743,14 +743,14 @@ async def _delete_staged_file(staged: Dict[str, Any], http: "_HTTP") -> None:
 
 
 def _execution_payload(raw: Any, session: Any, action: str, elapsed: float, error_detail: str,
-                       errors: list[str], usage: dict | None, invocation_id: str) -> Dict[str, Any]:
+                       errors: list[str], usage: dict | None, invocation_id: str) -> dict[str, Any]:
     return {
         "success": raw.success,
         "output": _bound_output(raw.output or ""),
         "errors": errors,
         "files_modified": list(raw.files_modified or []),
         "execution_time": elapsed,
-        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+        "timestamp": datetime.now(tz=UTC).isoformat(),
         "return_code": getattr(raw, "return_code", 0),
         "error_detail": error_detail,
         # Ship the FULL backend transcript + stderr, not just the bounded
@@ -773,14 +773,14 @@ def _execution_payload(raw: Any, session: Any, action: str, elapsed: float, erro
 
 
 async def _execute_task(
-    task_row: Dict[str, Any],
-    backends: Dict[str, Any],
+    task_row: dict[str, Any],
+    backends: dict[str, Any],
     http: Optional["_HTTP"] = None,
     telemetry_sink: Any = None,
     node_id: str = "",
     ownership: Any = None,
     on_process: Any = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Execute one task row from mesh_tasks. Returns an ExecutionResultPayload-compatible dict.
 
     [A82 Stage 3] ``ownership`` (a ``turn_queue.ManagedTurnOwnership``) marks a
@@ -811,7 +811,7 @@ async def _execute_task(
             "success": False, "output": "", "files_modified": [],
             "errors": ["malformed task payload"], "error_class": "invalid_task_payload",
             "execution_time": 0.0, "return_code": 1,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
         }
     action = task_row.get("action", "run_oneoff")
     if not managed and action in ("create_session", "resume_session", "compact_session"):
@@ -821,7 +821,7 @@ async def _execute_task(
             "success": False, "output": "", "files_modified": [],
             "errors": ["session turns require a claimed queue attempt"],
             "error_class": "managed_unsupported", "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(), "return_code": 1,
+            "timestamp": datetime.now(tz=UTC).isoformat(), "return_code": 1,
         }
     if managed and action not in ("create_session", "resume_session", "compact_session"):
         return {
@@ -830,14 +830,14 @@ async def _execute_task(
             "errors": [f"managed turn refused: action {action!r} has no managed execution path"],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "error_class": "managed_unsupported",
         }
 
     # Fetch any file staged on the controller before backend execution
     staged = (payload.get("metadata") or {}).get("staged_file")
-    fetched: Optional[str] = None
+    fetched: str | None = None
     if staged and http is not None:
         try:
             fetched = await _fetch_staged_file(staged, payload, http, delete=not managed, strict=managed)
@@ -852,7 +852,7 @@ async def _execute_task(
                            "(the gateway no longer holds the attachment; re-send it)"],
                 "files_modified": [],
                 "execution_time": 0.0,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "timestamp": datetime.now(tz=UTC).isoformat(),
                 "return_code": 1,
                 "error_class": "staged_file_missing",
             }
@@ -866,7 +866,7 @@ async def _execute_task(
             "errors": [f"staged_file_unavailable: {str(staged.get('file_id', ''))[:64]}"],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "error_class": "managed_conflict",
         }
@@ -887,7 +887,7 @@ async def _execute_task(
             "errors": [inspect_result["error"]] if "error" in inspect_result else [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0 if "error" not in inspect_result else 1,
             "inspect": inspect_result,
         }
@@ -900,7 +900,7 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
 
@@ -914,7 +914,7 @@ async def _execute_task(
                 "success": False, "output": "", "errors": ["cancellation requires a target turn_uuid"],
                 "error_class": "invalid_cancellation_target", "files_modified": [],
                 "execution_time": 0.0, "return_code": 1,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "timestamp": datetime.now(tz=UTC).isoformat(),
             }
         backend = backends.get(session.backend or "claude")
         try:
@@ -924,12 +924,12 @@ async def _execute_task(
                 "success": False, "output": "", "errors": [f"cancel failed: {type(exc).__name__}"],
                 "error_class": "cancellation_failed", "files_modified": [],
                 "execution_time": 0.0, "return_code": 1,
-                "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                "timestamp": datetime.now(tz=UTC).isoformat(),
             }
         return {
             "success": delivered, "output": "cancel delivered or armed" if delivered else "target not running",
             "errors": [] if delivered else ["target not running"], "files_modified": [],
-            "execution_time": 0.0, "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "execution_time": 0.0, "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0 if delivered else 1,
         }
 
@@ -975,7 +975,7 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
 
@@ -988,7 +988,7 @@ async def _execute_task(
             "output": "",
             "files_modified": [],
             "execution_time": 0.0,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
         }
 
@@ -1026,7 +1026,7 @@ async def _execute_task(
         else None
     )
 
-    def _emit(name: str, attributes: Dict[str, Any]) -> None:
+    def _emit(name: str, attributes: dict[str, Any]) -> None:
         if context is None:
             return
         try:
@@ -1153,7 +1153,7 @@ async def _execute_task(
             "errors": [],
             "files_modified": [],
             "execution_time": elapsed,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
             "telemetry_invocation_id": context.invocation_id if context else "",
         }
@@ -1196,7 +1196,7 @@ async def _execute_task(
             "error_detail": detail[:4000],
             "files_modified": [],
             "execution_time": elapsed,
-            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 1,
             "telemetry_invocation_id": context.invocation_id if context else "",
             "error_class": getattr(e, "code", "") or error_class,
@@ -1227,7 +1227,7 @@ class _ActivityForwarder:
     def __init__(self, http: "_HTTP", node_id: str, *, max_queue: int = 256) -> None:
         self._http = http
         self._node_id = node_id
-        self._q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=max_queue)
+        self._q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_queue)
         self._stats_lock = threading.Lock()
         self._sent = 0
         self._failed = 0
@@ -1239,7 +1239,7 @@ class _ActivityForwarder:
         )
         self._thread.start()
 
-    def stats(self) -> Dict[str, int]:
+    def stats(self) -> dict[str, int]:
         """Observable counters for tests/health — never silently invisible."""
         with self._stats_lock:
             return {
@@ -1249,7 +1249,7 @@ class _ActivityForwarder:
                 "consecutive_failures": self._consecutive_failures,
             }
 
-    def offer(self, payload: Dict[str, Any]) -> None:
+    def offer(self, payload: dict[str, Any]) -> None:
         """Observability forwarder hook — enqueue a task_activity event, else ignore."""
         if payload.get("event") != "task_activity":
             return
@@ -1337,8 +1337,8 @@ class WorkerAgent:
         except Exception:
             logger.warning("event=telemetry_spool_replay_failed", exc_info=True)
         self._backends = _make_backends()
-        self._active: Dict[str, asyncio.Task] = {}   # task_id → asyncio.Task
-        self._active_meta: Dict[str, Dict[str, Any]] = {}
+        self._active: dict[str, asyncio.Task] = {}   # task_id → asyncio.Task
+        self._active_meta: dict[str, dict[str, Any]] = {}
         self._shutdown = asyncio.Event()
         self._poll_now = asyncio.Event()
         self._heartbeat_now = asyncio.Event()
@@ -1346,7 +1346,7 @@ class WorkerAgent:
         self._codex_control_semaphore = asyncio.Semaphore(4)
         self._slots_used: int = 0  # semaphore-acquired count; differs from len(_active) which includes queued tasks
         self._inflight_sessions: set = set()  # session_ids with a claimed, executing turn task
-        self._job_procs: Dict[str, subprocess.Popen] = {}  # job_id → Popen (kept alive for exit-code retrieval)
+        self._job_procs: dict[str, subprocess.Popen] = {}  # job_id → Popen (kept alive for exit-code retrieval)
         self._canary = (os.getenv("WORKER_CANARY") or "").lower() in {"1", "true", "yes"}
         self._incarnation_id = uuid.uuid4().hex
         self._model_capabilities = _discover_node_models(self.cfg.backends, self._backends)
@@ -1358,7 +1358,7 @@ class WorkerAgent:
         # children safe.
         os.environ[WORKER_NODE_ENV] = self.cfg.node_id
         os.environ[WORKER_INCARNATION_ENV] = self._incarnation_id
-        self._activity_forwarder: Optional[_ActivityForwarder] = None
+        self._activity_forwarder: _ActivityForwarder | None = None
         # [A82 Stage 3] Managed (protocol-1) result spool + bookkeeping. Stored
         # under the carrier state dir (outside repo source); replayed on boot so a
         # delivered-but-unacked result survives restart (design §6, WRK04).
@@ -1373,7 +1373,7 @@ class WorkerAgent:
         # `_active_meta` (which is published in heartbeat `active_task_details`):
         # the claim token is an execution credential and must never reach a
         # telemetry/status view. task_id -> {"claim_token", "status"}.
-        self._managed_claims: Dict[str, Dict[str, Any]] = {}
+        self._managed_claims: dict[str, dict[str, Any]] = {}
         # Bounded result delivery (design §7: 2 concurrent deliveries) and the
         # set currently being delivered, so replay never double-posts.
         from src.worker.managed_result_spool import MAX_CONCURRENT_DELIVERIES
@@ -1383,11 +1383,11 @@ class WorkerAgent:
         # replay (never re-POSTed forever).
         self._delivery_parked: set = set()
         # Rate limit for re-probing held (no-proof) attempts against the server.
-        self._held_probe_at: Dict[str, float] = {}
+        self._held_probe_at: dict[str, float] = {}
         self._held_probe_interval_sec: float = 60.0
         # Set when a managed result cannot be reconciled (oversize / disk
         # failure): stop claiming NEW managed turns (design §7).
-        self._managed_claims_blocked: Optional[str] = None
+        self._managed_claims_blocked: str | None = None
         self._restore_managed_claims_block()
         # Separate small bounded capacity for control cancellation (design §7);
         # already provided by `_codex_control_semaphore` — referenced by the
@@ -1462,7 +1462,7 @@ class WorkerAgent:
 
     def _reserve_result_envelope(
         self, task_id: str, claim_token: str, nbytes: int
-    ) -> Optional[Any]:
+    ) -> Any | None:
         """Reserve a single managed result-envelope allowance BEFORE start
         (WRK05; design §6). Returns a reservation, or ``None`` when the spool is
         full / the estimate is oversize — in which case the turn is left PENDING
@@ -1509,7 +1509,7 @@ class WorkerAgent:
             self._claim_forget(task_id)
         return pruned
 
-    def _managed_shutdown_release_ok(self, task_row: Dict[str, Any]) -> bool:
+    def _managed_shutdown_release_ok(self, task_row: dict[str, Any]) -> bool:
         """Guard for graceful shutdown (WRK06; design §6/§7): may this task's
         ownership be released on shutdown?
 
@@ -1528,14 +1528,14 @@ class WorkerAgent:
             return status == "claimed"
         return True
 
-    def _managed_backends(self) -> List[str]:
+    def _managed_backends(self) -> list[str]:
         """Registered adapters whose native runtime can honor queue turns."""
         from src.backends.registry import available_session_backends
 
         return list(available_session_backends(self.cfg.backends, self._backends or {}))
 
     # --- durable claim records (B2) ------------------------------------- #
-    def _claim_record(self, task_id: str, **fields: Any) -> Dict[str, Any]:
+    def _claim_record(self, task_id: str, **fields: Any) -> dict[str, Any]:
         """Write-through update of the attempt record (memory + durable store).
         Raises ``ResultSpoolError`` if it cannot be persisted."""
         rec = dict(self._managed_claims.get(task_id) or {})
@@ -1580,7 +1580,7 @@ class WorkerAgent:
         if self._claim_store is not None:
             self._claim_store.remove(task_id)
 
-    def _session_for(self, session_id: str, backend: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    def _session_for(self, session_id: str, backend: str, payload: dict[str, Any] | None = None) -> Any:
         session_dict = dict((payload or {}).get("session") or {})
         session_dict.setdefault("session_id", session_id)
         session_dict.setdefault("backend", backend)
@@ -1616,7 +1616,7 @@ class WorkerAgent:
             and exc.code not in (408, 429)
         )
 
-    def _sender_caps(self) -> Dict[str, Tuple[int, str]]:
+    def _sender_caps(self) -> dict[str, tuple[int, str]]:
         """[A82 Stage 5] session_id → (generation, raw capability) held by THIS
         carrier process. Memory only: never persisted, logged or published."""
         caps = self.__dict__.get("_sender_cap_cache")
@@ -1625,11 +1625,11 @@ class WorkerAgent:
             self.__dict__["_sender_cap_cache"] = caps
         return caps
 
-    def _held_sender_generation(self, session_id: str) -> Optional[int]:
+    def _held_sender_generation(self, session_id: str) -> int | None:
         held = self._sender_caps().get(session_id) if session_id else None
         return held[0] if held else None
 
-    def _case_caps(self) -> Dict[str, Tuple[str, str, bool]]:
+    def _case_caps(self) -> dict[str, tuple[str, str, bool]]:
         """session_id → (capability id, raw token, birth-only flag), in memory."""
         caps = self.__dict__.get("_case_cap_cache")
         if caps is None:
@@ -1637,7 +1637,7 @@ class WorkerAgent:
             self.__dict__["_case_cap_cache"] = caps
         return caps
 
-    def _held_case_capability_id(self, session_id: str) -> Optional[str]:
+    def _held_case_capability_id(self, session_id: str) -> str | None:
         held = self._case_caps().get(session_id) if session_id else None
         return held[0] if held else None
 
@@ -1649,9 +1649,9 @@ class WorkerAgent:
             return False
         caps = self._case_caps()
         held = caps.get(session_id)
-        token: Optional[str] = None
+        token: str | None = None
         birth: bool = False
-        update_cache: Optional[tuple[str, str, bool]] = None
+        update_cache: tuple[str, str, bool] | None = None
         if isinstance(grant, dict):
             capability_id = grant.get("capability_id")
             raw = grant.get("token")
@@ -1701,7 +1701,7 @@ class WorkerAgent:
         if not session_id:
             return
         caps = self._sender_caps()
-        token: Optional[str] = None
+        token: str | None = None
         if isinstance(grant, dict) and grant.get("session_id") == session_id:
             gen = grant.get("generation")
             raw = grant.get("token")
@@ -1723,7 +1723,7 @@ class WorkerAgent:
 
     async def _claim_and_start_managed(
         self, task_id: str, session_hint: str = "",
-    ) -> Optional[Tuple[Dict[str, Any], str]]:
+    ) -> tuple[dict[str, Any], str] | None:
         """[A82 Stage 3 rework] Managed claim → persist → reserve → quiescence →
         fenced start.
 
@@ -1856,7 +1856,7 @@ class WorkerAgent:
         self._claim_record(task_id, status="running")
         return task_row, claim_token
 
-    def _record_backend_process(self, task_id: str, ident: Dict[str, Any]) -> bool:
+    def _record_backend_process(self, task_id: str, ident: dict[str, Any]) -> bool:
         """[A82 Stage 3 rework 4, B2] Persist the backend process identity for
         this attempt (called by the backend right before the prompt is
         submitted) — the only basis on which a successor carrier may claim the
@@ -1965,7 +1965,7 @@ class WorkerAgent:
         return True
 
     async def _post_managed_result_once(
-        self, task_id: str, claim_token: str, envelope: Dict[str, Any]
+        self, task_id: str, claim_token: str, envelope: dict[str, Any]
     ) -> bool:
         """POST one spooled envelope to ``/result-managed`` (atomic
         ``complete_turn`` on the server) and prune ONLY on a task+token-matched
@@ -2034,7 +2034,7 @@ class WorkerAgent:
                 self._delivery_parked.discard(task_id)
 
     async def _deliver_managed_result(
-        self, task_id: str, claim_token: str, result: Dict[str, Any]
+        self, task_id: str, claim_token: str, result: dict[str, Any]
     ) -> bool:
         """Spool a managed result BEFORE POST, deliver it to ``/result-managed``,
         and prune ONLY on a durable receipt matching task+token (design §6).
@@ -2172,7 +2172,7 @@ class WorkerAgent:
             return True
         return False
 
-    def _backend_process_gone(self, rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _backend_process_gone(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         """[A82 Stage 3 rework 5, B2/MINOR-3] Proof the recorded backend
         process is gone (``process_utils.process_gone_proof``: boot-relative
         /proc identity on Linux, psutil create_time+cmdline elsewhere), or None
@@ -2184,7 +2184,7 @@ class WorkerAgent:
             return None
         return process_gone_proof(ident)
 
-    async def _probe_held_attempt(self, tid: str, tok: str, rec: Dict[str, Any], why: str) -> bool:
+    async def _probe_held_attempt(self, tid: str, tok: str, rec: dict[str, Any], why: str) -> bool:
         """Rate-limited server consultation for an attempt the carrier cannot
         resolve itself. Re-asserting the recovery hold is idempotent; a
         definitive 404/409 (row terminal / operator-resolved / not ours) drops
@@ -2407,7 +2407,7 @@ class WorkerAgent:
                     if tid not in self._managed_claims:
                         done += 1
                     continue
-            proof: Optional[Dict[str, Any]] = None
+            proof: dict[str, Any] | None = None
             if rec.get("incarnation_id") != self._incarnation_id:
                 # B2: a previous process's attempt resolves ONLY with proof that
                 # the recorded backend process is gone; otherwise it is held for
@@ -2712,7 +2712,7 @@ class WorkerAgent:
                     pass
         return total
 
-    def _reconcile_pooled_sessions_once(self) -> Dict[str, int]:
+    def _reconcile_pooled_sessions_once(self) -> dict[str, int]:
         """Close pooled sessions the gateway has already closed, then reap this
         worker's own claude children that no pooled session owns.
 
@@ -2721,12 +2721,12 @@ class WorkerAgent:
         worker restarts. Ids the gateway does not know are left alone.
         """
         closed = 0
-        owned: List[int] = []
+        owned: list[int] = []
         for name, backend in (self._backends or {}).items():
             ids_fn = getattr(backend, "live_session_ids", None)
             if not callable(ids_fn):
                 continue
-            ids: List[str] = [s for s in ids_fn() if not s.startswith("oneoff-")]
+            ids: list[str] = [s for s in ids_fn() if not s.startswith("oneoff-")]
             if ids:
                 resp = self._http.post(
                     "/nodes/sessions/reconcile",
@@ -2764,7 +2764,7 @@ class WorkerAgent:
             try:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=delay)
                 return
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             delay = interval
             try:
@@ -2777,7 +2777,7 @@ class WorkerAgent:
             except Exception as e:
                 logger.warning("event=session_reconcile_failed node_id=%s err=%s", self.cfg.node_id, e)
 
-    def _memory_watchdog_sample(self) -> Optional[dict]:
+    def _memory_watchdog_sample(self) -> dict | None:
         """[A98 O7] Sample this worker process tree's RSS vs a threshold and warn
         BEFORE the OOM-killer fires (the 2026-10-07 incident had NO such trail — a
         background TRAIN + a heavy script almost certainly OOM-killed the daemon with
@@ -3079,12 +3079,12 @@ class WorkerAgent:
 
                 try:
                     await asyncio.wait_for(self._shutdown.wait(), timeout=10)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             pass
 
-    async def _spawn_job_process(self, job: Dict[str, Any]) -> None:
+    async def _spawn_job_process(self, job: dict[str, Any]) -> None:
         """Spawn a detached process for a watched job."""
         from src.core.process_utils import ensure_node_on_path
 
@@ -3197,7 +3197,7 @@ class WorkerAgent:
                             "backend": row.get("backend", ""),
                             "action": row.get("action", ""),
                             "phase": "scheduled",
-                            "started_at": datetime.now(tz=timezone.utc).isoformat(),
+                            "started_at": datetime.now(tz=UTC).isoformat(),
                         }
                         t = asyncio.create_task(self._handle_task(row))
                         self._active[task_id] = t
@@ -3217,12 +3217,12 @@ class WorkerAgent:
                         timeout=wait_sec,
                     )
                     empty_count = 0  # nudge received — reset backoff
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             pass
 
-    async def _fetch_pending(self) -> List[Dict[str, Any]]:
+    async def _fetch_pending(self) -> list[dict[str, Any]]:
         if not await self._controller_state_ready():
             return []
         params = {
@@ -3231,7 +3231,7 @@ class WorkerAgent:
             "limit": str(self.cfg.max_concurrent * 2),
             "accept_unpinned": "true" if self.cfg.accept_unpinned else "false",
         }
-        legacy: List[Dict[str, Any]] = []
+        legacy: list[dict[str, Any]] = []
         for attempt in range(1, 3):
             try:
                 legacy = await asyncio.to_thread(self._http.get, "/tasks/pending", params)
@@ -3243,7 +3243,7 @@ class WorkerAgent:
                     await asyncio.sleep(1)
         return list(legacy or []) + await self._fetch_pending_managed(params)
 
-    async def _fetch_pending_managed(self, params: Dict[str, str]) -> List[Dict[str, Any]]:
+    async def _fetch_pending_managed(self, params: dict[str, str]) -> list[dict[str, Any]]:
         """[A82 Stage 3 rework, B2] Poll protocol-1 pending turns (capability
         negotiated: this carrier declares queue protocol 1). Skipped while new
         managed claims are blocked by an unreconciled result (design §7)."""
@@ -3272,7 +3272,7 @@ class WorkerAgent:
     # Task handling
     # ------------------------------------------------------------------
 
-    async def _handle_task(self, task_row: Dict[str, Any]) -> None:
+    async def _handle_task(self, task_row: dict[str, Any]) -> None:
         from src.core.observability import set_log_context, emit_event
         task_id = task_row.get("id", "unknown")
         session_id = task_row.get("session_id", "")
@@ -3324,7 +3324,7 @@ class WorkerAgent:
                 # envelope and a fenced start. Legacy protocol-0 rows keep the
                 # byte-identical /claim path and execute the poll row.
                 managed = int(task_row.get("queue_protocol", 0) or 0) == 1
-                claim_token: Optional[str] = None
+                claim_token: str | None = None
                 if managed and task_row.get("backend", "") not in await asyncio.to_thread(self._managed_backends):
                     # Fail closed: never claim a managed row for a backend without
                     # a managed execution path (no legacy fallback).
@@ -3363,7 +3363,7 @@ class WorkerAgent:
                     "backend": task_row.get("backend", ""),
                     "action": task_row.get("action", ""),
                     "phase": "running",
-                    "started_at": datetime.now(tz=timezone.utc).isoformat(),
+                    "started_at": datetime.now(tz=UTC).isoformat(),
                 })
                 emit_event("task_claimed", backend=task_row.get("backend", ""))
                 self._heartbeat_now.set()  # push slots_used immediately to the server
@@ -3373,7 +3373,7 @@ class WorkerAgent:
                 # [A82 Stage 3 rework, B2] Write-ahead: durably record that the
                 # backend is ABOUT to be invoked. If this cannot be persisted the
                 # backend is not invoked and the attempt is released (prompt kept).
-                turn_uuid: Optional[str] = None
+                turn_uuid: str | None = None
                 if managed and claim_token:
                     turn_uuid = str(uuid.uuid4())
                     # [A82 Stage 4b rework] Pre-invoke cancel check: an operator
@@ -3491,7 +3491,7 @@ class WorkerAgent:
                     self._inflight_sessions.discard(session_id)
                 self._heartbeat_now.set()  # push slots_used=0 immediately after task ends
 
-    async def _handle_cancel_managed(self, task_row: Dict[str, Any]) -> None:
+    async def _handle_cancel_managed(self, task_row: dict[str, Any]) -> None:
         """[A82 Stage 4b] Deliver an operator cancel to the managed attempt this
         carrier holds for ``payload.target_task_id``. Claims the control row
         (legacy protocol-0 claim), looks the attempt up in the durable claim
@@ -3554,7 +3554,7 @@ class WorkerAgent:
         logger.info("event=cancel_managed_handled target=%s delivered=%s", target, delivered)
         result = {
             "success": True, "output": detail, "errors": [], "files_modified": [],
-            "execution_time": 0.0, "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "execution_time": 0.0, "timestamp": datetime.now(tz=UTC).isoformat(),
             "return_code": 0,
         }
         try:
@@ -3588,7 +3588,7 @@ class WorkerAgent:
             await asyncio.sleep(1)
             waited += 1
 
-    async def _handle_close_session(self, task_row: Dict[str, Any]) -> None:
+    async def _handle_close_session(self, task_row: dict[str, Any]) -> None:
         """Claim + execute a close_session control task outside the slot semaphore.
 
         Claims the task (so it leaves the pending queue and is not re-polled),

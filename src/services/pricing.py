@@ -49,7 +49,7 @@ def _family(input_usd: float, output_usd: float) -> PriceRates:
 # Substring → rates. Keys are matched against a lowercased model id; the longest
 # matching key wins (so "gpt-5.5" never prices "gpt-5.5-pro"). Covers the model
 # families used by the Claude Code and Codex backends today.
-_PRICE_TABLE: Dict[str, PriceRates] = {
+_PRICE_TABLE: dict[str, PriceRates] = {
     "opus": _family(5.0, 25.0),
     # Exact observed model; official platform pricing verified 2026-11-16:
     # https://platform.claude.com/docs/en/about-claude/pricing
@@ -93,22 +93,22 @@ class TokenTotals(BaseModel):
 class CostEstimate(BaseModel):
     """Approximate USD cost for a set of token totals under one model's rates."""
     known: bool
-    model_priced: Optional[str] = None      # the model id the rates were keyed on
-    reason: Optional[str] = None            # populated when known is False
+    model_priced: str | None = None      # the model id the rates were keyed on
+    reason: str | None = None            # populated when known is False
     currency: str = "USD"
-    usd_total: Optional[float] = None
-    usd_input: Optional[float] = None
-    usd_output: Optional[float] = None
-    usd_cache_write: Optional[float] = None
-    usd_cache_read: Optional[float] = None
-    rates: Optional[PriceRates] = None
+    usd_total: float | None = None
+    usd_input: float | None = None
+    usd_output: float | None = None
+    usd_cache_write: float | None = None
+    usd_cache_read: float | None = None
+    rates: PriceRates | None = None
 
 
-def _match_rates(model: Optional[str]) -> Optional[PriceRates]:
+def _match_rates(model: str | None) -> PriceRates | None:
     if not model:
         return None
     needle: str = model.lower()
-    best: Optional[PriceRates] = None
+    best: PriceRates | None = None
     best_len: int = -1
     for key, rates in _PRICE_TABLE.items():
         if key in needle and len(key) > best_len:
@@ -117,18 +117,18 @@ def _match_rates(model: Optional[str]) -> Optional[PriceRates]:
     return best
 
 
-def priced_models() -> List[str]:
+def priced_models() -> list[str]:
     """The model families this module can price (for diagnostics/tests)."""
     return list(_PRICE_TABLE.keys())
 
 
-def estimate_cost(model: Optional[str], totals: TokenTotals) -> CostEstimate:
+def estimate_cost(model: str | None, totals: TokenTotals) -> CostEstimate:
     """Estimate USD cost for ``totals`` under ``model``'s rates.
 
     Returns an honest ``known=False`` estimate (null cost + reason) when the
     model cannot be mapped — never a fabricated number.
     """
-    rates: Optional[PriceRates] = _match_rates(model)
+    rates: PriceRates | None = _match_rates(model)
     if rates is None:
         return CostEstimate(
             known=False,

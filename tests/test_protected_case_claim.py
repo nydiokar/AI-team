@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +21,7 @@ from src.services.session_service import SessionService
 from src.services.session_store import SessionStore
 
 
-NOW = datetime.now(timezone.utc).isoformat()
+NOW = datetime.now(UTC).isoformat()
 
 
 def _session(db: MeshDB, session_id: str, *, machine_id: str = "worker-a") -> None:

@@ -28,11 +28,11 @@ class _FakeHTTP:
     """Records POSTs; can fail once, or gate the consumer thread on demand."""
 
     def __init__(self) -> None:
-        self.calls: List[Tuple[str, Any, int]] = []
+        self.calls: list[tuple[str, Any, int]] = []
         self._lock = threading.Lock()
         self.fail_once = False
         self._failed = False
-        self.gate: Optional[threading.Event] = None  # if set, post() blocks until released
+        self.gate: threading.Event | None = None  # if set, post() blocks until released
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
         if self.gate is not None:
@@ -49,8 +49,8 @@ class _FakeHTTP:
             return len(self.calls)
 
 
-def _activity(**over: Any) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
+def _activity(**over: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "event": "task_activity",
         "session_id": "s" * 12,
         "task_id": "task_abc",

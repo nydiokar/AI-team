@@ -5,7 +5,7 @@ import asyncio
 import contextlib
 import json
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -19,7 +19,7 @@ from tests.test_turn_queue_producer1 import (  # noqa: F401 — autouse fixtures
 )
 from tests.stage8a_legacy import unenrolled
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 def _links(db, case_id):
@@ -232,7 +232,7 @@ def test_R5_offline_carrier_refused_at_admission(tmp_path, monkeypatch, queue_fo
 
 def test_R5b_stale_heartbeat_counts_as_dead(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
-    old = (datetime.now(tz=timezone.utc) - timedelta(hours=1)).isoformat()
+    old = (datetime.now(tz=UTC) - timedelta(hours=1)).isoformat()
     db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'", (old,))
     assert db.node_managed_backends("worker-a") == []
 

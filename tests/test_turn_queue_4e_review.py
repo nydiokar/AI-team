@@ -1,7 +1,7 @@
 """Stage 4e adversarial races at the canonical DB transaction boundary."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -11,7 +11,7 @@ from src.core.interfaces import Session, SessionStatus
 from src.orchestrator import TaskOrchestrator
 
 
-NOW = datetime(2026, 9, 28, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 9, 28, tzinfo=UTC).isoformat()
 
 
 def _session(db: MeshDB, sid: str) -> None:

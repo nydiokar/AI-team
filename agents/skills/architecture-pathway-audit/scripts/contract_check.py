@@ -30,7 +30,8 @@ import subprocess
 import sys
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
+from collections.abc import Iterator
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -51,8 +52,8 @@ LIMITS: list[str] = [
 
 class StoreRule(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    writers: Optional[list[str]] = None
-    readers: Optional[list[str]] = None
+    writers: list[str] | None = None
+    readers: list[str] | None = None
 
     @model_validator(mode='after')
     def _requires_constraint(self) -> StoreRule:
@@ -122,7 +123,7 @@ class Contract(BaseModel):
             if isinstance(v, dict) else v
 
     @model_validator(mode='after')
-    def _asserts_something(self) -> 'Contract':
+    def _asserts_something(self) -> Contract:
         if not (self.retired or self.retired_patterns or any(self.forbidden_in.values()) or self.stores):
             raise ValueError('contract asserts nothing (no retired, retired_patterns, forbidden_in or stores)')
         return self
@@ -225,11 +226,11 @@ def scan_python(
     return list(uniq.values()), _accesses(tree, rel, sql_limits)
 
 
-def _git(repo: Path, *args: str, data: Optional[bytes] = None) -> bytes:
+def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
     return subprocess.run(['git', '-C', str(repo), *args], input=data, check=True, capture_output=True, timeout=60).stdout
 
 
-def _files(repo: Path, rev: Optional[str], scope: list[str]) -> Iterator[tuple[str, bytes | None]]:
+def _files(repo: Path, rev: str | None, scope: list[str]) -> Iterator[tuple[str, bytes | None]]:
     """Bounded blobs for every selected path. None denotes unsupported input."""
     spec: list[str] = [] if '.' in scope else scope
     if rev is None:
@@ -283,7 +284,7 @@ def _allowed(acc: dict[str, Any], globs: list[str]) -> bool:
 
 
 def check(
-    contract: Contract, repo: Path, rev: Optional[str], *, run: AuditRun | None = None,
+    contract: Contract, repo: Path, rev: str | None, *, run: AuditRun | None = None,
     generated_report: str | None = None,
 ) -> dict[str, Any]:
     run = run or AuditRun()
@@ -353,8 +354,8 @@ def check(
         hits += [{'rule': r, **o} for r in rules]
     stores: dict[str, StoreRule] = {k.lower(): v for k, v in contract.stores.items()}
     for a in acc:
-        rule: Optional[StoreRule] = stores.get(a['table'])
-        globs: Optional[list[str]] = None if rule is None else (rule.writers if a['mode'] == 'write' else rule.readers)
+        rule: StoreRule | None = stores.get(a['table'])
+        globs: list[str] | None = None if rule is None else (rule.writers if a['mode'] == 'write' else rule.readers)
         if globs is not None and not _allowed(a, globs):
             role: str = 'writers' if a['mode'] == 'write' else 'readers'
             hits.append({'rule': f'store:{a["table"]}:{role}', 'token': a['table'], 'kind': a['mode'],
@@ -365,7 +366,7 @@ def check(
     waived: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     for h in sorted(hits, key=lambda h: (h['rule'], h['file'], h['line'], h['kind'])):
-        w: Optional[Waiver] = next((w for w in contract.waivers
+        w: Waiver | None = next((w for w in contract.waivers
                                     if fnmatch(h['rule'], w.match) and fnmatch(h['file'], w.path)), None)
         if h['kind'] == 'doc':
             notes.append(h)
@@ -417,7 +418,7 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
     return '\n'.join(lines)
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--contract', required=True, help='packet .md with one ```arch-contract block, or a .yaml file')
     ap.add_argument('--repo', default='.')

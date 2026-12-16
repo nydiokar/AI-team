@@ -23,10 +23,11 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Deque, Literal, Optional, Sequence
+from typing import Deque, Literal, Optional
+from collections.abc import Sequence
 
 from pydantic import BaseModel
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -51,7 +52,7 @@ RouteKey = tuple[str, str, str]
 
 _lock: threading.Lock = threading.Lock()
 _routes: dict[RouteKey, list[float]] = {}
-_ring: Deque["Rollup"] = deque(maxlen=_RING_SIZE)
+_ring: deque["Rollup"] = deque(maxlen=_RING_SIZE)
 _task: Optional["asyncio.Task[None]"] = None
 
 
@@ -131,7 +132,7 @@ class _Raw(BaseModel):
     majflt: int
     mem_avail_kb: int
     swap_used_kb: int
-    temp_c: Optional[float]
+    temp_c: float | None
     proc_jiffies: int
     proc_rss_kb: int
     proc_threads: int
@@ -160,7 +161,7 @@ class HostSample(BaseModel):
 
 
 def _read(path: str) -> str:
-    with open(path, "r") as f:
+    with open(path) as f:
         return f.read()
 
 
@@ -171,7 +172,7 @@ def _kv_kb(text: str, key: str) -> int:
     return 0
 
 
-def _disk_counters(devno: Optional[tuple[int, int]]) -> list[int]:
+def _disk_counters(devno: tuple[int, int] | None) -> list[int]:
     """[reads, sectors_r, ms_r, writes, sectors_w, ms_w, ms_io] for the probed device."""
     if devno is None:
         return []
@@ -182,7 +183,7 @@ def _disk_counters(devno: Optional[tuple[int, int]]) -> list[int]:
     return []
 
 
-def _read_raw(devno: Optional[tuple[int, int]]) -> Optional[_Raw]:
+def _read_raw(devno: tuple[int, int] | None) -> _Raw | None:
     try:
         stat = _read("/proc/stat").splitlines()
         cpu = [int(x) for x in stat[0].split()[1:9]]
@@ -192,7 +193,7 @@ def _read_raw(devno: Optional[tuple[int, int]]) -> Optional[_Raw]:
         mem = _read("/proc/meminfo")
         self_stat = _read("/proc/self/stat").rsplit(")", 1)[1].split()
         try:
-            temp: Optional[float] = int(_read("/sys/class/thermal/thermal_zone0/temp")) / 1000.0
+            temp: float | None = int(_read("/sys/class/thermal/thermal_zone0/temp")) / 1000.0
         except (OSError, ValueError):
             temp = None
         return _Raw(
@@ -316,7 +317,7 @@ def _rollup(window_s: float, lags_ms: list[float], samples: list[HostSample],
     total_ms = {k: r[1] for k, r in routes.items()}
     per_route.sort(key=lambda x: total_ms[(x.component, x.method, x.route)], reverse=True)
     return Rollup(
-        ts=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        ts=datetime.now(UTC).isoformat(timespec="seconds"),
         window_s=round(window_s, 1),
         lag_p95_ms=round(_quantile(lags, 0.95), 1),
         lag_max_ms=round(lags[-1], 1) if lags else 0.0,
@@ -433,8 +434,8 @@ def _write(sink: RotatingFileHandler, roll: Rollup) -> None:
     sink.emit(logging.makeLogRecord({"msg": roll.model_dump_json(), "args": None}))
 
 
-async def _run(sink: Optional[RotatingFileHandler], devno: Optional[tuple[int, int]]) -> None:
-    prev: Optional[_Raw] = _read_raw(devno)
+async def _run(sink: RotatingFileHandler | None, devno: tuple[int, int] | None) -> None:
+    prev: _Raw | None = _read_raw(devno)
     lags: list[float] = []
     samples: list[HostSample] = []
     ticks: int = 0
@@ -467,8 +468,8 @@ def start(logs_dir: str) -> None:
     global _task
     if _task is not None and not _task.done():
         return
-    devno: Optional[tuple[int, int]] = None
-    sink: Optional[RotatingFileHandler] = None
+    devno: tuple[int, int] | None = None
+    sink: RotatingFileHandler | None = None
     try:
         st = os.stat(logs_dir if os.path.isdir(logs_dir) else ".")
         devno = (os.major(st.st_dev), os.minor(st.st_dev))

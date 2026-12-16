@@ -15,10 +15,10 @@ from config import config
 class PathResolution:
     ok: bool
     input_path: str
-    resolved_path: Optional[str] = None
+    resolved_path: str | None = None
     error: str = ""
-    suggestions: List[str] = field(default_factory=list)
-    available_dirs: List[str] = field(default_factory=list)
+    suggestions: list[str] = field(default_factory=list)
+    available_dirs: list[str] = field(default_factory=list)
 
 
 class PathResolver:
@@ -26,14 +26,14 @@ class PathResolver:
 
     def __init__(
         self,
-        base_cwd: Optional[str] = None,
-        allowed_root: Optional[str] = None,
+        base_cwd: str | None = None,
+        allowed_root: str | None = None,
     ) -> None:
         self.base_cwd = self._resolve_existing_dir(base_cwd)
         self.allowed_root = self._resolve_existing_dir(allowed_root)
 
     @classmethod
-    def from_config(cls) -> "PathResolver":
+    def from_config(cls) -> PathResolver:
         return cls(
             base_cwd=getattr(config.claude, "base_cwd", None),
             allowed_root=getattr(config.claude, "allowed_root", None),
@@ -98,7 +98,7 @@ class PathResolver:
             available_dirs=self.list_child_directories(resolved),
         )
 
-    def resolve_execution_path(self, raw_path: Optional[str]) -> Optional[str]:
+    def resolve_execution_path(self, raw_path: str | None) -> str | None:
         """Resolve a task working directory without scanning the workspace."""
         raw_path = (raw_path or "").strip()
         if not raw_path:
@@ -117,7 +117,7 @@ class PathResolver:
             return str(resolved)
         return str(self.base_cwd) if self.base_cwd else None
 
-    def list_root_directories(self, limit: int = 12) -> List[str]:
+    def list_root_directories(self, limit: int = 12) -> list[str]:
         root = self.allowed_root or self.base_cwd
         if root is None:
             return []
@@ -129,7 +129,7 @@ class PathResolver:
         limit: int = 12,
         include_hidden: bool = False,
         sort_by_recent: bool = False,
-    ) -> List[str]:
+    ) -> list[str]:
         try:
             path = raw_path if isinstance(raw_path, Path) else Path(raw_path)
             path = path.resolve()
@@ -146,7 +146,7 @@ class PathResolver:
         except Exception:
             return []
 
-    def _coerce_candidate(self, raw_path: str) -> Optional[Path]:
+    def _coerce_candidate(self, raw_path: str) -> Path | None:
         user_path = Path(raw_path)
         if user_path.is_absolute():
             return user_path
@@ -168,8 +168,8 @@ class PathResolver:
         except Exception:
             return False
 
-    def _suggest_missing_path(self, missing: Path, limit: int = 8) -> List[str]:
-        suggestions: List[str] = []
+    def _suggest_missing_path(self, missing: Path, limit: int = 8) -> list[str]:
+        suggestions: list[str] = []
         parent = missing.parent
         target_name = missing.name
 
@@ -183,7 +183,7 @@ class PathResolver:
 
         return suggestions[:limit]
 
-    def _available_dirs_for_parent(self, parent: Path) -> List[str]:
+    def _available_dirs_for_parent(self, parent: Path) -> list[str]:
         try:
             if not parent.exists() or not parent.is_dir():
                 return []
@@ -192,7 +192,7 @@ class PathResolver:
             return []
 
     @staticmethod
-    def _resolve_existing_dir(raw_path: Optional[str]) -> Optional[Path]:
+    def _resolve_existing_dir(raw_path: str | None) -> Path | None:
         if not raw_path:
             return None
         try:

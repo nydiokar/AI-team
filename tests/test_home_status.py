@@ -1,5 +1,5 @@
 """Home projections use ledger truth and bounded, fresh provider observations."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from src.control.db import MeshDB
 from src.control.home_status import node_activity, codex_usage
@@ -25,7 +25,7 @@ def test_node_counts_include_old_sessions_and_use_managed_ledger(tmp_path):
 
 def test_codex_usage_expires_and_does_not_turn_context_into_plan_usage(tmp_path):
     db = MeshDB(str(tmp_path / 'mesh.db'))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     event = build_event('model.session_usage', turn_id='turn', session_id='s',
                         invocation_id='inv', node_id='node', backend='codex',
                         emitter_process_instance_id='test', source='backend', event_time=now,
@@ -42,7 +42,7 @@ def test_codex_usage_expires_and_does_not_turn_context_into_plan_usage(tmp_path)
 
 def test_codex_usage_chooses_latest_per_node_window_and_rejects_invalid(tmp_path):
     db = MeshDB(str(tmp_path / 'mesh.db'))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for i, pct in enumerate([90, 12, 101]):
         event = build_event('model.session_usage', turn_id='turn', node_id='node',
                             backend='codex', emitter_process_instance_id='test', source='backend',

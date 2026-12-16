@@ -22,7 +22,7 @@ import logging
 import re
 from urllib.parse import urlencode
 from urllib.request import urlopen
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Optional
 
 from src.services.result_text import session_reply_text, short_failure_reason, format_file_change_lines, trim_reply_for_chat
@@ -69,7 +69,7 @@ class NotificationService:
         self._cost_alert_sent: set = set()  # {(utc_day, rule, scope)}
 
     @property
-    def _telegram(self) -> Optional[Any]:
+    def _telegram(self) -> Any | None:
         return getattr(self._orchestrator, "telegram_interface", None)
 
     # ------------------------------------------------------------------
@@ -81,8 +81,8 @@ class NotificationService:
         task_id: str,
         result: Any,
         *,
-        session: Optional[Any] = None,
-        chat_id: Optional[int] = None,
+        session: Any | None = None,
+        chat_id: int | None = None,
         prefix: str = "",
         reliable: bool = False,
     ) -> None:
@@ -135,9 +135,9 @@ class NotificationService:
     def _maybe_push_outcome(
         self,
         task_id: str,
-        session_id: Optional[str],
+        session_id: str | None,
         result: Any,
-        session: Optional[Any],
+        session: Any | None,
         *,
         success: bool,
     ) -> None:
@@ -313,7 +313,7 @@ class NotificationService:
         )
 
     @staticmethod
-    def _project_name(repo_path: Optional[str]) -> Optional[str]:
+    def _project_name(repo_path: str | None) -> str | None:
         """Last path segment, splitting on both ``/`` and ``\\`` — worker nodes may
         report Windows paths (e.g. ``C:\\Users\\...\\AI-team``) to this Linux
         gateway, where ``os.path.basename`` only recognizes ``/``."""
@@ -330,8 +330,8 @@ class NotificationService:
         self,
         task_id: str,
         *,
-        session: Optional[Any] = None,
-        chat_id: Optional[int] = None,
+        session: Any | None = None,
+        chat_id: int | None = None,
         elapsed_min: int = 0,
         remaining_min: int = 0,
     ) -> None:
@@ -368,8 +368,8 @@ class NotificationService:
         self,
         message: str,
         *,
-        task_id: Optional[str] = None,
-        chat_id: Optional[int] = None,
+        task_id: str | None = None,
+        chat_id: int | None = None,
     ) -> None:
         """Notify about a system-level error."""
         from src.core.observability import emit_event
@@ -390,13 +390,13 @@ class NotificationService:
         *,
         case_id: str,
         mode: str,
-        estimate_usd: Optional[float],
+        estimate_usd: float | None,
         estimate_known: bool,
-        reset_at: Optional[str] = None,
+        reset_at: str | None = None,
         objective: str = "",
         auto: bool = False,
-        chat_id: Optional[int] = None,
-        session_id: Optional[str] = None,
+        chat_id: int | None = None,
+        session_id: str | None = None,
     ) -> None:
         """[quota-resume] Tell the operator their quota came back and a Case is
         waiting on a decision — on BOTH channels, because this is the one moment
@@ -487,8 +487,8 @@ class NotificationService:
         *,
         message_id: str,
         recipient_session_id: str,
-        about_task_id: Optional[str],
-        case_id: Optional[str],
+        about_task_id: str | None,
+        case_id: str | None,
         reason: str,
         attempts: int,
     ) -> None:
@@ -524,7 +524,7 @@ class NotificationService:
                 logger.warning("notify_inbox_dead_letter telegram failed msg=%s err=%s", message_id, e)
 
     def _maybe_push_case_resume(
-        self, *, case_id: str, title: str, body: str, session_id: Optional[str] = None,
+        self, *, case_id: str, title: str, body: str, session_id: str | None = None,
     ) -> None:
         """Detached Web Push for a resume proposal. Mirrors ``_maybe_push_outcome``
         (same bounded fan-out, same never-raise contract); only the deep link and
@@ -589,7 +589,7 @@ class NotificationService:
         lost_sessions: int,
         old_incarnation: str = "",
         new_incarnation: str = "",
-        chat_id: Optional[int] = None,
+        chat_id: int | None = None,
     ) -> None:
         """[A98 O5] Tell the operator a worker/node restarted and how many sessions
         it touched — the signal that was MISSING in the 2026-10-07 incident (the
@@ -702,4 +702,4 @@ class NotificationService:
 
 def _utc_now() -> datetime:
     """Clock seam for the budget-alert dedupe day (patched in tests)."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)

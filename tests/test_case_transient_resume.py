@@ -24,7 +24,7 @@ duck-typed ``self`` — no paid CLI, no live backend, no network.
 
 import asyncio
 import socket
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -49,11 +49,11 @@ from src.orchestrator import (
 # --------------------------------------------------------------------------- #
 
 def _iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class _FakeSession:

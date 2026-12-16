@@ -12,7 +12,7 @@ tests pin the four acceptance criteria of issue #177:
 
 No paid Claude/Codex CLI is invoked (test cost guard).
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -24,7 +24,7 @@ from src.control.db import (
 )
 from tests.stage8a_legacy import enqueue_pre_cutover
 
-NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC)
 GRACE = 1800          # 30 min
 MAX_AGE = 604800      # 7 days
 

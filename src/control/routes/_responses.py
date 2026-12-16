@@ -30,7 +30,7 @@ class CommandResult(BaseModel):
     a structured refusal carried on a 200, not an HTTP error."""
 
     ok: bool
-    reason: Optional[str] = None
+    reason: str | None = None
 
 
 class TokenTotals(BaseModel):

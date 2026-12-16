@@ -10,7 +10,7 @@ seam or a manual review. Pydantic (per project rules); no ``@staticmethod``; typ
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -27,7 +27,7 @@ GovernorDecision = Literal[
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class GovernorReviewMetric(BaseModel):
@@ -36,7 +36,7 @@ class GovernorReviewMetric(BaseModel):
     schema_version: int = SCHEMA_VERSION
     recorded_at: str = Field(default_factory=_utc_now_iso)
     case_id: str
-    milestone_id: Optional[str] = None
+    milestone_id: str | None = None
     pass_kind: PassKind
     decision: GovernorDecision
     reviews_performed: int = 1
@@ -48,13 +48,13 @@ class GovernorReviewMetric(BaseModel):
     findings_rebutted: int = 0
     findings_deferred: int = 0
     rework_completed_preclosure: int = 0
-    review_latency_seconds: Optional[float] = None
-    model_consumption_usd: Optional[float] = None
+    review_latency_seconds: float | None = None
+    model_consumption_usd: float | None = None
     escaped_defects_found_postclosure: int = 0
 
 
 def append_metric(
-    metric: GovernorReviewMetric, ledger_path: Optional[Path] = None
+    metric: GovernorReviewMetric, ledger_path: Path | None = None
 ) -> Path:
     """Append one metric as a JSON line. Creates the ledger (and parents) if absent.
 
@@ -68,12 +68,12 @@ def append_metric(
     return path
 
 
-def read_metrics(ledger_path: Optional[Path] = None) -> List[GovernorReviewMetric]:
+def read_metrics(ledger_path: Path | None = None) -> list[GovernorReviewMetric]:
     """Read all metrics from the ledger (empty list if it does not exist)."""
     path: Path = ledger_path or _DEFAULT_LEDGER
     if not path.is_file():
         return []
-    out: List[GovernorReviewMetric] = []
+    out: list[GovernorReviewMetric] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line:

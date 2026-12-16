@@ -92,9 +92,9 @@ class MeshHealth:
         """
         return not self._degraded
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self) -> dict[str, Any]:
         """Diagnostic snapshot suitable for embedding in ``/health``."""
-        recent_checks: List[Optional[bool]] = list(self._results)
+        recent_checks: list[bool | None] = list(self._results)
         return {
             "degraded": self._degraded,
             "consecutive_failures": self._consecutive_failures,
@@ -114,7 +114,7 @@ class MeshHealth:
 # Module-level singleton
 # ---------------------------------------------------------------------------
 
-_health: Optional[MeshHealth] = None
+_health: MeshHealth | None = None
 
 
 def get_mesh_health() -> MeshHealth:

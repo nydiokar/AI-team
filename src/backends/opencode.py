@@ -55,7 +55,7 @@ def _mcp_jobs_configured() -> bool:
 
 # Repo-level lock: only one mutating OpenCode run per repo path at a time.
 # Key: normalised absolute repo path string.  Value: threading.Lock().
-_repo_locks: Dict[str, threading.Lock] = {}
+_repo_locks: dict[str, threading.Lock] = {}
 _repo_locks_mutex = threading.Lock()
 
 
@@ -67,7 +67,7 @@ def _get_repo_lock(repo_path: str) -> threading.Lock:
         return _repo_locks[key]
 
 
-def _run_git(cwd: str, args: List[str], timeout: int = 10) -> Optional[str]:
+def _run_git(cwd: str, args: list[str], timeout: int = 10) -> str | None:
     try:
         result = subprocess.run(
             ["git", *args],
@@ -84,7 +84,7 @@ def _run_git(cwd: str, args: List[str], timeout: int = 10) -> Optional[str]:
         return None
 
 
-def _git_changed_files(cwd: str) -> List[str]:
+def _git_changed_files(cwd: str) -> list[str]:
     out = _run_git(cwd, ["status", "--porcelain"])
     if not out:
         return []
@@ -244,7 +244,7 @@ class _ManagedTurn(BaseModel):
     phase: str = "reserved"                 # reserved | submitted | held
     cancel_armed: bool = False
     cancel_delivered: bool = False
-    server_identity: Optional[Dict[str, Any]] = None
+    server_identity: dict[str, Any] | None = None
     forgotten: bool = False                 # [m4] terminal server-side: no late delivery
 
 
@@ -263,7 +263,7 @@ def _native_store_path() -> Path:
     return Path(root) / "opencode-native-sessions.sqlite3"
 
 
-def _native_store(sql: str, args: tuple) -> List[tuple]:
+def _native_store(sql: str, args: tuple) -> list[tuple]:
     path = _native_store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=5)
@@ -346,7 +346,7 @@ def _native_token_total(steps: tuple[dict, ...]) -> dict:
     return {**totals, "cache": cache_totals} if totals or cache_totals else {}
 
 
-def _http_status(err: Optional[str]) -> Optional[int]:
+def _http_status(err: str | None) -> int | None:
     """HTTP status code embedded in an ``OpenCodeServerBackend._http`` error."""
     m = re.match(r"HTTP (\d{3}) ", err or "")
     return int(m.group(1)) if m else None
@@ -362,18 +362,18 @@ class OpenCodeServerBackend(CodingBackend):
         self._native_data = data_home.expanduser().resolve()
         self._authorization = ""
         self._native_http = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirect())
-        self._procs: Dict[str, subprocess.Popen] = {}   # resolved dir -> process
-        self._base_urls: Dict[str, str] = {}            # resolved dir -> base URL
+        self._procs: dict[str, subprocess.Popen] = {}   # resolved dir -> process
+        self._base_urls: dict[str, str] = {}            # resolved dir -> base URL
         self._lock = threading.Lock()      # guards _procs / _base_urls
         self._repo_capacity = threading.BoundedSemaphore(8)
         self._server_slots = threading.BoundedSemaphore(8)
         self._server_slot_keys: set[str] = set()
         # [A82 Step 4b] managed-turn bookkeeping (memory only).
-        self._managed: Dict[str, _ManagedTurn] = {}          # turn_uuid -> attempt
+        self._managed: dict[str, _ManagedTurn] = {}          # turn_uuid -> attempt
         self._armed_cancels: set[str] = set()                # cancels for not-yet-seen turns
-        self._native: Dict[str, tuple[str, str]] = {}        # gateway sid -> (server key, native id)
-        self._refused_since: Dict[str, float] = {}           # [m6] server key -> first refusal (monotonic)
-        self._refused_last: Dict[str, float] = {}            # [m6] server key -> latest refusal (monotonic)
+        self._native: dict[str, tuple[str, str]] = {}        # gateway sid -> (server key, native id)
+        self._refused_since: dict[str, float] = {}           # [m6] server key -> first refusal (monotonic)
+        self._refused_last: dict[str, float] = {}            # [m6] server key -> latest refusal (monotonic)
 
     def _server_key(self, repo_path: str) -> str:
         return str(self._native_data) if repo_path else ""
@@ -407,7 +407,7 @@ class OpenCodeServerBackend(CodingBackend):
         return self._send_message(session, message, turn=turn, kind="turn",
                                   telemetry_context=telemetry_context, telemetry_sink=telemetry_sink)
 
-    def run_oneoff(self, cwd: str, message: str, *, turn: Optional[TurnControl] = None,
+    def run_oneoff(self, cwd: str, message: str, *, turn: TurnControl | None = None,
                    telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
         """[R1] A throwaway ``Session`` + :meth:`create_session` with its own
         ``turn_control``. The temporary native session is deleted afterwards."""
@@ -495,7 +495,7 @@ class OpenCodeServerBackend(CodingBackend):
     _MANAGED_RECONCILE_TRIES: int = 5
     _UNREACHABLE_TERMINATE_SEC: float = 60.0  # [m6] a LIVE serve refusing connections this long
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """Fail closed. OpenCode's only MCP seams are per server PROCESS
         (``opencode.json`` / ``OPENCODE_CONFIG_CONTENT`` at launch) or per
         directory INSTANCE (``POST /mcp``, "add MCP server to the system"); there
@@ -535,7 +535,7 @@ class OpenCodeServerBackend(CodingBackend):
                 entry.cancel_armed = True
             self._managed[entry.turn_uuid] = entry
 
-    def _managed_native_session(self, entry: _ManagedTurn, session: Session, start: float) -> Optional[ExecutionResult]:
+    def _managed_native_session(self, entry: _ManagedTurn, session: Session, start: float) -> ExecutionResult | None:
         """Resolve the native session. A saved native id the server no longer
         knows is recovery — never re-created. [A82 step 4 rework, m7] A first
         turn's session is NOT created here: ``_managed_create_native`` does it
@@ -593,7 +593,7 @@ class OpenCodeServerBackend(CodingBackend):
                 self._native[entry.session_id] = (key, oc_id)
         return None
 
-    def _managed_create_native(self, entry: _ManagedTurn, session: Session, start: float) -> Optional[ExecutionResult]:
+    def _managed_create_native(self, entry: _ManagedTurn, session: Session, start: float) -> ExecutionResult | None:
         """[A82 step 4 rework, m7] Create a first turn's native session — only
         after every gate passed — and record it write-ahead (before the prompt
         is submitted) so a recovery on this turn keeps it."""
@@ -750,7 +750,7 @@ class OpenCodeServerBackend(CodingBackend):
             self._record_managed_process(entry, turn)
             stop_reader = threading.Event()
             reader_ready = threading.Event()
-            state: Dict[str, Any] = {"owned_id": entry.message_id}
+            state: dict[str, Any] = {"owned_id": entry.message_id}
             activity = threading.Thread(
                 target=self._read_activity_events,
                 args=(key, oc_id, telemetry_context, telemetry_sink, stop_reader, reader_ready, turn, state),
@@ -1200,7 +1200,7 @@ class OpenCodeServerBackend(CodingBackend):
             state["native_activity"] = activity
 
     # -- native probes --------------------------------------------------- #
-    def _native_status(self, key: str, oc_id: str) -> Optional[str]:
+    def _native_status(self, key: str, oc_id: str) -> str | None:
         if not key or not oc_id or not self._base_urls.get(key):
             return None
         active, err = self._http(key, "GET", "/api/session/active", timeout=5)
@@ -1209,7 +1209,7 @@ class OpenCodeServerBackend(CodingBackend):
             return None
         return "busy" if oc_id in data else "idle"
 
-    def _running_is_ours(self, entry: _ManagedTurn) -> Optional[bool]:
+    def _running_is_ours(self, entry: _ManagedTurn) -> bool | None:
         if self._native_status(entry.key, entry.oc_session_id) != "busy":
             return None
         try:
@@ -1218,7 +1218,7 @@ class OpenCodeServerBackend(CodingBackend):
         except InvalidTranscript:
             return False
 
-    def _abort_if_ours(self, entry: _ManagedTurn) -> Optional[bool]:
+    def _abort_if_ours(self, entry: _ManagedTurn) -> bool | None:
         ours = self._running_is_ours(entry)
         if not ours:
             return ours
@@ -1230,7 +1230,7 @@ class OpenCodeServerBackend(CodingBackend):
             entry.cancel_delivered = True
         return True
 
-    def _entry_in_flight(self, entry: _ManagedTurn) -> Optional[bool]:
+    def _entry_in_flight(self, entry: _ManagedTurn) -> bool | None:
         if entry.server_identity and process_gone_proof(entry.server_identity):
             return False
         status = self._native_status(entry.key, entry.oc_session_id)
@@ -1289,7 +1289,7 @@ class OpenCodeServerBackend(CodingBackend):
             success = False
 
         # Collect git diff
-        files_modified: List[str] = []
+        files_modified: list[str] = []
         git_diff_stat = ""
         git_diff = ""
         if cwd:
@@ -1317,7 +1317,7 @@ class OpenCodeServerBackend(CodingBackend):
                     "permission/allowed paths or keep actions inside the repo."
                 )
 
-        parsed_output: Dict[str, Any] = {
+        parsed_output: dict[str, Any] = {
             "git_diff_stat": git_diff_stat,
             "git_diff": git_diff,
             "tokens": last.get("tokens"),
@@ -1344,7 +1344,7 @@ class OpenCodeServerBackend(CodingBackend):
     def _read_activity_events(
         self, key: str, oc_session_id: str, telemetry_context: Any, telemetry_sink: Any,
         stop: threading.Event, ready: threading.Event, turn: TurnControl,
-        reader_state: Dict[str, Any],
+        reader_state: dict[str, Any],
     ) -> None:
         """Read bounded OpenCode SSE frames and forward only safe structural
         labels. Every native event of OUR turn calls ``turn.touch()`` so a long
@@ -1386,7 +1386,7 @@ class OpenCodeServerBackend(CodingBackend):
                                               telemetry_sink, reader_state)
                     if not stop.wait(0.1):
                         continue
-                except (TimeoutError, socket.timeout, OSError, urllib.error.URLError):
+                except (TimeoutError, OSError, urllib.error.URLError):
                     if stop.wait(0.1):
                         break
         except Exception:
@@ -1395,7 +1395,7 @@ class OpenCodeServerBackend(CodingBackend):
             pass
     def _emit_tool_telemetry(
         self, context: Any, sink: Any, tool_name: str, tool_call_id: str, state: Any,
-        progress: Dict[str, Any],
+        progress: dict[str, Any],
     ) -> None:
         if context is None or sink is None or not tool_call_id or state not in ("running", "completed", "error"):
             return
@@ -1508,7 +1508,7 @@ class OpenCodeServerBackend(CodingBackend):
         finally:
             os.close(fd)
 
-    def _ensure_server(self, key: str, repo_path: str) -> Optional[str]:
+    def _ensure_server(self, key: str, repo_path: str) -> str | None:
         """Start the private store's server and verify its version and process ID."""
         # Cost guard: blocked under test mode unless OpenCode e2e is opted in.
         from src.core.test_guard import assert_live_calls_allowed
@@ -1637,7 +1637,7 @@ class OpenCodeServerBackend(CodingBackend):
         key: str,
         method: str,
         path: str,
-        body: Optional[Dict[str, Any]] = None,
+        body: dict[str, Any] | None = None,
         timeout: int = 300,
     ) -> tuple:
         """Make an HTTP request against the server for `key`. Returns (parsed_json, error_str_or_None).
@@ -1670,7 +1670,7 @@ class OpenCodeServerBackend(CodingBackend):
             self._refused_since.pop(key, None)
             err.close()
             return {}, f"HTTP {err.code} from OpenCode ({method} {path})"
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             return {}, f"opencode request timed out ({method} {path}) after {timeout}s"
         except (ConnectionRefusedError, ConnectionResetError, OSError) as e:
             # [A82 step 4 rework, m6] A transport error is not proof the SHARED
@@ -1716,7 +1716,7 @@ class OpenCodeServerBackend(CodingBackend):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _session_model(session: Session) -> Optional[str]:
+    def _session_model(session: Session) -> str | None:
         # Resolve via the shared catalog logic: session.model → config default →
         # catalog default.
         try:
@@ -1730,7 +1730,7 @@ class OpenCodeServerBackend(CodingBackend):
                 return None
 
     @staticmethod
-    def _session_agent(session: Session) -> Optional[str]:
+    def _session_agent(session: Session) -> str | None:
         meta = session.task_history[-1] if session.task_history else {}
         explicit = meta.get("opencode_agent") or None
         if explicit:
@@ -1742,7 +1742,7 @@ class OpenCodeServerBackend(CodingBackend):
             return None
 
     @staticmethod
-    def _parse_model(model_str: Optional[str]) -> tuple:
+    def _parse_model(model_str: str | None) -> tuple:
         """Split 'provider/model' into (model_id, provider_id). Falls back to bare model ID.
 
         Hardened against malformed input: a string like 'big-pickle/' or '/big-pickle'

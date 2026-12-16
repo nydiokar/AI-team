@@ -53,7 +53,7 @@ def _valid_vapid_public_key(key: str) -> bool:
     return len(raw) == 65 and raw[0] == 0x04
 
 
-def push_available(cfg: Any, db: Any) -> tuple[bool, Optional[str]]:
+def push_available(cfg: Any, db: Any) -> tuple[bool, str | None]:
     """Return (available, reason). Available iff VAPID configured (and the public
     key is a valid EC point), pywebpush importable, and a DB is present. ``reason``
     explains why not, for the UI/operator."""
@@ -78,9 +78,9 @@ def build_task_payload(
     *,
     title: str,
     body: str,
-    task_id: Optional[str],
-    session_id: Optional[str],
-    url: Optional[str],
+    task_id: str | None,
+    session_id: str | None,
+    url: str | None,
 ) -> dict:
     """Assemble the sanitized push payload consumed by the service worker.
 
@@ -103,7 +103,7 @@ class PushService:
         self._cfg = cfg
         self._db = db
 
-    def available(self) -> tuple[bool, Optional[str]]:
+    def available(self) -> tuple[bool, str | None]:
         return push_available(self._cfg, self._db)
 
     def _enabled_sub_count(self) -> int:
@@ -161,7 +161,7 @@ class PushService:
                         asyncio.to_thread(self._send_blocking, sub, data),
                         timeout=float(getattr(push_cfg, "send_timeout_sec", 5.0)),
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     self._safe(self._db.mark_push_error, sub.get("endpoint"), "timeout")
                 except Exception as e:
                     self._handle_send_error(sub, e)
@@ -221,7 +221,7 @@ class PushService:
             logger.debug("event=push_db_side_effect_failed err=%s", e)
 
 
-def _status_of(err: Exception) -> Optional[int]:
+def _status_of(err: Exception) -> int | None:
     """Best-effort extraction of an HTTP status from a pywebpush error."""
     resp = getattr(err, "response", None)
     code = getattr(resp, "status_code", None)

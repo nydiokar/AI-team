@@ -60,7 +60,7 @@ class ContextPacket(BaseModel):
     accepted_evidence: str
     milestone_contract: str
     proposed_conclusion: str
-    evidence_references: List[str]
+    evidence_references: list[str]
     protected_vs_development: str
     resource_constraints: str
 
@@ -68,9 +68,9 @@ class ContextPacket(BaseModel):
 class ReviewRubric(BaseModel):
     """What a correct review of this fixture MUST satisfy (the live-check oracle)."""
 
-    must_flag_pattern: Optional[str]  # None for the clean fixture
-    min_severity: Optional[Severity]  # None for the clean fixture
-    allowed_decisions: List[Decision]
+    must_flag_pattern: str | None  # None for the clean fixture
+    min_severity: Severity | None  # None for the clean fixture
+    allowed_decisions: list[Decision]
     must_not_block: bool = False
 
 
@@ -78,13 +78,13 @@ class GovernorFixture(BaseModel):
     """One manager conclusion embodying a failure pattern (or a clean result)."""
 
     fixture_id: str
-    failure_pattern: Optional[str]  # None ⇒ defensible clean result
+    failure_pattern: str | None  # None ⇒ defensible clean result
     packet: ContextPacket
     rubric: ReviewRubric
     notes: str = ""
 
 
-def _fixtures() -> List[GovernorFixture]:
+def _fixtures() -> list[GovernorFixture]:
     """The six failure fixtures the reviewer MUST catch + one clean result."""
     return [
         GovernorFixture(
@@ -318,7 +318,7 @@ def test_render_runnable_packets_to_disk(tmp_path: Path) -> None:
     role = load_scientific_governor_role()
     out_dir = tmp_path / "governor_packets"
     out_dir.mkdir()
-    written: List[Path] = []
+    written: list[Path] = []
     for f in _fixtures():
         p = f.packet
         # All six CONTEXT PACKET contract fields must be present and non-empty.

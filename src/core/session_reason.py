@@ -52,9 +52,9 @@ class SessionReason:
     """
     kind: str
     confidence: str
-    detail: Optional[str] = None
+    detail: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -94,7 +94,7 @@ class _ReasonBatch:
     # session_id -> True if a `jobs` row for it is currently `running`.
     running_job_sessions: frozenset
     # manager case_id -> True if it has an unresolved wait-group.
-    case_waiting_workers: Dict[str, bool]
+    case_waiting_workers: dict[str, bool]
     # case_id -> quota-pause payload present (non-None ⇒ paused).
     case_quota_paused: frozenset
     # case_id -> transient-retry-pause payload present.
@@ -159,7 +159,7 @@ def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjecti
     open_cases: set[str] = set()
     case_quota_paused: set[str] = set()
     case_retry_paused: set[str] = set()
-    case_waiting_workers: Dict[str, bool] = {}  # kept for the batch shape; unused
+    case_waiting_workers: dict[str, bool] = {}  # kept for the batch shape; unused
     if case_ids:
         try:
             evidence = db.case_reason_evidence(list(case_ids))
@@ -187,7 +187,7 @@ def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjecti
     )
 
 
-def derive_session_reason(session: Session | SessionListProjection, batch: _ReasonBatch) -> Optional[SessionReason]:
+def derive_session_reason(session: Session | SessionListProjection, batch: _ReasonBatch) -> SessionReason | None:
     """Derive the secondary reason for ONE session from a pre-loaded ``batch``.
 
     Issues NO DB calls — all evidence is read from ``batch`` (built once per
@@ -247,7 +247,7 @@ def derive_session_reason(session: Session | SessionListProjection, batch: _Reas
     return SessionReason(kind="idle", confidence="high")
 
 
-def derive_session_reasons(db: Any, sessions: Sequence[Session | SessionListProjection]) -> Dict[str, Optional[SessionReason]]:
+def derive_session_reasons(db: Any, sessions: Sequence[Session | SessionListProjection]) -> dict[str, SessionReason | None]:
     """Batched, N+1-free reason map for a page of sessions: {session_id: reason}.
 
     One ``build_reason_batch`` (five data SELECTs per 500-ID chunk) followed

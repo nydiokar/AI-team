@@ -17,6 +17,7 @@ from src.services.session_service import SessionService
 from tests.test_turn_queue_producer1 import (  # noqa: F401
     NOW, _client, _managed_rows, _no_cli_spawn, _setup,
 )
+from datetime import UTC
 
 
 @pytest.fixture(autouse=True)
@@ -250,7 +251,7 @@ def test_F6_heartbeat_back_online_releases_holds_steady_heartbeat_does_not(tmp_p
     reg._nodes["worker-a"].status = "online"
     from datetime import datetime, timezone
 
-    reg._nodes["worker-a"].last_heartbeat = datetime.now(tz=timezone.utc)
+    reg._nodes["worker-a"].last_heartbeat = datetime.now(tz=UTC)
     hints = spy.hints
     assert reg.heartbeat("worker-a") is True  # steady online heartbeat: no release
     assert db.get_task(tid)["blocked_until"] is not None and spy.hints == hints

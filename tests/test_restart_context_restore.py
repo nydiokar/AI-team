@@ -22,7 +22,7 @@ All tests are hermetic — no real DB, no paid CLI, no filesystem writes.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, UTC
 from unittest.mock import MagicMock
 
 import pytest
@@ -75,7 +75,7 @@ def _session(
 
 def _recent_ts(hours_ago: float = 1.0) -> str:
     """ISO timestamp N hours in the past (UTC-aware)."""
-    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+    return (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat()
 
 
 def _turns(n: int, reply_len: int = 100) -> list[dict]:
@@ -359,14 +359,14 @@ def test_get_session_turns_tail_returns_newest_first(tmp_path):
 
     db = MeshDB(str(tmp_path / "mesh.db"))
     sid = "sess_tail_test"
-    base_ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=timezone.utc).isoformat()
+    base_ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=UTC).isoformat()
     _insert_session(db, sid, base_ts)
 
     # Insert 5 completed turns with monotone timestamps.
     # mesh_tasks base columns: id, session_id, machine_id, backend, action, payload,
     # status, created_at, updated_at. prompt/reply_text are migration-added TEXT cols.
     for i in range(1, 6):
-        ts = datetime(2026, 7, 23, 10, i, 0, tzinfo=timezone.utc).isoformat()
+        ts = datetime(2026, 7, 23, 10, i, 0, tzinfo=UTC).isoformat()
         db._conn().execute(
             """
             INSERT INTO mesh_tasks
@@ -392,7 +392,7 @@ def test_get_session_turns_tail_excludes_incomplete(tmp_path):
 
     db = MeshDB(str(tmp_path / "mesh.db"))
     sid = "sess_excl_test"
-    ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=timezone.utc).isoformat()
+    ts = datetime(2026, 7, 23, 10, 0, 0, tzinfo=UTC).isoformat()
     _insert_session(db, sid, ts)
 
     db._conn().executemany(

@@ -46,7 +46,7 @@ _REASON_NO_LIMIT_SOURCE = "no_backend_limit_source"
 _REASON_NO_IDENTITY_SOURCE = "no_backend_identity_source"
 
 
-def _configured_model(cfg: Any, backend: str) -> Optional[str]:
+def _configured_model(cfg: Any, backend: str) -> str | None:
     """Best-effort read of a backend's configured/default model from config."""
     key_map = {
         "claude": ("claude", "default_model"),
@@ -63,7 +63,7 @@ def _configured_model(cfg: Any, backend: str) -> Optional[str]:
         return None
 
 
-def _aggregate_usage(dst: Dict[str, int], usage: Any, *, cumulative: bool) -> None:
+def _aggregate_usage(dst: dict[str, int], usage: Any, *, cumulative: bool) -> None:
     """Fold one turn's usage into the running totals.
 
     ``cumulative=False`` (default backends): additive per-invocation counters →
@@ -85,10 +85,10 @@ def _aggregate_usage(dst: Dict[str, int], usage: Any, *, cumulative: bool) -> No
 def build_backend_usage(
     cfg: Any,
     *,
-    valid_backends: List[str],
+    valid_backends: list[str],
     telemetry_store: Any = None,
     turn_limit: int = 200,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Produce the honest per-backend usage/status view.
 
     ``telemetry_store`` may be None (telemetry disabled / unavailable) — the view
@@ -96,11 +96,11 @@ def build_backend_usage(
     telemetry-unavailable rather than empty.
     """
     telemetry_available = telemetry_store is not None
-    backends: List[Dict[str, Any]] = []
+    backends: list[dict[str, Any]] = []
 
     for name in valid_backends:
         cumulative = name in _CUMULATIVE_TOKEN_BACKENDS
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "backend": name,
             "configured_model": _configured_model(cfg, name),
             "observed_models": [],
@@ -129,8 +129,8 @@ def build_backend_usage(
                 turns = []
 
             if turns:
-                usage_totals: Dict[str, int] = {}
-                observed: List[str] = []
+                usage_totals: dict[str, int] = {}
+                observed: list[str] = []
                 for turn in turns:
                     for m in turn.get("observed_models") or []:
                         if m and m not in observed:
@@ -160,7 +160,7 @@ def build_backend_usage(
                 logger.debug("event=backend_usage_model_rows_failed backend=%s err=%s", name, e)
                 model_rows = []
 
-            models: Dict[Optional[str], Dict[str, Any]] = {}
+            models: dict[str | None, dict[str, Any]] = {}
             for row in model_rows:
                 model = row.get("model") or None
                 models[model] = {

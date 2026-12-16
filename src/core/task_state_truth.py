@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -75,7 +75,7 @@ def derive_task_execution_state(
     claim_lease_sec: int = 300,
 ) -> DerivedExecutionState:
     """Derive honest task execution state without querying external resources."""
-    current_time: datetime = _to_naive_utc(now or datetime.now(tz=timezone.utc))
+    current_time: datetime = _to_naive_utc(now or datetime.now(tz=UTC))
     task_id: str = _text(task_row.get("id"))
     status: str = _text(task_row.get("status"))
     raw_refs: dict[str, str] = {"task_id": task_id} if task_id else {}
@@ -429,7 +429,7 @@ def _parse_dt(value: object) -> datetime | None:
 def _to_naive_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
-    return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.astimezone(UTC).replace(tzinfo=None)
 
 
 def _add_seconds(value: datetime | None, seconds: int) -> str | None:

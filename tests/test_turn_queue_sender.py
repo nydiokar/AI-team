@@ -147,8 +147,8 @@ def _cap(w: World, tid: str, sid: str, **extra: Any) -> str:
 
 
 def _send(w: World, cap: str, target: str, body: str = "hello", op: str = "op-1",
-          scheme: str = "AITeamSender", extra: Optional[Dict[str, Any]] = None,
-          headers: Optional[Dict[str, str]] = None):
+          scheme: str = "AITeamSender", extra: dict[str, Any] | None = None,
+          headers: dict[str, str] | None = None):
     return w.api.post(
         f"/api/sessions/{target}/turn-requests",
         json={"body": body, "operation_id": op, **(extra or {})},
@@ -156,7 +156,7 @@ def _send(w: World, cap: str, target: str, body: str = "hello", op: str = "op-1"
     )
 
 
-def _agent_rows(db: MeshDB, target: str) -> List[Dict[str, Any]]:
+def _agent_rows(db: MeshDB, target: str) -> list[dict[str, Any]]:
     return [dict(r) for r in db._conn().execute(
         "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND session_id = ? "
         "AND turn_source = 'agent' ORDER BY queue_sequence", (target,)).fetchall()]
@@ -166,11 +166,11 @@ def _sha(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _route_tool_to(monkeypatch, api: TestClient, base: str, seen: Optional[List[str]] = None) -> None:
+def _route_tool_to(monkeypatch, api: TestClient, base: str, seen: list[str] | None = None) -> None:
     """Route the tool's single HTTP choke point into the in-process control API
     (URL/headers/body unchanged), asserting the resolved gateway address."""
 
-    def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float) -> Tuple[int, bytes]:
+    def _post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
         assert url.startswith(base + "/api/sessions/"), url
         if seen is not None:
             seen.append(url)
@@ -180,7 +180,7 @@ def _route_tool_to(monkeypatch, api: TestClient, base: str, seen: Optional[List[
     monkeypatch.setattr(agent_sender, "_http_post", _post)
 
 
-async def _call_tool(server: Dict[str, Any], args: Dict[str, Any]) -> Tuple[str, bool]:
+async def _call_tool(server: dict[str, Any], args: dict[str, Any]) -> tuple[str, bool]:
     import anyio
     from mcp import ClientSession
     from mcp.shared.memory import create_client_server_memory_streams
@@ -431,7 +431,7 @@ def test_AUTH05_claude_and_codex_mcp_provisioning_is_per_session(tmp_path, monke
         assert tok not in " ".join(tr._build_command())
     assert "tok-A" not in json.dumps(dict(os.environ)) and "tok-B" not in json.dumps(dict(os.environ))
     # Each session's tool presents ITS OWN capability to the resolved gateway.
-    seen: List[Tuple[str, str]] = []
+    seen: list[tuple[str, str]] = []
 
     def _post(url, body, headers, timeout):
         seen.append((url, headers["Authorization"]))
@@ -595,7 +595,7 @@ class _ClaudeCarrierBackend:
     def is_quiescent(self, session) -> bool:
         return True
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         return self.driver.provision_sender_capability(session_id, token)
 
 
@@ -634,9 +634,9 @@ def test_INT11_credentialed_worker_sends_to_busy_same_case_manager(tmp_path, mon
     assert w.task.post("/tasks/m-t1/start-managed", json={
         "node_id": node, "claim_token": tok_m, "incarnation_id": "inc-1"}, headers=WH).status_code == 200
     _turn(w.db, "w-t1", WRK, node, prompt="worker work")
-    seen: List[str] = []
+    seen: list[str] = []
     _route_tool_to(monkeypatch, w.api, base, seen)
-    outcomes: List[Tuple[str, bool]] = []
+    outcomes: list[tuple[str, bool]] = []
 
     async def fake_execute(task_row, backends, http=None, telemetry_sink=None, node_id="", ownership=None,
                            on_process=None):
@@ -682,7 +682,7 @@ def test_INT11_credentialed_worker_sends_to_busy_same_case_manager(tmp_path, mon
     assert cap and _send(w, "f" * 43, MGR, op="forged").status_code == 401
     assert _send(w, cap, OUT, op="cross").status_code == 403
     # Leak sweep while the secret is still live: nowhere but carrier memory.
-    surfaces: List[str] = [caplog.text, json.dumps(w.orch.events, default=str),
+    surfaces: list[str] = [caplog.text, json.dumps(w.orch.events, default=str),
                            json.dumps(http.calls[:1], default=str)]
     for path in (f"/api/sessions/{MGR}/turn-requests", f"/api/turn-requests/{rows[0]['id']}",
                  "/api/tasks", f"/api/sessions/{WRK}/messages", f"/api/sessions/{WRK}/timeline"):
@@ -909,7 +909,7 @@ def test_AUTH11_sender_http_refuses_redirects():
     import http.server
     import threading
 
-    hits: List[Dict[str, str]] = []
+    hits: list[dict[str, str]] = []
 
     class Sink(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:

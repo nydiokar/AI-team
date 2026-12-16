@@ -72,7 +72,7 @@ class TurnQueueError(Exception):
 
     def __init__(self, detail: str = "", **context: Any) -> None:
         self.detail = detail or self.__class__.__name__
-        self.context: Dict[str, Any] = context
+        self.context: dict[str, Any] = context
         super().__init__(self.detail)
 
 
@@ -250,12 +250,12 @@ class ClaimToken(str):
     """
 
     task_id: str
-    session_id: Optional[str]
+    session_id: str | None
     node_id: str
     carrier_kind: str
-    incarnation_id: Optional[str]
+    incarnation_id: str | None
     status: str
-    payload: Dict[str, Any]
+    payload: dict[str, Any]
 
     def __new__(
         cls,
@@ -264,11 +264,11 @@ class ClaimToken(str):
         task_id: str,
         node_id: str,
         carrier_kind: str,
-        session_id: Optional[str] = None,
-        incarnation_id: Optional[str] = None,
+        session_id: str | None = None,
+        incarnation_id: str | None = None,
         status: str = "claimed",
-        payload: Optional[Dict[str, Any]] = None,
-    ) -> "ClaimToken":
+        payload: dict[str, Any] | None = None,
+    ) -> ClaimToken:
         self = super().__new__(cls, token)
         self.task_id = task_id
         self.session_id = session_id
@@ -292,12 +292,12 @@ class ManagedTurnOwnership(BaseModel):
     session_id: str
     node_id: str
     claim_token: str = Field(repr=False)
-    incarnation_id: Optional[str] = None
+    incarnation_id: str | None = None
     # [A82 Stage 3 rework 5] The carrier-chosen managed turn identity (a UUID
     # persisted write-ahead in the carrier's claim record). The backend submits
     # the prompt under it, and a late reply is bound back to EXACTLY this
     # attempt by it — never by session.
-    turn_uuid: Optional[str] = None
+    turn_uuid: str | None = None
 
 
 class StagedFileRef(BaseModel):
@@ -330,7 +330,7 @@ class SenderIdentity(BaseModel):
     role: str
     # [A82 Stage 5 rework] sha256 of the validated capability (never the raw
     # secret) so the admission txn re-selects the SAME live capability row.
-    capability_hash: Optional[str] = Field(default=None, max_length=128, repr=False, exclude=True)
+    capability_hash: str | None = Field(default=None, max_length=128, repr=False, exclude=True)
 
 
 class SenderCapabilityGrant(BaseModel):
@@ -345,8 +345,8 @@ class SenderCapabilityGrant(BaseModel):
     case_id: str
     role: str
     generation: int
-    operations: List[str] = Field(default_factory=lambda: ["send_instruction"])
-    token: Optional[str] = Field(default=None, repr=False)
+    operations: list[str] = Field(default_factory=lambda: ["send_instruction"])
+    token: str | None = Field(default=None, repr=False)
 
 
 class StartAuthorization(BaseModel):
@@ -383,7 +383,7 @@ class CompletionResult(BaseModel):
 
     task_id: str
     status: str
-    native_session_id: Optional[str] = None
+    native_session_id: str | None = None
 
 
 class RecoveryResolution(BaseModel):
@@ -428,8 +428,8 @@ class TurnCancelOutcome(BaseModel):
     task_id: str
     outcome: str
     status: str
-    node_id: Optional[str] = None
-    control_task_id: Optional[str] = None
+    node_id: str | None = None
+    control_task_id: str | None = None
 
 
 class SessionCloseTurns(BaseModel):
@@ -442,7 +442,7 @@ class SessionCloseTurns(BaseModel):
 
     session_id: str
     withdrawn: list[str] = Field(default_factory=list)
-    active_task_id: Optional[str] = None
+    active_task_id: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -475,7 +475,7 @@ class TurnAdmission(str):
     id: str
     status: str
     revision: int
-    queue_sequence: Optional[int]
+    queue_sequence: int | None
     idempotent_replay: bool
     coalesced: bool
     lineage_pending: bool
@@ -486,11 +486,11 @@ class TurnAdmission(str):
         *,
         status: str,
         revision: int,
-        queue_sequence: Optional[int],
+        queue_sequence: int | None,
         idempotent_replay: bool,
         coalesced: bool = False,
         lineage_pending: bool = False,
-    ) -> "TurnAdmission":
+    ) -> TurnAdmission:
         self = super().__new__(cls, task_id)
         self.id = task_id
         self.status = status
@@ -531,7 +531,7 @@ class RetryDecision(BaseModel):
     supersede_retry: bool = False
     admit_retry: bool = False
     release_pause: bool = False
-    head: Optional[str] = None
+    head: str | None = None
     reason: str = ""
 
 
@@ -571,11 +571,11 @@ TURN_QUEUE_CHANGED_EVENT = "turn_queue_changed"
 
 
 def emit_turn_queue_changed(
-    session_id: Optional[str],
+    session_id: str | None,
     change: str,
     *,
-    turn_id: Optional[str] = None,
-    status: Optional[str] = None,
+    turn_id: str | None = None,
+    status: str | None = None,
 ) -> None:
     """Append one ``turn_queue_changed`` event AFTER a queue commit so the
     single SSE stream (A81) invalidates ``["session-turn-queue", id]`` and the

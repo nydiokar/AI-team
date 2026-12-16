@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Iterable
 
 from src.core.telemetry import TelemetryEvent
 
 PROJECTION_VERSION = 4
 
 
-def _as_dict(event: TelemetryEvent | Dict[str, Any]) -> Dict[str, Any]:
+def _as_dict(event: TelemetryEvent | dict[str, Any]) -> dict[str, Any]:
     if isinstance(event, TelemetryEvent):
         return event.model_dump(mode="json")
     return dict(event)
 
 
-def _timestamp(value: Any) -> Optional[datetime]:
+def _timestamp(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value
     if not value:
@@ -29,8 +30,8 @@ def _timestamp(value: Any) -> Optional[datetime]:
 
 
 def _duration_ms(
-    start: Any, end: Any, *, flags: Optional[List[str]] = None
-) -> Optional[int]:
+    start: Any, end: Any, *, flags: list[str] | None = None
+) -> int | None:
     start_dt = _timestamp(start)
     end_dt = _timestamp(end)
     if start_dt is None or end_dt is None:
@@ -43,7 +44,7 @@ def _duration_ms(
     return round(duration)
 
 
-def _non_negative_int(value: Any, flags: List[str], field: str) -> Optional[int]:
+def _non_negative_int(value: Any, flags: list[str], field: str) -> int | None:
     if value is None:
         return None
     try:
@@ -59,11 +60,11 @@ def _non_negative_int(value: Any, flags: List[str], field: str) -> Optional[int]
 
 def normalize_context_tokens(
     *,
-    input_tokens: Optional[int],
-    cache_read_tokens: Optional[int],
-    cache_creation_tokens: Optional[int],
+    input_tokens: int | None,
+    cache_read_tokens: int | None,
+    cache_creation_tokens: int | None,
     input_token_semantics: str,
-) -> Optional[int]:
+) -> int | None:
     """Normalize provider input semantics without double-counting cache tokens."""
     if input_tokens is None:
         return None
@@ -74,7 +75,7 @@ def normalize_context_tokens(
     return None
 
 
-def _input_work(row: Dict[str, Any]) -> Optional[int]:
+def _input_work(row: dict[str, Any]) -> int | None:
     if str(row.get("usage_source") or "").startswith("claude."):
         semantics = "excludes_cache"
     else:
@@ -85,7 +86,7 @@ def _input_work(row: Dict[str, Any]) -> Optional[int]:
     )
 
 
-def _event_sort_key(event: Dict[str, Any]) -> tuple:
+def _event_sort_key(event: dict[str, Any]) -> tuple:
     return (
         str(event.get("event_time") or ""),
         str(event.get("source") or ""),
@@ -94,7 +95,7 @@ def _event_sort_key(event: Dict[str, Any]) -> tuple:
     )
 
 
-def project_turn(events: Iterable[TelemetryEvent | Dict[str, Any]]) -> Dict[str, Any]:
+def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str, Any]:
     """Build a deterministic turn projection from an unordered event set."""
     ordered = sorted((_as_dict(event) for event in events), key=_event_sort_key)
     if not ordered:
@@ -105,7 +106,7 @@ def project_turn(events: Iterable[TelemetryEvent | Dict[str, Any]]) -> Dict[str,
         raise ValueError("all events must have one non-empty turn_id")
     turn_id = next(iter(turn_ids))
 
-    turn: Dict[str, Any] = {
+    turn: dict[str, Any] = {
         "turn_id": turn_id,
         "session_id": next((e.get("session_id") for e in ordered if e.get("session_id")), None),
         "task_id": turn_id,
@@ -136,16 +137,16 @@ def project_turn(events: Iterable[TelemetryEvent | Dict[str, Any]]) -> Dict[str,
         "data_quality": [],
         "projection_version": PROJECTION_VERSION,
     }
-    invocations: Dict[str, Dict[str, Any]] = {}
-    processes: Dict[str, Dict[str, Any]] = {}
+    invocations: dict[str, dict[str, Any]] = {}
+    processes: dict[str, dict[str, Any]] = {}
     process_links: set[tuple[str, str, str]] = set()
-    model_requests: Dict[str, Dict[str, Any]] = {}
-    tool_ids: Dict[str, set[str]] = {}
-    tool_events: List[Dict[str, Any]] = []
-    subagent_ids: Dict[str, set[str]] = {}
-    session_usage_events: List[Dict[str, Any]] = []
-    turn_flags: List[str] = []
-    timeout_kinds: List[str] = []
+    model_requests: dict[str, dict[str, Any]] = {}
+    tool_ids: dict[str, set[str]] = {}
+    tool_events: list[dict[str, Any]] = []
+    subagent_ids: dict[str, set[str]] = {}
+    session_usage_events: list[dict[str, Any]] = []
+    turn_flags: list[str] = []
+    timeout_kinds: list[str] = []
 
     for event in ordered:
         name = event.get("event_name")
@@ -544,7 +545,7 @@ def project_turn(events: Iterable[TelemetryEvent | Dict[str, Any]]) -> Dict[str,
     }
 
 
-def _usage_totals(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _usage_totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
     fields = (
         "input_tokens",
         "output_tokens",
@@ -564,26 +565,26 @@ def _usage_totals(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def _turn_metrics(
     *,
-    turn: Dict[str, Any],
-    invocations: List[Dict[str, Any]],
-    usage_rows: List[Dict[str, Any]],
-    request_rows: List[Dict[str, Any]],
-    tool_ids: Dict[str, set[str]],
-    tool_events: List[Dict[str, Any]],
-    subagent_ids: Dict[str, set[str]],
-    timeout_kinds: List[str],
-    coverage: Dict[str, Dict[str, Any]],
-    all_usage_rows: List[Dict[str, Any]],
-    session_usage_events: List[Dict[str, Any]],
+    turn: dict[str, Any],
+    invocations: list[dict[str, Any]],
+    usage_rows: list[dict[str, Any]],
+    request_rows: list[dict[str, Any]],
+    tool_ids: dict[str, set[str]],
+    tool_events: list[dict[str, Any]],
+    subagent_ids: dict[str, set[str]],
+    timeout_kinds: list[str],
+    coverage: dict[str, dict[str, Any]],
+    all_usage_rows: list[dict[str, Any]],
+    session_usage_events: list[dict[str, Any]],
     event_count: int,
-    flags: List[str],
-) -> Dict[str, Any]:
+    flags: list[str],
+) -> dict[str, Any]:
     usage = _usage_totals(usage_rows)
     aggregate_rows = [
         row for row in all_usage_rows if row["usage_granularity"] != "request"
     ]
     aggregate_usage = _usage_totals(aggregate_rows)
-    request_work: List[int] = []
+    request_work: list[int] = []
     all_work_known = bool(usage_rows)
     for row in usage_rows:
         if _input_work(row) is None:
@@ -600,7 +601,7 @@ def _turn_metrics(
         for invocation in invocations
         if invocation["duplicate_of_invocation_id"]
     }
-    deduplicated_work_values: List[int] = []
+    deduplicated_work_values: list[int] = []
     deduplicated_work_known = bool(usage_rows)
     for row in usage_rows:
         if row["invocation_id"] in duplicate_invocation_ids:
@@ -643,7 +644,7 @@ def _turn_metrics(
             flags.append("cache_read_ratio_out_of_range")
             cache_ratio = None
 
-    retry_reasons: Dict[str, int] = {}
+    retry_reasons: dict[str, int] = {}
     invocations_by_id = {
         invocation["invocation_id"]: invocation for invocation in invocations
     }
@@ -659,7 +660,7 @@ def _turn_metrics(
             )
             retry_reasons[reason] = retry_reasons.get(reason, 0) + 1
 
-    invocation_durations: List[int] = []
+    invocation_durations: list[int] = []
     for invocation in invocations:
         duration = _duration_ms(
             invocation.get("started_at"),
@@ -698,14 +699,14 @@ def _turn_metrics(
             category = "backend"
         timeout_counts[category] += 1
 
-    request_times_by_invocation: Dict[str, List[datetime]] = {}
+    request_times_by_invocation: dict[str, list[datetime]] = {}
     for request in request_rows:
         timestamp = _timestamp(request.get("started_at"))
         if timestamp is not None:
             request_times_by_invocation.setdefault(
                 request["invocation_id"], []
             ).append(timestamp)
-    tool_times_by_invocation: Dict[str, List[datetime]] = {}
+    tool_times_by_invocation: dict[str, list[datetime]] = {}
     seen_tool_starts: set[tuple[str, str]] = set()
     for tool_event in tool_events:
         key = (tool_event["invocation_id"], tool_event["tool_call_id"])
@@ -769,7 +770,7 @@ def _turn_metrics(
     if not aggregate_rows:
         unattributed_token_count = 0 if usage_rows else None
 
-    token_work_by_category: Dict[str, int] = {}
+    token_work_by_category: dict[str, int] = {}
     category_complete = True
     for row in usage_rows:
         if _input_work(row) is None:
@@ -797,14 +798,14 @@ def _turn_metrics(
             ),
         )
 
-    latest_session_usage: Dict[str, Any] = {}
+    latest_session_usage: dict[str, Any] = {}
     if session_usage_events:
         latest_session_usage = max(
             session_usage_events,
             key=lambda row: (row.get("event_time") or "", row.get("invocation_id") or ""),
         ).get("attributes") or {}
 
-    def _session_int(key: str) -> Optional[int]:
+    def _session_int(key: str) -> int | None:
         return _non_negative_int(latest_session_usage.get(key), flags, key)
 
     session_cumulative_input = _session_int("input_tokens")

@@ -57,10 +57,10 @@ _MAX_NAME_CHARS = 64
 _TOOL_NAME_RE = re.compile(r"^(mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9_]*)$")
 
 # Dedup identical overlay-rejection warnings (boot is called per session).
-_last_rejected: Optional[str] = None
+_last_rejected: str | None = None
 
 
-def static_role_profiles() -> Dict[str, str]:
+def static_role_profiles() -> dict[str, str]:
     """A copy of the static role→profile map (the seed + fallback)."""
     return dict(ROLE_TOOL_PROFILES)
 
@@ -94,7 +94,7 @@ def _valid_name(value: object) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= _MAX_NAME_CHARS
 
 
-def _parse_overlay(raw: str) -> Optional[Dict[str, object]]:
+def _parse_overlay(raw: str) -> dict[str, object] | None:
     """Parse + validate the overlay; return ``{"profiles", "role_profiles"}`` or None.
 
     ANY problem returns None (the caller then uses the static map). Validation is
@@ -125,7 +125,7 @@ def _parse_overlay(raw: str) -> Optional[Dict[str, object]]:
         _reject(raw, "too_many_entries")
         return None
 
-    profiles: Dict[str, List[str]] = {}
+    profiles: dict[str, list[str]] = {}
     for name, tools in profiles_in.items():
         if not _valid_name(name):
             _reject(raw, "bad_profile_name")
@@ -133,7 +133,7 @@ def _parse_overlay(raw: str) -> Optional[Dict[str, object]]:
         if not isinstance(tools, list) or len(tools) > _MAX_TOOLS_PER_PROFILE:
             _reject(raw, "bad_tool_list")
             return None
-        clean: List[str] = []
+        clean: list[str] = []
         for t in tools:
             if not isinstance(t, str) or not _TOOL_NAME_RE.match(t):
                 _reject(raw, "bad_tool_name")
@@ -144,7 +144,7 @@ def _parse_overlay(raw: str) -> Optional[Dict[str, object]]:
     # Every role mapping must point at a profile that exists in static ∪ overlay —
     # a dangling reference is an operator error and fails the whole overlay closed.
     known_profiles = set(static_profile_tools()) | set(profiles) | {BASE_TOOL_PROFILE}
-    role_profiles: Dict[str, str] = {}
+    role_profiles: dict[str, str] = {}
     for role, profile in roles_in.items():
         if not _valid_name(role) or not _valid_name(profile):
             _reject(raw, "bad_role_mapping")
@@ -157,7 +157,7 @@ def _parse_overlay(raw: str) -> Optional[Dict[str, object]]:
     return {"profiles": profiles, "role_profiles": role_profiles}
 
 
-def _overlay() -> Optional[Dict[str, object]]:
+def _overlay() -> dict[str, object] | None:
     """The validated overlay when the gate is ON and the value is valid, else None."""
     if not _dynamic_enabled():
         return None
@@ -168,7 +168,7 @@ def _overlay() -> Optional[Dict[str, object]]:
 # Resolved views — the driver consumes these (same signatures as the adapter's
 # static helpers, so the grant logic is unchanged).
 # --------------------------------------------------------------------------- #
-def resolved_profile_tools() -> Dict[str, List[str]]:
+def resolved_profile_tools() -> dict[str, list[str]]:
     """Static profile→tools map with any valid overlay profiles layered over it
     (per-profile replacement). Static when the gate is off / overlay invalid."""
     merged = static_profile_tools()
@@ -178,7 +178,7 @@ def resolved_profile_tools() -> Dict[str, List[str]]:
     return merged
 
 
-def resolved_role_profiles() -> Dict[str, str]:
+def resolved_role_profiles() -> dict[str, str]:
     """Static role→profile map with any valid overlay mappings layered over it."""
     merged = static_role_profiles()
     overlay = _overlay()
@@ -187,17 +187,17 @@ def resolved_role_profiles() -> Dict[str, str]:
     return merged
 
 
-def profile_tool_names(profile: str) -> List[str]:
+def profile_tool_names(profile: str) -> list[str]:
     """Resolved tool names for a profile (overlay-aware). Unknown ⇒ [] (least priv)."""
     return list(resolved_profile_tools().get(profile, []))
 
 
-def base_tool_names() -> List[str]:
+def base_tool_names() -> list[str]:
     """Resolved universal (base_v1) tool names layered under every role."""
     return profile_tool_names(BASE_TOOL_PROFILE)
 
 
-def tool_profile_for_role(role_id: Optional[str]) -> str:
+def tool_profile_for_role(role_id: str | None) -> str:
     """Resolved (overlay-aware) role→profile; unknown/unmapped ⇒ WORKER_TOOL_PROFILE.
 
     The least-privilege default is enforced HERE (not read from the overlay), so an

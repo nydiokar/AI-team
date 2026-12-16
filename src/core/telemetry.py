@@ -15,8 +15,9 @@ import re
 import socket
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, Literal, Mapping, Optional
+from datetime import datetime, timezone, UTC
+from typing import Any, Dict, Literal, Optional
+from collections.abc import Iterable, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -26,7 +27,7 @@ SCHEMA_VERSION = 1
 
 
 def utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
+    return datetime.now(tz=UTC)
 
 
 def new_telemetry_id(prefix: str) -> str:
@@ -48,30 +49,30 @@ class TelemetryContext:
     turn_id: str
     invocation_id: str
     node_id: str
-    session_id: Optional[str] = None
-    backend: Optional[str] = None
-    model: Optional[str] = None
+    session_id: str | None = None
+    backend: str | None = None
+    model: str | None = None
     source: Literal["gateway", "worker"] = "worker"
     attempt: int = 1
     spawn_reason: str = "initial"
-    parent_invocation_id: Optional[str] = None
-    retry_of_invocation_id: Optional[str] = None
+    parent_invocation_id: str | None = None
+    retry_of_invocation_id: str | None = None
 
     @classmethod
     def create(
         cls,
         *,
         turn_id: str,
-        node_id: Optional[str] = None,
-        session_id: Optional[str] = None,
-        backend: Optional[str] = None,
-        model: Optional[str] = None,
+        node_id: str | None = None,
+        session_id: str | None = None,
+        backend: str | None = None,
+        model: str | None = None,
         source: Literal["gateway", "worker"] = "worker",
         attempt: int = 1,
         spawn_reason: str = "initial",
-        parent_invocation_id: Optional[str] = None,
-        retry_of_invocation_id: Optional[str] = None,
-    ) -> "TelemetryContext":
+        parent_invocation_id: str | None = None,
+        retry_of_invocation_id: str | None = None,
+    ) -> TelemetryContext:
         if not turn_id:
             raise ValueError("turn_id is required")
         return cls(
@@ -89,7 +90,7 @@ class TelemetryContext:
         )
 
 
-def telemetry_subprocess_env(context: Optional[TelemetryContext]) -> Dict[str, str]:
+def telemetry_subprocess_env(context: TelemetryContext | None) -> dict[str, str]:
     """Return the non-sensitive correlation variables allowed in child processes."""
     if context is None:
         return {}
@@ -102,7 +103,7 @@ def telemetry_subprocess_env(context: Optional[TelemetryContext]) -> Dict[str, s
     return {key: value for key, value in values.items() if value}
 
 
-_telemetry_context: contextvars.ContextVar[Optional[TelemetryContext]] = (
+_telemetry_context: contextvars.ContextVar[TelemetryContext | None] = (
     contextvars.ContextVar("telemetry_context", default=None)
 )
 
@@ -115,7 +116,7 @@ def reset_telemetry_context(token: contextvars.Token) -> None:
     _telemetry_context.reset(token)
 
 
-def current_telemetry_context() -> Optional[TelemetryContext]:
+def current_telemetry_context() -> TelemetryContext | None:
     return _telemetry_context.get()
 
 
@@ -124,7 +125,7 @@ class telemetry_context:
 
     def __init__(self, context: TelemetryContext) -> None:
         self._context = context
-        self._token: Optional[contextvars.Token] = None
+        self._token: contextvars.Token | None = None
 
     def __enter__(self) -> TelemetryContext:
         self._token = set_telemetry_context(self._context)
@@ -137,7 +138,7 @@ class telemetry_context:
 
 # Stable event catalog.  The values are the only attribute keys accepted for
 # each event.  Never add a generic "payload", "message", "args", or "result".
-EVENT_ATTRIBUTE_ALLOWLIST: Dict[str, frozenset[str]] = {
+EVENT_ATTRIBUTE_ALLOWLIST: dict[str, frozenset[str]] = {
     "turn.accepted": frozenset({"task_id", "source"}),
     "turn.queued": frozenset({"priority"}),
     "turn.started": frozenset({"backend_session_id_start"}),
@@ -265,13 +266,13 @@ def sanitize_tool_name(value: str) -> str:
     return f"tool_{digest}"
 
 
-def sanitize_attributes(event_name: str, attributes: Mapping[str, Any]) -> Dict[str, Any]:
+def sanitize_attributes(event_name: str, attributes: Mapping[str, Any]) -> dict[str, Any]:
     """Apply the event-specific default-deny allowlist."""
     allowed = EVENT_ATTRIBUTE_ALLOWLIST.get(event_name)
     if allowed is None:
         raise ValueError(f"unknown telemetry event: {event_name}")
 
-    clean: Dict[str, Any] = {}
+    clean: dict[str, Any] = {}
     for key, value in attributes.items():
         if key not in allowed:
             raise ValueError(f"attribute {key!r} is not allowed for {event_name}")
@@ -283,8 +284,8 @@ def sanitize_attributes(event_name: str, attributes: Mapping[str, Any]) -> Dict[
 
 
 def filter_events_for_detail_level(
-    events: Iterable["TelemetryEvent"], *, detailed: bool
-) -> list["TelemetryEvent"]:
+    events: Iterable[TelemetryEvent], *, detailed: bool
+) -> list[TelemetryEvent]:
     """Retain summary events and make intentionally reduced coverage explicit."""
     materialized = list(events)
     if detailed:
@@ -320,31 +321,31 @@ class TelemetryEvent(BaseModel):
     node_id: str = Field(min_length=1, max_length=128)
     emitter_process_instance_id: str = Field(min_length=1, max_length=96)
     source: Literal["gateway", "worker", "backend", "hook", "reconciler"]
-    source_sequence: Optional[int] = Field(default=None, ge=0)
+    source_sequence: int | None = Field(default=None, ge=0)
     clock_quality: Literal["local", "ntp_synced", "unknown"] = "unknown"
 
-    session_id: Optional[str] = Field(default=None, max_length=256)
+    session_id: str | None = Field(default=None, max_length=256)
     turn_id: str = Field(min_length=1, max_length=256)
-    invocation_id: Optional[str] = Field(default=None, max_length=96)
-    model_request_id: Optional[str] = Field(default=None, max_length=160)
-    tool_call_id: Optional[str] = Field(default=None, max_length=160)
-    subagent_id: Optional[str] = Field(default=None, max_length=160)
+    invocation_id: str | None = Field(default=None, max_length=96)
+    model_request_id: str | None = Field(default=None, max_length=160)
+    tool_call_id: str | None = Field(default=None, max_length=160)
+    subagent_id: str | None = Field(default=None, max_length=160)
 
-    backend: Optional[str] = Field(default=None, max_length=80)
-    model: Optional[str] = Field(default=None, max_length=160)
-    pid: Optional[int] = Field(default=None, ge=0)
-    attributes: Dict[str, Any] = Field(default_factory=dict)
+    backend: str | None = Field(default=None, max_length=80)
+    model: str | None = Field(default=None, max_length=160)
+    pid: int | None = Field(default=None, ge=0)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("event_time", "observed_time")
     @classmethod
     def _timezone_required(cls, value: datetime) -> datetime:
         if value.tzinfo is None:
             raise ValueError("telemetry timestamps must be timezone-aware")
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
 
     @field_validator("attributes")
     @classmethod
-    def _attributes_are_flat(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+    def _attributes_are_flat(cls, value: dict[str, Any]) -> dict[str, Any]:
         for item in value.values():
             _validate_scalar(item)
         return value
@@ -357,19 +358,19 @@ def build_event(
     node_id: str,
     emitter_process_instance_id: str,
     source: Literal["gateway", "worker", "backend", "hook", "reconciler"],
-    attributes: Optional[Mapping[str, Any]] = None,
-    event_time: Optional[datetime] = None,
-    observed_time: Optional[datetime] = None,
-    source_sequence: Optional[int] = None,
+    attributes: Mapping[str, Any] | None = None,
+    event_time: datetime | None = None,
+    observed_time: datetime | None = None,
+    source_sequence: int | None = None,
     clock_quality: Literal["local", "ntp_synced", "unknown"] = "unknown",
-    session_id: Optional[str] = None,
-    invocation_id: Optional[str] = None,
-    model_request_id: Optional[str] = None,
-    tool_call_id: Optional[str] = None,
-    subagent_id: Optional[str] = None,
-    backend: Optional[str] = None,
-    model: Optional[str] = None,
-    pid: Optional[int] = None,
+    session_id: str | None = None,
+    invocation_id: str | None = None,
+    model_request_id: str | None = None,
+    tool_call_id: str | None = None,
+    subagent_id: str | None = None,
+    backend: str | None = None,
+    model: str | None = None,
+    pid: int | None = None,
 ) -> TelemetryEvent:
     """Construct a validated event without accepting arbitrary backend payloads."""
     clean = sanitize_attributes(event_name, attributes or {})

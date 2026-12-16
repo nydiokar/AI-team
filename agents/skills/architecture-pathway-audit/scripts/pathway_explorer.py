@@ -29,7 +29,8 @@ from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socket import socket
-from typing import Any, Callable, Iterator, Optional, cast
+from typing import Any, Optional, cast
+from collections.abc import Callable, Iterator
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -67,7 +68,7 @@ def log(msg: str) -> None:
     print('[pathway]', msg, flush=True)
 
 
-def _int(v: Any) -> Optional[int]:
+def _int(v: Any) -> int | None:
     try:
         return int(v)
     except (TypeError, ValueError):
@@ -138,7 +139,7 @@ def cbm_node(row: dict[str, Any]) -> dict[str, Any]:
     if f.startswith('<') or qn.startswith('builtins.'):
         kind = 'External'
     if kind == 'Route':  # CBM Route nodes reached via HTTP_CALLS are client-side URL targets
-        m: Optional[re.Match[str]] = re.match(r'__route__([A-Z]+)__(.*)', qn)
+        m: re.Match[str] | None = re.match(r'__route__([A-Z]+)__(.*)', qn)
         label: str = f'{m.group(1)} {m.group(2)}' if m else qn
     else:
         label = str(row.get('n') or qn.rsplit('.', 1)[-1])
@@ -153,7 +154,7 @@ class Engine:
     """Holds the scoped graph cache and serves bounded on-demand expansions (shared by HTTP threads)."""
 
     def __init__(self, scope: Path, project: str, cache_dir: Path, out: Path, report: Path,
-                 cbm: Optional[CBMClient], page: int = 200, run: AuditRun | None = None,
+                 cbm: CBMClient | None, page: int = 200, run: AuditRun | None = None,
                  findings_offset: int = 0) -> None:
         self.scope: Path = scope.resolve()
         self.project: str = project
@@ -162,13 +163,13 @@ class Engine:
         self.cache_path: Path = self.dir / 'pathway_cache.json'
         self.out: Path = out
         self.report: Path = report
-        self.cbm: Optional[CBMClient] = cbm
-        self.baseline_path: Optional[Path] = None
+        self.cbm: CBMClient | None = cbm
+        self.baseline_path: Path | None = None
         self.findings_offset: int = findings_offset
         self.page: int = page
         self.lock: threading.RLock = threading.RLock()
         self.ready: threading.Event = threading.Event()
-        self.ready_error: Optional[str] = None
+        self.ready_error: str | None = None
         self.run: AuditRun = run or AuditRun(requested_scope=[str(self.scope)])
         self.sweep: dict[str, Any] | None = None
         self.sweep_entries: set[str] = set()
@@ -185,10 +186,10 @@ class Engine:
         self.stats: dict[str, Any] = {'cache_hits': 0, 'cache_misses': 0, 'index_runs': 0, 'index_seconds': 0.0,
                                       'expansions': 0, 'last_expand_ms': None, 'ast_reparsed_files': 0}
         self.trees: dict[str, ast.Module] = {}
-        self.nested_index: Optional[dict[str, list[dict[str, Any]]]] = None
+        self.nested_index: dict[str, list[dict[str, Any]]] | None = None
         self.version: int = 0
         self._findings_memo: tuple[int, dict[str, Any]] = (-1, {})
-        self._medium_memo: Optional[tuple[tuple[int, int], dict[str, dict[str, Any]], list[dict[str, Any]]]] = None
+        self._medium_memo: tuple[tuple[int, int], dict[str, dict[str, Any]], list[dict[str, Any]]] | None = None
         self.cache: dict[str, Any] = self._load()
         self.changed: set[str] = set()
         self.inventory: dict[str, Any] = {}
@@ -230,7 +231,7 @@ class Engine:
         )} | {'snapshot_path': str(self.out),
               'sql_edges': [e for e in st['edges'] if e['type'] in ('READS_TABLE', 'WRITES_TABLE')]})
 
-    def render_html(self, st: Optional[dict[str, Any]] = None) -> str:
+    def render_html(self, st: dict[str, Any] | None = None) -> str:
         return render_snapshot(st or self.state())
 
     # ------------------------------------------------------- source tracking
@@ -427,7 +428,7 @@ class Engine:
             raise CBMError(self.ready_error or 'CBM disabled')
         return self.cbm
 
-    def _q(self, cypher: str, page: Optional[int] = None) -> tuple[list[dict[str, Any]], bool]:
+    def _q(self, cypher: str, page: int | None = None) -> tuple[list[dict[str, Any]], bool]:
         deadline: float | None = HTTP_DEADLINE.get()
         cbm: CBMClient = self._need_cbm()
         if deadline is None:
@@ -504,7 +505,7 @@ class Engine:
         return self.cache['cbm_routes']
 
     # ------------------------------------------------------------- AST nodes
-    def _tree(self, rel: str) -> Optional[ast.Module]:
+    def _tree(self, rel: str) -> ast.Module | None:
         if rel not in self.cache['facts']:
             return None
         if rel not in self.trees:
@@ -520,13 +521,13 @@ class Engine:
     def def_node(self, rel: str, d: dict[str, Any]) -> dict[str, Any]:
         """Graph node for an AST definition: the CBM symbol when CBM indexed it, else an AST node."""
         sym: dict[str, Any] = self.symbols()
-        qn: Optional[str] = None if d['nested'] else sym['by_line'].get((rel, d['line']))
+        qn: str | None = None if d['nested'] else sym['by_line'].get((rel, d['line']))
         if qn:
             n: dict[str, Any] = dict(sym['by_qn'][qn])
             n['async'] = d['async']
             return n
         mod: str = self.cache['facts'][rel]['module']
-        parent_def: Optional[dict[str, Any]] = next((x for x in self.cache['facts'][rel]['defs']
+        parent_def: dict[str, Any] | None = next((x for x in self.cache['facts'][rel]['defs']
                                                      if x['qual'] == d['parent']), None)
         comp: str = (self.def_node(rel, parent_def)['id'] if parent_def else f'{self.project}.{mod}')
         return {'id': f'ast::{mod}.{d["qual"]}', 'kind': 'NestedFunction' if d['nested'] else 'Function',
@@ -535,20 +536,20 @@ class Engine:
 
     def module_node(self, rel: str) -> dict[str, Any]:
         sym: dict[str, Any] = self.symbols()
-        qn: Optional[str] = sym['by_line'].get((rel, 0))
+        qn: str | None = sym['by_line'].get((rel, 0))
         if qn:
             return dict(sym['by_qn'][qn])
         return {'id': f'ast::{module_name(rel)}', 'kind': 'Module', 'label': rel, 'qn': module_name(rel), 'file': rel,
                 'line': 1, 'end_line': None, 'component': module_name(rel), 'source': 'ast'}
 
-    def scope_node(self, mod: str, qual: str) -> Optional[dict[str, Any]]:
+    def scope_node(self, mod: str, qual: str) -> dict[str, Any] | None:
         bm: dict[str, tuple[str, dict[str, Any]]] = self._facts_by_module()
         if mod not in bm:
             return None
         rel, f = bm[mod]
         if not qual:
             return self.module_node(rel)
-        d: Optional[dict[str, Any]] = next((x for x in f['defs'] if x['qual'] == qual), None)
+        d: dict[str, Any] | None = next((x for x in f['defs'] if x['qual'] == qual), None)
         return self.def_node(rel, d) if d else None
 
     def resolve_call(self, rel: str, scope: str, call: dict[str, Any]) -> dict[str, Any]:
@@ -570,15 +571,15 @@ class Engine:
                 if q in defs:
                     return {'status': 'resolved', 'node': self.def_node(rel, defs[q]), 'strategy': 'lexical_scope'}
         if head in ('self', 'cls') and rest and '.' not in rest:
-            cls: Optional[str] = next((s for s in chain if s in defs and defs[s]['kind'] == 'class'), None)
+            cls: str | None = next((s for s in chain if s in defs and defs[s]['kind'] == 'class'), None)
             if cls and f'{cls}.{rest}' in defs:
                 return {'status': 'resolved', 'node': self.def_node(rel, defs[f'{cls}.{rest}']), 'strategy': 'self_method'}
-        target: Optional[str] = facts['imports'].get(head)
+        target: str | None = facts['imports'].get(head)
         if target:
-            hit: Optional[tuple[str, str]] = resolve_module(f'{target}.{rest}' if rest else target, set(bm))
+            hit: tuple[str, str] | None = resolve_module(f'{target}.{rest}' if rest else target, set(bm))
             if hit:
                 hrel, hf = bm[hit[0]]
-                hd: Optional[dict[str, Any]] = next((x for x in hf['defs'] if x['qual'] == hit[1]), None)
+                hd: dict[str, Any] | None = next((x for x in hf['defs'] if x['qual'] == hit[1]), None)
                 if hd:
                     return {'status': 'resolved', 'node': self.def_node(hrel, hd), 'strategy': 'import'}
                 if not hit[1]:
@@ -612,7 +613,7 @@ class Engine:
         return {'status': 'external', 'reason': 'no in-scope definition with this name'}
 
     def _ast_out(self, rel: str, scope: str, fn: ast.AST, src_id: str,
-                 cbm_lines: Optional[dict[int, list[dict[str, Any]]]]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]], Counter[str]]:
+                 cbm_lines: dict[int, list[dict[str, Any]]] | None) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]], Counter[str]]:
         """Edges/unresolved for one def body; with cbm_lines, only calls CBM did not already resolve."""
         edges: list[dict[str, Any]] = []
         nodes: dict[str, dict[str, Any]] = {}
@@ -621,7 +622,7 @@ class Engine:
         for c in call_sites(fn):
             if cbm_lines is not None:
                 same: list[dict[str, Any]] = cbm_lines.get(c['line'], [])
-                hit: Optional[dict[str, Any]] = next((e for e in same if str((e.get('props') or {}).get('callee', ''))
+                hit: dict[str, Any] | None = next((e for e in same if str((e.get('props') or {}).get('callee', ''))
                                                      .split('.')[-1] == c['name']), None)
                 if hit:
                     if c['awaited']:
@@ -646,7 +647,7 @@ class Engine:
                 if r['status'] == 'ambiguous' and len(r.get('candidates', [])) <= MAX_CANDIDATE_EDGES:
                     # Possible targets stay navigable but are never treated as facts by the analyzer.
                     for cq in r['candidates']:
-                        cn: Optional[dict[str, Any]] = self._symbol_index()['by_qn'].get(cq)
+                        cn: dict[str, Any] | None = self._symbol_index()['by_qn'].get(cq)
                         if cn:
                             nodes[cq] = dict(cn)
                             edges.append({'from': src_id, 'to': cq, 'type': 'CANDIDATE_CALL', 'file': rel,
@@ -660,12 +661,12 @@ class Engine:
         if self.nested_index is None:
             idx: dict[str, list[dict[str, Any]]] = {}
             for rel, f in sorted(self.cache['facts'].items()):
-                tree: Optional[ast.Module] = None
+                tree: ast.Module | None = None
                 for d in f['defs']:
                     if not d['nested'] or d['kind'] == 'class':
                         continue
                     tree = tree or self._tree(rel)
-                    fn: Optional[ast.AST] = find_def(tree, d['line']) if tree else None
+                    fn: ast.AST | None = find_def(tree, d['line']) if tree else None
                     if fn is None:
                         continue
                     src: dict[str, Any] = self.def_node(rel, d)
@@ -676,7 +677,7 @@ class Engine:
         return self.nested_index
 
     # ------------------------------------------------------------- expansion
-    def route(self, rid: str) -> Optional[dict[str, Any]]:
+    def route(self, rid: str) -> dict[str, Any] | None:
         return next((r for r in self.inventory.get('routes', []) if r['id'] == rid), None)
 
     def route_node(self, r: dict[str, Any]) -> dict[str, Any]:
@@ -684,35 +685,35 @@ class Engine:
                 'file': r['file'], 'line': r['line'], 'end_line': r['line'], 'component': r['app'] or 'unmounted',
                 'source': 'ast', 'status': r['status']}
 
-    def handler_node(self, r: dict[str, Any]) -> Optional[dict[str, Any]]:
-        h: Optional[dict[str, Any]] = r.get('handler')
+    def handler_node(self, r: dict[str, Any]) -> dict[str, Any] | None:
+        h: dict[str, Any] | None = r.get('handler')
         if not h:
             return None
-        d: Optional[dict[str, Any]] = next((x for x in self.cache['facts'][h['file']]['defs'] if x['qual'] == h['qual']), None)
+        d: dict[str, Any] | None = next((x for x in self.cache['facts'][h['file']]['defs'] if x['qual'] == h['qual']), None)
         return self.def_node(h['file'], d) if d else None
 
     def _route_entry(self, rid: str, direction: str) -> dict[str, Any]:
-        r: Optional[dict[str, Any]] = self.route(rid)
+        r: dict[str, Any] | None = self.route(rid)
         if not r:
             raise KeyError(f'unknown route {rid}')
         rn: dict[str, Any] = self.route_node(r)
         nodes: dict[str, dict[str, Any]] = {rid: rn}
         edges: list[dict[str, Any]] = []
         if direction == 'out':
-            h: Optional[dict[str, Any]] = self.handler_node(r)
+            h: dict[str, Any] | None = self.handler_node(r)
             if h:
                 nodes[h['id']] = h
                 edges.append({'from': rid, 'to': h['id'], 'type': 'HANDLES', 'file': r['file'], 'line': r['line'],
                               'source': 'ast', 'props': {'methods': r['methods']}})
         else:
-            reg: Optional[dict[str, Any]] = self.scope_node(r['registrar_module'], r['registrar'])
-            prev: Optional[dict[str, Any]] = reg
+            reg: dict[str, Any] | None = self.scope_node(r['registrar_module'], r['registrar'])
+            prev: dict[str, Any] | None = reg
             if reg:
                 nodes[reg['id']] = reg
                 edges.append({'from': reg['id'], 'to': rid, 'type': 'REGISTERS', 'file': r['file'], 'line': r['line'],
                               'source': 'ast', 'props': {'raw_path': r['raw_path']}})
             for link in r['mount_chain']:
-                comp: Optional[dict[str, Any]] = self.scope_node(link['composer_module'], link['composer'])
+                comp: dict[str, Any] | None = self.scope_node(link['composer_module'], link['composer'])
                 if comp and prev and comp['id'] != prev['id']:
                     nodes[comp['id']] = comp
                     edges.append({'from': comp['id'], 'to': prev['id'], 'type': 'INCLUDES', 'file': link['file'],
@@ -724,7 +725,7 @@ class Engine:
     def _routes_for_handler(self, handler_id: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for r in self.inventory.get('routes', []):
-            h: Optional[dict[str, Any]] = r.get('handler')
+            h: dict[str, Any] | None = r.get('handler')
             if h and (handler_id == f"ast::{h['module']}.{h['qual']}" or
                       self.symbols()['by_line'].get((h['file'], h['line'])) == handler_id):
                 out.append(r)
@@ -791,11 +792,11 @@ class Engine:
             unresolved: list[dict[str, Any]] = []
             counts: Counter[str] = Counter()
             rel: str = me.get('file') or ''
-            tree: Optional[ast.Module] = self._tree(rel) if rel.endswith('.py') and me.get('line') else None
-            fn: Optional[ast.AST] = find_def(tree, me['line']) if tree else None
+            tree: ast.Module | None = self._tree(rel) if rel.endswith('.py') and me.get('line') else None
+            fn: ast.AST | None = find_def(tree, me['line']) if tree else None
             if fn is not None:
                 facts: dict[str, Any] = self.cache['facts'].get(rel, {})
-                d: Optional[dict[str, Any]] = next((x for x in facts.get('defs', []) if x['line'] == me['line']), None)
+                d: dict[str, Any] | None = next((x for x in facts.get('defs', []) if x['line'] == me['line']), None)
                 by_line: dict[int, list[dict[str, Any]]] = {}
                 for e in edges:
                     if e['source'] == 'cbm' and e['from'] == qn and e['line'] is not None:
@@ -837,19 +838,19 @@ class Engine:
     def _ast_entry(self, nid: str, direction: str) -> dict[str, Any]:
         dotted_name: str = nid[len('ast::'):]
         bm: dict[str, tuple[str, dict[str, Any]]] = self._facts_by_module()
-        hit: Optional[tuple[str, str]] = resolve_module(dotted_name, set(bm))
+        hit: tuple[str, str] | None = resolve_module(dotted_name, set(bm))
         if not hit:
             raise KeyError(f'unknown AST node {nid}')
         rel, f = bm[hit[0]]
-        d: Optional[dict[str, Any]] = next((x for x in f['defs'] if x['qual'] == hit[1]), None)
+        d: dict[str, Any] | None = next((x for x in f['defs'] if x['qual'] == hit[1]), None)
         if not hit[1]:
             return {'nodes': {}, 'edges': [], 'unresolved': [], 'complete': True, 'counts': {}}
         if d is None:
             raise KeyError(f'AST definition not found: {nid}')
         me: dict[str, Any] = self.def_node(rel, d)
         if direction == 'out':
-            tree: Optional[ast.Module] = self._tree(rel)
-            fn: Optional[ast.AST] = find_def(tree, d['line']) if tree else None
+            tree: ast.Module | None = self._tree(rel)
+            fn: ast.AST | None = find_def(tree, d['line']) if tree else None
             if fn is None:
                 raise KeyError(f'cannot parse {rel}:{d["line"]}')
             edges, nodes, unresolved, counts = self._ast_out(rel, d['qual'], fn, nid, None)
@@ -1080,7 +1081,7 @@ class Engine:
                 unresolved[u['status']] += 1
         handler_kinds: Counter[str] = Counter()
         for r in routes:
-            h: Optional[dict[str, Any]] = r.get('handler')
+            h: dict[str, Any] | None = r.get('handler')
             if not h:
                 handler_kinds['unresolved'] += 1
             elif h['nested']:
@@ -1199,7 +1200,7 @@ class Engine:
         return st
 
     def source(self, nid: str) -> dict[str, Any]:
-        n: Optional[dict[str, Any]] = self.graph()[0].get(nid)
+        n: dict[str, Any] | None = self.graph()[0].get(nid)
         if not n or not n.get('file'):
             raise KeyError('node has no source file')
         blob: bytes = self.read_verified_source(n['file'])

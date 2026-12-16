@@ -23,7 +23,7 @@ class TaskParser(ITaskParser):
     def parse_task_file(self, file_path: str) -> Task:
         """Parse a `.task.md` file into a `Task` instance."""
         
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, encoding='utf-8') as f:
             content = f.read()
         
         # Split content into YAML frontmatter and markdown body
@@ -67,12 +67,12 @@ class TaskParser(ITaskParser):
             metadata=frontmatter
         )
     
-    def validate_task_format(self, file_path: str) -> List[str]:
+    def validate_task_format(self, file_path: str) -> list[str]:
         """Validate task file format and return errors."""
         errors = []
         
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            with open(file_path, encoding='utf-8') as f:
                 content = f.read()
         except Exception as e:
             return [f"Cannot read file: {e}"]
@@ -143,7 +143,7 @@ class TaskParser(ITaskParser):
         
         return priority_map[priority_str]
     
-    def _parse_markdown_sections(self, body: str) -> Dict[str, Any]:
+    def _parse_markdown_sections(self, body: str) -> dict[str, Any]:
         """Parse markdown body into sections.
 
         Uses conservative regexes that look ahead for the next section header to

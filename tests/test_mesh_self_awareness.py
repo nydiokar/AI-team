@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -174,8 +174,8 @@ def _registry_node(node_id: str, *, used=None, total=2) -> NodeInfo:
         api_port=9001,
         capabilities=NodeCapabilities(backends=["claude"], max_concurrent=total),
         status="online",
-        last_heartbeat=datetime.now(tz=timezone.utc),
-        registered_at=datetime.now(tz=timezone.utc),
+        last_heartbeat=datetime.now(tz=UTC),
+        registered_at=datetime.now(tz=UTC),
     )
     if used is not None:
         node.live_state = {
@@ -184,7 +184,7 @@ def _registry_node(node_id: str, *, used=None, total=2) -> NodeInfo:
             "slots_total": total,
             "active_tasks": [f"task_{i}" for i in range(used)],
         }
-        node.live_state_updated_at = datetime.now(tz=timezone.utc)
+        node.live_state_updated_at = datetime.now(tz=UTC)
     return node
 
 
@@ -229,7 +229,7 @@ async def test_preroute_refresh_nudges_capable_nodes(monkeypatch):
 
     def fake_nudge(node, node_id, db):
         calls.append(node_id)
-        node.live_state_updated_at = datetime.now(tz=timezone.utc)
+        node.live_state_updated_at = datetime.now(tz=UTC)
         return True
 
     from config import config

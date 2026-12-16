@@ -1,5 +1,6 @@
 from __future__ import annotations
-from typing import Callable, Dict, Tuple, Iterable, Mapping
+from typing import Dict, Tuple
+from collections.abc import Callable, Iterable, Mapping
 import logging
 
 from src.core.interfaces import CodingBackend
@@ -13,7 +14,7 @@ DEFAULT_BACKEND = "claude"
 # [A102 S1-OpenCode, R3] The OpenCode CLI backend (``opencode``) was retired by
 # the operator on 2026-10-02 and its class deleted; nodes no longer advertise
 # it. OpenCode sessions use ``opencode-server``.
-_FACTORIES: Dict[str, Callable[[], CodingBackend]] = {
+_FACTORIES: dict[str, Callable[[], CodingBackend]] = {
     "claude":          ClaudeCodeBackend,
     "codex":           CodexBackend,
     "opencode-server": OpenCodeServerBackend,
@@ -25,7 +26,7 @@ _FACTORIES: Dict[str, Callable[[], CodingBackend]] = {
 # deleted (R3), so it is no longer in ``_FACTORIES``; keeping the name here lets
 # the gateway refuse it with an operator-facing reason instead of a bare
 # "unknown backend". Registry-level policy, never carrier/server logic.
-RETIRED_BACKENDS: Dict[str, str] = {
+RETIRED_BACKENDS: dict[str, str] = {
     "opencode": "the OpenCode CLI backend is retired; use opencode-server",
 }
 
@@ -39,17 +40,17 @@ def retired_backend_reason(name: str) -> str:
     return RETIRED_BACKENDS.get((name or "").strip().lower(), "")
 
 
-def active_backend_names() -> Tuple[str, ...]:
+def active_backend_names() -> tuple[str, ...]:
     """Backends a NEW session may use (registered and not retired)."""
     return tuple(n for n in _FACTORIES if n not in RETIRED_BACKENDS)
 
 
-def build_backends() -> Dict[str, CodingBackend]:
+def build_backends() -> dict[str, CodingBackend]:
     """Instantiate {name: CodingBackend} — replaces the duplicated dict literals."""
     return {name: factory() for name, factory in _FACTORIES.items()}
 
 
-def valid_backend_names() -> Tuple[str, ...]:
+def valid_backend_names() -> tuple[str, ...]:
     return tuple(_FACTORIES.keys())
 
 
@@ -59,7 +60,7 @@ def is_valid_backend(name: str) -> bool:
 
 def available_session_backends(
     names: Iterable[str], backends: Mapping[str, CodingBackend],
-) -> Tuple[str, ...]:
+) -> tuple[str, ...]:
     """Installed adapters whose runtime can honor the common turn contract.
 
     Codex additionally needs the offline app-server protocol check. Other

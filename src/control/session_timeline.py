@@ -11,7 +11,7 @@ import json
 import logging
 import math
 from bisect import bisect_left, bisect_right
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -89,7 +89,7 @@ def build_session_timeline(
     bounded_limit: int = max(1, min(int(limit), 200))
     offset: int = _cursor_offset(cursor)
     source_limit: int = 500
-    generated_at: str = datetime.now(tz=timezone.utc).isoformat()
+    generated_at: str = datetime.now(tz=UTC).isoformat()
 
     tasks: list[dict[str, object]] = []
     nodes: list[dict[str, object]] = []
@@ -389,7 +389,7 @@ def _timestamp(*values: object) -> str:
         text = _text(value)
         if text:
             return text
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _text(value: object) -> str:

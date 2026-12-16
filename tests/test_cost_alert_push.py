@@ -10,7 +10,7 @@ import asyncio
 import threading
 import time
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -20,7 +20,7 @@ from src.services.push_service import PushService
 
 from test_cost_read_model import _seed
 
-DAY = datetime(2026, 8, 3, 15, 0, tzinfo=timezone.utc)
+DAY = datetime(2026, 8, 3, 15, 0, tzinfo=UTC)
 ALERT = {"rule": "daily_budget", "scope": "today (UTC)", "value_usd": 12.5,
          "budget_usd": 10.0, "pct": 125.0}
 

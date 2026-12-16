@@ -10,7 +10,7 @@ Three defects, each pinned here against a real temp MeshDB:
      remains to meet them).
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -27,11 +27,11 @@ def _db(tmp_path) -> MeshDB:
 
 
 def _past() -> str:
-    return (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    return (datetime.now(UTC) - timedelta(hours=1)).isoformat()
 
 
 def _future() -> str:
-    return (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    return (datetime.now(UTC) + timedelta(hours=1)).isoformat()
 
 
 def _link_pending(db: MeshDB, fid: str, approval_id: str, *, expires_at=None) -> None:

@@ -1,5 +1,5 @@
 """[A60] Warm-worker idle-reaper — DB query + orchestrator sweep coverage."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +10,7 @@ from src.orchestrator import TaskOrchestrator
 
 
 def _iso(delta_sec: float) -> str:
-    return (datetime.now(timezone.utc) - timedelta(seconds=delta_sec)).isoformat()
+    return (datetime.now(UTC) - timedelta(seconds=delta_sec)).isoformat()
 
 
 def _worker_session(

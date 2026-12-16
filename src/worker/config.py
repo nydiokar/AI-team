@@ -18,7 +18,7 @@ class WorkerConfig:
     worker_token: str
     tailscale_ip: str
     controller_url: str
-    backends: List[str]
+    backends: list[str]
     api_port: int = 9001
     max_concurrent: int = 2
     projects_root: str = ""
@@ -91,7 +91,7 @@ class WorkerConfig:
             quota_observe_interval_sec=quota_observe_interval_sec,
         )
 
-    def list_repos(self) -> List[dict]:
+    def list_repos(self) -> list[dict]:
         """Scan projects_root and return [{name, path}] for each subdirectory."""
         if not self.projects_root:
             return []

@@ -18,10 +18,11 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol
+from collections.abc import Callable, Generator, Iterable
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -120,7 +121,7 @@ class QuotaBucket:
     principal_hash: str = ""
     window_semantics: WindowSemantics = WindowSemantics.UNKNOWN
     telemetry_quality: TelemetryQuality = TelemetryQuality.UNAVAILABLE
-    window_duration_seconds: Optional[int] = None
+    window_duration_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -130,17 +131,17 @@ class QuotaSnapshot:
     principal_hash: str
     observed_at: datetime
     telemetry_quality: TelemetryQuality
-    used_percent: Optional[float] = None
-    reset_at: Optional[datetime] = None
-    limit_reached: Optional[bool] = None
-    window_duration_seconds: Optional[int] = None
+    used_percent: float | None = None
+    reset_at: datetime | None = None
+    limit_reached: bool | None = None
+    window_duration_seconds: int | None = None
     raw_status: str = ""
     unavailable_reason: str = ""
     #: The adapter's live "is an interactive user session active right now"
     #: reading at observation time ("true"/"false"/None=unknown). Threaded
     #: through to the read model so ``automation_ready`` is reachable (A78 §1)
     #: instead of dying as a local literal in ``_window_state_for``.
-    active_session_state: Optional[str] = None
+    active_session_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,7 @@ class QuotaAdapterStatus:
     reason: str = ""
     adapter_version: str = ""
     schema_version: str = ""
-    last_checked_at: Optional[datetime] = None
+    last_checked_at: datetime | None = None
 
 
 class QuotaAdapter(Protocol):
@@ -180,14 +181,14 @@ class QuotaAdapterError(Exception):
         self.quality = quality
 
 
-QuotaEventHandler = Callable[[str, Dict[str, Any]], None]
+QuotaEventHandler = Callable[[str, dict[str, Any]], None]
 
 
 def utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
+    return datetime.now(tz=UTC)
 
 
-def normalize_utc(value: datetime | str | None) -> Optional[datetime]:
+def normalize_utc(value: datetime | str | None) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, str):
@@ -198,8 +199,8 @@ def normalize_utc(value: datetime | str | None) -> Optional[datetime]:
     else:
         dt = value
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def utc_iso(value: datetime | str | None) -> str:
@@ -235,7 +236,7 @@ def _principal_hash(provider: str, key: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
-def _coerce_percent(value: Any) -> Optional[float]:
+def _coerce_percent(value: Any) -> float | None:
     if value is None:
         return None
     try:
@@ -259,18 +260,18 @@ def _is_stale_reset(reset_at: datetime | None, observed_at: datetime, *, grace: 
     return reset < observed - grace
 
 
-def _coerce_reset_at(value: Any) -> Optional[datetime]:
+def _coerce_reset_at(value: Any) -> datetime | None:
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return datetime.fromtimestamp(float(value), tz=UTC)
     if isinstance(value, str):
         raw = value.strip()
         if not raw:
             return None
         try:
             if raw.isdigit():
-                return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+                return datetime.fromtimestamp(float(raw), tz=UTC)
             return normalize_utc(raw)
         except Exception:
             return None
@@ -511,7 +512,7 @@ class QuotaArchive:
         finally:
             conn.close()
 
-    def archive_snapshots(self, rows: List[Dict[str, Any]]) -> None:
+    def archive_snapshots(self, rows: list[dict[str, Any]]) -> None:
         archived_at = utc_iso(utc_now())
         cols = ", ".join(_SNAPSHOT_COLUMNS)
         marks = ", ".join("?" for _ in _SNAPSHOT_COLUMNS)
@@ -521,7 +522,7 @@ class QuotaArchive:
                 [tuple(r.get(c) for c in _SNAPSHOT_COLUMNS) + (archived_at,) for r in rows],
             )
 
-    def archive_events(self, rows: List[Dict[str, Any]], *, store_id: str) -> None:
+    def archive_events(self, rows: list[dict[str, Any]], *, store_id: str) -> None:
         """Fold id-ordered ``rows`` from the store identified by ``store_id``
         into ``event_runs``. That store's watermark (``MAX(last_id)``) is read
         inside the write transaction, so a retried or concurrent pass never
@@ -535,7 +536,7 @@ class QuotaArchive:
         ``QuotaStoreIdentityConflict`` and write nothing, so no row is ever
         deleted without its archive copy."""
 
-        def key(r: Dict[str, Any]) -> tuple:
+        def key(r: dict[str, Any]) -> tuple:
             return (r["event_name"], r["provider"], r["principal_hash"], r["bucket_id"], r["reason"])
 
         with self._write() as conn:
@@ -543,9 +544,9 @@ class QuotaArchive:
                 "SELECT * FROM event_runs WHERE store_id = ? ORDER BY last_id DESC LIMIT 1", (store_id,),
             ).fetchone()
             watermark = int(last["last_id"]) if last else 0
-            current: Optional[Dict[str, Any]] = dict(last) if last else None
+            current: dict[str, Any] | None = dict(last) if last else None
             is_new = False
-            dirty: List[tuple[Dict[str, Any], bool]] = []
+            dirty: list[tuple[dict[str, Any], bool]] = []
             for r in sorted(rows, key=lambda row: row["id"]):
                 if int(r["id"]) <= watermark:
                     covering = conn.execute(
@@ -769,8 +770,8 @@ class QuotaWindowStore:
         self,
         *,
         provider: str,
-        reset_at: Optional[datetime],
-        observed_at: Optional[datetime] = None,
+        reset_at: datetime | None,
+        observed_at: datetime | None = None,
     ) -> bool:
         """Record a provider refusal (429 / rate_limit_event) as an event-derived
         snapshot — the exact window boundary at the instant it was crossed, no
@@ -875,7 +876,7 @@ class QuotaWindowStore:
         logger.warning("event=quota_store_identity_rotated previous=%s current=%s", previous, current)
         return current
 
-    def _archive_batch(self, write: Callable[["QuotaArchive"], None]) -> None:
+    def _archive_batch(self, write: Callable[[QuotaArchive], None]) -> None:
         """Archive one prune batch BEFORE it is deleted. Any failure raises
         ``QuotaArchiveError`` so the caller deletes nothing."""
         try:
@@ -889,7 +890,7 @@ class QuotaWindowStore:
         self,
         *,
         retention_days: int = _SNAPSHOT_RETENTION_DAYS,
-        now: Optional[datetime] = None,
+        now: datetime | None = None,
         batch_rows: int = _PRUNE_BATCH_ROWS,
         archive: bool = False,
     ) -> int:
@@ -937,7 +938,7 @@ class QuotaWindowStore:
         self,
         *,
         retention_days: int = _EVENT_RETENTION_DAYS,
-        now: Optional[datetime] = None,
+        now: datetime | None = None,
         batch_rows: int = _PRUNE_BATCH_ROWS,
         archive: bool = False,
     ) -> int:
@@ -1055,7 +1056,7 @@ class QuotaWindowStore:
                 ),
             )
 
-    def add_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: Optional[dict] = None) -> None:
+    def add_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: dict | None = None) -> None:
         with self._write() as conn:
             conn.execute(
                 """
@@ -1073,7 +1074,7 @@ class QuotaWindowStore:
                 ),
             )
 
-    def latest_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> Optional[dict]:
+    def latest_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> dict | None:
         row = self._conn().execute(
             """
             SELECT * FROM snapshots
@@ -1085,7 +1086,7 @@ class QuotaWindowStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def latest_usable_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> Optional[dict]:
+    def latest_usable_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> dict | None:
         row = self._conn().execute(
             """
             SELECT * FROM snapshots
@@ -1102,7 +1103,7 @@ class QuotaWindowStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def latest_snapshots(self) -> List[Dict[str, Any]]:
+    def latest_snapshots(self) -> list[dict[str, Any]]:
         """The newest snapshot per (provider, principal_hash, bucket) — the cheap
         read for "is the window spent right now?".
 
@@ -1123,7 +1124,7 @@ class QuotaWindowStore:
             "SELECT DISTINCT provider, principal_hash, bucket_id FROM snapshots "
             "ORDER BY provider, bucket_id"
         ).fetchall()
-        rows: List[Dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for key in keys:
             row = self.latest_snapshot(
                 str(key["provider"]), str(key["principal_hash"]), str(key["bucket_id"]),
@@ -1135,9 +1136,9 @@ class QuotaWindowStore:
     def status(
         self,
         *,
-        now: Optional[datetime] = None,
-        next_observe_due_at: Optional[datetime] = None,
-    ) -> Dict[str, Any]:
+        now: datetime | None = None,
+        next_observe_due_at: datetime | None = None,
+    ) -> dict[str, Any]:
         conn = self._conn()
         adapters = [dict(r) for r in conn.execute("SELECT * FROM adapter_status ORDER BY provider").fetchall()]
         buckets = [dict(r) for r in conn.execute("SELECT * FROM buckets ORDER BY provider, bucket_id").fetchall()]
@@ -1230,12 +1231,12 @@ def _reset_history(conn: sqlite3.Connection, *, provider: str, principal_hash: s
 
 
 def _window_state_for(
-    bucket: Optional[dict],
+    bucket: dict | None,
     snapshot: dict,
     *,
     now: datetime,
     history: dict,
-    next_observe_due_at: Optional[datetime] = None,
+    next_observe_due_at: datetime | None = None,
 ) -> dict:
     provider = str(snapshot.get("provider") or (bucket.get("provider") if bucket else ""))
     principal_hash = str(snapshot.get("principal_hash") or (bucket.get("principal_hash") if bucket else ""))
@@ -1388,7 +1389,7 @@ def _build_window_states(
     buckets: list[dict],
     snapshots: list[dict],
     now: datetime,
-    next_observe_due_at: Optional[datetime] = None,
+    next_observe_due_at: datetime | None = None,
 ) -> list[dict]:
     bucket_by_key = {_row_key(bucket): bucket for bucket in buckets}
     states: list[dict] = []
@@ -1470,7 +1471,7 @@ class ClaudeGetUsageQuotaAdapter:
         timeout_sec: float = 60.0,
         cache_ttl_sec: float = 60.0,
         now: Callable[[], datetime] = utc_now,
-        read_usage: Optional[Callable[[], Any]] = None,
+        read_usage: Callable[[], Any] | None = None,
         claude_code_version_value: str | None = None,
         activation_model: str = "haiku",
     ) -> None:
@@ -1728,9 +1729,9 @@ class CodexRateLimitWindow(BaseModel):
 
 
 class CodexRateLimitsObservation(BaseModel):
-    plan_type: Optional[str] = Field(default=None, max_length=40)
-    primary: Optional[CodexRateLimitWindow] = None
-    secondary: Optional[CodexRateLimitWindow] = None
+    plan_type: str | None = Field(default=None, max_length=40)
+    primary: CodexRateLimitWindow | None = None
+    secondary: CodexRateLimitWindow | None = None
 
 
 class CodexRateLimitsQuotaAdapter:
@@ -1747,7 +1748,7 @@ class CodexRateLimitsQuotaAdapter:
     schema_version = "codex-app-server-rate-limits-v1"
 
     # bucket_id -> (native window, provider minutes, store seconds, display name)
-    _BUCKETS: Dict[str, tuple[str, int, int, str]] = {
+    _BUCKETS: dict[str, tuple[str, int, int, str]] = {
         "codex_five_hour": ("primary", 300, 5 * 60 * 60, "Codex 5-hour limit"),
         "codex_seven_day": ("secondary", 10080, 7 * 24 * 60 * 60, "Codex 7-day limit"),
     }
@@ -1756,7 +1757,7 @@ class CodexRateLimitsQuotaAdapter:
         self,
         *,
         principal_key: str = "",
-        read_limits: Optional[Callable[[], Any]] = None,
+        read_limits: Callable[[], Any] | None = None,
         cache_ttl_sec: float = 60.0,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -1764,7 +1765,7 @@ class CodexRateLimitsQuotaAdapter:
         self._read_limits = read_limits
         self.cache_ttl_sec = max(1.0, float(cache_ttl_sec))
         self._now = now
-        self._cached: Optional[CodexRateLimitsObservation] = None
+        self._cached: CodexRateLimitsObservation | None = None
         self._cached_at = 0.0
 
     async def identify_principal(self) -> QuotaPrincipal:
@@ -1798,7 +1799,7 @@ class CodexRateLimitsQuotaAdapter:
         observed_at = self._now()
         limits, read_reason = await self._read_limits_snapshot()
         window = None
-        duration: Optional[int] = None
+        duration: int | None = None
         if bucket_id in self._BUCKETS and limits is not None:
             native_name, minutes, seconds, _ = self._BUCKETS[bucket_id]
             window = getattr(limits, native_name, None)
@@ -1856,7 +1857,7 @@ class CodexRateLimitsQuotaAdapter:
         reason: str,
         quality: TelemetryQuality,
         *,
-        duration: Optional[int] = None,
+        duration: int | None = None,
     ) -> QuotaSnapshot:
         return QuotaSnapshot(
             provider=self.provider,
@@ -1871,7 +1872,7 @@ class CodexRateLimitsQuotaAdapter:
 
     async def _read_limits_snapshot(
         self,
-    ) -> tuple[Optional[CodexRateLimitsObservation], str]:
+    ) -> tuple[CodexRateLimitsObservation | None, str]:
         now = time.monotonic()
         if self._cached is not None and now - self._cached_at < self.cache_ttl_sec:
             return self._cached, ""
@@ -1915,9 +1916,9 @@ class FakeQuotaAdapter:
         *,
         provider: str = "fake",
         principal_hash: str = "fake-principal",
-        buckets: Optional[list[QuotaBucket]] = None,
-        snapshots: Optional[Dict[str, list[QuotaSnapshot]]] = None,
-        capability: Optional[AdapterCapability] = None,
+        buckets: list[QuotaBucket] | None = None,
+        snapshots: dict[str, list[QuotaSnapshot]] | None = None,
+        capability: AdapterCapability | None = None,
         malformed: bool = False,
         active_user_session: bool | None = None,
     ) -> None:
@@ -1933,7 +1934,7 @@ class FakeQuotaAdapter:
             )
         ]
         self._snapshots = snapshots or {}
-        self._indexes: Dict[str, int] = {}
+        self._indexes: dict[str, int] = {}
         self._capability = capability or AdapterCapability(
             provider=provider,
             adapter_version="fake-1",
@@ -1988,9 +1989,9 @@ class QuotaWindowCoordinator:
         observe_interval_sec: int = 300,
         observe_max_interval_sec: int = 21600,
         reset_probe_lead_sec: int = 900,
-        expected_schema_versions: Optional[Dict[str, str]] = None,
+        expected_schema_versions: dict[str, str] | None = None,
         now: Callable[[], datetime] = utc_now,
-        event_handlers: Optional[Iterable[QuotaEventHandler]] = None,
+        event_handlers: Iterable[QuotaEventHandler] | None = None,
         snapshot_retention_days: int = _SNAPSHOT_RETENTION_DAYS,
         event_retention_days: int = _EVENT_RETENTION_DAYS,
         reclaim_space: bool = False,
@@ -2011,9 +2012,9 @@ class QuotaWindowCoordinator:
         self.archive_enabled = bool(archive_enabled)
         self._now = now
         self._event_handlers = list(event_handlers or [])
-        self._task: Optional[asyncio.Task] = None
-        self._last_now: Optional[datetime] = None
-        self._last_prune_day: Optional[str] = None
+        self._task: asyncio.Task | None = None
+        self._last_now: datetime | None = None
+        self._last_prune_day: str | None = None
 
     async def start(self) -> None:
         if not self.enabled:
@@ -2031,7 +2032,7 @@ class QuotaWindowCoordinator:
                 pass
         self._task = None
 
-    def read_status(self) -> Dict[str, Any]:
+    def read_status(self) -> dict[str, Any]:
         now = self._now()
         # The schedule the observer is actually keeping is part of honest
         # staleness (A78 §2): a reading is not "blind" while the next poll is
@@ -2117,7 +2118,7 @@ class QuotaWindowCoordinator:
             except Exception as e:
                 logger.warning("event=quota_store_reclaim_failed err=%s", e)
 
-    def next_observe_delay_sec(self, *, snapshots: Optional[List[Dict[str, Any]]] = None) -> int:
+    def next_observe_delay_sec(self, *, snapshots: list[dict[str, Any]] | None = None) -> int:
         now = normalize_utc(self._now()) or utc_now()
         if snapshots is None:
             snapshots = self.store.status().get("latest_snapshots", [])
@@ -2286,9 +2287,9 @@ class QuotaWindowCoordinator:
             active_session_state=previous.get("active_session_state"),
         )
 
-    def _record_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: Optional[dict] = None) -> None:
+    def _record_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: dict | None = None) -> None:
         self.store.add_event(name, provider=provider, principal_hash=principal_hash, bucket_id=bucket_id, reason=reason, payload=payload)
-        event_payload: Dict[str, Any] = {
+        event_payload: dict[str, Any] = {
             "provider": provider,
             "principal_hash": principal_hash,
             "bucket_id": bucket_id,
@@ -2309,7 +2310,7 @@ class QuotaWindowCoordinator:
             pass
 
 
-def _safe_dict(value: Any) -> Dict[str, Any]:
+def _safe_dict(value: Any) -> dict[str, Any]:
     data = asdict(value)
     return {k: _enum_value(v) for k, v in data.items()}
 
@@ -2360,8 +2361,8 @@ def build_default_quota_adapters() -> list[QuotaAdapter]:
 
 def build_quota_coordinator_from_config(
     *,
-    enabled: Optional[bool] = None,
-    event_handlers: Optional[Iterable[QuotaEventHandler]] = None,
+    enabled: bool | None = None,
+    event_handlers: Iterable[QuotaEventHandler] | None = None,
     observe_locally: bool = True,
     reclaim_space: bool = False,
 ) -> QuotaWindowCoordinator:
@@ -2409,7 +2410,7 @@ def build_quota_coordinator_from_config(
 # ---------------------------------------------------------------------------
 
 _INGEST_STORE_LOCK = threading.Lock()
-_INGEST_STORES: Dict[str, QuotaWindowStore] = {}
+_INGEST_STORES: dict[str, QuotaWindowStore] = {}
 
 
 def _ingest_store(db_path: str) -> QuotaWindowStore:
@@ -2428,14 +2429,14 @@ async def ingest_worker_quota_observation(
     provider: str,
     node_id: str,
     principal_key: str = "",
-    sdk_version: Optional[str] = None,
-    claude_code_version: Optional[str] = None,
-    observed_at: Optional[str] = None,
-    usage: Optional[Dict[str, Any]] = None,
-    limits: Optional[Dict[str, Any]] = None,
+    sdk_version: str | None = None,
+    claude_code_version: str | None = None,
+    observed_at: str | None = None,
+    usage: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
     error: str = "",
-    db_path: Optional[str] = None,
-) -> Dict[str, Any]:
+    db_path: str | None = None,
+) -> dict[str, Any]:
     """Persist a worker-originated quota observation through the existing store.
 
     Observation is done harness-side; this only validates and writes — NO provider
@@ -2588,12 +2589,12 @@ async def _ingest_claude_quota_observation(
     provider: str,
     node_id: str,
     principal_key: str,
-    sdk_version: Optional[str],
-    claude_code_version: Optional[str],
+    sdk_version: str | None,
+    claude_code_version: str | None,
     now: datetime,
-    usage: Optional[Dict[str, Any]],
+    usage: dict[str, Any] | None,
     error: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     if error or usage is None:
         reason = f"worker_harness_unavailable:{error or 'no_usage_payload'}"
         _record_worker_observation_error(
@@ -2607,7 +2608,7 @@ async def _ingest_claude_quota_observation(
         )
         return {"accepted": False, "reason": "harness_error", "detail": reason}
 
-    async def _read_usage() -> Dict[str, Any]:
+    async def _read_usage() -> dict[str, Any]:
         return usage
 
     adapter = ClaudeGetUsageQuotaAdapter(
@@ -2640,9 +2641,9 @@ async def _ingest_codex_quota_observation(
     node_id: str,
     principal_key: str,
     now: datetime,
-    limits: Optional[Dict[str, Any]],
+    limits: dict[str, Any] | None,
     error: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     if error or limits is None:
         reason = f"worker_harness_unavailable:{error or 'no_limits_payload'}"
         _record_worker_observation_error(
@@ -2673,7 +2674,7 @@ async def _ingest_codex_quota_observation(
         )
         return {"accepted": False, "reason": "invalid_limits", "detail": reason}
 
-    async def _read_limits() -> Dict[str, Any]:
+    async def _read_limits() -> dict[str, Any]:
         return limits
 
     adapter = CodexRateLimitsQuotaAdapter(

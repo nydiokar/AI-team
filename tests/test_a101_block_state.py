@@ -16,7 +16,7 @@ No managed-path behaviour is exercised or changed here; this is a pure read.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any
 
 import pytest
@@ -24,7 +24,7 @@ import pytest
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
-NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=UTC).isoformat()
 SID = "sess-a101"
 CASE = "case-a101"
 

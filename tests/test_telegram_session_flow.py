@@ -13,6 +13,7 @@ from src.services.session_store import SessionStore
 from src.telegram import interface as telegram_interface_module
 from src.telegram.interface import TelegramInterface
 import src.services.session_store as session_store_module
+from datetime import UTC
 
 
 class _DummyMessage:
@@ -112,7 +113,7 @@ def test_web_birth_turn_actor_requires_explicit_dashboard_identity(monkeypatch):
     )
 
     assert _web_owner_actor_identity(f"Bearer {token}") == "operator:web:" + hashlib.sha256(
-        f"Bearer {token}".encode("utf-8"),
+        f"Bearer {token}".encode(),
     ).hexdigest()[:24]
     assert _web_owner_actor_identity("Bearer worker-token") is None
 
@@ -408,7 +409,7 @@ def test_node_live_state_helpers_format_db_rows():
             "slots_total": 4,
             "active_tasks": ["task_a", "task_b"],
         }),
-        "live_state_updated_at": datetime.now(timezone.utc).isoformat(),
+        "live_state_updated_at": datetime.now(UTC).isoformat(),
     }
 
     assert TelegramInterface._node_live_state(row)["slots_used"] == 2

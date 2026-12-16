@@ -17,7 +17,7 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 class GitFileDetector:
     """Detects file changes using git commands and provides git automation"""
     
-    def __init__(self, repo_path: Optional[str] = None):
+    def __init__(self, repo_path: str | None = None):
         """Initialize with repository path"""
         self.repo_path = Path(repo_path) if repo_path else Path.cwd()
         
@@ -42,7 +42,7 @@ class GitFileDetector:
             logger.debug(f"Error checking git repo: {e}")
             return False
     
-    def get_current_branch(self) -> Optional[str]:
+    def get_current_branch(self) -> str | None:
         """Get the current branch name"""
         if not self.repo_path:
             return None
@@ -64,7 +64,7 @@ class GitFileDetector:
             logger.error(f"Error getting current branch: {e}")
             return None
     
-    def get_git_diff(self, staged_only: bool = False) -> Optional[str]:
+    def get_git_diff(self, staged_only: bool = False) -> str | None:
         """Get git diff for current changes"""
         if not self.repo_path:
             return None
@@ -96,7 +96,7 @@ class GitFileDetector:
             logger.error(f"Error getting git diff: {e}")
             return None
     
-    def stage_files(self, file_patterns: Optional[List[str]] = None) -> bool:
+    def stage_files(self, file_patterns: list[str] | None = None) -> bool:
         """Stage files for commit"""
         if not self.repo_path:
             return False
@@ -127,7 +127,7 @@ class GitFileDetector:
             logger.error(f"Error staging files: {e}")
             return False
     
-    def create_feature_branch(self, task_id: str, description: str) -> Optional[str]:
+    def create_feature_branch(self, task_id: str, description: str) -> str | None:
         """Create a feature branch for a task"""
         if not self.repo_path:
             return None
@@ -197,7 +197,7 @@ class GitFileDetector:
             logger.error(f"Error committing changes: {e}")
             return False
     
-    def push_branch(self, branch_name: Optional[str] = None) -> bool:
+    def push_branch(self, branch_name: str | None = None) -> bool:
         """Push the current branch to remote"""
         if not self.repo_path:
             return False
@@ -227,7 +227,7 @@ class GitFileDetector:
             logger.error(f"Error pushing branch: {e}")
             return False
     
-    def get_commit_history(self, limit: int = 10) -> List[Dict[str, str]]:
+    def get_commit_history(self, limit: int = 10) -> list[dict[str, str]]:
         """Get recent commit history"""
         if not self.repo_path:
             return []
@@ -286,7 +286,7 @@ class GitFileDetector:
             logger.error(f"Error checking working directory status: {e}")
             return False
     
-    def get_staged_files(self) -> List[str]:
+    def get_staged_files(self) -> list[str]:
         """Get list of staged files"""
         if not self.repo_path:
             return []
@@ -314,7 +314,7 @@ class GitFileDetector:
             logger.error(f"Error getting staged files: {e}")
             return []
     
-    def detect_file_changes(self) -> Dict[str, List[str]]:
+    def detect_file_changes(self) -> dict[str, list[str]]:
         """Detect all file changes in the repository"""
         if not self.repo_path:
             return {"modified": [], "created": [], "deleted": [], "total": 0}
@@ -393,7 +393,7 @@ class GitFileDetector:
         
         return False
     
-    def get_changes_summary(self, changes: Dict[str, List[str]]) -> str:
+    def get_changes_summary(self, changes: dict[str, list[str]]) -> str:
         """Generate a human-readable summary of file changes"""
         summary_parts = []
         

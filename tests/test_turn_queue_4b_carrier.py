@@ -229,7 +229,7 @@ def pooled_claude(monkeypatch):
 
     monkeypatch.setattr(tg, "assert_live_calls_allowed", lambda name: None)
     script: dict = {}
-    booted: List[Any] = []
+    booted: list[Any] = []
     base = cd._SDKSession
 
     class _Boot(base):

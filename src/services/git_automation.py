@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class GitAutomationService:
     """Service for automating git operations with safety checks"""
     
-    def __init__(self, repo_path: Optional[str] = None):
+    def __init__(self, repo_path: str | None = None):
         """Initialize git automation service"""
         self.git_detector = GitFileDetector(repo_path)
         self._llama_mediator = None  # Lazy initialization
@@ -44,7 +44,7 @@ class GitAutomationService:
         return self._llama_mediator
     
     def generate_commit_message(self, task_id: str, task_description: str, 
-                               files_changed: List[str], git_diff: Optional[str] = None) -> str:
+                               files_changed: list[str], git_diff: str | None = None) -> str:
         """Generate a commit message using LLAMA or fallback"""
         try:
             if self.llama_mediator.ollama_available and self.llama_mediator.model_installed:
@@ -56,7 +56,7 @@ class GitAutomationService:
             return self._generate_fallback_message(task_id, task_description, files_changed)
     
     def _generate_with_llama(self, task_id: str, task_description: str, 
-                            files_changed: List[str], git_diff: Optional[str] = None) -> str:
+                            files_changed: list[str], git_diff: str | None = None) -> str:
         """Generate commit message using LLAMA"""
         try:
             if not (self.llama_mediator.ollama_available and self.llama_mediator.client):
@@ -117,7 +117,7 @@ Commit message:
             return self._generate_fallback_message(task_id, task_description, files_changed)
     
     def _generate_fallback_message(self, task_id: str, task_description: str, 
-                                 files_changed: List[str]) -> str:
+                                 files_changed: list[str]) -> str:
         """Generate a fallback commit message"""
         # Extract task type from description
         task_type = "feat"
@@ -139,7 +139,7 @@ Commit message:
         
         return f"{task_type}: {clean_desc}"
     
-    def check_sensitive_files(self, files: List[str]) -> Tuple[List[str], List[str]]:
+    def check_sensitive_files(self, files: list[str]) -> tuple[list[str], list[str]]:
         """Check for sensitive files that shouldn't be committed"""
         safe_files = []
         sensitive_files = []
@@ -161,7 +161,7 @@ Commit message:
         return safe_files, sensitive_files
     
     def safe_commit_task(self, task_id: str, task_description: str, 
-                        create_branch: bool = True, push_branch: bool = False) -> Dict[str, any]:
+                        create_branch: bool = True, push_branch: bool = False) -> dict[str, any]:
         """Safely commit changes for a specific task"""
         result = {
             "success": False,
@@ -241,7 +241,7 @@ Commit message:
         return result
     
     def commit_all_staged(self, task_id: str, task_description: str,
-                         create_branch: bool = True, push_branch: bool = False) -> Dict[str, any]:
+                         create_branch: bool = True, push_branch: bool = False) -> dict[str, any]:
         """Commit all staged changes (use with caution)"""
         result = {
             "success": False,
@@ -312,7 +312,7 @@ Commit message:
         
         return result
     
-    def get_git_status_summary(self) -> Dict[str, any]:
+    def get_git_status_summary(self) -> dict[str, any]:
         """Get a comprehensive git status summary"""
         if not self.git_detector.repo_path:
             return {"error": "Not in a git repository"}

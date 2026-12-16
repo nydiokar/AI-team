@@ -13,7 +13,7 @@ from the producer-1 suite makes ``_SDKSession.start`` / ``ClaudeSDKClient.connec
 import asyncio
 import json
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -248,7 +248,7 @@ def _arm_heartbeat(db):
 
 
 def _make_due(db, hb_id):
-    past = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    past = (datetime.now(UTC) - timedelta(seconds=10)).isoformat()
     with db._write() as conn:  # test clock: the controller is due now
         conn.execute("UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?",
                      (past, hb_id))
@@ -394,7 +394,7 @@ def test_H05b_expired_activated_heartbeat_is_never_claimed_late(tmp_path, monkey
     assert _pass(db, o).activated == 1
     assert db.get_task(hb_turn)["status"] == "pending"
     real_now = db_mod._now
-    later = lambda: (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()  # noqa: E731
+    later = lambda: (datetime.now(UTC) + timedelta(hours=1)).isoformat()  # noqa: E731
     monkeypatch.setattr(db_mod, "_now", later)  # the ledger clock is past the deadline
     with pytest.raises(tq.OwnershipConflictError):
         db.claim_turn(hb_turn, "worker-a", "worker_daemon", "inc-1")
@@ -405,7 +405,7 @@ def test_H05b_expired_activated_heartbeat_is_never_claimed_late(tmp_path, monkey
     monkeypatch.setattr(db_mod, "_now", real_now)
     h = db.enqueue_turn(session_id="sess-1", body="human", turn_source="human",
                         operation_id="op-h", machine_id="worker-a", require_enrolled=True,
-                        expires_at=datetime.now(timezone.utc).isoformat())
+                        expires_at=datetime.now(UTC).isoformat())
     _pass(db, o)
     monkeypatch.setattr(db_mod, "_now", later)
     assert db.claim_turn(str(h), "worker-a", "worker_daemon", "inc-1")
@@ -586,7 +586,7 @@ def _second_session_heartbeat(db, sid="sess-2"):
     _cache_evidence(db, session_id=sid, cache_read=1000, task_id="t2", turn_id="turn_2")
     hb = db.ensure_cache_heartbeat_owner(sid, reason="manual", owner_type="operator",
                                          owner_id="manual")
-    later = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    later = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
     with db._write() as conn:  # due AFTER the enrolled one (ordered by next_due_at)
         conn.execute("UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?",
                      (later, hb["id"]))

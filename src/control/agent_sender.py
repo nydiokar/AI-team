@@ -31,7 +31,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
+from collections.abc import Mapping
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -57,7 +58,7 @@ TOOL_DESCRIPTION = (
     "Reuse the SAME operation_id when retrying the same instruction (a retry returns the "
     "same turn); a new instruction needs a new operation_id."
 )
-TOOL_INPUT_SCHEMA: Dict[str, Any] = {
+TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "target_session_id": {"type": "string", "description": "Recipient session id (same Case).",
@@ -94,11 +95,11 @@ class SendInstructionOutcome(BaseModel):
 
     ok: bool
     status_code: int
-    turn_id: Optional[str] = None
-    status: Optional[str] = None
-    queue_sequence: Optional[int] = None
+    turn_id: str | None = None
+    status: str | None = None
+    queue_sequence: int | None = None
     idempotent_replay: bool = False
-    reason: Optional[str] = None
+    reason: str | None = None
     message: str = ""
 
 
@@ -107,7 +108,7 @@ class SenderSlot(BaseModel):
     reference with a live backend instance, so a rotation/revocation reaches
     it without a respawn. The secret is excluded from repr."""
 
-    token: Optional[str] = Field(default=None, repr=False)
+    token: str | None = Field(default=None, repr=False)
     base_url: str = ""
 
 
@@ -139,7 +140,7 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_RefuseRedirects())
 
 
-def _http_post(url: str, body: bytes, headers: Dict[str, str], timeout: float) -> Tuple[int, bytes]:
+def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
     """Single HTTP choke point (tests route it into the in-process app).
     Redirects are refused (the capability never follows one)."""
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -150,7 +151,7 @@ def _http_post(url: str, body: bytes, headers: Dict[str, str], timeout: float) -
         return int(e.code), e.read(64 * 1024)
 
 
-def send_instruction(capability: Optional[str], base_url: str, raw_args: Mapping[str, Any]) -> SendInstructionOutcome:
+def send_instruction(capability: str | None, base_url: str, raw_args: Mapping[str, Any]) -> SendInstructionOutcome:
     """Validate the tool input and POST it to the admission resource with the
     scoped capability and a stable operation-id header. Never raises."""
     try:
@@ -212,14 +213,14 @@ def render_outcome(outcome: SendInstructionOutcome, target_session_id: str = "")
             f"{' ' + outcome.reason if outcome.reason else ''}): {outcome.message}")
 
 
-def build_claude_sender_server(slot: SenderSlot) -> Dict[str, Any]:
+def build_claude_sender_server(slot: SenderSlot) -> dict[str, Any]:
     """In-process SDK MCP server (``ClaudeAgentOptions.mcp_servers`` value)
     exposing ONLY ``send_instruction``, reading the slot's CURRENT capability
     at call time. The HTTP call runs off the SDK loop."""
     from claude_agent_sdk import create_sdk_mcp_server, tool
 
     @tool(SEND_TOOL_NAME, TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA)
-    async def _send(args: Dict[str, Any]) -> Dict[str, Any]:
+    async def _send(args: dict[str, Any]) -> dict[str, Any]:
         if slot.token:
             outcome = await asyncio.to_thread(send_instruction, slot.token, slot.base_url, args)
         else:
@@ -230,7 +231,7 @@ def build_claude_sender_server(slot: SenderSlot) -> Dict[str, Any]:
     return dict(create_sdk_mcp_server(name=SENDER_SERVER_NAME, version="1.0.0", tools=[_send]))
 
 
-def codex_sender_server(token: str, base_url: str) -> Dict[str, Any]:
+def codex_sender_server(token: str, base_url: str) -> dict[str, Any]:
     """Per-thread stdio server definition for Codex ``_thread_config``: the
     capability lives only in that server process's environment."""
     return {
@@ -240,7 +241,7 @@ def codex_sender_server(token: str, base_url: str) -> Dict[str, Any]:
     }
 
 
-def stdio_capability() -> Tuple[Optional[str], str]:
+def stdio_capability() -> tuple[str | None, str]:
     """(capability, base_url) for the stdio server: its OWN environment only."""
     return (os.environ.get(CAPABILITY_ENV) or None,
             os.environ.get(SENDER_URL_ENV) or sender_base_url(os.environ))

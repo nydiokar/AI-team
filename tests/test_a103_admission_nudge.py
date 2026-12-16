@@ -14,7 +14,7 @@ Tests:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -43,7 +43,7 @@ from tests.test_agent_inbox_delivery import (  # noqa: F401  (autouse fixture)
 )
 from tests.test_turn_queue_4b import _pass
 
-NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC).isoformat()
 
 # ---------------------------------------------------------------------------
 # Scheduler helpers (mirrors test_turn_queue_scheduler.py)

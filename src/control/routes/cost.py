@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
@@ -63,9 +64,9 @@ class CostExplorerOut(BaseModel):
     ok: bool
     dimension: str
     granularity: str
-    from_: Optional[str] = Field(default=None, alias="from")
-    to: Optional[str] = None
-    repo_path: Optional[str] = None
+    from_: str | None = Field(default=None, alias="from")
+    to: str | None = None
+    repo_path: str | None = None
     series: list[SeriesBucket]
     totals: Totals
     unattributed: Unattributed
@@ -73,8 +74,8 @@ class CostExplorerOut(BaseModel):
 
 class CaseMeta(BaseModel):
     status: str
-    objective_lock: Optional[str] = None
-    created_at: Optional[str] = None
+    objective_lock: str | None = None
+    created_at: str | None = None
 
 
 class SessionSpend(BaseModel):
@@ -88,7 +89,7 @@ class SessionSpend(BaseModel):
 class MgrVsWorkers(BaseModel):
     manager: Totals
     workers: Totals
-    workers_share_pct: Optional[float] = None
+    workers_share_pct: float | None = None
     worker_sessions: int
 
 
@@ -103,9 +104,9 @@ class CaseUsageOut(BaseModel):
 
 class TopRow(BaseModel):
     session_id: str
-    repo_path: Optional[str] = None
-    backend: Optional[str] = None
-    role: Optional[str] = None
+    repo_path: str | None = None
+    backend: str | None = None
+    role: str | None = None
     tokens: TokenTotals
     usd: UsdSummary
     models: list[ModelSpend]
@@ -252,9 +253,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     def api_cost_explorer(
         dimension: str = Query("project"),
         granularity: str = Query("day"),
-        from_ts: Optional[str] = Query(default=None, alias="from"),
-        to_ts: Optional[str] = Query(default=None, alias="to"),
-        repo_path: Optional[str] = Query(default=None),
+        from_ts: str | None = Query(default=None, alias="from"),
+        to_ts: str | None = Query(default=None, alias="to"),
+        repo_path: str | None = Query(default=None),
         limit: int = Query(100, ge=1, le=5000),
     ) -> JSONResponse:
         """Spend explorer: token+USD breakdown along one dimension
@@ -308,9 +309,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     )
     def api_cost_top(
         by: str = Query("usd"),
-        from_ts: Optional[str] = Query(default=None, alias="from"),
-        to_ts: Optional[str] = Query(default=None, alias="to"),
-        repo_path: Optional[str] = Query(default=None),
+        from_ts: str | None = Query(default=None, alias="from"),
+        to_ts: str | None = Query(default=None, alias="to"),
+        repo_path: str | None = Query(default=None),
         limit: int = Query(10, ge=1, le=100),
     ) -> JSONResponse:
         """Top spenders: sessions ranked by USD (or raw tokens) within the window.
@@ -335,8 +336,8 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         responses={200: {"model": CostProjectsOut, "description": "Distinct projects with token usage, ordered by size"}},
     )
     def api_cost_projects(
-        from_ts: Optional[str] = Query(default=None, alias="from"),
-        to_ts: Optional[str] = Query(default=None, alias="to"),
+        from_ts: str | None = Query(default=None, alias="from"),
+        to_ts: str | None = Query(default=None, alias="to"),
         limit: int = Query(200, ge=1, le=1000),
     ) -> JSONResponse:
         """Distinct projects with usage (token rollup), ordered by size — the

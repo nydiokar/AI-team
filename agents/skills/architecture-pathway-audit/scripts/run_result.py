@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import platform
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Literal
@@ -20,7 +20,7 @@ class RunError(BaseModel):
 
 class AuditRun(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex)
-    started_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     python: str = Field(default_factory=platform.python_version)
     status: Literal['pending', 'completed', 'partial', 'incomplete', 'failed'] = 'pending'
     stage: str = 'input'

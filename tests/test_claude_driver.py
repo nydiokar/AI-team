@@ -56,7 +56,7 @@ def _make_session(*, repo_path: str = "", backend_session_id: str = "") -> Sessi
     )
 
 
-def _make_ndjson(*events: Dict[str, Any]) -> str:
+def _make_ndjson(*events: dict[str, Any]) -> str:
     return "\n".join(json.dumps(e) for e in events)
 
 
@@ -219,13 +219,13 @@ class _FakeAssistantMessage:
 class _FakeSDKClient:
     """Minimal fake that replaces ClaudeSDKClient for unit tests."""
 
-    def __init__(self, responses: List[str], session_ids: List[str]):
+    def __init__(self, responses: list[str], session_ids: list[str]):
         self._responses = list(responses)
         self._session_ids = list(session_ids)
         self._idx = 0
         self.connected = False
         self.disconnected = False
-        self.queries_sent: List[str] = []
+        self.queries_sent: list[str] = []
 
     async def connect(self) -> None:
         self.connected = True

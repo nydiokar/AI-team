@@ -4,7 +4,7 @@ Covers the persistence + endpoint layer added so an autonomous (background-job
 continuation) turn becomes a first-class conversation turn and reaches the user.
 The driver-side detection is covered by test_sdk_driver_proactive.py.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -15,7 +15,7 @@ from tests.stage8a_legacy import enqueue_pre_cutover
 
 
 def _session(session_id: str = "sess_pro") -> Session:
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return Session(
         session_id=session_id,
         backend="claude",

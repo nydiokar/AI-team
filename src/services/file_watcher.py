@@ -4,7 +4,8 @@ File system watcher for monitoring new task files
 import asyncio
 import logging
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
+from collections.abc import Callable
 import time
 import os
 from watchdog.observers import Observer as WatchdogObserver
@@ -134,9 +135,9 @@ class FileWatcher(IFileWatcher):
     
     def __init__(self, watch_directory: str):
         self.watch_directory = Path(watch_directory).resolve()
-        self.observer: Optional[object] = None
-        self.handler: Optional[TaskFileHandler] = None
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.observer: object | None = None
+        self.handler: TaskFileHandler | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
         
         # Ensure watch directory exists
         self.watch_directory.mkdir(parents=True, exist_ok=True)

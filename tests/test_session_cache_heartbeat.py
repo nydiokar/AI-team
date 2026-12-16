@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from src.control import db as db_mod
 from src.control.db import (
@@ -15,7 +15,7 @@ from tests.stage8a_legacy import enqueue_pre_cutover, unenrolled
 
 
 def _iso(offset_sec: int = 0) -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=offset_sec)).isoformat()
+    return (datetime.now(UTC) + timedelta(seconds=offset_sec)).isoformat()
 
 
 def _session(status: SessionStatus = SessionStatus.AWAITING_INPUT) -> Session:
@@ -211,7 +211,7 @@ class _QuotaCoordinator:
 
 
 def _spent_quota_snapshot() -> list[dict]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return [{
         "provider": "claude",
         "bucket_id": "five_hour",
@@ -509,7 +509,7 @@ def test_due_heartbeat_uses_real_turn_cache_touch_before_delivering(tmp_path, mo
     assert delivered == 0
     assert orch.submitted == []
     assert row["last_cache_touch_at"] == fresh_touch
-    assert datetime.fromisoformat(row["next_due_at"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(row["next_due_at"]) > datetime.now(UTC)
 
 
 def test_rearming_owner_refreshes_stale_cache_touch_from_real_turn(tmp_path, monkeypatch) -> None:
@@ -532,7 +532,7 @@ def test_rearming_owner_refreshes_stale_cache_touch_from_real_turn(tmp_path, mon
     assert second is not None
     assert second["id"] == first["id"]
     assert second["last_cache_touch_at"] == fresh_touch
-    assert datetime.fromisoformat(second["next_due_at"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(second["next_due_at"]) > datetime.now(UTC)
 
 
 def test_controller_creation_uses_latest_cache_touch_not_largest_recent_hit(

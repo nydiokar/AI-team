@@ -31,7 +31,7 @@ from tests.test_turn_queue_sdk_ownership import (
 H = {"Authorization": f"Bearer {TOKEN}"}
 
 
-def _claims(w) -> List[str]:
+def _claims(w) -> list[str]:
     return [r["task_id"] for r in w._claim_store.list()]
 
 
@@ -39,7 +39,7 @@ def _claims(w) -> List[str]:
 # P1 / M1 — control rows are never starved; work admission is always bounded
 # =========================================================================== #
 def _poll_once(w, rows):
-    scheduled: List[str] = []
+    scheduled: list[str] = []
 
     async def scenario():
         calls = {"n": 0}
@@ -162,7 +162,7 @@ class _Crash(Exception):
     pass
 
 
-def dead_process_identity() -> Dict[str, Any]:
+def dead_process_identity() -> dict[str, Any]:
     """Real, wall-clock-immune identity of a process that has since exited."""
     import subprocess
 
@@ -175,7 +175,7 @@ def dead_process_identity() -> Dict[str, Any]:
     return ident
 
 
-def _crashing_backend(ident: Dict[str, Any] = None):
+def _crashing_backend(ident: dict[str, Any] = None):
     async def run(task_row, backends, http=None, telemetry_sink=None, node_id="", ownership=None, on_process=None):
         if on_process is not None:
             on_process(ident if ident is not None else dead_process_identity())  # the backend child
@@ -183,7 +183,7 @@ def _crashing_backend(ident: Dict[str, Any] = None):
     return run
 
 
-def fake_psutil(alive: Dict[int, float] = None, denied: bool = False):
+def fake_psutil(alive: dict[int, float] = None, denied: bool = False):
     """A stand-in `psutil` module (the live venv lacks psutil): `alive` maps
     pid -> create_time of processes that exist."""
     import types
@@ -401,7 +401,7 @@ def test_P4_managed_deadline_late_reply_reaches_sink_as_late_managed():
 
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    got: List[Any] = []
+    got: list[Any] = []
     sess._on_proactive = lambda k, o: got.append(o)
     try:
         with pytest.raises(RecoveryRequiredError):
@@ -458,12 +458,12 @@ def test_P5_autonomous_continuation_not_served_as_managed_reply():
     fake = _FakeClient()
     fake.defer_echo = True  # our prompt is queued behind the autonomous turn
     sess = _start_fake_session(fake)
-    proactive: List[str] = []
+    proactive: list[str] = []
     sess._on_proactive = lambda k, o: proactive.append(o.output)
     try:
         _emit_autonomous(sess, fake, _task_updated("bg", "running"), _task_notification("bg", "completed"))
         time.sleep(0.1)
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
 
         def run():
             out["o"] = sess.send("user prompt", turn=turn_control("u-p5"))

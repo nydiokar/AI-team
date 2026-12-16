@@ -116,7 +116,7 @@ def _token() -> str:
     return os.environ.get("DASHBOARD_TOKEN", "") or os.environ.get("WORKER_TOKEN", "")
 
 
-def _token_candidates() -> List[str]:
+def _token_candidates() -> list[str]:
     """Ordered, de-duplicated bearer credentials to try against the control API.
 
     A Manager on a mesh node may hold EITHER the gateway-local DASHBOARD_TOKEN or
@@ -125,7 +125,7 @@ def _token_candidates() -> List[str]:
     and fall back to WORKER_TOKEN on a 401. The control API accepts both mesh-internal
     secrets, so whichever this node actually shares with the gateway authenticates —
     no token ever has to be copied between nodes."""
-    out: List[str] = []
+    out: list[str] = []
     for tok in (os.environ.get("DASHBOARD_TOKEN", ""), os.environ.get("WORKER_TOKEN", "")):
         if tok and tok not in out:
             out.append(tok)
@@ -183,9 +183,9 @@ _MAX_CONSECUTIVE_POLL_ERRORS = 5
 # HTTP  (single choke point — tests monkeypatch this)
 # ---------------------------------------------------------------------------
 
-def _api_request(method: str, path: str, payload: Optional[Dict[str, Any]] = None,
+def _api_request(method: str, path: str, payload: dict[str, Any] | None = None,
                  timeout: float = 20.0,
-                 headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                 headers: dict[str, str] | None = None) -> dict[str, Any]:
     """One bearer-authenticated JSON request to the control API.
 
     Raises RuntimeError with a clean message on any failure (never leaks a bare
@@ -239,7 +239,7 @@ def _api_request(method: str, path: str, payload: Optional[Dict[str, Any]] = Non
             raise RuntimeError(f"Could not reach control API at {url}: {e}") from e
     if not tokens:
         raise RuntimeError("DASHBOARD_TOKEN/WORKER_TOKEN not set — cannot reach control API")
-    last_auth_error: Optional[str] = None
+    last_auth_error: str | None = None
     for token in tokens:
         req_headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(
@@ -269,7 +269,7 @@ def _api_request(method: str, path: str, payload: Optional[Dict[str, Any]] = Non
 # Validation helpers (pure — unit-tested directly)
 # ---------------------------------------------------------------------------
 
-def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> Optional[str]:
+def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> str | None:
     if value is None:
         if required:
             raise ValueError(f"{name} is required")
@@ -290,14 +290,14 @@ def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = Tru
     return text or None
 
 
-def _bounded_files(value: Any) -> Optional[List[str]]:
+def _bounded_files(value: Any) -> list[str] | None:
     if value is None:
         return None
     if not isinstance(value, list):
         raise ValueError("files must be a list of strings")
     if len(value) > _MAX_FILES:
         raise ValueError(f"files has too many entries (max {_MAX_FILES})")
-    out: List[str] = []
+    out: list[str] = []
     for item in value:
         f = _bounded_text(item, "files entry", _MAX_FILE_CHARS)
         if f:
@@ -315,7 +315,7 @@ def _clamp_float(value: Any, default: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, f))
 
 
-def classify_status(status: Optional[str]) -> str:
+def classify_status(status: str | None) -> str:
     """Map a raw flow status to one of: done | attention | active | unknown.
 
     Kept in sync with work_read_model's status sets."""
@@ -361,7 +361,7 @@ _LOCAL_CARRIER_ID_ENV = ("MESH_LOCAL_CARRIER_NODE_ID", "WORKER_NODE_ID", "AI_TEA
 _LOCAL_NODE_SENTINELS = frozenset({"local", "here", "this", "this-node", "self"})
 
 
-def _as_str_list(value: Any) -> List[str]:
+def _as_str_list(value: Any) -> list[str]:
     """Coerce a node field to a list[str], tolerating the DB-fallback shape.
 
     The in-process registry serializes list fields as real JSON arrays, but the
@@ -380,7 +380,7 @@ def _as_str_list(value: Any) -> List[str]:
     return []
 
 
-def _node_managed_backends(node: Dict[str, Any]) -> List[str]:
+def _node_managed_backends(node: dict[str, Any]) -> list[str]:
     """Managed-capable backends for a node row, tolerant of BOTH /api/nodes shapes.
 
     Live DB-fallback shape: a top-level `managed_backends` column, possibly a JSON
@@ -394,23 +394,23 @@ def _node_managed_backends(node: Dict[str, Any]) -> List[str]:
     return []
 
 
-def _list_nodes() -> List[Dict[str, Any]]:
+def _list_nodes() -> list[dict[str, Any]]:
     """All registered mesh nodes via GET /api/nodes (source of truth for carriers)."""
     result = _api_request("GET", "/api/nodes")
     nodes = result.get("nodes") if isinstance(result, dict) else None
     return [n for n in (nodes or []) if isinstance(n, dict)]
 
 
-def _online_managed_carriers(backend: str) -> List[Dict[str, Any]]:
+def _online_managed_carriers(backend: str) -> list[dict[str, Any]]:
     """Online carriers that registered `backend` as managed-capable."""
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for n in _list_nodes():
         if (n.get("status") == "online") and backend in _node_managed_backends(n):
             out.append(n)
     return out
 
 
-def _local_identity() -> Dict[str, Any]:
+def _local_identity() -> dict[str, Any]:
     """This host's identity signals used to resolve its registered carrier id.
 
     Pure/local (no network): the configured carrier-id env vars, this host's
@@ -420,7 +420,7 @@ def _local_identity() -> Dict[str, Any]:
     import socket
     import subprocess
 
-    env_ids: List[str] = []
+    env_ids: list[str] = []
     for key in _LOCAL_CARRIER_ID_ENV:
         val = (os.environ.get(key) or "").strip()
         if val and val not in env_ids:
@@ -444,7 +444,7 @@ def _local_identity() -> Dict[str, Any]:
     return {"env_ids": env_ids, "tailscale_ip": tailscale_ip, "hostname": hostname}
 
 
-def _resolve_local_carrier(backend: str) -> Dict[str, Any]:
+def _resolve_local_carrier(backend: str) -> dict[str, Any]:
     """Map "the node I'm on" → its registered online managed-capable carrier id.
 
     Returns ``{"node_id": str|None, "how": str, "candidates": [node_id,...]}``.
@@ -488,7 +488,7 @@ def _resolve_local_carrier(backend: str) -> Dict[str, Any]:
     return {"node_id": None, "how": "unresolved", "candidates": candidate_ids}
 
 
-def _carrier_unavailable_hint(backend: str, attempted: Optional[str]) -> str:
+def _carrier_unavailable_hint(backend: str, attempted: str | None) -> str:
     """Actionable suffix listing the ONLINE managed-capable carriers for `backend`.
 
     Best-effort: any failure reaching /api/nodes degrades to an empty string so the
@@ -512,9 +512,9 @@ def _carrier_unavailable_hint(backend: str, attempted: Optional[str]) -> str:
             f"for the node you are on. (See `list_nodes`.)")
 
 
-def _dispatch_api_request(method: str, path: str, payload: Optional[Dict[str, Any]],
-                          *, backend: str, attempted_node: Optional[str],
-                          headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def _dispatch_api_request(method: str, path: str, payload: dict[str, Any] | None,
+                          *, backend: str, attempted_node: str | None,
+                          headers: dict[str, str] | None = None) -> dict[str, Any]:
     """_api_request, but a `carrier_unavailable` 503 is REWRITTEN into an actionable
     error listing the online managed-capable carriers for `backend`.
 
@@ -538,7 +538,7 @@ def _dispatch_api_request(method: str, path: str, payload: Optional[Dict[str, An
 # Tool: list_nodes  (cheap carrier discovery — no reverse-engineering the mesh)
 # ---------------------------------------------------------------------------
 
-def _list_nodes_tool(args: Dict[str, Any]) -> str:
+def _list_nodes_tool(args: dict[str, Any]) -> str:
     """List registered mesh carriers so a Manager can pick a valid dispatch_worker
     node_id (read-only over GET /api/nodes)."""
     backend = _bounded_text(args.get("backend"), "backend", _MAX_ID_CHARS, required=False)
@@ -578,7 +578,7 @@ def _list_nodes_tool(args: Dict[str, Any]) -> str:
 # Tool: dispatch_worker
 # ---------------------------------------------------------------------------
 
-def _dispatch_worker(args: Dict[str, Any]) -> str:
+def _dispatch_worker(args: dict[str, Any]) -> str:
     objective = _bounded_text(args.get("objective"), "objective", _MAX_OBJECTIVE_CHARS)
     session_id = _bounded_text(args.get("session_id"), "session_id", _MAX_ID_CHARS, required=False)
     cwd = _bounded_text(args.get("cwd"), "cwd", _MAX_PATH_CHARS, required=False)
@@ -615,7 +615,7 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
     # UNCHANGED (current callers keep working exactly as before). If the sentinel
     # resolves to nothing/ambiguous, FAIL LOUD with the online-carrier list rather
     # than silently mis-route.
-    node_resolution_note: Optional[str] = None
+    node_resolution_note: str | None = None
     if node_id and node_id.strip().lower() in _LOCAL_NODE_SENTINELS:
         resolved = _resolve_local_carrier(backend)
         if not resolved["node_id"]:
@@ -686,7 +686,7 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
     if not session_id and cwd:
         # CreateSessionBody.backend is REQUIRED (no default) — omitting it 422s and
         # silently drops the observable-session path back to a legacy one-off.
-        sess_body: Dict[str, Any] = {"repo_path": cwd, "backend": backend}
+        sess_body: dict[str, Any] = {"repo_path": cwd, "backend": backend}
         if case_id:
             # Let the controller reject an unauthorized protected Case before it
             # creates a worker session; the later instruction call is not a safe
@@ -717,7 +717,7 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
         session_id = new_sid
         opened_session = True
 
-    body: Dict[str, Any] = {"description": objective}
+    body: dict[str, Any] = {"description": objective}
     if expected:
         body["expected_deliverable"] = expected
     if session_id:
@@ -830,7 +830,7 @@ def _dispatch_worker(args: Dict[str, Any]) -> str:
 # Tool: wait_for_worker
 # ---------------------------------------------------------------------------
 
-def _resolve_flow_run_id(task_id: str) -> Optional[str]:
+def _resolve_flow_run_id(task_id: str) -> str | None:
     """Find the newest flow_run for a task via GET /api/flows?task_id=."""
     result = _api_request("GET", f"/api/flows?task_id={urllib.parse.quote(task_id)}&limit=1")
     flows = result.get("flows") or []
@@ -840,8 +840,8 @@ def _resolve_flow_run_id(task_id: str) -> Optional[str]:
 
 
 def _terminal_task_event(
-    flow_run_id: str, task_id: Optional[str],
-) -> Optional[Dict[str, Any]]:
+    flow_run_id: str, task_id: str | None,
+) -> dict[str, Any] | None:
     """[A37] Detect a dispatched worker's completion from the `task.finished` event.
 
     Post-A37, a task ending records an authoritative ``task.finished`` case event
@@ -874,7 +874,7 @@ def _terminal_task_event(
     return {"kind": "done" if outcome == "success" else "attention", "outcome": outcome}
 
 
-def _wait_for_worker(args: Dict[str, Any]) -> str:
+def _wait_for_worker(args: dict[str, Any]) -> str:
     task_id = _bounded_text(args.get("task_id"), "task_id", _MAX_ID_CHARS, required=False)
     flow_run_id = _bounded_text(args.get("flow_run_id"), "flow_run_id", _MAX_ID_CHARS, required=False)
     if not task_id and not flow_run_id:
@@ -885,10 +885,10 @@ def _wait_for_worker(args: Dict[str, Any]) -> str:
 
     deadline = time.monotonic() + timeout
     resolved_id = flow_run_id
-    last_status: Optional[str] = None
+    last_status: str | None = None
     polls = 0
     consecutive_errors = 0
-    last_error: Optional[str] = None
+    last_error: str | None = None
 
     while True:
         polls += 1
@@ -974,7 +974,7 @@ def _wait_for_worker(args: Dict[str, Any]) -> str:
 # Tool: reconcile_waits  (A46 — recover outstanding worker waits after a restart)
 # ---------------------------------------------------------------------------
 
-def _reconcile_waits(args: Dict[str, Any]) -> str:
+def _reconcile_waits(args: dict[str, Any]) -> str:
     """[A46 → A104] What is waiting for this Case, read from the agent inbox:
     finished workers whose completion you have not consumed yet ("ready") and
     requested workers still running. Read-only and idempotent; consumption happens
@@ -1007,7 +1007,7 @@ def _reconcile_waits(args: Dict[str, Any]) -> str:
 # Tool: arm_wait_group  (M3.4 — autonomous Case continuation)
 # ---------------------------------------------------------------------------
 
-def _arm_wait_group(args: Dict[str, Any]) -> str:
+def _arm_wait_group(args: dict[str, Any]) -> str:
     """[M3.4 → A104 D2] OPTIONAL delivery filter. Every worker completion already
     reaches your inbox and wakes you once — nothing needs arming. Use this only to
     hold a parallel batch together: ``ALL`` (or NAMED) delivers the members'
@@ -1066,7 +1066,7 @@ def _arm_wait_group(args: Dict[str, Any]) -> str:
 # Tool: get_case  (minimal Case-aware read for the M3.1 vertical slice)
 # ---------------------------------------------------------------------------
 
-def _get_case(args: Dict[str, Any]) -> str:
+def _get_case(args: dict[str, Any]) -> str:
     """Read the Manager's Case: status + completion_criteria + current stage.
 
     Read-only over GET /api/flows/{case_id}. The minimum Case awareness the loop
@@ -1110,7 +1110,7 @@ def _get_case(args: Dict[str, Any]) -> str:
 # Tool: get_case_brief  (A54 — durable single-call Case reconstruction)
 # ---------------------------------------------------------------------------
 
-def _resume_assignment(args: Dict[str, Any]) -> str:
+def _resume_assignment(args: dict[str, Any]) -> str:
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS)
     assignment_id = _bounded_text(args.get("assignment_id"), "assignment_id", _MAX_ID_CHARS)
     session_id = _self_session_id()
@@ -1123,7 +1123,7 @@ def _resume_assignment(args: Dict[str, Any]) -> str:
     return f"Assignment {assignment_id} recovery request is {result['status']} in the owning worker's inbox."
 
 
-def _get_case_brief(args: Dict[str, Any]) -> str:
+def _get_case_brief(args: dict[str, Any]) -> str:
     """[A54] The FULL working state of a Case from the DB alone (read-only over
     GET /api/cases/{case_id}/brief).
 
@@ -1210,7 +1210,7 @@ _HISTORY_TURNS_MAX = 200
 _HISTORY_OUTPUT_MAX_CHARS = 60000
 
 
-def _read_session_history(args: Dict[str, Any]) -> str:
+def _read_session_history(args: dict[str, Any]) -> str:
     """Read a specific session's real conversation (read-only over
     GET /api/sessions/{session_id}/messages).
 
@@ -1257,7 +1257,7 @@ def _read_session_history(args: Dict[str, Any]) -> str:
 # Tool: open_case  (M3.3 — let ONE Manager session own many Cases sequentially)
 # ---------------------------------------------------------------------------
 
-def _open_case(args: Dict[str, Any]) -> str:
+def _open_case(args: dict[str, Any]) -> str:
     """Open a NEW Case on the Manager's OWN session (POST /api/cases).
 
     This is what lets a single persistent Manager session run the full loop for
@@ -1297,14 +1297,14 @@ def _open_case(args: Dict[str, Any]) -> str:
     completion_criteria = _bounded_text(
         args.get("completion_criteria"), "completion_criteria", _MAX_OBJECTIVE_CHARS, required=False)
 
-    body: Dict[str, Any] = {"objective": objective, "session_id": session_id}
+    body: dict[str, Any] = {"objective": objective, "session_id": session_id}
     if completion_criteria:
         body["completion_criteria"] = completion_criteria
 
     # [M3.4/A52] Optional autonomous-continuation round cap. Validate it here so a
     # bad value is a clean tool error, not a 422 from the route.
     round_cap_raw = args.get("round_cap")
-    round_cap: Optional[int] = None
+    round_cap: int | None = None
     if round_cap_raw is not None:
         try:
             round_cap = int(round_cap_raw)
@@ -1334,7 +1334,7 @@ def _open_case(args: Dict[str, Any]) -> str:
 # Tool: whoami  (caller-only identity — never arbitrary)
 # ---------------------------------------------------------------------------
 
-def _whoami(args: Dict[str, Any]) -> str:
+def _whoami(args: dict[str, Any]) -> str:
     """Report the CALLER'S OWN identity and current Case — nothing else.
 
     Resolves YOUR session id from the process environment (see _self_session_id):
@@ -1390,7 +1390,7 @@ def _whoami(args: Dict[str, Any]) -> str:
 # Tool: check_inbox  (the caller's outbox/inbox — what is waiting for ME)
 # ---------------------------------------------------------------------------
 
-def _watched_job_wait_lines(jobs: list[Dict[str, Any]]) -> list[str]:
+def _watched_job_wait_lines(jobs: list[dict[str, Any]]) -> list[str]:
     return [
         f"    • watched job {job['job_id']} → {job.get('outcome') or job['state']}"
         f" ({job['state']}, Case {job['case_id']})"
@@ -1398,7 +1398,7 @@ def _watched_job_wait_lines(jobs: list[Dict[str, Any]]) -> list[str]:
     ]
 
 
-def _check_inbox(args: Dict[str, Any]) -> str:
+def _check_inbox(args: dict[str, Any]) -> str:
     """What is waiting for the CALLER right now (read-only over the agent inbox).
 
     Subscribe-by-poll surface over the ONE pending source (``pending_for``), keyed on
@@ -1440,7 +1440,7 @@ def _check_inbox(args: Dict[str, Any]) -> str:
 # Tool: revise_case_contract (owner-attributable interpretation update)
 # ---------------------------------------------------------------------------
 
-def _revise_case_contract(args: Dict[str, Any]) -> str:
+def _revise_case_contract(args: dict[str, Any]) -> str:
     """Submit an owner-attributable clarification to the active Case contract."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS)
     expected_raw = args.get("expected_revision")
@@ -1471,7 +1471,7 @@ def _revise_case_contract(args: Dict[str, Any]) -> str:
         _bounded_text(value, f"completion_criteria[{index}]", 4096)
         for index, value in enumerate(criteria_raw)
     ]
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "expected_revision": expected_raw,
         "interpretation": interpretation,
         "obligations": obligations,
@@ -1498,7 +1498,7 @@ def _revise_case_contract(args: Dict[str, Any]) -> str:
 # Tool: close_case  (the Manager's Decision surface — A37 authoritative close)
 # ---------------------------------------------------------------------------
 
-def _close_case(args: Dict[str, Any]) -> str:
+def _close_case(args: dict[str, Any]) -> str:
     """Authoritatively close the Manager's Case via A37 ``close_case``.
 
     A REFUSAL (unmet completion_criteria / open child work / pending approval) is a
@@ -1512,7 +1512,7 @@ def _close_case(args: Dict[str, Any]) -> str:
         required=True,
     )
     reconciliation = args.get("criteria_reconciliation")
-    body: Dict[str, Any] = {"outcome": outcome}
+    body: dict[str, Any] = {"outcome": outcome}
     body["continuation_plan"] = continuation_plan
     if reconciliation is not None:
         if not isinstance(reconciliation, list):
@@ -1542,7 +1542,7 @@ def _close_case(args: Dict[str, Any]) -> str:
 _REVIEW_VERDICTS = ("accepted", "rework_requested", "waived")
 
 
-def _record_review(args: Dict[str, Any]) -> str:
+def _record_review(args: dict[str, Any]) -> str:
     """Record the Manager's review verdict on a Case as a ``review.*`` flow_event.
 
     ``verdict`` is required and must be one of accepted|rework_requested|waived;
@@ -1559,7 +1559,7 @@ def _record_review(args: Dict[str, Any]) -> str:
     reason = _bounded_text(args.get("reason"), "reason", _MAX_OBJECTIVE_CHARS, required=False)
     task_id = _bounded_text(args.get("task_id"), "task_id", _MAX_ID_CHARS, required=False)
 
-    body: Dict[str, Any] = {"verdict": verdict, "reason": reason}
+    body: dict[str, Any] = {"verdict": verdict, "reason": reason}
     if task_id:
         body["task_id"] = task_id
     idem_material = json.dumps(
@@ -1591,7 +1591,7 @@ def _record_review(args: Dict[str, Any]) -> str:
     )
 
 
-def _submit_case_evidence(args: Dict[str, Any]) -> str:
+def _submit_case_evidence(args: dict[str, Any]) -> str:
     """Submit a completed protected assignment's claims and durable evidence refs."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
     submission_id = _bounded_text(args.get("submission_id"), "submission_id", 128, required=True)
@@ -1641,7 +1641,7 @@ _SPEC_REVIEW_DIMENSIONS = (
 )
 
 
-def _publish_spec(args: Dict[str, Any]) -> str:
+def _publish_spec(args: dict[str, Any]) -> str:
     """[A56/M4] Author a feature spec ONTO your Case as durable evidence.
 
     Before dispatching workers for a feature-sized intent, author a spec (reuse the
@@ -1665,7 +1665,7 @@ def _publish_spec(args: Dict[str, Any]) -> str:
     )
 
 
-def _publish_artifact(args: Dict[str, Any]) -> str:
+def _publish_artifact(args: dict[str, Any]) -> str:
     """[A56/M4] Publish an arbitrary durable artifact (kind/title/uri) onto your Case
     as evidence (an ``artifact`` link + ``artifact.published`` event)."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
@@ -1682,7 +1682,7 @@ def _publish_artifact(args: Dict[str, Any]) -> str:
     return f"Published artifact {artifact_id!r} (kind={kind}) on Case {case_id}."
 
 
-def _record_spec_review(args: Dict[str, Any]) -> str:
+def _record_spec_review(args: dict[str, Any]) -> str:
     """[A56/M4] Score a Case's spec against the R1 rubric — this is the SEPARATE
     plan-reviewer seat, NOT the author grading its own spec. ``scores`` maps each of
     six dimensions (objective_clarity, scope_boundaries, decomposability,
@@ -1715,7 +1715,7 @@ def _record_spec_review(args: Dict[str, Any]) -> str:
     )
 
 
-def _decompose_case(args: Dict[str, Any]) -> str:
+def _decompose_case(args: dict[str, Any]) -> str:
     """[A56/M4] Expand an APPROVED objective into a task-DAG on this ONE Case — N
     task_attached links carrying dependency edges, NOT N scattered child cases. Each
     task is ``{task_key, objective, depends_on: [task_key,...], ...hints}``. REFUSED
@@ -1753,7 +1753,7 @@ def _decompose_case(args: Dict[str, Any]) -> str:
 # Tool: release_worker  (A48 — the Manager's explicit worker-close decision)
 # ---------------------------------------------------------------------------
 
-def _release_worker(args: Dict[str, Any]) -> str:
+def _release_worker(args: dict[str, Any]) -> str:
     """Close exactly ONE named worker session when the Manager decides it is done.
 
     Worker sessions are kept WARM by default (closing a Case no longer tears them
@@ -2315,7 +2315,7 @@ _TOOL_IMPLS = {
 # MCP protocol — JSON-RPC 2.0 over stdio  (identical shape to mcp_jobs.py)
 # ---------------------------------------------------------------------------
 
-def _send(obj: Dict[str, Any]) -> None:
+def _send(obj: dict[str, Any]) -> None:
     print(json.dumps(obj), flush=True)
 
 
@@ -2327,9 +2327,9 @@ def _reply_error(id_: Any, code: int, message: str) -> None:
     _send({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}})
 
 
-def _dispatch(req: Dict[str, Any]) -> None:
+def _dispatch(req: dict[str, Any]) -> None:
     method: str = req.get("method", "")
-    id_: Optional[Any] = req.get("id")
+    id_: Any | None = req.get("id")
 
     if method == "initialize":
         _reply(id_, {

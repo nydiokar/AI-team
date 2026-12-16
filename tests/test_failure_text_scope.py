@@ -14,7 +14,7 @@ SDK's own ``parse_message``.
 """
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -275,7 +275,7 @@ def test_sdk_429_with_rate_limit_event_records_refusal_snapshot():
     store = _FakeStore()
     assert _classify(result, store) == "usage_limit"
     assert len(store.calls) == 1
-    assert store.calls[0]["reset_at"] == datetime.fromtimestamp(RESETS_AT, tz=timezone.utc)
+    assert store.calls[0]["reset_at"] == datetime.fromtimestamp(RESETS_AT, tz=UTC)
     assert store.calls[0]["provider"] == "claude"
     assert "5-hour usage limit reached" in TaskOrchestrator._short_failure_reason(result)
 

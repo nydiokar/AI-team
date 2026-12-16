@@ -31,7 +31,9 @@ import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Iterator
+import builtins
 
 logger = logging.getLogger("worker.managed_result_spool")
 
@@ -87,7 +89,7 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _atomic_write_json(dir_path: Path, final: Path, body: Dict[str, Any]) -> None:
+def _atomic_write_json(dir_path: Path, final: Path, body: dict[str, Any]) -> None:
     """0600 temp + fsync + atomic replace + dir fsync."""
     dir_path.mkdir(parents=True, exist_ok=True)
     try:
@@ -121,7 +123,7 @@ def _clean_orphan_tmps(dir_path: Path) -> int:
     return n
 
 
-def _rotate(paths: List[Path], after: Optional[str]) -> List[Path]:
+def _rotate(paths: list[Path], after: str | None) -> list[Path]:
     """[M2] Start AFTER the given id (task id prefix of the file name) and wrap
     around — bounded batches then cycle through every record, so a stuck head
     can never starve later ones."""
@@ -159,7 +161,7 @@ class ManagedResultSpool:
         # [A82 Stage 3 rework, M2] Outstanding pre-start reservations, keyed by
         # (task_id, claim_token). Counted against the retained budget so N
         # concurrent turns cannot each pass the check and then overrun it.
-        self._reserved: Dict[Tuple[str, str], int] = {}
+        self._reserved: dict[tuple[str, str], int] = {}
 
     # --- filesystem helpers ---------------------------------------------- #
     def _ensure_dir(self) -> None:
@@ -240,7 +242,7 @@ class ManagedResultSpool:
         return True
 
     # --- reservation (design §6: reserve BEFORE start) ------------------- #
-    def reserve(self, task_id: str, claim_token: str, nbytes: int) -> Optional[SpoolReservation]:
+    def reserve(self, task_id: str, claim_token: str, nbytes: int) -> SpoolReservation | None:
         """Reserve a single-envelope allowance, or ``None`` if unavailable.
 
         Returns ``None`` (leave the turn PENDING, do not run) when either the
@@ -273,7 +275,7 @@ class ManagedResultSpool:
         return sum(self._reserved.values())
 
     # --- commit (spool BEFORE the result POST) --------------------------- #
-    def commit(self, task_id: str, claim_token: str, envelope: Dict[str, Any]) -> Path:
+    def commit(self, task_id: str, claim_token: str, envelope: dict[str, Any]) -> Path:
         """Durably write the result envelope 0600 via atomic temp+replace.
 
         Raises :class:`OversizeResultError` if the serialized envelope exceeds the
@@ -320,7 +322,7 @@ class ManagedResultSpool:
         return final
 
     def preserve_oversize(
-        self, task_id: str, claim_token: str, envelope: Dict[str, Any],
+        self, task_id: str, claim_token: str, envelope: dict[str, Any],
     ) -> Path:
         """Keep the complete result for operator recovery when it cannot be POSTed.
 
@@ -330,7 +332,7 @@ class ManagedResultSpool:
         """
         final: Path = self.oversize_artifact_path(task_id, claim_token)
         artifact_dir: Path = final.parent
-        tmp: Optional[str] = None
+        tmp: str | None = None
         try:
             artifact_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.chmod(artifact_dir, 0o700)
@@ -395,7 +397,7 @@ class ManagedResultSpool:
     def _evict_resolved_oversize(self, artifact_dir: Path) -> None:
         """Keep the whole oversize dir within ``MAX_OVERSIZE_ARTIFACT_BYTES`` by
         dropping RESOLVED artifacts oldest-first (unresolved ones never)."""
-        resolved: List[Path] = sorted(
+        resolved: list[Path] = sorted(
             artifact_dir.glob("*.json.resolved"), key=lambda p: p.stat().st_mtime,
         )
         total: int = sum(p.stat().st_size for p in artifact_dir.iterdir() if p.is_file())
@@ -450,14 +452,14 @@ class ManagedResultSpool:
 
     # --- boot / transient-failure replay --------------------------------- #
     def list_spooled(
-        self, limit: Optional[int] = None, after: Optional[str] = None
-    ) -> List[Tuple[str, str, Dict[str, Any]]]:
+        self, limit: int | None = None, after: str | None = None
+    ) -> list[tuple[str, str, dict[str, Any]]]:
         """Return ``(task_id, claim_token, envelope)`` for every retained result.
 
         Reads one envelope at a time (bounded replay batches — the caller iterates
         and delivers). A malformed/foreign file is skipped, not fatal.
         """
-        out: List[Tuple[str, str, Dict[str, Any]]] = []
+        out: list[tuple[str, str, dict[str, Any]]] = []
         for item in self.iter_spooled(after):
             if limit is not None and len(out) >= limit:
                 break
@@ -465,8 +467,8 @@ class ManagedResultSpool:
         return out
 
     def iter_spooled(
-        self, after: Optional[str] = None
-    ) -> Iterator[Tuple[str, str, Dict[str, Any]]]:
+        self, after: str | None = None
+    ) -> Iterator[tuple[str, str, dict[str, Any]]]:
         """[A82 Stage 7] Lazily yield ``(task_id, claim_token, envelope)``, one
         file read per step — a full pass (boot replay) holds one envelope at a
         time, never the whole retained budget."""
@@ -502,20 +504,20 @@ class ManagedClaimStore:
     def _path(self, task_id: str) -> Path:
         return self.dir / f"{_validate_id('task_id', task_id)}.json"
 
-    def put(self, task_id: str, record: Dict[str, Any]) -> None:
+    def put(self, task_id: str, record: dict[str, Any]) -> None:
         _validate_id("claim_token", str(record.get("claim_token", "")))
         try:
             _atomic_write_json(self.dir, self._path(task_id), {**record, "task_id": task_id})
         except OSError as e:
             raise ResultSpoolError(f"failed to persist managed claim {task_id}: {e}") from e
 
-    def update(self, task_id: str, **fields: Any) -> Dict[str, Any]:
+    def update(self, task_id: str, **fields: Any) -> dict[str, Any]:
         rec = self.get(task_id) or {}
         rec.update(fields)
         self.put(task_id, rec)
         return rec
 
-    def get(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, task_id: str) -> dict[str, Any] | None:
         try:
             return json.loads(self._path(task_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -528,8 +530,8 @@ class ManagedClaimStore:
         except OSError:
             logger.warning("event=managed_claim_remove_failed task_id=%s", task_id)
 
-    def list(self, limit: Optional[int] = None, after: Optional[str] = None) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
+    def list(self, limit: int | None = None, after: str | None = None) -> builtins.list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         if not self.dir.exists():
             return out
         for p in _rotate(sorted(self.dir.glob("*.json")), after):

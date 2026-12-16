@@ -26,7 +26,7 @@ duck-typed ``self`` — no paid CLI, no live backend, no network.
 import asyncio
 import json
 import socket
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -56,11 +56,11 @@ from tests.inbox_seed import seed_finished_child
 # --------------------------------------------------------------------------- #
 
 def _iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _flags(monkeypatch, *, auto="0", ceiling=None) -> None:
@@ -1237,7 +1237,7 @@ def test_worded_reset_on_the_refusal_becomes_the_recorded_instant(tmp_path, monk
     orch._record_quota_pause(_Task("paused-turn", case_id, "mgr-1"), _worded_result(words))
 
     recorded = _parse_iso_utc(db.case_quota_pause(case_id)["reset_at"])
-    assert recorded == target.astimezone(timezone.utc)
+    assert recorded == target.astimezone(UTC)
 
 
 def test_unqualified_reset_wording_is_not_guessed(tmp_path, monkeypatch):
@@ -1259,20 +1259,20 @@ def test_unqualified_reset_wording_is_not_guessed(tmp_path, monkeypatch):
 
 def test_worded_reset_parser_handles_the_clock_forms():
     kiev = ZoneInfo("Europe/Kiev")
-    now = datetime(2026, 8, 19, 16, 14, tzinfo=timezone.utc)          # 19:14 Kiev
+    now = datetime(2026, 8, 19, 16, 14, tzinfo=UTC)          # 19:14 Kiev
 
     # The live string: later today.
     assert _reset_at_from_limit_text(
         "· resets 8:20pm (Europe/Kiev)", now=now,
-    ) == datetime(2026, 8, 19, 17, 20, tzinfo=timezone.utc).isoformat()
+    ) == datetime(2026, 8, 19, 17, 20, tzinfo=UTC).isoformat()
     # A morning time already past today means TOMORROW morning.
     assert _parse_iso_utc(_reset_at_from_limit_text(
         "resets 5:20am (Europe/Kiev)", now=now,
-    )) == datetime(2026, 8, 20, 5, 20, tzinfo=kiev).astimezone(timezone.utc)
+    )) == datetime(2026, 8, 20, 5, 20, tzinfo=kiev).astimezone(UTC)
     # Midnight/noon are the two the 12-hour clock gets wrong.
     assert _parse_iso_utc(_reset_at_from_limit_text(
         "resets 12:00am (Europe/Kiev)", now=now,
-    )) == datetime(2026, 8, 20, 0, 0, tzinfo=kiev).astimezone(timezone.utc)
+    )) == datetime(2026, 8, 20, 0, 0, tzinfo=kiev).astimezone(UTC)
     # Not a reset instant at all.
     assert _reset_at_from_limit_text("resets in 4 hours", now=now) is None
     assert _reset_at_from_limit_text("resets 8:20pm (Middle/Earth)", now=now) is None

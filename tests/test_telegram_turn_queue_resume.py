@@ -109,7 +109,7 @@ def test_TG_R5_resume_is_authorized_and_registered(tmp_path: Any, monkeypatch: A
     upd = _Upd()
     asyncio.run(bot._handle_session_resume(upd, _Ctx(["sess-1"])))
     assert "Access denied" in upd.message.replies[-1] and _paused(db) is True
-    names: List[str] = [c.command for c in TelegramInterface._bot_commands()]
+    names: list[str] = [c.command for c in TelegramInterface._bot_commands()]
     assert "session_resume" in names
 
 
@@ -167,7 +167,7 @@ def test_TG_R8_paused_wording_read_runs_off_the_event_loop(tmp_path: Any, monkey
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
     db.set_turn_queue_paused("sess-1", True)
-    seen: List[int] = []
+    seen: list[int] = []
     real = tg._session_queue_paused
 
     def _spy(sid: str) -> bool:

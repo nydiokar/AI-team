@@ -12,7 +12,8 @@ from __future__ import annotations
 import logging
 import socket
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Callable
 
 from src.services.session_store import SessionListRead, SessionStore
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
@@ -22,7 +23,7 @@ from src.backends.registry import is_valid_backend, retired_backend_reason, DEFA
 logger = logging.getLogger(__name__)
 
 
-def session_turn_queue_overlay(db: Any, session_ids: List[str], *, strict: bool = False) -> Dict[str, Dict[str, Any]]:
+def session_turn_queue_overlay(db: Any, session_ids: list[str], *, strict: bool = False) -> dict[str, dict[str, Any]]:
     """[A82 Stage 6] Batched ledger overlay ``{session_id: queue state}`` for
     enrolled sessions. No read while nothing is enrolled; a failed read
     degrades to no overlay (presentational — never a write, never BUSY)."""
@@ -50,7 +51,7 @@ class CommandResult:
     """
     ok: bool
     reason: str = ""                    # "" on success; stable code on reject
-    session: Optional[Session] = None
+    session: Session | None = None
     detail: str = ""                    # optional human-facing context (e.g. why a
                                         # repo_path was rejected); transports may show it
 
@@ -59,9 +60,9 @@ class SessionService:
     """Transport-neutral session lifecycle. Owns *session lifecycle only*."""
 
     def __init__(self, session_store: SessionStore,
-                 repo_path_validator: Optional[Callable[[str], Optional["CommandResult"]]] = None,
-                 remote_close_dispatcher: Optional[Callable[[Session], None]] = None,
-                 managed_close: Optional[Callable[[Session], Optional[str]]] = None):
+                 repo_path_validator: Callable[[str], CommandResult | None] | None = None,
+                 remote_close_dispatcher: Callable[[Session], None] | None = None,
+                 managed_close: Callable[[Session], str | None] | None = None):
         # Reuse the orchestrator's store — never construct a second one.
         self.store = session_store
         # Injectable so tests can supply a permissive validator and the real path
@@ -80,15 +81,15 @@ class SessionService:
         self._managed_close = managed_close
 
     def create_session(self, *, backend: str, repo_path: str,
-                        chat_id: Optional[int] = None,
-                        owner_user_id: Optional[int] = None,
+                        chat_id: int | None = None,
+                        owner_user_id: int | None = None,
                         node_id: str = "__local__",
-                        model: Optional[str] = None,
-                        origin: Optional[SessionOrigin] = None,
-                        role_boot: Optional[str] = None,
-                        continued_from: Optional[str] = None,
+                        model: str | None = None,
+                        origin: SessionOrigin | None = None,
+                        role_boot: str | None = None,
+                        continued_from: str | None = None,
                         bind_chat: bool = True,
-                        session_id: Optional[str] = None) -> CommandResult:
+                        session_id: str | None = None) -> CommandResult:
         """Faithful extraction of TelegramInterface._create_and_bind_session.
 
         Preserves node pinning (machine_id), model pinning, and the
@@ -140,7 +141,7 @@ class SessionService:
             self.store.bind(chat_id, s.session_id)
         return CommandResult(True, session=s)
 
-    def _validate_local_repo_path(self, repo_path: str) -> Optional[CommandResult]:
+    def _validate_local_repo_path(self, repo_path: str) -> CommandResult | None:
         """Reject a bad LOCAL repo_path up front. Returns a rejecting CommandResult
         (reason="invalid_repo_path", detail=<why>) or None when the path is fine.
 
@@ -175,8 +176,8 @@ class SessionService:
         self,
         session_id: str,
         *,
-        backends: Optional[Dict[str, Any]] = None,
-        host: Optional[str] = None,
+        backends: dict[str, Any] | None = None,
+        host: str | None = None,
     ) -> CommandResult:
         """Close durable session state and dispatch teardown to its carrier.
 
@@ -187,7 +188,7 @@ class SessionService:
         s = self.store.get(session_id)
         if not s:
             return CommandResult(False, reason="session_not_found")
-        managed_carrier: Optional[str] = None
+        managed_carrier: str | None = None
         if self._managed_close is not None:
             try:
                 managed_carrier = self._managed_close(s)
@@ -226,7 +227,7 @@ class SessionService:
         self.store.save(s)
         return CommandResult(True, session=s)
 
-    def mark_busy(self, session_id: str, *, last_user_message: Optional[str] = None) -> CommandResult:
+    def mark_busy(self, session_id: str, *, last_user_message: str | None = None) -> CommandResult:
         """Set a session BUSY (and optionally record the user's message) before a
         send. The status write lives on the service, not the interface."""
         s = self.store.get(session_id)
@@ -281,7 +282,7 @@ class SessionService:
         self.store.save(s)
         return CommandResult(True, session=s)
 
-    def set_model(self, session_id: str, model: Optional[str]) -> CommandResult:
+    def set_model(self, session_id: str, model: str | None) -> CommandResult:
         """Pin (or clear) a session's model — extraction of the Telegram /model set path.
 
         Resolves ``model`` via ``config.models.validate(backend, model)``. For
@@ -304,7 +305,7 @@ class SessionService:
         self.store.save(s)
         return CommandResult(True, session=s)
 
-    def set_effort(self, session_id: str, effort: Optional[str]) -> CommandResult:
+    def set_effort(self, session_id: str, effort: str | None) -> CommandResult:
         """Pin or clear the backend thinking/reasoning effort for a session."""
         s = self.store.get(session_id)
         if not s:
@@ -338,10 +339,10 @@ class SessionService:
         self,
         limit: int = 200,
         *,
-        keep_pinned: Optional[bool] = None,
+        keep_pinned: bool | None = None,
         db: Any = None,
         read_result: SessionListRead | None = None,
-    ) -> List[SessionView]:
+    ) -> list[SessionView]:
         """Sessions as operator-facing read models (DB-first, newest first).
 
         Bounded by ``limit`` so a polling surface doesn't scan the whole table on
@@ -367,7 +368,7 @@ class SessionService:
             for s in sessions
         ]
 
-    def active_view(self, chat_id: int) -> Optional[SessionView]:
+    def active_view(self, chat_id: int) -> SessionView | None:
         """The session currently bound to ``chat_id``, or None.
 
         Delegates to ``store.get_active`` so the existing stale-binding cleanup

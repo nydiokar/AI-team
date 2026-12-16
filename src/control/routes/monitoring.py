@@ -13,7 +13,8 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -65,12 +66,12 @@ class _BoundedAuthRoute(APIRoute):
 
 
 class GovernorOut(BaseModel):
-    sdk_max_turns: Optional[int] = None
-    sdk_max_budget_usd: Optional[float] = None
+    sdk_max_turns: int | None = None
+    sdk_max_budget_usd: float | None = None
 
 
 class TurnQueueStatusOut(BaseModel):
-    coverage_ok: Optional[bool] = None
+    coverage_ok: bool | None = None
 
 
 class BuildOut(BaseModel):
@@ -87,22 +88,22 @@ class HealthOut(BaseModel):
 
 class TurnQueueCoverageOut(BaseModel):
     checked: bool
-    coverage_ok: Optional[bool] = None
+    coverage_ok: bool | None = None
     managed_carrier_missing: list[dict] = []
-    retired_backend_sessions: Optional[int] = None
+    retired_backend_sessions: int | None = None
 
 
 class TaskSections(BaseModel):
-    attention: Optional[list[dict]] = None
-    running: Optional[list[dict]] = None
-    queued: Optional[list[dict]] = None
-    failed: Optional[list[dict]] = None
-    recent: Optional[list[dict]] = None
+    attention: list[dict] | None = None
+    running: list[dict] | None = None
+    queued: list[dict] | None = None
+    failed: list[dict] | None = None
+    recent: list[dict] | None = None
 
 
 class TasksOut(BaseModel):
-    tasks: Optional[list[dict]] = None
-    sections: Optional[TaskSections] = None
+    tasks: list[dict] | None = None
+    sections: TaskSections | None = None
 
 
 class NodesOut(BaseModel):
@@ -117,25 +118,25 @@ class ClaudeAuthInput(BaseModel):
 
 
 class ClaudeAuthOut(BaseModel):
-    backend: Optional[str] = None
-    state: Optional[str] = None
+    backend: str | None = None
+    state: str | None = None
     checked_at: str | None = None
     login_verified_at: str | None = None
     input_supported: bool = False
-    login_id: Optional[str] = None
-    status: Optional[str] = None
+    login_id: str | None = None
+    status: str | None = None
     active: bool = False
     output: str = ""
     offset: int = 0
     done: bool = False
-    authenticated: Optional[bool] = None
-    error: Optional[str] = None
-    exit_code: Optional[int] = None
+    authenticated: bool | None = None
+    error: str | None = None
+    exit_code: int | None = None
     truncated: bool = False
-    ok: Optional[bool] = None
+    ok: bool | None = None
 
 
-def _node_for_claude_auth(node_id: str) -> Optional[Dict[str, Any]]:
+def _node_for_claude_auth(node_id: str) -> dict[str, Any] | None:
     """Read one node's current address/liveness without scanning every node."""
     try:
         from src.control.node_registry import get_registry
@@ -214,7 +215,7 @@ class TurnEventsOut(BaseModel):
 class BackendsUsageOut(BaseModel):
     telemetry_available: bool
     backends: list[dict]
-    limits_source: Optional[str] = None
+    limits_source: str | None = None
     limits_reason: str
 
 
@@ -228,7 +229,7 @@ class ProjectsOut(BaseModel):
 
 
 class ModelsOut(BaseModel):
-    backend: Optional[str] = None
+    backend: str | None = None
     node_id: str
     models: Any
 
@@ -247,8 +248,8 @@ class MeshReconcileOut(BaseModel):
     pending: int
     reconciled: int
     invalid: int
-    oldest_pending_at: Optional[str] = None
-    latest_reconciled_at: Optional[str] = None
+    oldest_pending_at: str | None = None
+    latest_reconciled_at: str | None = None
 
 
 class MeshHealthOut(BaseModel):
@@ -373,12 +374,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             claude_auth_rpc_slots.release()
 
     @router.get("/health", responses={200: {"model": HealthOut, "description": "Liveness + SDK governor ceilings, carrier-coverage flag, and build identity."}})
-    def health() -> Dict[str, Any]:
+    def health() -> dict[str, Any]:
         # [A53] Surface the effective SDK-driver governor ceilings so the operator
         # can verify the turn/cost cap is actually configured (read-only). None ⇒
         # no cap enforced ⇒ legacy unbounded session.
         # [A62] Same registry → env → no-cap resolution the SDK driver uses.
-        governor: Dict[str, Any] = {"sdk_max_turns": None, "sdk_max_budget_usd": None}
+        governor: dict[str, Any] = {"sdk_max_turns": None, "sdk_max_budget_usd": None}
         try:
             from src.control.db import sdk_governor_ceilings
             governor.update(sdk_governor_ceilings())
@@ -398,7 +399,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         }
 
     @router.get("/api/turn-queue/coverage", dependencies=[Depends(require_auth)], responses={200: {"model": TurnQueueCoverageOut, "description": "Latest managed-carrier coverage check + open retired-backend session count."}})
-    def api_turn_queue_coverage() -> Dict[str, Any]:
+    def api_turn_queue_coverage() -> dict[str, Any]:
         """[A82 Stage 8a, review F4] The latest managed-carrier coverage check:
         (carrier, pin, backend, sessions) groups no live managed carrier covers
         and the open retired-backend session count. Read from the gateway's
@@ -436,7 +437,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
         # One bounded read → {session_id: session_status} for the overlay. Avoids
         # an N-query join; missing sessions (oneoff / pruned) overlay as None.
-        session_status: Dict[str, str] = {}
+        session_status: dict[str, str] = {}
         try:
             for v in orchestrator.session_service.list_views(limit=500):
                 d = v.to_dict()
@@ -445,7 +446,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         except Exception as e:
             logger.warning("control_api_tasks_session_overlay_failed err=%s", e)
 
-        sections: Dict[str, List[Dict[str, Any]]] = {
+        sections: dict[str, list[dict[str, Any]]] = {
             "attention": [], "running": [], "queued": [], "failed": [], "recent": [],
         }
         for t in tasks:
@@ -567,9 +568,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get("/api/turns", dependencies=[Depends(require_auth)], responses={200: {"model": TurnsOut, "description": "Turn telemetry rows (filterable)."}})
     def api_turns(
-        session_id: Optional[str] = None,
-        status: Optional[str] = None,
-        backend: Optional[str] = None,
+        session_id: str | None = None,
+        status: str | None = None,
+        backend: str | None = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> JSONResponse:
         store = core._telemetry_store()
@@ -614,7 +615,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     @router.get("/api/turns/{turn_id}/events", dependencies=[Depends(require_auth)], responses={200: {"model": TurnEventsOut, "description": "Event rows for a single turn."}})
     def api_turn_events(
         turn_id: str,
-        after: Optional[str] = None,
+        after: str | None = None,
         limit: int = Query(500, ge=1, le=5000),
     ) -> JSONResponse:
         store = core._telemetry_store()
@@ -633,7 +634,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     async def api_events_stream(
         request: Request,
         since: int = Query(0, ge=0),
-        token: Optional[str] = Query(default=None),
+        token: str | None = Query(default=None),
     ) -> StreamingResponse:
         """Server-Sent Events stream of the event log (U4).
 
@@ -700,7 +701,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get("/api/models", dependencies=[Depends(require_auth)], responses={200: {"model": ModelsOut, "description": "Model catalog for a node; models is a list (single backend) or dict keyed by backend."}})
     def api_models(
-        backend: Optional[str] = Query(default=None),
+        backend: str | None = Query(default=None),
         node_id: str = Query("__local__"),
     ) -> JSONResponse:
         """Return the catalog advertised by the selected execution node."""
@@ -786,8 +787,8 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     })
     def api_jobs(
         limit: int = Query(20, ge=1, le=50),
-        session_id: Optional[str] = Query(default=None, max_length=_ID_STR_MAX),
-        ownership: Optional[str] = Query(default=None, pattern="^(all|unowned)$"),
+        session_id: str | None = Query(default=None, max_length=_ID_STR_MAX),
+        ownership: str | None = Query(default=None, pattern="^(all|unowned)$"),
     ) -> JSONResponse:
         ownership_filter = None if ownership in (None, "all") else ownership
         if session_id and ownership_filter == "unowned":
@@ -820,8 +821,8 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     def api_mesh_health(request: Request, limit: int = Query(24, ge=1, le=200)) -> JSONResponse:
         """Read-only mesh health trend and reconcile backlog for the Web UI."""
         db = core._db()
-        current: Dict[str, Any] = {}
-        recent: List[Dict[str, Any]] = []
+        current: dict[str, Any] = {}
+        recent: list[dict[str, Any]] = []
         if db is not None:
             try:
                 current = db.stats()

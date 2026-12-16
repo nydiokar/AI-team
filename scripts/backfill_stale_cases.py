@@ -30,7 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 DB_PATH = "state/mesh.db"
 TERMINAL = ("closed", "cancelled")  # matches db._CLOSED_STATUSES (idempotency skip)
@@ -38,11 +38,11 @@ RECENT_WINDOW_MIN = 30
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _cutoff() -> str:
-    return (datetime.now(tz=timezone.utc) - timedelta(minutes=RECENT_WINDOW_MIN)).isoformat()
+    return (datetime.now(tz=UTC) - timedelta(minutes=RECENT_WINDOW_MIN)).isoformat()
 
 
 def _connect() -> sqlite3.Connection:

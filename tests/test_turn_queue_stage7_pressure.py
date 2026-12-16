@@ -33,7 +33,8 @@ import statistics
 import threading
 import time
 from contextlib import suppress
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 import pytest
 
@@ -56,7 +57,7 @@ pytestmark = pytest.mark.skipif(
 TOKEN = "tok"
 H = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 TOL = 1.5  # bounded scheduling tolerance on a 4-core Pi (seconds)
-METRICS: Dict[str, Any] = {}
+METRICS: dict[str, Any] = {}
 
 
 def _record(key: str, value: Any) -> None:
@@ -81,7 +82,7 @@ class _LiveServer:
             app, host="127.0.0.1", port=0, log_level="warning", lifespan="off",
             loop="asyncio", http="h11", timeout_keep_alive=2,
         ))
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.port = 0
         self.thread = threading.Thread(target=self._run, name="a82-pressure-server", daemon=True)
 
@@ -92,7 +93,7 @@ class _LiveServer:
 
         asyncio.run(main())
 
-    def __enter__(self) -> "_LiveServer":
+    def __enter__(self) -> _LiveServer:
         self.thread.start()
         end = time.monotonic() + 20
         while not self.server.started:
@@ -106,7 +107,7 @@ class _LiveServer:
         self.thread.join(20)
         assert not self.thread.is_alive(), "server thread did not exit"
 
-    def loop_probe(self) -> Tuple[float, int]:
+    def loop_probe(self) -> tuple[float, int]:
         """(event-loop lag seconds, live asyncio tasks) — measured ON the loop."""
         assert self.loop is not None
 
@@ -119,7 +120,7 @@ class _LiveServer:
 
 
 class _Resp:
-    def __init__(self, status: int, headers: Dict[str, str], body: bytes,
+    def __init__(self, status: int, headers: dict[str, str], body: bytes,
                  elapsed: float, sent_at_response: int) -> None:
         self.status = status
         self.headers = headers
@@ -140,14 +141,14 @@ class _Resp:
 
 
 async def _http(port: int, method: str, path: str, *, body: bytes = b"",
-                headers: Optional[Dict[str, str]] = None, pieces: Optional[List[bytes]] = None,
-                piece_delay: float = 0.0, chunked: bool = False, stall_after: Optional[int] = None,
-                content_length: Optional[int] = None, timeout: float = 60.0) -> _Resp:
+                headers: dict[str, str] | None = None, pieces: list[bytes] | None = None,
+                piece_delay: float = 0.0, chunked: bool = False, stall_after: int | None = None,
+                content_length: int | None = None, timeout: float = 60.0) -> _Resp:
     """Raw HTTP/1.1 client: exact control over Content-Length, chunking, trickle
     and stall. Records how many body bytes had been SENT when the first
     response byte arrived (proves rejection before the whole body was read)."""
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    hdrs: Dict[str, str] = {"Host": "127.0.0.1", "Connection": "close", **(headers or {})}
+    hdrs: dict[str, str] = {"Host": "127.0.0.1", "Connection": "close", **(headers or {})}
     if pieces is None:
         pieces = [body]
     if chunked:
@@ -211,13 +212,13 @@ def _rss_kib() -> int:
 class _Sampler:
     """Background sampler: RSS, threads, server-loop lag and task count."""
 
-    def __init__(self, server: Optional[_LiveServer], period: float = 0.02) -> None:
+    def __init__(self, server: _LiveServer | None, period: float = 0.02) -> None:
         self.server = server
         self.period = period
-        self.rss: List[int] = []
-        self.threads: List[int] = []
-        self.lag: List[float] = []
-        self.tasks: List[int] = []
+        self.rss: list[int] = []
+        self.threads: list[int] = []
+        self.lag: list[float] = []
+        self.tasks: list[int] = []
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, name="a82-sampler", daemon=True)
 
@@ -232,7 +233,7 @@ class _Sampler:
                     self.tasks.append(n)
             self._stop.wait(self.period)
 
-    def __enter__(self) -> "_Sampler":
+    def __enter__(self) -> _Sampler:
         self._t.start()
         return self
 
@@ -241,7 +242,7 @@ class _Sampler:
         self._t.join(10)
 
 
-def _pct(values: List[float], q: float) -> float:
+def _pct(values: list[float], q: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -259,7 +260,7 @@ class _MutationProbe:
         self.lock = threading.Lock()
         self.active = 0
         self.peak = 0
-        self.calls: List[float] = []
+        self.calls: list[float] = []
         db.enqueue_turn = self  # type: ignore[method-assign]
 
     def __call__(self, **kw: Any) -> Any:
@@ -277,7 +278,7 @@ class _MutationProbe:
                 self.calls.append(time.monotonic() - t0)
 
 
-def _gateway(tmp_path: Any, monkeypatch: Any, sessions: int = 5) -> Tuple[MeshDB, Any]:
+def _gateway(tmp_path: Any, monkeypatch: Any, sessions: int = 5) -> tuple[MeshDB, Any]:
     """Temp DB + enrolled sessions + a registered managed carrier + the real
     bound orchestrator (bare instance) wired like the Stage-4 suites."""
     from src.core.session_task_queue import SessionTaskQueue
@@ -316,7 +317,7 @@ def _turn_body(text: str, op: str) -> bytes:
     return json.dumps({"body": text, "operation_id": op}).encode()
 
 
-def _waiting(db: MeshDB) -> Dict[str, int]:
+def _waiting(db: MeshDB) -> dict[str, int]:
     rows = db._conn().execute(
         "SELECT session_id, COUNT(*) FROM mesh_tasks WHERE queue_protocol = 1 "
         "AND status IN ('queued', 'pending') GROUP BY session_id").fetchall()
@@ -337,7 +338,7 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
     # 6 bytes/char (\u0001) — ~96 KiB on the wire, under the 256 KiB cap.
     text = "\x01" * (16 * 1024)
     assert len(_turn_body(text, "op-x")) < 256 * 1024
-    conns: List[int] = []
+    conns: list[int] = []
     real_connect = sqlite3.connect
 
     def _counting_connect(*a: Any, **k: Any) -> sqlite3.Connection:
@@ -350,7 +351,7 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
         maxrss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         threads0 = threading.active_count()
 
-        async def burst() -> List[_Resp]:
+        async def burst() -> list[_Resp]:
             return await asyncio.gather(*[
                 _http(srv.port, "POST", f"/api/sessions/sess-{i % 5}/turn-requests",
                       body=_turn_body(text, f"burst-{i}"), headers=H)
@@ -361,7 +362,7 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
             t0 = time.monotonic()
             res = asyncio.run(burst())
             wall = time.monotonic() - t0
-        statuses: Dict[int, int] = {}
+        statuses: dict[int, int] = {}
         for r in res:
             statuses[r.status] = statuses.get(r.status, 0) + 1
         refused = [r for r in res if r.status == 429]
@@ -389,7 +390,7 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
         assert burst_metrics["loop_lag_ms_max"] < 1000
         # Fill to the caps sequentially (no concurrency refusals): per-session
         # 20 first on sess-0, then the fleet 50.
-        async def sequential() -> Tuple[List[_Resp], List[_Resp]]:
+        async def sequential() -> tuple[list[_Resp], list[_Resp]]:
             sess0 = [await _http(srv.port, "POST", "/api/sessions/sess-0/turn-requests",
                                  body=_turn_body("s0", f"s0-{i}"), headers=H) for i in range(25)]
             fleet = [await _http(srv.port, "POST", f"/api/sessions/sess-{1 + i % 4}/turn-requests",
@@ -425,7 +426,7 @@ def test_PR01b_fleet_stored_intent_bound(tmp_path: Any, monkeypatch: Any) -> Non
         db.enroll_session(f"b-{i}")
     row_text = "y" * (1000 * 1024)  # stored twice (payload + prompt): ~2 MiB intent/row
     accepted = 0
-    refused: Optional[tq.TurnQueueError] = None
+    refused: tq.TurnQueueError | None = None
     rss0 = _rss_kib()
     t0 = time.monotonic()
     for n in range(80):
@@ -459,7 +460,7 @@ def test_PR02_body_bounds_before_whole_body_read(tmp_path: Any, monkeypatch: Any
     db, o = _gateway(tmp_path, monkeypatch, sessions=1)
     new_cap = 256 * 1024
     compat_cap = control_api._INSTRUCTIONS_MAX_REQUEST_BYTES
-    out: Dict[str, Any] = {"compat_cap_bytes": compat_cap}
+    out: dict[str, Any] = {"compat_cap_bytes": compat_cap}
     with _LiveServer(_control_app(o, monkeypatch)) as srv:
         async def run() -> None:
             path = "/api/sessions/sess-0/turn-requests"
@@ -529,16 +530,16 @@ def test_PR02_body_bounds_before_whole_body_read(tmp_path: Any, monkeypatch: Any
 def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
     db, o = _gateway(tmp_path, monkeypatch)
     probe = _MutationProbe(db)
-    out: Dict[str, Any] = {}
+    out: dict[str, Any] = {}
     with _LiveServer(_control_app(o, monkeypatch)) as srv:
         holder = sqlite3.connect(str(tmp_path / "mesh.db"), isolation_level=None, timeout=0)
 
-        def one_round(tag: str) -> Dict[str, Any]:
+        def one_round(tag: str) -> dict[str, Any]:
             holder.execute("BEGIN IMMEDIATE")  # the external writer holds the lock
-            permits_mid: List[int] = []
-            reads: List[float] = []
+            permits_mid: list[int] = []
+            reads: list[float] = []
 
-            async def run() -> List[_Resp]:
+            async def run() -> list[_Resp]:
                 reqs = [asyncio.create_task(_http(
                     srv.port, "POST", f"/api/sessions/sess-{i % 5}/turn-requests",
                     body=_turn_body("held", f"{tag}-{i}"), headers=H, timeout=30))
@@ -605,7 +606,7 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
         out["body_plus_db"] = {"total_sec": round(r.elapsed, 3), "db_sec": round(db_sec, 3)}
 
         # Lock released: admissions commit and the scheduler activates heads.
-        async def after() -> List[_Resp]:
+        async def after() -> list[_Resp]:
             return [await _http(srv.port, "POST", f"/api/sessions/sess-{i}/turn-requests",
                                 body=_turn_body("after", f"after-{i}"), headers=H) for i in range(3)]
 
@@ -651,8 +652,8 @@ def _seed_history(db: MeshDB, n_completed: int, waiting_sessions: int, per_sessi
                         turn_source="human", turn_kind="instruction", machine_id="worker-a")
 
 
-def _traced(db: MeshDB, fn: Callable[[], Any]) -> List[str]:
-    stmts: List[str] = []
+def _traced(db: MeshDB, fn: Callable[[], Any]) -> list[str]:
+    stmts: list[str] = []
     conn = db._conn()
     conn.set_trace_callback(stmts.append)
     try:
@@ -662,8 +663,8 @@ def _traced(db: MeshDB, fn: Callable[[], Any]) -> List[str]:
     return stmts
 
 
-def _plan_problems(db: MeshDB, stmts: List[str]) -> List[str]:
-    problems: List[str] = []
+def _plan_problems(db: MeshDB, stmts: list[str]) -> list[str]:
+    problems: list[str] = []
     conn = db._conn()
     for sql in stmts:
         head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
@@ -703,7 +704,7 @@ def _plan_problems(db: MeshDB, stmts: List[str]) -> List[str]:
     return problems
 
 
-BOUNDED_TEMP: List[str] = []
+BOUNDED_TEMP: list[str] = []
 
 
 @pytest.mark.parametrize("n_completed", [1000, 100_000])
@@ -732,7 +733,7 @@ def test_PR04_history_does_not_change_plans_or_cost(tmp_path: Any, monkeypatch: 
     stmts = _traced(db, lifecycle)
     problems = _plan_problems(db, stmts)
     assert not problems, problems
-    timings: List[float] = []
+    timings: list[float] = []
     for _ in range(5):
         t1 = time.monotonic()
         db.select_eligible_turn_heads(25)
@@ -759,7 +760,7 @@ def test_PR04b_case_eligibility_queries_stay_batched(tmp_path: Any, monkeypatch:
     """Head selection issues the same number of statements for 10 and 50
     waiting heads (eligibility incl. the Case binding gate is one query, not
     one per head)."""
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for waiting in (10, 50):
         db = MeshDB(str(tmp_path / f"m{waiting}.db"))
         _seed_history(db, 10, waiting_sessions=waiting, per_session=1)
@@ -784,7 +785,7 @@ def test_PR05_lifecycle_not_starved_by_admission_pressure(tmp_path: Any, monkeyp
     monkeypatch.setattr(ts_mod, "get_db", lambda: db)
     monkeypatch.setattr(nr_mod, "_registry", nr_mod.NodeRegistry())
     monkeypatch.setattr(ts_mod, "_worker_token", lambda: TOKEN)
-    out: Dict[str, Any] = {}
+    out: dict[str, Any] = {}
     with _LiveServer(_control_app(o, monkeypatch)) as gw, _LiveServer(ts_mod.app) as carrier_api:
         async def run() -> None:
             reg = await _http(carrier_api.port, "POST", "/nodes/register", headers=H, body=json.dumps({
@@ -798,7 +799,7 @@ def test_PR05_lifecycle_not_starved_by_admission_pressure(tmp_path: Any, monkeyp
                 body=_turn_body("storm", f"storm-{i}"), headers=H, timeout=60)) for i in range(60)]
             await asyncio.sleep(0.3)
             assert probe.active == ta.MAX_CONCURRENT_ADMISSIONS  # saturated
-            lat: Dict[str, float] = {}
+            lat: dict[str, float] = {}
             r = await _http(carrier_api.port, "POST", "/nodes/heartbeat", headers=H, body=json.dumps(
                 {"node_id": "worker-a"}).encode())
             lat["heartbeat"] = r.elapsed

@@ -25,7 +25,7 @@ _DISPLAY_UNKNOWN = "<unknown>"
 _TOKEN_KEYS = ("input", "output", "cache_read", "cache_creation", "total")
 
 
-def _price(tokens: Dict[str, Any], model: str) -> Dict[str, Any]:
+def _price(tokens: dict[str, Any], model: str) -> dict[str, Any]:
     """One model's token totals priced honestly. Never fabricates a USD."""
     totals = TokenTotals(
         input=int(tokens.get("input") or 0),
@@ -55,7 +55,7 @@ def _price(tokens: Dict[str, Any], model: str) -> Dict[str, Any]:
     }
 
 
-def _rollup(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _rollup(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Sum priced per-model rows into {tokens, usd{known, unpriced_tokens,
     coverage_pct}}. USD is summed ONLY from known estimates; unpriced models
     report their tokens so the coverage % is the honest floor of the number."""
@@ -85,7 +85,7 @@ def _rollup(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _sum_aggregates(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _sum_aggregates(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Sum already-rolled-up bucket/session items (whose ``usd`` carries the
     aggregate shape {known, unpriced_tokens, coverage_pct}) into one total."""
     tokens = {k: 0 for k in _TOKEN_KEYS}
@@ -110,7 +110,7 @@ def _sum_aggregates(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _dominant_models(rows: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+def _dominant_models(rows: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
     """The top models by known USD (then tokens) inside a bucket — so the UI can
     state WHICH model drove a bucket, the operator's explicit ask."""
     priced = sorted(
@@ -141,11 +141,11 @@ def assemble_explorer(
     *,
     dimension: str,
     granularity: str = "day",
-    from_ts: Optional[str] = None,
-    to_ts: Optional[str] = None,
-    repo_path: Optional[str] = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    repo_path: str | None = None,
     limit: int = 100,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Spend over time / by dimension. One bounded GROUP BY, priced in Python.
 
     Response: series rows per (bucket, dim) with token buckets + known USD +
@@ -160,11 +160,11 @@ def assemble_explorer(
         repo_path=repo_path,
         limit=limit * 20,
     )
-    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    groups: dict[tuple, list[dict[str, Any]]] = {}
     for r in rows:
         key = (r.get("bucket") or "", r.get("dim") or _DISPLAY_UNKNOWN)
         groups.setdefault(key, []).append(_price(r, r.get("model") or ""))
-    series: List[Dict[str, Any]] = []
+    series: list[dict[str, Any]] = []
     for (bucket, dim), priced_rows in groups.items():
         item = _rollup(priced_rows)
         item.update({"bucket": bucket, "dim": dim})
@@ -195,7 +195,7 @@ def assemble_explorer(
     }
 
 
-def _price_bucket(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _price_bucket(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Price a per-model row set (used for the unattributed bucket)."""
     if not rows:
         return {
@@ -211,16 +211,16 @@ def _price_bucket(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def assemble_case_usage(
     db: Any, flow_run_id: str
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """The operator-question endpoint: manager + workers, each session's tokens
     and USD, plus the mgr_vs_workers summary. Returns None when the case (or its
     flow run) is unknown — the caller maps that to 404."""
     flow = db.get_flow_run(flow_run_id)
     if flow is None:
         return None
-    session_rows: List[Dict[str, Any]] = []
-    manager_rows: List[Dict[str, Any]] = []
-    worker_rows: List[Dict[str, Any]] = []
+    session_rows: list[dict[str, Any]] = []
+    manager_rows: list[dict[str, Any]] = []
+    worker_rows: list[dict[str, Any]] = []
     for sid, rows in groupby(db.cost_case_rows(flow_run_id), key=lambda row: row["session_id"]):
         first = next(rows)
         role = first["role"]
@@ -265,12 +265,12 @@ def assemble_case_usage(
 def assemble_top_sessions(
     db: Any,
     *,
-    from_ts: Optional[str] = None,
-    to_ts: Optional[str] = None,
-    repo_path: Optional[str] = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    repo_path: str | None = None,
     by: str = "usd",
     limit: int = 10,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Top consumers (big-company top spenders). Per-session USD is rolled up
     from per-model pricing so a session mixing models prices correctly; every row
     carries its dominant model + coverage so an unpriced big burner is visible,
@@ -278,8 +278,8 @@ def assemble_top_sessions(
     rows = db.cost_session_model_rows(
         from_ts=from_ts, to_ts=to_ts, repo_path=repo_path, limit=limit * 50
     )
-    per_session: Dict[str, List[Dict[str, Any]]] = {}
-    meta: Dict[str, Dict[str, Any]] = {}
+    per_session: dict[str, list[dict[str, Any]]] = {}
+    meta: dict[str, dict[str, Any]] = {}
     for r in rows:
         per_session.setdefault(r["session_id"], []).append(
             _price(r, r.get("model") or "")
@@ -289,7 +289,7 @@ def assemble_top_sessions(
             "backend": r.get("backend"),
             "role": r.get("role"),
         }
-    entries: List[Dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
     for sid, priced_rows in per_session.items():
         item = _rollup(priced_rows)
         item.update({
@@ -318,17 +318,17 @@ def assemble_top_sessions(
 def assemble_projects(
     db: Any,
     *,
-    from_ts: Optional[str] = None,
-    to_ts: Optional[str] = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
     limit: int = 200,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Project list + per-project rollup — the Cost-tab project-filter fuel.
 
     Token-only rollup: a project is not a model, so there is no per-project USD
     here (USD is per model; the explorer's ``dimension=project`` prices that).
     The dropdown needs the list + relative weight, which tokens provide."""
     rows = db.list_cost_projects(from_ts=from_ts, to_ts=to_ts, limit=limit)
-    projects: List[Dict[str, Any]] = []
+    projects: list[dict[str, Any]] = []
     for r in rows:
         tokens = {
             k: int(r.get(k) or 0)

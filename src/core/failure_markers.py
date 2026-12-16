@@ -144,13 +144,13 @@ def error_detail_without_stdout(detail: Any) -> str:
     return text if cut < 0 else text[:cut]
 
 
-def error_bearing_stdout_lines(result: Any) -> List[str]:
+def error_bearing_stdout_lines(result: Any) -> list[str]:
     """The raw JSON lines of ``result.raw_stdout`` that carry the failure itself
     (see ``_is_error_event``). Returned verbatim so structural markers
     (``"error":"rate_limit"``, ``overageStatus``) still match. Non-JSON lines
     are not evidence, and nothing is read when ``raw_stdout`` mirrors the reply
     (``stdout_is_reply_mirror``)."""
-    lines: List[str] = []
+    lines: list[str] = []
     if stdout_is_reply_mirror(result):
         return lines
     for line in str(getattr(result, "raw_stdout", "") or "").splitlines():
@@ -166,12 +166,12 @@ def error_bearing_stdout_lines(result: Any) -> List[str]:
     return lines
 
 
-def error_bearing_values(result: Any) -> List[Any]:
+def error_bearing_values(result: Any) -> list[Any]:
     """The values of a failed result that carry the error: ``errors``,
     ``raw_stderr``, and the error fields of a terminal error ``parsed_output``
     (never its ``assistant_text``). Callers render each with their own text
     extractor and add ``error_bearing_stdout_lines`` verbatim."""
-    values: List[Any] = list(getattr(result, "errors", None) or [])
+    values: list[Any] = list(getattr(result, "errors", None) or [])
     values.append(getattr(result, "raw_stderr", "") or "")
     parsed = getattr(result, "parsed_output", None)
     if _is_error_event(parsed):

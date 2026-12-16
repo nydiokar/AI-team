@@ -46,17 +46,17 @@ class SessionStore:
         # save() push a `session_status_changed` event ONLY on a real transition
         # (the single choke point — every status write funnels through save(), so
         # the push can never drift out of sync with a new transition site).
-        self._last_status: Dict[str, str] = {}
+        self._last_status: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Session CRUD
     # ------------------------------------------------------------------
 
     def create(self, backend: str, repo_path: str,
-                telegram_chat_id: Optional[int] = None,
-                owner_user_id: Optional[int] = None,
-                machine_id: Optional[str] = None,
-                session_id: Optional[str] = None) -> Session:
+                telegram_chat_id: int | None = None,
+                owner_user_id: int | None = None,
+                machine_id: str | None = None,
+                session_id: str | None = None) -> Session:
         # A11: stamp the pinned node atomically at create time. Previously this
         # always wrote `socket.gethostname()` (the local host) and callers that
         # wanted a remote pin had to set `machine_id` and `save()` afterwards —
@@ -83,7 +83,7 @@ class SessionStore:
         logger.info(f"session_created id={session.session_id} backend={backend} path={repo_path} machine_id={pinned}")
         return session
 
-    def get(self, session_id: str) -> Optional[Session]:
+    def get(self, session_id: str) -> Session | None:
         # Read from DB first when available (DB is canonical state source).
         try:
             from src.control.db import get_db
@@ -167,7 +167,7 @@ class SessionStore:
         except Exception as e:
             logger.debug("shadow_write_failed session_id=%s err=%s", session.session_id, e)
 
-    def list_all(self, limit: int = 10000, *, keep_pinned: Optional[bool] = None) -> List[Session]:
+    def list_all(self, limit: int = 10000, *, keep_pinned: bool | None = None) -> list[Session]:
         # Read from DB first when available (DB is canonical state source).
         try:
             from src.control.db import get_db
@@ -201,7 +201,7 @@ class SessionStore:
                 pass
         return sessions
 
-    def list_summaries(self, limit: int = 200, *, keep_pinned: Optional[bool] = None) -> List[SessionListProjection]:
+    def list_summaries(self, limit: int = 200, *, keep_pinned: bool | None = None) -> list[SessionListProjection]:
         """Compatibility reader; callers needing availability use read_summaries."""
         return self.read_summaries(limit, keep_pinned=keep_pinned).sessions
 
@@ -254,7 +254,7 @@ class SessionStore:
         # process lifetime (one entry per session ever saved).
         self._last_status.pop(session_id, None)
 
-    def prune_empty_closed_sessions(self, limit: int = 100, *, dry_run: bool = True) -> Dict[str, Any]:
+    def prune_empty_closed_sessions(self, limit: int = 100, *, dry_run: bool = True) -> dict[str, Any]:
         """Prune closed sessions that have no durable conversation/evidence.
 
         DB rows are canonical for this operation. The DB layer owns the strict
@@ -306,7 +306,7 @@ class SessionStore:
         bindings.pop(str(chat_id), None)
         self._save_bindings(bindings)
 
-    def get_active(self, chat_id: int) -> Optional[Session]:
+    def get_active(self, chat_id: int) -> Session | None:
         bindings = self._load_bindings()
         session_id = bindings.get(str(chat_id))
         if not session_id:
@@ -326,7 +326,7 @@ class SessionStore:
         path = _SESSIONS_DIR / f"{session.session_id}.json"
         path.write_text(json.dumps(self._to_dict(session), indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _load_bindings(self) -> Dict[str, str]:
+    def _load_bindings(self) -> dict[str, str]:
         if not _BINDINGS_FILE.exists():
             return {}
         try:
@@ -334,7 +334,7 @@ class SessionStore:
         except Exception:
             return {}
 
-    def _save_bindings(self, bindings: Dict[str, str]) -> None:
+    def _save_bindings(self, bindings: dict[str, str]) -> None:
         _BINDINGS_FILE.write_text(json.dumps(bindings, indent=2, ensure_ascii=False), encoding="utf-8")
 
     @staticmethod

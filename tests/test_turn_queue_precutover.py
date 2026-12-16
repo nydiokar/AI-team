@@ -22,7 +22,7 @@ PC04-08 P2 staged-file ingestion: attached managed turn (orchestrator, web,
 import asyncio
 import json
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -37,7 +37,7 @@ from tests.test_turn_queue_producer1 import (  # noqa: F401
     _submit,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 STAGED = {"file_id": "0123456789abcdef", "filename": "spec.md"}
 
 

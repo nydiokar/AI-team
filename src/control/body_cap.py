@@ -12,10 +12,11 @@ import asyncio
 import json
 import re
 import threading
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
 
-Scope = Dict[str, Any]
-Message = Dict[str, Any]
+Scope = dict[str, Any]
+Message = dict[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
@@ -30,8 +31,8 @@ class BodyCapMiddleware:
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
-        rules: List[Tuple[str, int] | Tuple[str, int, int]],
-        read_deadline_sec: Optional[float] = None,
+        rules: list[tuple[str, int] | tuple[str, int, int]],
+        read_deadline_sec: float | None = None,
     ) -> None:
         self.app = app
         self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None]] = []
@@ -79,7 +80,7 @@ class BodyCapMiddleware:
                 except ValueError:
                     await _reject(send, status=400, reason="invalid_content_length")
                     return
-        chunks: List[bytes] = []
+        chunks: list[bytes] = []
         total = 0
         loop_deadline = (
             asyncio.get_running_loop().time() + self.read_deadline_sec
@@ -92,7 +93,7 @@ class BodyCapMiddleware:
                 remaining = loop_deadline - asyncio.get_running_loop().time()
                 try:
                     message = await asyncio.wait_for(receive(), timeout=max(0.0, remaining))
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await _reject(send, status=408, reason="body_read_timeout")
                     return
             if message["type"] == "http.disconnect":

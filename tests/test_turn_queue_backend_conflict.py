@@ -23,10 +23,11 @@ import src.worker.agent as agent_mod
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
     NODE, _ClientHTTP, _FakeBackend, _RecordingHTTP, _row, _run_one, _seed_turn, _worker, db,
 )
+from datetime import UTC
 
 
 class _Conflict(_FakeBackend):
-    async def __call__(self, *a: Any, **k: Any) -> Dict[str, Any]:
+    async def __call__(self, *a: Any, **k: Any) -> dict[str, Any]:
         await super().__call__(*a, **k)
         return {"success": False, "output": "", "execution_time": 0.0,
                 "errors": ["not_submitted: OwnershipConflictError: codex_thread_busy"],
@@ -36,7 +37,7 @@ class _Conflict(_FakeBackend):
 def test_m2_backend_conflict_is_visible_and_repeated_conflict_backs_off(db, tmp_path, monkeypatch):
     from src.control import turn_queue
 
-    signals: List[tuple] = []
+    signals: list[tuple] = []
     real_emit = turn_queue.emit_turn_queue_changed
     monkeypatch.setattr(turn_queue, "emit_turn_queue_changed",
                         lambda sid, change, **kw: (signals.append((sid, change, kw.get("status"))),
@@ -74,7 +75,7 @@ def test_m2_release_without_a_reason_keeps_the_unblocked_contract(db, tmp_path):
 def test_m3_uncaptured_late_reply_posts_proactive_turn_with_the_real_backend(tmp_path):
     http = _RecordingHTTP()
     w = _worker(tmp_path, http, managed=True)
-    sinks: Dict[str, Any] = {}
+    sinks: dict[str, Any] = {}
 
     class _Backend:
         def __init__(self, name: str) -> None:
@@ -120,10 +121,10 @@ class _BusyNoReason:
         return False
 
 
-def _backoff_sec(row: Dict[str, Any]) -> float:
+def _backoff_sec(row: dict[str, Any]) -> float:
     from datetime import datetime, timezone
 
-    return (datetime.fromisoformat(row["blocked_until"]) - datetime.now(timezone.utc)).total_seconds()
+    return (datetime.fromisoformat(row["blocked_until"]) - datetime.now(UTC)).total_seconds()
 
 
 def _reactivate(db, task_id: str) -> None:
@@ -231,7 +232,7 @@ def _max_loop_stall(coro_factory) -> float:
     import time
 
     async def scenario() -> float:
-        ticks: List[float] = []
+        ticks: list[float] = []
 
         async def ticker() -> None:
             while True:

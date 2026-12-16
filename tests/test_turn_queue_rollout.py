@@ -183,7 +183,7 @@ def test_ROLL05b_legacy_poller_never_receives_managed_rows(tmp_path: Any, monkey
         "incarnation_id": "old-binary", "capabilities": {"backends": ["claude"]},
     }, headers=h)
     assert r.status_code == 200, r.text
-    legacy: List[Dict[str, Any]] = client.get(
+    legacy: list[dict[str, Any]] = client.get(
         "/tasks/pending", params={"node_id": "worker-a"}, headers=h).json()
     rows = legacy if isinstance(legacy, list) else legacy.get("tasks", [])
     assert all(row.get("id") != t1 for row in rows)

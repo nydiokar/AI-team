@@ -11,12 +11,12 @@ production writers. Never used to bypass a fence in a test OF the fence.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Optional
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def unenrolled(db: Any, session_id: str) -> None:
@@ -29,13 +29,13 @@ def unenrolled(db: Any, session_id: str) -> None:
 def enqueue_pre_cutover(
     db: Any,
     task_id: str,
-    session_id: Optional[str],
-    machine_id: Optional[str],
+    session_id: str | None,
+    machine_id: str | None,
     backend: str,
     action: str,
-    payload: Dict[str, Any],
-    artifact_path: Optional[str] = None,
-    parent_task_id: Optional[str] = None,
+    payload: dict[str, Any],
+    artifact_path: str | None = None,
+    parent_task_id: str | None = None,
     status: str = "pending",
 ) -> None:
     """``MeshDB.enqueue_task`` as it wrote a protocol-0 row before the Stage-8a

@@ -38,7 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Optional
 
@@ -58,9 +58,9 @@ class ChildAction(BaseModel):
     status: str
     action: str  # seed_pending | revive_pending | ack | keep
     reason: str
-    recipient: Optional[str] = None
-    inference: Optional[str] = None
-    inbox_before: Optional[str] = None
+    recipient: str | None = None
+    inference: str | None = None
+    inbox_before: str | None = None
 
 
 class CasePlan(BaseModel):
@@ -86,7 +86,7 @@ class Plan(BaseModel):
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _q(conn, sql: str, *args: object) -> list[dict[str, object]]:
@@ -123,7 +123,7 @@ def _children(conn, case_id: str) -> list[dict[str, object]]:
          ORDER BY t.created_at""", case_id, case_id)
 
 
-def _infer_requester(conn, case_id: str, child: dict[str, object]) -> tuple[Optional[str], str]:
+def _infer_requester(conn, case_id: str, child: dict[str, object]) -> tuple[str | None, str]:
     if child.get("sender_session_id"):
         return str(child["sender_session_id"]), "recorded"
     at = str(child["created_at"])

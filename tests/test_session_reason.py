@@ -41,8 +41,8 @@ class _FakeSession:
     """Only the fields the derivation reads off the loaded row."""
     session_id: str
     status: SessionStatus
-    case_role: Optional[str] = None
-    current_case_id: Optional[str] = None
+    case_role: str | None = None
+    current_case_id: str | None = None
     machine_id: str = ""
 
 
@@ -56,13 +56,13 @@ class _FakeDB:
     def __init__(
         self,
         *,
-        running_job_session_ids: Optional[List[str]] = None,
-        case_status: Optional[Dict[str, Optional[str]]] = None,  # cid -> status ("" open)
-        case_events: Optional[Dict[str, List[Dict[str, Any]]]] = None,  # cid -> flow_events
-        quota_paused: Optional[List[str]] = None,
-        retry_paused: Optional[List[str]] = None,
-        inbox_waiting: Optional[List[str]] = None,  # sids pending_for reports waiting
-        live_task_session_ids: Optional[List[str]] = None,  # sids owning a non-terminal task
+        running_job_session_ids: list[str] | None = None,
+        case_status: dict[str, str | None] | None = None,  # cid -> status ("" open)
+        case_events: dict[str, list[dict[str, Any]]] | None = None,  # cid -> flow_events
+        quota_paused: list[str] | None = None,
+        retry_paused: list[str] | None = None,
+        inbox_waiting: list[str] | None = None,  # sids pending_for reports waiting
+        live_task_session_ids: list[str] | None = None,  # sids owning a non-terminal task
     ) -> None:
         self._running = set(running_job_session_ids or [])
         # case_status None value or missing key => no flow_run row (get_flow_run None)
@@ -72,7 +72,7 @@ class _FakeDB:
         self._retry = set(retry_paused or [])
         self._inbox_waiting = set(inbox_waiting or [])
         self._live_tasks = set(live_task_session_ids or [])
-        self.calls: Dict[str, int] = {}
+        self.calls: dict[str, int] = {}
 
     def _bump(self, name: str) -> None:
         self.calls[name] = self.calls.get(name, 0) + 1
@@ -91,34 +91,34 @@ class _FakeDB:
             for cid in set(flow_run_ids) if cid in self._case_status
         }
 
-    def max_flow_event_ids(self, flow_run_ids: List[str]) -> Dict[str, int]:
+    def max_flow_event_ids(self, flow_run_ids: list[str]) -> dict[str, int]:
         self._bump("max_flow_event_ids")
-        out: Dict[str, int] = {}
+        out: dict[str, int] = {}
         for cid in flow_run_ids:
             evs = self._case_events.get(cid)
             if evs:
                 out[cid] = len(evs)  # any positive id-ish value == "has events"
         return out
 
-    def get_flow_run(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("get_flow_run")
         if flow_run_id not in self._case_status:
             return None
         return {"flow_run_id": flow_run_id, "status": self._case_status[flow_run_id]}
 
-    def case_quota_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def case_quota_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("case_quota_pause")
         return {"paused_at": "x"} if flow_run_id in self._quota else None
 
-    def transient_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def transient_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("transient_pause")
         return {"paused_at": "x"} if flow_run_id in self._retry else None
 
-    def inbox_waiting_for(self, session_ids: List[str]) -> Dict[str, bool]:
+    def inbox_waiting_for(self, session_ids: list[str]) -> dict[str, bool]:
         self._bump("inbox_waiting_for")
         return {sid: sid in self._inbox_waiting for sid in session_ids}
 
-    def live_task_sessions(self, session_ids: List[str]) -> set:
+    def live_task_sessions(self, session_ids: list[str]) -> set:
         # One batched read for the whole page — the own-work liveness condition.
         self._bump("live_task_sessions")
         return {sid for sid in session_ids if sid in self._live_tasks}
@@ -129,12 +129,12 @@ class _FakeDB:
         return list(self._case_events.get(flow_run_id, []))
 
 
-def _pending(gid: str) -> Dict[str, Any]:
+def _pending(gid: str) -> dict[str, Any]:
     # Legacy wait-group marker: A104 ignores it (inbox is the only wait truth).
     return {"entity_type": "wait_group", "entity_id": gid, "event_type": "worker.wait_pending"}
 
 
-def _reason_of(db: _FakeDB, session: _FakeSession) -> Optional[SessionReason]:
+def _reason_of(db: _FakeDB, session: _FakeSession) -> SessionReason | None:
     return derive_session_reasons(db, [session])[session.session_id]
 
 

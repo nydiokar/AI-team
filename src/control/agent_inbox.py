@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from datetime import datetime, timedelta, timezone, UTC
+from typing import Optional
+from collections.abc import Iterable
 
 from pydantic import BaseModel, Field
 
@@ -82,19 +83,19 @@ _LIVE_FILTER_SQL = (
 class InboxMessage(BaseModel):
     message_id: str
     recipient_session_id: str
-    sender_session_id: Optional[str] = None
-    about_task_id: Optional[str] = None
-    about_job_id: Optional[str] = None
-    case_id: Optional[str] = None
+    sender_session_id: str | None = None
+    about_task_id: str | None = None
+    about_job_id: str | None = None
+    case_id: str | None = None
     kind: str
-    outcome: Optional[str] = None
+    outcome: str | None = None
     state: str
     attempts: int = 0
-    ready_at: Optional[str] = None
-    delivery_turn_id: Optional[str] = None
+    ready_at: str | None = None
+    delivery_turn_id: str | None = None
     created_at: str
     held: bool = False
-    last_error: Optional[str] = None
+    last_error: str | None = None
 
 
 class PendingView(BaseModel):
@@ -102,7 +103,7 @@ class PendingView(BaseModel):
     flight as ``delivered``) and the requests it made that are still running."""
 
     recipient_session_id: str
-    case_id: Optional[str] = None
+    case_id: str | None = None
     messages: list[InboxMessage] = Field(default_factory=list)
     outstanding_task_ids: list[str] = Field(default_factory=list)
 
@@ -136,7 +137,7 @@ class SettleResult(BaseModel):
 
 
 def now_iso() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def completion_message_id(task_id: str) -> str:
@@ -240,7 +241,7 @@ def pending_for(
     conn: sqlite3.Connection,
     recipient_session_id: str,
     *,
-    case_id: Optional[str] = None,
+    case_id: str | None = None,
     limit: int = PENDING_LIMIT,
 ) -> PendingView:
     """THE answer to "what is waiting for ``recipient_session_id``?" (A104 I3).
@@ -281,7 +282,7 @@ def pending_for(
     )
 
 
-def ready_recipients(conn: sqlite3.Connection, now: str, limit: int = PENDING_LIMIT) -> list[tuple[str, Optional[str]]]:
+def ready_recipients(conn: sqlite3.Connection, now: str, limit: int = PENDING_LIMIT) -> list[tuple[str, str | None]]:
     """(recipient, case) pairs that have a pending message past its backoff —
     the wake producer's work list. Served by the partial pending index."""
     rows = conn.execute(
@@ -489,7 +490,7 @@ def readdress(conn: sqlite3.Connection, from_session_id: str, to_session_id: str
     return cur.rowcount
 
 
-def successor_of(conn: sqlite3.Connection, session_id: str, max_hops: int = 8) -> Optional[str]:
+def successor_of(conn: sqlite3.Connection, session_id: str, max_hops: int = 8) -> str | None:
     """Follow recorded lineage (``sessions.continued_from``) to the newest live
     successor of ``session_id``; None when there is none. Role-free."""
     current, seen = session_id, {session_id}

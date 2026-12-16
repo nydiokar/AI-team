@@ -76,7 +76,7 @@ class _Counting(_FakeBackend):
         super().__init__()
         self.invocations: int = 0
 
-    async def __call__(self, *a: Any, **k: Any) -> Dict[str, Any]:
+    async def __call__(self, *a: Any, **k: Any) -> dict[str, Any]:
         self.invocations += 1
         return await super().__call__(*a, **k)
 
@@ -114,7 +114,7 @@ def _respawn(o: Any, db: MeshDB, case_id: str) -> bool:
     return asyncio.run(o._respawn_manager_managed(db, case_id, 1, DEAD, "ship X"))
 
 
-def _respawn_turns(db: MeshDB) -> List[Dict[str, Any]]:
+def _respawn_turns(db: MeshDB) -> list[dict[str, Any]]:
     return [dict(r) for r in db._conn().execute(
         "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 AND turn_kind = 'respawn'").fetchall()]
 

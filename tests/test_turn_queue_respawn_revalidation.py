@@ -163,7 +163,7 @@ def test_managed_respawn_ignores_stale_store_row_without_db_row(tmp_path, monkey
 
     # The deterministic new session id the method will compute.
     new_sid = hashlib.sha256(
-        f"{token_id}\0respawn".encode("utf-8")).hexdigest()[:12]
+        f"{token_id}\0respawn".encode()).hexdigest()[:12]
 
     # STALE store row under new_sid, but NO canonical DB session row for it.
     stale = _FakeSession(new_sid, status=SessionStatus.AWAITING_INPUT)

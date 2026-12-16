@@ -41,7 +41,7 @@ class _FakeHTTP:
     """Records POSTs; ``always_fail`` raises on every post."""
 
     def __init__(self, *, always_fail: bool = False) -> None:
-        self.calls: List[Tuple[str, Any, int]] = []
+        self.calls: list[tuple[str, Any, int]] = []
         self._lock = threading.Lock()
         self.always_fail = always_fail
 
@@ -57,7 +57,7 @@ class _FakeHTTP:
             return len(self.calls)
 
 
-def _valid_usage() -> Dict[str, Any]:
+def _valid_usage() -> dict[str, Any]:
     """A raw Claude ``get_usage`` response with an open 5h + 7d window."""
     return {
         "rate_limits_available": True,

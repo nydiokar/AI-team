@@ -10,7 +10,7 @@ import shutil
 import socket
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, UTC
 from typing import Dict, Any, Optional
 from pathlib import Path
 
@@ -131,16 +131,16 @@ class TelegramInterface:
         self.bot_token = bot_token
         self.orchestrator = orchestrator
         self.allowed_users = allowed_users or []
-        self.app: Optional[Application] = None
+        self.app: Application | None = None
         self.is_running = False
         self.session_store = SessionStore()
         self._lock_path = Path("logs") / "telegram_bot.lock"
         self._lock_acquired = False
         self._app_root = Path(__file__).resolve().parents[2]
         # Rate limiting for task creation
-        self._rate_limit_state: Dict[int, list[float]] = {}
+        self._rate_limit_state: dict[int, list[float]] = {}
         # Per-chat plain-text debounce buffer to merge split Telegram messages
-        self._message_buffers: Dict[int, Dict[str, Any]] = {}
+        self._message_buffers: dict[int, dict[str, Any]] = {}
 
         if not self.bot_token:
             logger.info("Telegram bot token not configured. Command interface available without live bot app.")
@@ -555,14 +555,14 @@ class TelegramInterface:
     def _path_resolver(self) -> PathResolver:
         return PathResolver.from_config()
 
-    def _user_can_access_session(self, user_id: int, session: Optional[Session]) -> bool:
+    def _user_can_access_session(self, user_id: int, session: Session | None) -> bool:
         if session is None:
             return False
         if session.owner_user_id is None:
             return True
         return session.owner_user_id == user_id
 
-    def _is_protected_case_operator(self, user_id: int, session: Optional[Session]) -> bool:
+    def _is_protected_case_operator(self, user_id: int, session: Session | None) -> bool:
         """Whether Telegram identity can establish protected Case authority.
 
         Legacy session access intentionally permits an empty allowlist and old
@@ -578,7 +578,7 @@ class TelegramInterface:
             and session.owner_user_id == user_id
         )
 
-    def _protected_case_actor_identity(self, user_id: int, session: Optional[Session]) -> Optional[str]:
+    def _protected_case_actor_identity(self, user_id: int, session: Session | None) -> str | None:
         """Return Telegram identity for an allowlisted owner turn when protected admission is on."""
         if not self._is_protected_case_operator(user_id, session) or session is None:
             return None
@@ -609,7 +609,7 @@ class TelegramInterface:
                     lines.append(f"• `{item}`")
         return "\n".join(lines)
 
-    async def _inspect(self, session: Session, op: str, params: Optional[dict] = None) -> dict:
+    async def _inspect(self, session: Session, op: str, params: dict | None = None) -> dict:
         """Run a repo inspection op against the node that owns `session`.
 
         Returns the op result dict (which may contain an ``error`` key). Routing
@@ -622,7 +622,7 @@ class TelegramInterface:
         except InspectError as e:
             return {"error": str(e)}
 
-    def _format_session_overview(self, session: Session, dirs: Optional[list] = None) -> str:
+    def _format_session_overview(self, session: Session, dirs: list | None = None) -> str:
         lines = [
             f"Session: {self._session_tag(session.session_id)}",
             f"Backend: {session.backend}  |  Status: {session.status.value}",
@@ -743,7 +743,7 @@ class TelegramInterface:
         return note
 
     @staticmethod
-    def _session_message_ref(session: Session, task_id: Optional[str] = None) -> str:
+    def _session_message_ref(session: Session, task_id: str | None = None) -> str:
         task = task_id or session.last_task_id
         if task:
             return f"#s_{session.session_id} #t_{task}"
@@ -861,7 +861,7 @@ class TelegramInterface:
             # are read as local), so subtracting from an aware `now` never raises a
             # naive-vs-aware TypeError.
             dt = parse_iso(value)
-            secs = (datetime.now(timezone.utc) - dt).total_seconds()
+            secs = (datetime.now(UTC) - dt).total_seconds()
             if secs < 0:
                 secs = 0
             if secs < 10:
@@ -876,7 +876,7 @@ class TelegramInterface:
         except Exception:
             return value
 
-    def _session_one_liner(self, session: Session, active_id: Optional[str], show_node: bool) -> str:
+    def _session_one_liner(self, session: Session, active_id: str | None, show_node: bool) -> str:
         """A scannable multi-line entry with a short summary tail. Used in lists.
 
         Rendered as PLAIN TEXT — repo names and agent summaries contain `_`,
@@ -912,7 +912,7 @@ class TelegramInterface:
             lines.append(f"↳ {note}")
         return "\n".join(lines)
 
-    def _find_session_for_task(self, task_id: str, chat_id: Optional[int] = None) -> Optional[Session]:
+    def _find_session_for_task(self, task_id: str, chat_id: int | None = None) -> Session | None:
         if not task_id:
             return None
         for session in self.session_store.list_all():
@@ -925,7 +925,7 @@ class TelegramInterface:
                     return session
         return None
 
-    def _format_session_list_item(self, session: Session, active_id: Optional[str]) -> str:
+    def _format_session_list_item(self, session: Session, active_id: str | None) -> str:
         active = session.session_id == active_id
         prefix = "⭐ ACTIVE" if active else "💬 open"
         backend_icon = "🤖" if session.backend == "codex" else "🧠"
@@ -940,7 +940,7 @@ class TelegramInterface:
             return "\n".join([title, details, f"  Summary: {note}"])
         return "\n".join([title, details])
 
-    def _compact_session_line(self, session: Session, active_id: Optional[str], show_node: bool) -> str:
+    def _compact_session_line(self, session: Session, active_id: str | None, show_node: bool) -> str:
         """One-line session summary for /session_list (D4).
 
         Open:   ⭐ `id` — backend — [node —] status — repo
@@ -974,7 +974,7 @@ class TelegramInterface:
             + "\n\n💬 Just type to continue here."
         )
 
-    def _build_session_picker_markup(self, sessions: list[Session], active_id: Optional[str]) -> Optional["InlineKeyboardMarkup"]:
+    def _build_session_picker_markup(self, sessions: list[Session], active_id: str | None) -> Optional["InlineKeyboardMarkup"]:
         if not TELEGRAM_AVAILABLE or not sessions:
             return None
         rows = []
@@ -1052,7 +1052,7 @@ class TelegramInterface:
             )])
         return InlineKeyboardMarkup(rows)
 
-    def _mesh_online_node_rows(self, backend: Optional[str] = None) -> list[dict]:
+    def _mesh_online_node_rows(self, backend: str | None = None) -> list[dict]:
         """Return online node DB rows, optionally filtered by backend support."""
         try:
             import json as _json
@@ -1074,7 +1074,7 @@ class TelegramInterface:
         except Exception:
             return []
 
-    def _mesh_online_nodes(self, backend: Optional[str] = None):
+    def _mesh_online_nodes(self, backend: str | None = None):
         """Return online nodes from the shared DB (works across processes)."""
         try:
             import json as _json
@@ -1200,7 +1200,7 @@ class TelegramInterface:
         backend: str,
         repo_path: str,
         node_id: str = "__local__",
-        model: Optional[str] = None,
+        model: str | None = None,
     ) -> Session:
         # Thin wrapper over the transport-neutral lifecycle service. Telegram no
         # longer owns create/bind/node-pin/model-pin logic — it issues a command.
@@ -1222,9 +1222,9 @@ class TelegramInterface:
     def _get_accessible_session(
         self,
         update: Update,
-        session_id: Optional[str] = None,
+        session_id: str | None = None,
         require_active: bool = True,
-    ) -> tuple[Optional[Session], Optional[str]]:
+    ) -> tuple[Session | None, str | None]:
         if session_id:
             session = self.session_store.get(session_id)
             if not session:
@@ -1243,7 +1243,7 @@ class TelegramInterface:
         return session, None
 
     @staticmethod
-    def _split_git_args(args: list[str]) -> tuple[Optional[str], bool, bool]:
+    def _split_git_args(args: list[str]) -> tuple[str | None, bool, bool]:
         session_id = None
         create_branch = True
         push_branch = False
@@ -1263,7 +1263,7 @@ class TelegramInterface:
             description = f"Session {session.session_id} changes"
         return commit_key, description
 
-    def _format_git_result(self, header: str, result: Dict[str, Any], push_branch: bool = False) -> str:
+    def _format_git_result(self, header: str, result: dict[str, Any], push_branch: bool = False) -> str:
         if not result.get("success"):
             lines = [header]
             for error in result.get("errors", []):
@@ -1295,7 +1295,7 @@ class TelegramInterface:
             "If omitted, `session_id` defaults to the active session."
         )
 
-    async def _managed_session_cancel_reply(self, update: Update, args: list[str]) -> Optional[str]:
+    async def _managed_session_cancel_reply(self, update: Update, args: list[str]) -> str | None:
         """[A82 Stage 4b] Reply text when a session-scoped /cancel targets an
         enrolled session (stop = cancel the active managed turn); None for an
         explicit task id, an unenrolled session, or when nothing is enrolled
@@ -1335,7 +1335,7 @@ class TelegramInterface:
         update: Update,
         args: list[str],
         require_task: bool = True,
-    ) -> tuple[Optional[str], Optional[Session], Optional[str]]:
+    ) -> tuple[str | None, Session | None, str | None]:
         session = None
         task_id = None
 
@@ -1366,7 +1366,7 @@ class TelegramInterface:
         self,
         update: Update,
         message_text: str,
-        active_session: Optional[Session],
+        active_session: Session | None,
         session_only: bool = False,
     ) -> None:
         message_text = (message_text or "").strip()
@@ -1650,7 +1650,7 @@ class TelegramInterface:
             from datetime import datetime, timezone
             from src.core.timeutil import parse_iso
             dt = parse_iso(last_heartbeat)
-            secs = (datetime.now(timezone.utc) - dt).total_seconds()
+            secs = (datetime.now(UTC) - dt).total_seconds()
             if secs < 0:
                 secs = 0
             if secs < 90:
@@ -1694,7 +1694,7 @@ class TelegramInterface:
             try:
                 from datetime import timezone
                 from src.core.timeutil import parse_iso
-                age_s = (_dt.now(timezone.utc) - parse_iso(str(updated))).total_seconds()
+                age_s = (_dt.now(UTC) - parse_iso(str(updated))).total_seconds()
                 stale = age_s > 120
             except Exception:
                 stale = True
@@ -1746,7 +1746,7 @@ class TelegramInterface:
                 try:
                     from datetime import datetime as _dt, timezone
                     from src.core.timeutil import parse_iso
-                    age_s = (_dt.now(timezone.utc) - parse_iso(str(hb))).total_seconds()
+                    age_s = (_dt.now(UTC) - parse_iso(str(hb))).total_seconds()
                     (recent_offline if age_s < 86400 else ancient_offline).append(r)
                 except Exception:
                     recent_offline.append(r)
@@ -1892,7 +1892,7 @@ class TelegramInterface:
             await update.message.reply_text(f"❌ Failed to load progress: {e}")
             logger.error(f"Telegram progress failed: {e}")
 
-    def _format_progress_line(self, ev: Dict[str, Any]) -> str:
+    def _format_progress_line(self, ev: dict[str, Any]) -> str:
         """Format a single NDJSON event into a concise, human-readable line."""
         ts = ev.get("timestamp", "")
         # Use HH:MM:SS for brevity when possible
@@ -3158,7 +3158,7 @@ class TelegramInterface:
 
     async def notify_completion(
         self, task_id: str, summary: str, success: bool = True,
-        chat_id: Optional[int] = None, *, reliable: bool = False,
+        chat_id: int | None = None, *, reliable: bool = False,
     ) -> None:
         """Notify of task completion.
 

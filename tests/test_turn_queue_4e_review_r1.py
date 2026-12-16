@@ -41,13 +41,13 @@ def _rebound_case(db: Any, old: str, new: str) -> str:
 
 
 def _automation(db: Any, tid: str, sid: str, case_id: str, kind: str,
-                payload: Dict[str, Any] | None = None) -> None:
+                payload: dict[str, Any] | None = None) -> None:
     db.enqueue_turn(tid, sid, body=f"{kind} notification", turn_source="system",
                     turn_kind=kind, idempotency_scope=f"automation:{sid}:{kind}",
                     flow_run_id=case_id, payload=payload, machine_id="worker-a")
 
 
-def _row(db: Any, tid: str) -> Dict[str, Any]:
+def _row(db: Any, tid: str) -> dict[str, Any]:
     return dict(db.get_task(tid))
 
 
@@ -82,7 +82,7 @@ def test_heartbeat_on_rebound_manager_withdrawn_not_reselected(tmp_path, monkeyp
     case_id = _rebound_case(db, "sess-1", "sess-new")
     _automation(db, "hb-turn", "sess-1", case_id, "heartbeat")
 
-    async def _otherwise_valid(_db: Any, _row: Dict[str, Any]) -> None:
+    async def _otherwise_valid(_db: Any, _row: dict[str, Any]) -> None:
         return None  # every heartbeat-specific check passes
 
     o._managed_heartbeat_obsolete = _otherwise_valid
@@ -94,7 +94,7 @@ def test_heartbeat_on_rebound_manager_withdrawn_not_reselected(tmp_path, monkeyp
 def test_stale_automation_cannot_starve_a_human_past_the_head_limit(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
-    stale: List[str] = []
+    stale: list[str] = []
     for i in range(26):
         old, new = f"old-{i}", f"new-{i}"
         _enrolled(db, old)
@@ -214,7 +214,7 @@ def test_registration_hook_failure_logged_at_warning(monkeypatch, caplog):
     from src.control.node_registry import NodeRegistry
 
     class _Broken:
-        def release_superseded_managed_grants(self, *_a: Any) -> List[str]:
+        def release_superseded_managed_grants(self, *_a: Any) -> list[str]:
             raise RuntimeError("db locked")
 
     monkeypatch.setattr(db_mod, "get_db", lambda: _Broken())
@@ -277,7 +277,7 @@ def test_reconcile_row_is_never_claimable(tmp_path, monkeypatch):
     from src.core.interfaces import Task, TaskPriority, TaskResult, TaskStatus, TaskType
 
     db, o = _setup(tmp_path, monkeypatch, enroll=False)  # a legacy session's replay
-    seen: List[Any] = []
+    seen: list[Any] = []
     real_complete = o._mesh_complete_task
 
     def _poll_in_gap(task: Any, result: Any, artifact: Any) -> None:
@@ -307,7 +307,7 @@ def test_unbound_quota_resume_refused_while_a_pause_exists(tmp_path, monkeypatch
                          entity_id="failed-a", payload={"paused_task_id": "failed-a"})
     pause = db.case_quota_pause(case_id)
     assert pause is not None
-    out: Dict[str, Any] = {"ok": False, "reason": "", "case_id": case_id,
+    out: dict[str, Any] = {"ok": False, "reason": "", "case_id": case_id,
                            "mode": "in_place", "session_id": None}
     res = asyncio.run(o._quota_resume_managed(
         db, case_id, db.get_flow_run(case_id), pause, "other-task",

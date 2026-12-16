@@ -6,7 +6,7 @@ that owns the session, never against the gateway host's filesystem. No paid
 backend is ever involved — inspect ops only touch git / the filesystem.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from unittest.mock import patch
 
 import pytest
@@ -19,7 +19,7 @@ from src.core.interfaces import Session, SessionStatus
 
 
 def _session(machine_id: str, repo_path: str) -> Session:
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return Session(
         session_id="sess_inspect_01",
         backend="claude",

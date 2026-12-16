@@ -10,13 +10,13 @@ must carry it, and the consumer (`_make_session_from_payload`) must restore it â
 plus a regression guard that a role-less session stays byte-identical (case_role
 absent â‡’ None, the default path).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from src.core.interfaces import Session, SessionStatus
 
 
 def _session(case_role=None, current_case_id=None) -> Session:
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return Session(
         session_id="s-1",
         backend="claude",

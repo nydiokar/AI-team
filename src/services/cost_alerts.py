@@ -23,7 +23,7 @@ SURFACES the existing SDK governor ceiling; this module never kills anything.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional
 
 from src.control.cost_read_model import assemble_explorer, assemble_top_sessions
@@ -43,7 +43,7 @@ def _env_float(name: str) -> float:
         return 0.0
 
 
-def read_budget_knobs() -> Dict[str, float]:
+def read_budget_knobs() -> dict[str, float]:
     """The three budget knobs as read from the environment (0.0 = off)."""
     return {
         "daily_budget_usd": _env_float(_DAILY_ENV),
@@ -52,7 +52,7 @@ def read_budget_knobs() -> Dict[str, float]:
     }
 
 
-def _alert(rule: str, scope: str, value: float, budget: float) -> Dict[str, Any]:
+def _alert(rule: str, scope: str, value: float, budget: float) -> dict[str, Any]:
     pct = (value / budget * 100) if budget > 0 else 100.0
     return {
         "rule": rule,
@@ -64,8 +64,8 @@ def _alert(rule: str, scope: str, value: float, budget: float) -> Dict[str, Any]
 
 
 def check_cost_alerts(
-    db: Any, *, now: Optional[datetime] = None
-) -> Dict[str, Any]:
+    db: Any, *, now: datetime | None = None
+) -> dict[str, Any]:
     """Return fired alerts against the configured budgets.
 
     ``now`` injectable for tests. Every number is the read-model's known USD;
@@ -74,8 +74,8 @@ def check_cost_alerts(
     by default once knobs are set".
     """
     budgets = read_budget_knobs()
-    alerts: List[Dict[str, Any]] = []
-    now = now or datetime.now(timezone.utc)
+    alerts: list[dict[str, Any]] = []
+    now = now or datetime.now(UTC)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
 
     daily = budgets["daily_budget_usd"]

@@ -116,7 +116,7 @@ except ImportError:
 @dataclass
 class ClaudeConfig:
     """Claude Code CLI configuration"""
-    base_command: List[str]
+    base_command: list[str]
     output_format: str = "json"
     headless_mode: bool = True
     skip_permissions: bool = False
@@ -129,18 +129,18 @@ class ClaudeConfig:
     # breach, surfaces the session honestly instead of a silent stall. A Manager
     # session legitimately runs many turns, so this MUST be sized independently of
     # the one-off `max_turns`.
-    sdk_max_turns: Optional[int] = None
-    sdk_max_budget_usd: Optional[float] = None
+    sdk_max_turns: int | None = None
+    sdk_max_budget_usd: float | None = None
     # Explicit `claude` binary for the persistent SDK driver. None (default) ⇒
     # the executable bundled inside the installed claude-agent-sdk, which can be
     # months older than the CLI on the box. Set CLAUDE_SDK_CLI_PATH per node to
     # run its workers on a specific CLI without touching the SDK dependency.
-    sdk_cli_path: Optional[str] = None
+    sdk_cli_path: str | None = None
     # Working directory controls
-    base_cwd: Optional[str] = None
-    allowed_root: Optional[str] = None
+    base_cwd: str | None = None
+    allowed_root: str | None = None
     # Default model (alias like "sonnet"/"opus", or full name). None = CLI default.
-    default_model: Optional[str] = None
+    default_model: str | None = None
     # Driver preference: "sdk" (default) | "auto" (SDK); retired CLI modes fail closed
     driver_type: str = "sdk"
 
@@ -148,7 +148,7 @@ class ClaudeConfig:
 class CodexConfig:
     """Codex CLI configuration"""
     # Default model name passed via `-m` (e.g. "gpt-5.5"). None = CLI/config.toml default.
-    default_model: Optional[str] = None
+    default_model: str | None = None
 
 @dataclass
 class LlamaConfig:
@@ -167,8 +167,8 @@ class LlamaConfig:
 class TelegramConfig:
     """Telegram bot configuration"""
     bot_token: str = ""
-    allowed_users: List[int] = None
-    notification_chat_id: Optional[int] = None
+    allowed_users: list[int] = None
+    notification_chat_id: int | None = None
     upload_max_mb: int = 0  # 0 = no cap; Telegram's own limits apply
     
     def __post_init__(self):
@@ -178,12 +178,12 @@ class TelegramConfig:
 @dataclass
 class OpenCodeConfig:
     """Configuration for the worker's OpenCode v2 server backend."""
-    default_model: Optional[str] = "opencode/big-pickle"
-    default_agent: Optional[str] = None
+    default_model: str | None = "opencode/big-pickle"
+    default_agent: str | None = None
     timeout_seconds: int = 1800           # 30 min wall-clock cap (inactivity timeout is primary)
     collect_diff: bool = True
     run_tests_after: bool = False
-    test_command: Optional[str] = None
+    test_command: str | None = None
     server_port: int = 4096               # preferred port; falls back to any free port
 
 @dataclass
@@ -439,7 +439,7 @@ class Config:
         # Apply env overrides for selected runtime-tunable settings
         self._apply_env_overrides()
         
-    def _get_claude_command(self) -> List[str]:
+    def _get_claude_command(self) -> list[str]:
         """Determine the best Claude Code command configuration"""
         base_cmd = ["claude"]  # Use the correct claude command
         
@@ -454,7 +454,7 @@ class Config:
         
         return base_cmd
         
-    def _parse_allowed_users(self) -> List[int]:
+    def _parse_allowed_users(self) -> list[int]:
         """Parse allowed Telegram users from environment"""
         users_str = os.getenv("GATEWAY_TELEGRAM_ALLOWED_USERS", "")
         if not users_str:
@@ -465,7 +465,7 @@ class Config:
         except ValueError:
             return []
     
-    def _parse_chat_id(self) -> Optional[int]:
+    def _parse_chat_id(self) -> int | None:
         """Parse Telegram chat ID from environment"""
         chat_id_str = os.getenv("GATEWAY_TELEGRAM_CHAT_ID", "")
         if not chat_id_str:
@@ -476,7 +476,7 @@ class Config:
         except ValueError:
             return None
         
-    def validate(self) -> List[str]:
+    def validate(self) -> list[str]:
         """Validate configuration and return any errors"""
         errors = []
         
@@ -492,7 +492,7 @@ class Config:
         return errors
 
     @staticmethod
-    def _validated_default_model(backend: str, value: str) -> Optional[str]:
+    def _validated_default_model(backend: str, value: str) -> str | None:
         """Validate a *_DEFAULT_MODEL env value through the model catalog.
 
         Claude rejects unknown names; Codex and OpenCode pass through because

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict, deque
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
+from collections.abc import Iterable
 
 FLOW: frozenset[str] = frozenset({'HANDLES', 'CALLS', 'ASYNC_CALLS', 'HTTP_CALLS', 'SPAWNS', 'CALL_REFERENCE',
                                   'OVERRIDDEN_BY'})
@@ -35,7 +36,7 @@ def _fid(kind: str, *parts: Iterable[str] | str) -> str:
     return hashlib.sha1('|'.join([kind, *flat]).encode()).hexdigest()[:12]
 
 
-def _path(parent: dict[str, Optional[str]], end: str) -> list[str]:
+def _path(parent: dict[str, str | None], end: str) -> list[str]:
     out: list[str] = [end]
     while parent.get(out[-1]) is not None:
         out.append(parent[out[-1]])  # type: ignore[arg-type]
@@ -109,7 +110,7 @@ HUB_MIN_READERS: int = 10  # a medium read by at least this many functions AND i
 
 def analyze(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]], roots: list[str],
             fanin: dict[str, int], utility_threshold: int,
-            twins: Optional[list[dict[str, Any]]] = None, *,
+            twins: list[dict[str, Any]] | None = None, *,
             findings_offset: int = 0, acknowledged: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Return {'findings': [...], 'scope': {...}} for the loaded graph."""
     succ: dict[str, list[str]] = defaultdict(list)
@@ -137,11 +138,11 @@ def analyze(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]], roots
         return fanin.get(n, 0) >= utility_threshold
 
     live_roots: list[str] = [r for r in roots if r in succ]
-    reach: dict[str, dict[str, Optional[str]]] = {}
+    reach: dict[str, dict[str, str | None]] = {}
     depth: dict[str, dict[str, int]] = {}
     depth_limited_roots: int = 0
     for r in live_roots:
-        parent: dict[str, Optional[str]] = {r: None}
+        parent: dict[str, str | None] = {r: None}
         d: dict[str, int] = {r: 0}
         q: deque[str] = deque([r])
         while q:
@@ -204,9 +205,9 @@ def analyze(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]], roots
         kids: list[str] = [k for k in succ[branch] if not utility(k)]
         if len(kids) < 2 or branch in rejoin_seen:
             continue
-        desc: dict[str, dict[str, Optional[str]]] = {}
+        desc: dict[str, dict[str, str | None]] = {}
         for k in kids[:20]:
-            par: dict[str, Optional[str]] = {k: None}
+            par: dict[str, str | None] = {k: None}
             q2: deque[tuple[str, int]] = deque([(k, 0)])
             while q2:
                 n2, dd = q2.popleft()
@@ -527,7 +528,7 @@ def analyze(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]], roots
                            'tables': m['tables']} for m in [mem[i] for i in ids2[:8]]]})
 
     # 7. Package dependency cycles (candidate) among loaded call edges.
-    def pkg(n: str) -> Optional[str]:
+    def pkg(n: str) -> str | None:
         f: str = str(nodes.get(n, {}).get('file') or '')
         return f.split('/')[0] if '/' in f else None
     cross: dict[tuple[str, str], dict[str, Any]] = {}

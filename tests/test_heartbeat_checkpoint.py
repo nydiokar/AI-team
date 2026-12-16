@@ -7,7 +7,7 @@ Covers the three pieces the checkpoint work adds on top of the keep-warm beat:
      budget (no automatic renewal), and CONCLUDE stops it.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from src.control import db as db_mod
 from src.control.db import MeshDB, cache_heartbeat_max_beats_default
@@ -84,7 +84,7 @@ def _armed_hb(db: MeshDB, beat_count: int):
         "sess_hb", reason="manual", owner_type="operator", owner_id="op",
     )
     assert hb is not None
-    past = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    past = (datetime.now(UTC) - timedelta(seconds=10)).isoformat()
     with db._write() as conn:
         conn.execute(
             "UPDATE session_cache_heartbeats SET beat_count = ?, expires_at = ? WHERE id = ?",
@@ -118,9 +118,9 @@ def test_continue_at_decision_beat_renews_budget(tmp_path, monkeypatch) -> None:
     assert row["circuit_reason"] in (None, "")  # cleared
     # expiry pushed back into the future (was 10s in the past)
     exp = datetime.fromisoformat(str(row["expires_at"]))
-    assert exp > datetime.now(timezone.utc)
+    assert exp > datetime.now(UTC)
     owners = [o for o in row["owners"] if o["status"] == "active"]
-    assert owners and datetime.fromisoformat(str(owners[0]["expires_at"])) > datetime.now(timezone.utc)
+    assert owners and datetime.fromisoformat(str(owners[0]["expires_at"])) > datetime.now(UTC)
 
 
 def test_conclude_stops_the_controller(tmp_path, monkeypatch) -> None:

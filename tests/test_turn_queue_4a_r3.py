@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -15,7 +15,7 @@ from tests.test_turn_queue_producer1 import (  # noqa: F401
     _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 def _pass(db, o):
@@ -208,14 +208,14 @@ def test_2_requeue_then_reactivate_keeps_case_meta(tmp_path, monkeypatch):
     tid = _submit(o, join_case_id=case_id, operation_id="q1", source="runtime")
     assert _pass(db, o).activated == 1
     p1 = json.loads(db.get_task(tid)["payload"])
-    old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
+    old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
     db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'", (old,))
     assert db.requeue_turns_on_dead_carriers() == [tid]
     # race: carrier comes back and tries to claim with the old view
     with pytest.raises(tq.TurnQueueError):
         db.claim_turn(task_id=tid, node_id="worker-a", carrier_kind="worker", incarnation_id="inc-1")
     db._conn().execute("UPDATE nodes SET last_heartbeat=? WHERE node_id='worker-a'",
-                       (datetime.now(tz=timezone.utc).isoformat(),))
+                       (datetime.now(tz=UTC).isoformat(),))
     db._conn().execute("UPDATE mesh_tasks SET blocked_until=NULL WHERE id=?", (tid,))
     assert _pass(db, o).activated == 1
     p2 = json.loads(db.get_task(tid)["payload"])
@@ -239,7 +239,7 @@ def test_2b_idle_fleet_pending_on_dead_carrier_is_requeued(tmp_path, monkeypatch
                 break
             await asyncio.sleep(0.05)
         assert db.get_task(tid)["status"] == "pending"  # activated to worker-a
-        old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
+        old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
         db._conn().execute("UPDATE nodes SET last_heartbeat=?, status='offline' WHERE node_id='worker-a'", (old,))
         p0 = s.passes
         await asyncio.sleep(2.0)
@@ -275,7 +275,7 @@ def test_requeue_on_stale_heartbeat_with_online_status(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     tid = _submit(o, operation_id="s1")
     assert _pass(db, o).activated == 1
-    old = (datetime.now(tz=timezone.utc) - timedelta(seconds=1000)).isoformat()
+    old = (datetime.now(tz=UTC) - timedelta(seconds=1000)).isoformat()
     db._conn().execute("UPDATE nodes SET last_heartbeat=?, status='online' WHERE node_id='worker-a'", (old,))
     assert db.requeue_turns_on_dead_carriers() == [tid]
     assert db.get_task(tid)["blocked_reason"] == "carrier_offline: worker-a"

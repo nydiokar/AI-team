@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 import threading
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Literal, Optional
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse, Response
@@ -59,35 +60,35 @@ def _case_link_page(db, flow_run_id: str, after_id: int):
 
 
 class FlowSummary(BaseModel):
-    flow_run_id: Optional[str] = None
-    task_id: Optional[str] = None
-    current_stage: Optional[str] = None
-    status: Optional[str] = None
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
+    flow_run_id: str | None = None
+    task_id: str | None = None
+    current_stage: str | None = None
+    status: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 class CaseSummary(BaseModel):
-    flow_run_id: Optional[str] = None
-    task_id: Optional[str] = None
-    objective_lock: Optional[str] = None
-    current_stage: Optional[str] = None
-    status: Optional[str] = None
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
-    parent_flow_run_id: Optional[str] = None
-    dispatched_by: Optional[str] = None
-    dispatch_file: Optional[str] = None
+    flow_run_id: str | None = None
+    task_id: str | None = None
+    objective_lock: str | None = None
+    current_stage: str | None = None
+    status: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    parent_flow_run_id: str | None = None
+    dispatched_by: str | None = None
+    dispatch_file: str | None = None
     bucket: str
 
 
 class LinkRow(BaseModel):
-    entity_type: Optional[str] = None
-    entity_id: Optional[str] = None
-    role: Optional[str] = None
-    created_by: Optional[str] = None
-    created_at: Optional[str] = None
-    metadata_json: Optional[str] = None
+    entity_type: str | None = None
+    entity_id: str | None = None
+    role: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+    metadata_json: str | None = None
 
 
 class FlowsOut(BaseModel):
@@ -115,10 +116,10 @@ class WorkListOut(BaseModel):
 
 class SessionAffiliation(BaseModel):
     session_id: str
-    flow_run_id: Optional[str] = None
+    flow_run_id: str | None = None
     role: str
-    objective_lock: Optional[str] = None
-    case_status: Optional[str] = None
+    objective_lock: str | None = None
+    case_status: str | None = None
 
 
 class SessionAffiliationsOut(BaseModel):
@@ -167,22 +168,22 @@ class CaseDetailOut(BaseModel):
     case: CaseSummary
     record: dict
     ledger: CaseLedger
-    parent: Optional[CaseSummary] = None
+    parent: CaseSummary | None = None
     children: list[CaseSummary]
     counts: CaseCounts
     coverage: CaseCoverage
 
 
 class TimelineEvent(BaseModel):
-    id: Optional[int] = None
-    event_type: Optional[str] = None
-    actor: Optional[str] = None
-    from_state: Optional[str] = None
-    to_state: Optional[str] = None
-    entity_type: Optional[str] = None
-    entity_id: Optional[str] = None
-    payload_json: Optional[str] = None
-    created_at: Optional[str] = None
+    id: int | None = None
+    event_type: str | None = None
+    actor: str | None = None
+    from_state: str | None = None
+    to_state: str | None = None
+    entity_type: str | None = None
+    entity_id: str | None = None
+    payload_json: str | None = None
+    created_at: str | None = None
 
 
 class CaseTimelineOut(BaseModel):
@@ -195,12 +196,12 @@ class CaseTimelineOut(BaseModel):
 
 
 class GraphNode(BaseModel):
-    flow_run_id: Optional[str] = None
+    flow_run_id: str | None = None
     rel: str
-    current_stage: Optional[str] = None
-    status: Optional[str] = None
+    current_stage: str | None = None
+    status: str | None = None
     bucket: str
-    objective_lock: Optional[str] = None
+    objective_lock: str | None = None
 
 
 class GraphEdge(BaseModel):
@@ -217,31 +218,31 @@ class CaseGraphOut(BaseModel):
 
 
 class RosterSession(BaseModel):
-    session_id: Optional[str] = None
+    session_id: str | None = None
     role: str
     present: bool
-    backend: Optional[str] = None
-    status: Optional[str] = None
-    model: Optional[str] = None
+    backend: str | None = None
+    status: str | None = None
+    model: str | None = None
     node: str
-    last_activity: Optional[str] = None
-    last_report: Optional[str] = None
+    last_activity: str | None = None
+    last_report: str | None = None
     turn_count: int
     tokens: TokenTotals
 
 
 class RosterJob(BaseModel):
-    job_id: Optional[str] = None
-    label: Optional[str] = None
-    command_summary: Optional[str] = None
-    session_id: Optional[str] = None
-    node: Optional[str] = None
+    job_id: str | None = None
+    label: str | None = None
+    command_summary: str | None = None
+    session_id: str | None = None
+    node: str | None = None
     status: str
-    started_at: Optional[str] = None
-    started_epoch: Optional[int] = None
-    finished_at: Optional[str] = None
-    exit_code: Optional[int] = None
-    tail: Optional[str] = None
+    started_at: str | None = None
+    started_epoch: int | None = None
+    finished_at: str | None = None
+    exit_code: int | None = None
+    tail: str | None = None
     orphaned: bool
     is_agent_spawn: bool
 
@@ -277,7 +278,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         responses={200: {"model": FlowsOut, "description": "Flow-run summaries, newest first."}},
     )
     def api_flows(
-        task_id: Optional[str] = Query(default=None),
+        task_id: str | None = Query(default=None),
         limit: int = Query(50, ge=1, le=500),
     ) -> JSONResponse:
         """List flow-run records (newest first), projected to summary fields.
@@ -316,7 +317,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         responses={200: {"model": WorkListOut, "description": "Case summaries with attention-bucket counts."}},
     )
     def api_work_list(
-        bucket: Optional[str] = Query(default=None),
+        bucket: str | None = Query(default=None),
         limit: int = Query(50, ge=1, le=500),
     ) -> JSONResponse:
         """List Work/Case summaries (newest first) with attention buckets.

@@ -191,7 +191,7 @@ _TOOLS = [
 # HTTP
 # ---------------------------------------------------------------------------
 
-def _post_job(payload: Dict[str, Any], path: str = "/jobs") -> Dict[str, Any]:
+def _post_job(payload: dict[str, Any], path: str = "/jobs") -> dict[str, Any]:
     url = os.environ.get("CONTROLLER_URL", "http://127.0.0.1:9002").rstrip("/")
     token = os.environ.get("WORKER_TOKEN", "")
     if not token:
@@ -237,7 +237,7 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
-def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> Optional[str]:
+def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> str | None:
     if value is None:
         if required:
             raise ValueError(f"{name} is required")
@@ -252,7 +252,7 @@ def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = Tru
     return text or None
 
 
-def _whoami(args: Dict[str, Any]) -> str:
+def _whoami(args: dict[str, Any]) -> str:
     """Report the CALLER'S OWN identity from the process env — no network, no args.
 
     Env-only on purpose: a worker's MCP server reaches the task server, not the
@@ -291,7 +291,7 @@ def _normalize_worker_command(command: str) -> str:
     return _WINDOWS_SLEEP_RE.sub(_replace_sleep, command)
 
 
-def _watch_job(args: Dict[str, Any]) -> str:
+def _watch_job(args: dict[str, Any]) -> str:
     node = os.environ.get("WORKER_NODE_ID") or os.environ.get("NODE_ID") or socket.gethostname()
     session = (
         _bounded_text(args.get("session_id"), "session_id", _MAX_SESSION_ID_CHARS, required=False)
@@ -355,13 +355,13 @@ def _watch_job(args: Dict[str, Any]) -> str:
     )
 
 
-def _assignment_disposition(args: Dict[str, Any]) -> str:
+def _assignment_disposition(args: dict[str, Any]) -> str:
     session = os.environ.get("AI_TEAM_SESSION_ID") or os.environ.get("SESSION_ID") or ""
     node = os.environ.get("WORKER_NODE_ID") or os.environ.get("NODE_ID") or socket.gethostname()
     return json.dumps(_post_job({**args, "session_id": session, "node_id": node}, "/assignments/disposition"))
 
 
-def _job_result(args: Dict[str, Any]) -> str:
+def _job_result(args: dict[str, Any]) -> str:
     job_id = _bounded_text(args.get("job_id"), "job_id", 128) or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("invalid job_id")
@@ -380,7 +380,7 @@ def _job_result(args: Dict[str, Any]) -> str:
 # MCP protocol — JSON-RPC 2.0 over stdio
 # ---------------------------------------------------------------------------
 
-def _send(obj: Dict[str, Any]) -> None:
+def _send(obj: dict[str, Any]) -> None:
     print(json.dumps(obj), flush=True)
 
 def _reply(id_: Any, result: Any) -> None:
@@ -389,9 +389,9 @@ def _reply(id_: Any, result: Any) -> None:
 def _reply_error(id_: Any, code: int, message: str) -> None:
     _send({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}})
 
-def _dispatch(req: Dict[str, Any]) -> None:
+def _dispatch(req: dict[str, Any]) -> None:
     method: str = req.get("method", "")
-    id_: Optional[Any] = req.get("id")
+    id_: Any | None = req.get("id")
 
     if method == "initialize":
         _reply(id_, {

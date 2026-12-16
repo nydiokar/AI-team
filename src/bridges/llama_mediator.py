@@ -45,7 +45,7 @@ class LlamaMediator(ILlamaMediator):
     """
     
     def __init__(self):
-        self.client: Optional[Any] = None  # ollama.Client when available
+        self.client: Any | None = None  # ollama.Client when available
         self.ollama_available = False
         self.model_installed = False
         self._probe_attempted = False
@@ -109,7 +109,7 @@ class LlamaMediator(ILlamaMediator):
         except Exception:
             return False
     
-    def parse_task(self, task_content: str) -> Dict[str, Any]:
+    def parse_task(self, task_content: str) -> dict[str, Any]:
         """Parse task content using LLAMA or fallback to simple parsing."""
         self._ensure_initialized()
         # Enforce content size cap to avoid timeouts/memory pressure
@@ -127,7 +127,7 @@ class LlamaMediator(ILlamaMediator):
                 logger.info("LLAMA model not installed; using fallback parser to avoid long downloads")
             return self._parse_with_fallback(task_content)
     
-    def _parse_with_llama(self, task_content: str) -> Dict[str, Any]:
+    def _parse_with_llama(self, task_content: str) -> dict[str, Any]:
         """Parse using LLAMA/Ollama."""
         try:
             prompt = f"""
@@ -168,7 +168,7 @@ class LlamaMediator(ILlamaMediator):
             logger.warning(f"LLAMA parsing failed, falling back to simple parser: {e}")
             return self._parse_with_fallback(task_content)
     
-    def _parse_with_fallback(self, task_content: str) -> Dict[str, Any]:
+    def _parse_with_fallback(self, task_content: str) -> dict[str, Any]:
         """Simple rule-based parsing fallback."""
         
         # Split into frontmatter and body
@@ -240,7 +240,7 @@ class LlamaMediator(ILlamaMediator):
                 "title": "Auto-generated Task"
             }
     
-    def create_claude_prompt(self, parsed_task: Dict[str, Any]) -> str:
+    def create_claude_prompt(self, parsed_task: dict[str, Any]) -> str:
         """Create a Claude-oriented prompt template.
 
         Dormant path:
@@ -345,7 +345,7 @@ Duration: {result.execution_time:.1f}s
         
         return summary
     
-    def get_status(self, probe: bool = True) -> Dict[str, Any]:
+    def get_status(self, probe: bool = True) -> dict[str, Any]:
         """Get mediator status for debugging"""
         if probe:
             self._ensure_initialized()

@@ -40,12 +40,12 @@ def _wait_query(fake, n: int = 1, timeout: float = 5.0) -> None:
     assert len(fake.queries_sent) >= n, "prompt never reached the fake CLI"
 
 
-def _managed_in_thread(sess, msg: str, *, stall: float = 5.0, turn_uuid: str = "u-mit") -> Dict[str, Any]:
+def _managed_in_thread(sess, msg: str, *, stall: float = 5.0, turn_uuid: str = "u-mit") -> dict[str, Any]:
     """[A102] Run the ONE echo-correlated send on a thread. ``stall`` sets the
     no-progress window (replaces per-test ``_managed_stall_sec`` monkeypatches)."""
     from src.core.turn_liveness import turn_control
 
-    out: Dict[str, Any] = {}
+    out: dict[str, Any] = {}
 
     def run() -> None:
         try:
@@ -66,7 +66,7 @@ def test_D1_notification_folded_mid_turn_managed_reply_still_served():
     autonomous turn) must not divert that turn's own reply."""
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    proactive: List[str] = []
+    proactive: list[str] = []
     sess._on_proactive = lambda k, o: proactive.append(o.output)
     try:
         out = _managed_in_thread(sess, "run tests in background then report")
@@ -104,7 +104,7 @@ def test_D2_batched_notifications_one_continuation_next_reply_served():
     The following managed turn's own reply must be served to it."""
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    proactive: List[str] = []
+    proactive: list[str] = []
     sess._on_proactive = lambda k, o: proactive.append(o.output)
     try:
         _emit_autonomous(sess, fake, _task_updated("a", "running"), _task_updated("b", "running"),
@@ -136,7 +136,7 @@ def test_D3_abandoned_unechoed_prompt_keeps_session_in_flight_until_its_echo():
     fake = _FakeClient()
     fake.defer_echo = True
     sess = _start_fake_session(fake)
-    got: List[Any] = []
+    got: list[Any] = []
     sess._on_proactive = lambda k, o: got.append(o)
     try:
         out = _managed_in_thread(sess, "queued prompt", stall=0.3)
@@ -178,7 +178,7 @@ def test_MAJOR2_foreign_tool_result_user_message_does_not_claim_managed_turn():
     fake = _FakeClient()
     fake.defer_echo = True
     sess = _start_fake_session(fake)
-    proactive: List[str] = []
+    proactive: list[str] = []
     sess._on_proactive = lambda k, o: proactive.append(o.output)
     try:
         out = _managed_in_thread(sess, "mine")
@@ -210,7 +210,7 @@ def test_D4_managed_send_requires_echo_replay(monkeypatch):
     assert _SDKSession("k", "/tmp", None, {})._replay_user_messages is True
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    proactive: List[Any] = []
+    proactive: list[Any] = []
     sess._on_proactive = lambda k, o: proactive.append(o)
     try:
         # [A102] The ONE send requires --replay-user-messages (echo correlation);
@@ -229,7 +229,7 @@ def test_m5_reply_served_between_timeout_and_abandon_goes_late():
     before the abandon ran, it is re-routed as late_managed (never lost)."""
     fake = _FakeClient()
     sess = _start_fake_session(fake)
-    got: List[Any] = []
+    got: list[Any] = []
     sess._on_proactive = lambda k, o: got.append(o)
     try:
         ticket = {"abandoned": False, "pending": None}
@@ -485,7 +485,7 @@ def test_S3_disk_full_on_dead_letter_does_not_escape(db, tmp_path, monkeypatch):
 
 def test_M1_poll_loop_survives_managed_failure_and_schedules_legacy_row(tmp_path):
     w = _worker(tmp_path, _RecordingHTTP(), managed=True)
-    scheduled: List[str] = []
+    scheduled: list[str] = []
 
     async def scenario():
         calls = {"n": 0}
