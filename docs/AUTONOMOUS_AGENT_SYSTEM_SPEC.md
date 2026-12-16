@@ -7,6 +7,7 @@ Baseline: 2026-12-16. Status: reviewed specification, awaiting authorization and
 | Runtime, data and interfaces | [Component specifications](autonomous-agent-system/COMPONENTS.md) |
 | Sequence and dependencies | [Visual dependency graph](autonomous-agent-system/MILESTONES.svg) · [Graph source](autonomous-agent-system/MILESTONES.dot) |
 | Implementation and proof work | [Dispatch backlog](autonomous-agent-system/BACKLOG.md) |
+| Compute-constrained engineering lane and model assignment | [Execution guide](autonomous-agent-system/EXECUTION_GUIDE.md) |
 | Test design and release evidence | [Verification specification](autonomous-agent-system/VERIFICATION.md) |
 | Coverage and source reconciliation | [Requirements traceability](autonomous-agent-system/TRACEABILITY.md) |
 | Programme acceptance | [Completion contract](autonomous-agent-system/COMPLETION.md) |
