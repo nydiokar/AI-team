@@ -66,7 +66,7 @@ thing you browse without exposing a live surface.
 Whenever the routers or the reason map change, regenerate so the docs stay true:
 
 ```bash
-.venv/bin/python scripts/api_docs/generate_api_docs.py
+uv run --locked --no-sync python scripts/api_docs/generate_api_docs.py
 ```
 
 ## Known gap (deliberate)

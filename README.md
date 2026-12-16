@@ -49,12 +49,11 @@ so it mirrors the code rather than drifting from it.
 
 ## Getting started
 
-Prerequisites: Python 3.12+, pnpm (for the web UI), and at least one supported agent CLI
+Prerequisites: Python 3.12+, uv 0.13.16, pnpm (for the web UI), and at least one supported agent CLI
 (Claude Code, Codex, or OpenCode).
 
 ```bash
-python -m venv .venv
-.venv/bin/pip install -e ".[dev,telegram]"
+uv sync --locked --extra telegram --extra push
 cp .env.example .env
 ```
 
@@ -70,13 +69,13 @@ Build the UI and run the pre-flight check:
 ```bash
 pnpm --dir web install
 pnpm --dir web build
-.venv/bin/python main.py doctor
+uv run --locked python main.py doctor
 ```
 
 Start the gateway, then open `http://127.0.0.1:9003/` in your browser:
 
 ```bash
-.venv/bin/python main.py
+uv run --locked --no-sync python main.py
 ```
 
 Check liveness: `curl http://127.0.0.1:9003/health`

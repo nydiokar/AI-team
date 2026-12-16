@@ -3,7 +3,7 @@
 browser (applicationServerKey) and backend (pywebpush) both expect.
 
 Usage:
-    pip install -e ".[push]"          # brings in pywebpush + py-vapid + cryptography
+    uv sync --locked --extra push   # installs pywebpush + py-vapid + cryptography
     python scripts/gen_vapid_keys.py  # prints VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY
 
 Then set these in your environment (never commit the private key):
@@ -28,7 +28,7 @@ def main() -> int:
         from cryptography.hazmat.primitives.asymmetric import ec
     except Exception:
         print(
-            "cryptography is not installed. Run:  pip install -e \".[push]\"",
+                "cryptography is not installed. Run:  uv sync --locked --extra push",
             file=sys.stderr,
         )
         return 1

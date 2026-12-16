@@ -674,7 +674,7 @@ reaper, session-save, producer, worker polling and composer code. It ran the
 existing targeted suites:
 
 ```bash
-.venv/bin/python -m pytest tests/test_mesh_enqueue_affinity.py tests/test_claim_reaper.py tests/test_task_state_truth.py --tb=short -q
+uv run --locked pytest tests/test_mesh_enqueue_affinity.py tests/test_claim_reaper.py tests/test_task_state_truth.py --tb=short -q
 ```
 
 All passed. These establish current behavior only; they do not validate the

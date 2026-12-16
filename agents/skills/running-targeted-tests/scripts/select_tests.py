@@ -2,8 +2,8 @@
 """Map changed files to the pytest / vitest targets that cover them.
 
 Usage (from the repo root):
-    python3 .claude/skills/running-targeted-tests/scripts/select_tests.py            # diff vs origin/main + worktree
-    python3 .claude/skills/running-targeted-tests/scripts/select_tests.py FILE...    # explicit files
+    uv run --locked --no-sync python agents/skills/running-targeted-tests/scripts/select_tests.py            # diff vs origin/main + worktree
+    uv run --locked --no-sync python agents/skills/running-targeted-tests/scripts/select_tests.py FILE...    # explicit files
 
 Prints the matched test files grouped by reason, then a ready-to-run command.
 Never runs anything itself. e2e-marked files are excluded (they bill the paid CLI).
@@ -113,8 +113,8 @@ def main(argv: list[str]) -> int:
         if len(rels) > MAX_TARGETS:
             print(f"More than {MAX_TARGETS}: start with the direct matches, widen only if needed.")
             if direct:
-                print("Direct:\n    .venv/bin/pytest " + " ".join(sorted(str(p.relative_to(ROOT)) for p in direct)))
-        print("All:\n    .venv/bin/pytest " + " ".join(rels))
+                print("Direct:\n    uv run --locked pytest " + " ".join(sorted(str(p.relative_to(ROOT)) for p in direct)))
+        print("All:\n    uv run --locked pytest " + " ".join(rels))
     if web_files:
         print("\nWeb UI changes — run from web/:\n    pnpm exec vitest related --run " + " ".join(web_files))
         print("    pnpm typecheck")

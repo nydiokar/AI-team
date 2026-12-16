@@ -992,9 +992,9 @@ Manager invocation: `POST /api/manager` → role-boot → `open_case` → dispat
 **Do NOT run `python main.py status`** — it acquires the gateway lock and kills the live PM2
 process. Check liveness with `curl http://127.0.0.1:9003/health`.
 
-**TEST COST GUARD:** tests can invoke the paid Claude CLI. Run `pytest` on touched modules only.
-Never run the full e2e suite. Real e2e is opt-in only:
-`AI_TEAM_ALLOW_OPENCODE_E2E=1 pytest --run-e2e`.
+**TEST COST GUARD:** tests can invoke the paid Claude CLI. Run
+`uv run --locked pytest <touched-test-files>` only. Never run the full e2e suite. Real e2e is
+operator-only: `AI_TEAM_ALLOW_OPENCODE_E2E=1 uv run --locked pytest <targets> --run-e2e`.
 
 ---
 
@@ -1075,6 +1075,7 @@ open a checkout-local `state/mesh.db`; see [Database authority](../docs/backend/
 | `docs/SPEC_COMPLETION_PLAN.md` | ordered backlog to exhaust v0.7 (T1–T6 + V1–V4) |
 | `docs/archive/progress/_archive_PROGRESS_LOG.md` | completed-work history |
 | `ecosystem.config.js` | PM2 supervisor config |
+| `pyproject.toml` / `uv.lock` | Python dependency declarations and locked resolution |
 
 ---
 

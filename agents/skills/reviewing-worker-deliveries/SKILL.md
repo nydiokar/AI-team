@@ -48,7 +48,7 @@ For code changes, use [engineering-code-review](../engineering-code-review/SKILL
 for implementation-quality findings before recording the delivery verdict.
 
 **5. Re-run.** Run the worker's tests yourself via `running-targeted-tests` (from the delivery's
-tree: `git worktree add <scratch> <ref>`) — `.venv/bin/pytest <files>`, no extra `-q` (addopts
+tree: `git worktree add <scratch> <ref>`) — `uv run --locked pytest <files>`, no extra `-q` (addopts
 already has it; `-qq` hides the result line). Run every file the hand-back cites, plus the
 selector's direct matches for the touched modules, not just the new test file. Whether it's live is a separate question —
 `checking-live-state`.

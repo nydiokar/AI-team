@@ -57,9 +57,9 @@ When the objective is open-ended ("continue the project", "advance the work", "d
 
 ## Hard project rules (obey without exception)
 - **TEST COST GUARD — safety-critical.** Tests can invoke the **paid** Claude CLI and have
-  previously burned millions of tokens. Run **plain `pytest`** on the touched modules only. **NEVER**
+  previously burned millions of tokens. Run `uv run --locked pytest <touched-test-files>` only. **NEVER**
   run the full or e2e suite "to verify" (real e2e is opt-in only: `AI_TEAM_ALLOW_OPENCODE_E2E=1
-  pytest --run-e2e` — do not run it). Enforced by the `.claude/hooks/pytest_guard.py` PreToolUse
+  uv run --locked pytest <targets> --run-e2e` — do not run it). Enforced by the `.claude/hooks/pytest_guard.py` PreToolUse
   hook; pick targets with the `running-targeted-tests` skill.
 - **Checking the running gateway.** Use `curl http://127.0.0.1:9003/health` — a read-only
   liveness/status probe that reflects the actual running gateway.

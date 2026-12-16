@@ -30,7 +30,7 @@ verify its published checksum. Tested versions and measurements live in
 Run from the repository root:
 
 ```bash
-.venv/bin/python .claude/skills/architecture-pathway-audit/scripts/contract_check.py --contract .ai/dispatch/AGENT_102_UNIFY_BACKEND_PATHWAYS.md --rev HEAD --json /tmp/architecture-contract.json
+uv run --locked --no-sync python .claude/skills/architecture-pathway-audit/scripts/contract_check.py --contract .ai/dispatch/AGENT_102_UNIFY_BACKEND_PATHWAYS.md --rev HEAD --json /tmp/architecture-contract.json
 ```
 
 `--contract` accepts YAML or a Markdown packet containing exactly one
@@ -81,7 +81,7 @@ preserve historical intent and need not match a maintained packet's later waiver
 ## Explore execution paths
 
 ```bash
-.venv/bin/python .claude/skills/architecture-pathway-audit/scripts/pathway_explorer.py --repo . --scope src --project ai-team-local-audit
+uv run --locked --no-sync python .claude/skills/architecture-pathway-audit/scripts/pathway_explorer.py --repo . --scope src --project ai-team-local-audit
 ```
 
 Indexes only `src/`, serves `http://127.0.0.1:8766/` and opens a browser. In the 2D
@@ -92,7 +92,7 @@ Use a disposable native cache for a test run.
 For a bounded batch sweep without a server:
 
 ```bash
-.venv/bin/python .claude/skills/architecture-pathway-audit/scripts/pathway_explorer.py --repo . --scope src --project ai-team-local-audit --no-serve --sweep-depth 6 --sweep-cap 600 --roots all --out .arch-audit/pathways.html --report .arch-audit/findings.json
+uv run --locked --no-sync python .claude/skills/architecture-pathway-audit/scripts/pathway_explorer.py --repo . --scope src --project ai-team-local-audit --no-serve --sweep-depth 6 --sweep-cap 600 --roots all --out .arch-audit/pathways.html --report .arch-audit/findings.json
 ```
 
 | Option | Purpose |
@@ -154,7 +154,7 @@ Run only the skill's tests; they use disposable fixtures and do not invoke a pai
 coding-agent CLI:
 
 ```bash
-.venv/bin/python -m pytest .claude/skills/architecture-pathway-audit/tests --tb=short
+uv run --locked --group dev --group test pytest .claude/skills/architecture-pathway-audit/tests --tb=short
 ```
 
 `test_real_cbm.py` exercises the real binary, expansion, cache reuse/invalidation
@@ -167,8 +167,8 @@ nonzero if any required analysis fails or omits findings.
 ```bash
 audit_dir=.claude/skills/architecture-pathway-audit/benchmark
 audit_out=$(mktemp -d)
-.venv/bin/python "$audit_dir/run_corpus.py" "$audit_dir/corpus" "$audit_out"
-.venv/bin/python "$audit_dir/score.py" "$audit_dir/corpus" "$audit_out"
+uv run --locked --no-sync python "$audit_dir/run_corpus.py" "$audit_dir/corpus" "$audit_out"
+uv run --locked --no-sync python "$audit_dir/score.py" "$audit_dir/corpus" "$audit_out"
 ```
 
 The exact source labels identify candidate localization independently from

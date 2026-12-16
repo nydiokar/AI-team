@@ -47,7 +47,7 @@ Flag defaults (`false`/`true`) mean **nothing changes** until you flip the first
 On the gateway host, for each node:
 
 ```bash
-.venv/bin/python scripts/enroll_node.py <node_id>
+uv run --locked --no-sync python scripts/enroll_node.py <node_id>
 ```
 
 Output is the one-time plaintext secret:

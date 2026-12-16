@@ -6,7 +6,7 @@ description: Picks and runs the exact pytest/vitest targets that cover a change 
 # Running targeted tests
 
 Tests in this repo can reach the **paid** Claude CLI and have burned millions of tokens before, so
-the rule is: plain pytest on the modules you touched, never the whole suite, never e2e. A
+the rule is: `uv run --locked` on the modules you touched, never the whole suite, never e2e. A
 `PreToolUse` hook (`.claude/hooks/pytest_guard.py`) blocks bare `pytest`, `pytest tests/`,
 `--run-e2e` and `AI_TEAM_ALLOW_OPENCODE_E2E=`; this skill is how you pick targets it will accept.
 
@@ -14,13 +14,13 @@ the rule is: plain pytest on the modules you touched, never the whole suite, nev
 
 1. **Select targets** (prints matches by reason and a ready command; runs nothing):
    ```bash
-   python3 .claude/skills/running-targeted-tests/scripts/select_tests.py           # diff vs origin/main + worktree
-   python3 .claude/skills/running-targeted-tests/scripts/select_tests.py src/x.py  # explicit files
+   uv run --locked --no-sync python .claude/skills/running-targeted-tests/scripts/select_tests.py           # diff vs origin/main + worktree
+   uv run --locked --no-sync python .claude/skills/running-targeted-tests/scripts/select_tests.py src/x.py  # explicit files
    ```
    Matching is `src/<pkg>/<name>.py` → `tests/test_<name>.py`, `tests/test_<name>_*.py`, plus any
    test that references `src.<pkg>.<name>`. Name matching alone misses ~60% of modules (e.g.
    `turn_queue` is covered by ~45 `test_turn_queue_*` files), which is why the script also greps.
-2. **Run the direct matches first**: `.venv/bin/pytest <files>` (add `-k <expr>` to narrow).
+2. **Run the direct matches first**: `uv run --locked pytest <files>` (add `-k <expr>` to narrow).
    Widen to the "references" set only when the change crosses a seam those tests exercise.
    `pyproject.toml` already sets `addopts = "-q"`; adding another `-q` makes it `-qq`, which
    suppresses the `N passed` summary you need as evidence.

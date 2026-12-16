@@ -2,17 +2,15 @@
 
 ## 1. Install
 
-```powershell
-python -m venv .venv
-. .venv\Scripts\Activate.ps1
-pip install -e ".[dev,test,telegram]"
+```bash
+uv sync --locked --extra telegram --extra push
 ```
 
 Optional (Telegram is enabled via the `telegram` extra above regardless — this
 one is for the legacy local-LLAMA path, not required for either UI):
 
-```powershell
-pip install -e ".[llama]"
+```bash
+uv sync --locked --extra telegram --extra push --extra llama
 ```
 
 Build the Web UI (served by the gateway itself — see `docs/frontend/DEV_AND_BUILD.md`):

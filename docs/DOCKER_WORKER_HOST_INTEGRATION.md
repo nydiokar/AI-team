@@ -236,8 +236,8 @@ name** — `ai-team-mcp-jobs` / `ai-team-mcp-manager` — with empty args. Each 
 command on its own PATH:
 
 - `pyproject.toml` `[project.scripts]` maps the names to `src/mcp_launchers.py:{jobs,manager}_main`.
-  `pip install .` (already run in the Dockerfile `runtime` stage) installs them into the venv `bin`,
-  which is first on the container PATH (`/opt/venv/bin`). On a host that `pip install`s the package
+  `uv sync --locked` (already run in the Dockerfile runtime build stages) installs them into the venv `bin`,
+  which is first on the container PATH (`/opt/venv/bin`). On a host that runs `uv sync --locked`
   they land on the host PATH; on Windows they become `.exe` shims.
 - `src/mcp_launchers.py` locates `scripts/mcp_{jobs,manager}.py` platform-neutrally: `AI_TEAM_SCRIPTS_DIR`
   override → repo walk-up (`pyproject.toml` marker) → `<cwd>/scripts` → `/app/scripts`. The stdio

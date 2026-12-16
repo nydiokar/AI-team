@@ -357,7 +357,7 @@ grows past about 600 lines excluding batteries, stop and re-justify.
 ### 5.2 Client decision: direct `httpx`, not `typesafe-sdk`
 
 The owner allowed either. We choose **direct `httpx`** (already pinned: `httpx==0.28.1` in
-`constraints.txt`):
+`uv.lock`):
 - one endpoint, about 80 lines;
 - **zero new dependencies.** The SDK would add `httpx2` (deliberately removed from the prod venv on
   2026-09-19 as a stray) and `tenacity` to the constraints lock;

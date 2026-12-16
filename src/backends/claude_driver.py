@@ -1063,7 +1063,7 @@ class _SDKSession:
             from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
         except ImportError:
             self._error = ImportError(
-                "claude-agent-sdk is not installed. Run: pip install claude-agent-sdk"
+                "claude-agent-sdk is not installed. Reconcile this environment with uv sync --locked."
             )
             self._ready.set()
             return

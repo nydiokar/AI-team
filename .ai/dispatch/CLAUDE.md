@@ -8,22 +8,21 @@ Each `.ai/dispatch/<job>.md` has a ` ```yaml ` block at the top = its state. **T
 the source of truth.** The folder is the registry — a file with no block is a detected gap.
 
 > **This project (AI-Team):** invoke the tool with the repo venv on Linux —
-> `.venv/bin/python scripts/dispatch/dispatch_state.py <cmd>`. There is no pnpm wrapper here.
-> The Markdown board and `--audit` work without pandas. When pandas/pyarrow are installed,
-> the tool also regenerates the optional `.parquet` view; both are present in the current
-> environment (verified 2026-11-02). Never hand-edit either generated view.
+> `uv run --locked python scripts/dispatch/dispatch_state.py <cmd>`. There is no pnpm wrapper here.
+> The Markdown board and `--audit` work without pandas. Install the optional `dispatch`
+> extra to regenerate the Parquet view. Never hand-edit either generated view.
 
 ## The 3 commands (this is the whole workflow)
 | When | Run |
 |---|---|
-| **Start a new job** | `.venv/bin/python scripts/dispatch/dispatch_state.py --new JOB_ID` (stamps a canonical `created_at`, writes the brief stub). Then fill the brief. |
-| **Change a job's state** | `.venv/bin/python scripts/dispatch/dispatch_state.py --set <JOB_ID> status done` — statuses: `ready` \| `active` \| `blocked` \| `done` \| `dead`. Also `--set <ID> owner <name>` / `depends_on` / `results_ref` / `evidence`. |
-| **See the honest board** | `.venv/bin/python scripts/dispatch/dispatch_state.py --audit` — the query view + any gaps. |
+| **Start a new job** | `uv run --locked python scripts/dispatch/dispatch_state.py --new JOB_ID` (stamps a canonical `created_at`, writes the brief stub). Then fill the brief. |
+| **Change a job's state** | `uv run --locked python scripts/dispatch/dispatch_state.py --set <JOB_ID> status done` — statuses: `ready` \| `active` \| `blocked` \| `done` \| `dead`. Also `--set <ID> owner <name>` / `depends_on` / `results_ref` / `evidence`. |
+| **See the honest board** | `uv run --locked python scripts/dispatch/dispatch_state.py --audit` — the query view + any gaps. |
 
 You do **not** run `--render` by hand — the **git pre-commit hook** re-renders `_DISPATCH_STATE.md`
 on every commit and warns you (never blocks) if state is dirty; it also auto-stages the fresh view
 so it never drifts. (A Claude Code Stop hook does the same at session end where wired.) One-time
-setup per repo: `.venv/bin/python scripts/dispatch/dispatch_state.py --install-git-hook`.
+setup per repo: `uv run --locked python scripts/dispatch/dispatch_state.py --install-git-hook`.
 
 ## Non-negotiables
 - **Top-level Markdown is a job unless explicitly excluded.** Keep progress, handoff and closure
@@ -34,7 +33,7 @@ setup per repo: `.venv/bin/python scripts/dispatch/dispatch_state.py --install-g
   legacy support files are preserved in `.dispatch_not_a_job` so evidence paths remain valid;
   exclusions are not a way to hide an actual job with missing state.
 - **NEVER hand-edit the yaml block with a regex/sed** — it corrupts them (control chars, mojibake).
-  Use `.venv/bin/python scripts/dispatch/dispatch_state.py --set`. It verifies the block still parses.
+  Use `uv run --locked --no-sync python scripts/dispatch/dispatch_state.py --set`. It verifies the block still parses.
 - **NEVER hand-edit `_DISPATCH_STATE.md` or `_dispatch.parquet`** — generated, hook-denied.
 - **`created_at` is CANONICAL** — written once at dispatch, never changed, never re-derived from git.
   Only `updated_at` bumps (automatically, on `--set`).

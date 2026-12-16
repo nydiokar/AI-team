@@ -18,8 +18,40 @@ VALUE_OPTS: frozenset[str] = frozenset({
     "--rootdir", "--maxfail", "--tb", "--junitxml", "--basetemp", "--durations",
     "--confcutdir", "--override-ini", "--log-level", "--timeout",
 })
-WRAPPERS: frozenset[str] = frozenset({"env", "time", "timeout", "nice", "export", "exec", "uv", "run"})
+WRAPPERS: frozenset[str] = frozenset({"env", "time", "timeout", "nice", "export", "exec"})
 WHOLE_SUITE: frozenset[str] = frozenset({"tests", "tests/", ".", "./", "./tests", "./tests/"})
+SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh"})
+
+
+def _skip_uv_run_options(tokens: list[str], index: int) -> int:
+    """Skip uv run options and their values, returning the wrapped command index."""
+    value_options: frozenset[str] = frozenset({
+        "--active", "--all-extras", "--config-file", "--directory", "--env-file",
+        "--extra", "--group", "--index", "--isolated", "--no-project", "--package",
+        "--project", "--python", "--script", "--with", "--with-editable",
+        "--with-requirements",
+    })
+    while index < len(tokens):
+        token: str = tokens[index]
+        if token == "--":
+            return index + 1
+        if not token.startswith("-"):
+            return index
+        option: str = token.split("=", 1)[0]
+        index += 1
+        if "=" not in token and option in value_options and index < len(tokens):
+            index += 1
+    return index
+
+
+def _nested_shell_command(tokens: list[str]) -> str | None:
+    """Return a command string passed to a supported shell -c wrapper."""
+    if not tokens or tokens[0].rsplit("/", 1)[-1] not in SHELLS:
+        return None
+    for index, token in enumerate(tokens[1:-1], start=1):
+        if token in ("-c", "-lc", "-cl"):
+            return tokens[index + 1]
+    return None
 
 
 def pytest_args(segment: str) -> list[str] | None:
@@ -28,17 +60,40 @@ def pytest_args(segment: str) -> list[str] | None:
         tokens: list[str] = shlex.split(segment)
     except ValueError:
         tokens = segment.split()
-    # skip env assignments and transparent wrappers to reach the command word
+    nested: str | None = _nested_shell_command(tokens)
+    if nested is not None:
+        return pytest_args(nested)
+    # Skip env assignments and transparent wrappers to reach the command word.
     i: int = 0
     while i < len(tokens) and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])
                                or tokens[i] in WRAPPERS or tokens[i].lstrip("-").isdigit()):
         i += 1
     if i >= len(tokens):
         return None
-    cmd: str = tokens[i].rsplit("/", 1)[-1]
-    if cmd in ("pytest", "py.test"):
+    command: str = tokens[i].rsplit("/", 1)[-1]
+    if command == "uv":
+        i += 1
+        if i < len(tokens) and tokens[i] == "tool":
+            i += 1
+        if i < len(tokens) and tokens[i] == "run":
+            i = _skip_uv_run_options(tokens, i + 1)
+        elif i < len(tokens) and tokens[i].startswith("-"):
+            return None
+        if i >= len(tokens):
+            return None
+    elif command == "uvx":
+        i += 1
+        while i < len(tokens) and tokens[i].startswith("-"):
+            if tokens[i] in ("--from", "--with", "--with-editable") and i + 1 < len(tokens):
+                i += 2
+            else:
+                i += 1
+        if i >= len(tokens):
+            return None
+    command = tokens[i].rsplit("/", 1)[-1]
+    if command in ("pytest", "py.test"):
         return tokens[i + 1:]
-    if cmd.startswith("python") and tokens[i + 1:i + 3] == ["-m", "pytest"]:
+    if command.startswith("python") and tokens[i + 1:i + 3] == ["-m", "pytest"]:
         return tokens[i + 3:]
     return None
 

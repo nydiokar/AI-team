@@ -13,7 +13,7 @@ awk '/^## Current Focus/{p=1} /^## Recent shift notes/{p=0} p' .ai/CONTEXT.md \
   | grep -vE '^\s*$|^---$' | cut -c1-"$ROW_CHARS" | head -45
 
 echo "== dispatch queue (dispatch_state.py --audit)"
-.venv/bin/python scripts/dispatch/dispatch_state.py --audit 2>&1 | head -45 || echo "audit failed"
+uv run --locked --no-sync python scripts/dispatch/dispatch_state.py --audit 2>&1 | head -45 || echo "audit failed"
 
 echo "== DISPATCH_LOG newest rows"
 grep -E '^\| A[0-9]+' .ai/dispatch/DISPATCH_LOG.md | head -5 | cut -c1-"$ROW_CHARS"

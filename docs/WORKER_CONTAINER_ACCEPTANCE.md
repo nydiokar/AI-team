@@ -5,6 +5,12 @@ acceptance gate is DEFERRED to a docker-capable environment** — see
 [Deferred gate](#deferred-gate-what-a-docker-host-must-run). Authored
 2026-09-25. Branch `feat/worker-container-acceptance`.
 
+**Current Python dependency path (2026-12-16):** `pyproject.toml` plus the
+hash-bearing `uv.lock`, installed by uv 0.13.16 during image builds. The
+`controller` target adds Telegram and Web Push; `worker-agents` inherits only
+core runtime dependencies. The optional Parquet and Ollama features are not
+installed in either production profile.
+
 > This document is deliberately honest about what was proven where. Everything
 > under [Static invariants](#static-invariants-proven-here-no-docker) was run
 > in a docker-free environment and passes. Everything under
@@ -19,7 +25,7 @@ acceptance gate is DEFERRED to a docker-capable environment** — see
 Sources read: `Dockerfile`, `compose.yaml`, `deploy/compose.worker.yaml`,
 `deploy/docker-entrypoint.sh`, `deploy/worker.env.example`,
 `deploy/worker.compose.env.example`, `deploy/controller.env.example`,
-`pyproject.toml`, `constraints.txt`, `src/worker/agent.py`,
+`pyproject.toml`, `uv.lock`, `src/worker/agent.py`,
 `src/worker/config.py`, `src/backends/registry.py`,
 `src/backends/codex_native.py`, `src/backends/codex_app_server.py`.
 
@@ -31,19 +37,20 @@ The `Dockerfile` is multi-stage:
 |---|---|---|
 | `node-runtime` | `node:22-bookworm-slim` | Node toolchain source |
 | `web-build` | `node-runtime` | Builds the web UI with pnpm |
-| `python-requirements` | `python:3.12-slim-bookworm` | Reduces `pyproject.toml` to its runtime requirement list (`[project].dependencies` + `push`), so non-dependency pyproject edits and `src/` edits keep the pip layer cached |
-| `runtime` | `python:3.12-slim-bookworm` | Controller/gateway image; installs git+tini, a venv at `/opt/venv`, third-party deps via `pip install -c constraints.txt -r requirements.txt` (keyed on dependency metadata only), then the project via `pip install --no-deps .`, and the built web dist. Creates the non-root `ai-team` user (uid/gid **10001**); app files are copied `--chown=ai-team`. `ENTRYPOINT` is `tini -- docker-entrypoint`; default `CMD` `python main.py`. |
-| `worker-agents` | `runtime` | Adds the Node toolchain (`COPY --from=node-runtime /usr/local`) and the coding-agent runtimes (`pnpm`, `@anthropic-ai/claude-code`, `@openai/codex`) via one global `npm install`, plus `curl` (agent-facing tooling; the controller image does not ship it). `CMD` `python worker_main.py`. |
+| `uv-bin` | `ghcr.io/astral-sh/uv:0.13.16` | Supplies the pinned uv executable to build stages |
+| `runtime` | `python:3.12-slim-bookworm` | Core runtime dependencies and application installed from `uv.lock` with `uv sync --locked`; includes the built web dist and no optional extras |
+| `controller` | `runtime` | Adds the Telegram and Web Push extras from the same lockfile |
+| `worker-agents` | `runtime` | Adds Node, coding-agent runtimes, and `curl`; has no Telegram, Web Push, dispatch-data, or Ollama extra |
 
 The worker is the **`worker-agents` target**. `deploy/compose.worker.yaml`
 builds `target: worker-agents` and runs `python worker_main.py`.
 
 ### 1.2 Runtime install authority
 
-- **Python deps:** single authority = `pyproject.toml` (loose ranges) pinned by
-  `constraints.txt` (exact prod stack, e.g. `claude-agent-sdk==0.2.110`,
-  `fastapi==0.141.1`). Installed once at build time (`pip install -c
-  constraints.txt .`). There is **no** `requirements.txt`.
+- **Python deps:** direct requirements and optional extras live in
+  `pyproject.toml`; resolved versions and artifact hashes live in `uv.lock`.
+  Build stages install with `uv sync --locked`. There is no constraints or
+  requirements manifest and no dependency operation at service startup.
 - **Coding-agent runtimes:** `pnpm`, `@anthropic-ai/claude-code`,
   `@openai/codex`, installed globally via `npm install --global` at build time
   in the `worker-agents` stage. Nothing is installed into a *running*
@@ -156,7 +163,7 @@ Dockerfile (RESERVED R1: reuse the existing deploy convention). Change:
   image identity.
 
 Unchanged and preserved: non-root `ai-team` (uid 10001); Python deps via
-`pyproject.toml`/`constraints.txt` (no second authority); no runtime installs;
+`pyproject.toml`/`uv.lock` (one declaration and one resolution authority); no runtime installs;
 the uid-autodetect entrypoint; all volumes and security options.
 
 > Enabling Renovate to actually open these PRs (the Renovate config/rollout) is
@@ -176,8 +183,8 @@ the uid-autodetect entrypoint; all volumes and security options.
 - Codex **and** Claude Code pinned as **Renovate-annotated build ARGs** and
   consumed by the RUN line; **no** hardcoded `pkg@x.y.z` literal remains;
   requested versions recorded in ENV;
-- Python deps come from `pip install -c constraints.txt .`; **no**
-  `requirements.txt`; entrypoint installs nothing at container start;
+- Python deps come from `uv sync --locked` in the image build; no parallel
+  requirements or constraints file; entrypoint installs nothing at container start;
 - dedicated persistent volumes back `CODEX_HOME` (`/app/.codex`) and
   `/app/.claude`; project root mounted read-write;
 - the harness announces a loud docker-absent skip and **exits non-zero**, and

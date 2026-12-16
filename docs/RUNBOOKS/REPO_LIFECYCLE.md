@@ -18,10 +18,10 @@ It never touches the primary checkout, never removes a worktree that PM2 execute
 and never force-deletes. A failed `pm2 jlist` probe downgrades worktrees to `review`.
 
 ```bash
-.venv/bin/python scripts/repo_lifecycle.py          # human table
-.venv/bin/python scripts/repo_lifecycle.py --json   # machine view
-.venv/bin/python scripts/repo_lifecycle.py --apply  # remove only proven-redundant resources
-.venv/bin/python scripts/repo_lifecycle.py --check  # exit 1 if safe cleanup is pending
+uv run --locked --no-sync python scripts/repo_lifecycle.py          # human table
+uv run --locked --no-sync python scripts/repo_lifecycle.py --json   # machine view
+uv run --locked --no-sync python scripts/repo_lifecycle.py --apply  # remove only proven-redundant resources
+uv run --locked --no-sync python scripts/repo_lifecycle.py --check  # exit 1 if safe cleanup is pending
 ```
 
 ## Registry
