@@ -33,7 +33,7 @@ services:
 
     build:
       context: .
-      target: runtime
+      target: controller
       args:
         # Baked into the image so /health reports the commit it was built from.
         AI_TEAM_GIT_SHA: ${AI_TEAM_GIT_SHA:-unknown}
@@ -77,7 +77,7 @@ services:
 
     build:
       context: .
-      target: runtime
+      target: controller
       args:
         # Baked into the image so /health reports the commit it was built from.
         AI_TEAM_GIT_SHA: ${AI_TEAM_GIT_SHA:-unknown}

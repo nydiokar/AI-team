@@ -13,20 +13,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - name: Setup Python and uv
+        uses: astral-sh/setup-uv@v6
         with:
+          version: 0.13.16
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            pyproject.toml
-            constraints.txt
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
-      - name: Install every supported Python extra
+      - name: Install CI profile from the lockfile
         run: |
-          python -m pip install --upgrade pip setuptools wheel -c constraints.txt
-          pip install -e ".[dev,test,telegram,push,dispatch,llama]" -c constraints.txt
-          pip check
+          uv sync --locked --extra telegram --extra push
+          uv pip check
 
       - name: Install backup integration tools
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y sqlite3 zstd
@@ -40,15 +38,15 @@ jobs:
           # -n auto: one xdist worker per runner core (A104 test speed). Each test
           # still gets its own temp DB, seeded from a once-per-session migrated
           # template (tests/conftest.py::_migrated_db_template).
-          pytest --tb=short -n auto --durations=15
-          pytest .claude/skills/architecture-pathway-audit/tests --tb=short
+          uv run --locked --group dev --group test pytest --tb=short -n auto --durations=15
+          uv run --locked --group dev --group test pytest .claude/skills/architecture-pathway-audit/tests --tb=short
 
   isolated-docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - name: Build runtime and all-extra test image
+      - name: Build runtime and CI-profile test image
         uses: docker/build-push-action@v7
         with:
           context: .
