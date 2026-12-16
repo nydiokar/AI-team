@@ -48,8 +48,8 @@ telegram = [
 [dependency-groups]
 dev = [
   "ruff>=0.17.7",
-  "black>=26.12.0",
   "mypy>=2.5.0",
+  "pre-commit>=4.0",
 ]
 test = [
   "pytest>=9.2.0",
@@ -72,6 +72,11 @@ include-package-data = true
 [tool.pytest.ini_options]
 addopts = "-q"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "fixture-scope"
+filterwarnings = [
+  "error::DeprecationWarning",
+  "error::PendingDeprecationWarning",
+]
 pythonpath = ["."]
 testpaths = [
   "tests",
@@ -83,13 +88,36 @@ python_functions = "test_*"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+include = ["*.py", "*.pyi", "**/pyproject.toml"]
 
-[tool.black]
-line-length = 100
-target-version = ["py312"]
+[tool.ruff.lint]
+select = [
+  "UP",
+  "F401", "F541", "F811", "F821", "F822", "F823",
+  "E401", "E9", "W291", "W292", "W293", "I",
+  "B006", "B015", "B025", "B029", "B030", "B032", "B033", "B034", "B035", "B039",
+  "DTZ003", "DTZ004", "DTZ006",
+  "ASYNC210", "ASYNC221", "ASYNC222",
+  "S102", "S105", "S106", "S107", "S307", "S501", "S602", "S604",
+  "RUF008", "RUF017", "RUF019",
+  "PERF101", "PERF203",
+  "SIM101", "SIM201", "SIM202", "SIM208", "SIM210", "SIM211", "SIM212", "SIM220", "SIM221", "SIM223",
+  "A003", "A005", "T203", "RET501", "TRY201", "PLE", "PLW0120",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Fixtures use synthetic credentials to exercise real auth paths.
+"tests/**/*.py" = ["S105", "S106", "S107"]
+"scripts/_test_env.py" = ["S107"]
+"scripts/test_embedded_server.py" = ["S106"]
+"scripts/test_mesh_local.py" = ["S106"]
+"scripts/test_worker_loopback.py" = ["S105"]
+# The parser's tokens are SQL keywords and punctuation.
+"agents/skills/architecture-pathway-audit/scripts/pyast_adapter.py" = ["S105"]
 
 [tool.mypy]
 python_version = "3.12"
+enable_error_code = ["deprecated"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

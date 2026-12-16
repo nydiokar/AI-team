@@ -23,7 +23,6 @@ import logging
 import sys
 import threading
 import time
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +30,9 @@ logger = logging.getLogger(__name__)
 class _EventLoopStallWatchdog:
     """Dump the gateway stack when its shared HTTP/event loop stops progressing."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, component: str, threshold_seconds: float = 5.0) -> None:
+    def __init__(
+        self, loop: asyncio.AbstractEventLoop, component: str, threshold_seconds: float = 5.0
+    ) -> None:
         self._loop = loop
         self._component = component
         self._threshold_seconds = threshold_seconds
@@ -76,10 +77,10 @@ class EmbeddedTaskServer:
         self.host = host
         self.port = port
         self._server = None  # uvicorn.Server
-        self._server_thread: Optional[threading.Thread] = None
+        self._server_thread: threading.Thread | None = None
         self._started = threading.Event()
-        self._startup_error: Optional[BaseException] = None
-        self._loop_watchdog: Optional[_EventLoopStallWatchdog] = None
+        self._startup_error: BaseException | None = None
+        self._loop_watchdog: _EventLoopStallWatchdog | None = None
 
     async def start(self) -> None:
         """Bind and start serving on an isolated event loop. Idempotent."""
@@ -88,6 +89,7 @@ class EmbeddedTaskServer:
             return
 
         import uvicorn
+
         from src.control.task_server import app
 
         config = uvicorn.Config(
@@ -161,6 +163,7 @@ class EmbeddedTaskServer:
         self._server_thread = None
         self._server = None
 
+
 class EmbeddedControlServer:
     """Runs the gateway's Control API on the gateway event loop as a managed task.
 
@@ -177,7 +180,7 @@ class EmbeddedControlServer:
         self.host = host
         self.port = port
         self._server = None  # uvicorn.Server
-        self._serve_task: Optional[asyncio.Task] = None
+        self._serve_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         """Bind and start serving on the gateway's event loop. Idempotent."""
@@ -186,6 +189,7 @@ class EmbeddedControlServer:
             return
 
         import uvicorn
+
         from src.control.control_api import build_control_api
 
         app = build_control_api(self.orchestrator)
@@ -200,9 +204,7 @@ class EmbeddedControlServer:
         # The gateway owns SIGINT/SIGTERM; uvicorn must not install its own.
         self._server.install_signal_handlers = lambda: None
 
-        self._serve_task = asyncio.create_task(
-            self._serve(), name="embedded-control-server"
-        )
+        self._serve_task = asyncio.create_task(self._serve(), name="embedded-control-server")
 
         for _ in range(50):  # up to ~5s
             if getattr(self._server, "started", False):
@@ -241,7 +243,7 @@ class EmbeddedControlServer:
         if self._serve_task is not None and not self._serve_task.done():
             try:
                 await asyncio.wait_for(self._serve_task, timeout=10)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("event=embedded_control_server_stop_timeout; cancelling")
                 self._serve_task.cancel()
                 try:

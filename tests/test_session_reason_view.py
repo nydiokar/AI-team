@@ -1,10 +1,11 @@
 """A83 — SessionView wiring is ADDITIVE: `needs_input`/`is_active` stay
 byte-identical and the reason serializes as a sibling field (or null)."""
+
 from __future__ import annotations
 
 from src.core.interfaces import Session, SessionStatus
-from src.core.view_models import SessionView
 from src.core.session_reason import SessionReason
+from src.core.view_models import SessionView
 
 
 def _session(status: SessionStatus) -> Session:

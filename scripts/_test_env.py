@@ -1,4 +1,5 @@
 """Shared safety setup for standalone scripts/test_*.py smoke checks."""
+
 from __future__ import annotations
 
 import os

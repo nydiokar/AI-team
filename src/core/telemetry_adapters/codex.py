@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
@@ -17,7 +17,7 @@ from src.core.telemetry import TelemetryContext, TelemetryEvent, build_event
 
 ADAPTER_VERSION = "codex-jsonl-0.140-v1"
 
-_TOOL_TYPES: Dict[str, tuple[str, str]] = {
+_TOOL_TYPES: dict[str, tuple[str, str]] = {
     "command_execution": ("command_execution", "shell"),
     "file_change": ("file_change", "file_write"),
     "web_search": ("web_search", "search"),
@@ -43,15 +43,17 @@ def native_rate_limits(value: object) -> dict[str, JsonValue]:
         limits: _NativeLimits = _NativeLimits.model_validate(value)
     except ValidationError:
         return {}
-    if limits.limitId not in (None, 'codex'):
+    if limits.limitId not in (None, "codex"):
         return {}
-    result: dict[str, JsonValue] = {'plan_type': limits.planType}
-    for name in ('primary', 'secondary'):
+    result: dict[str, JsonValue] = {"plan_type": limits.planType}
+    for name in ("primary", "secondary"):
         window: _NativeLimitWindow | None = getattr(limits, name)
         if window is not None:
-            result[name] = {'used_percent': window.usedPercent,
-                            'window_minutes': window.windowDurationMins,
-                            'resets_at': window.resetsAt}
+            result[name] = {
+                "used_percent": window.usedPercent,
+                "window_minutes": window.windowDurationMins,
+                "resets_at": window.resetsAt,
+            }
     return result
 
 
@@ -73,8 +75,8 @@ class CodexTelemetryAdapter:
         self,
         line: str,
         *,
-        event_time: Optional[datetime] = None,
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None = None,
+    ) -> list[TelemetryEvent]:
         raw = (line or "").strip()
         if not raw:
             return []
@@ -117,10 +119,10 @@ class CodexTelemetryAdapter:
 
     def consume_token_count(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime] = None,
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None = None,
+    ) -> list[TelemetryEvent]:
         """Map Codex rollout token_count events without retaining transcript data."""
         info = payload.get("info")
         if not isinstance(info, dict):
@@ -128,9 +130,9 @@ class CodexTelemetryAdapter:
         last_usage = info.get("last_token_usage")
         total_usage = info.get("total_token_usage")
         context_window = info.get("model_context_window")
-        events: List[TelemetryEvent] = []
+        events: list[TelemetryEvent] = []
         if isinstance(last_usage, dict):
-            request_attrs: Dict[str, Any] = {
+            request_attrs: dict[str, Any] = {
                 "sequence": self._sequence + 1,
                 "input_tokens": last_usage.get("input_tokens"),
                 "output_tokens": last_usage.get("output_tokens"),
@@ -142,9 +144,7 @@ class CodexTelemetryAdapter:
                 "usage_source": "codex.rollout.token_count.last_token_usage",
                 "usage_coverage": "complete",
                 "counter_semantics": "per_request",
-                "work_category": (
-                    "retry" if self.context.spawn_reason == "retry" else "primary"
-                ),
+                "work_category": ("retry" if self.context.spawn_reason == "retry" else "primary"),
             }
             request_attrs = {
                 key: value for key, value in request_attrs.items() if value is not None
@@ -158,7 +158,7 @@ class CodexTelemetryAdapter:
                 )
             )
         if isinstance(total_usage, dict):
-            session_attrs: Dict[str, Any] = {
+            session_attrs: dict[str, Any] = {
                 "input_tokens": total_usage.get("input_tokens"),
                 "output_tokens": total_usage.get("output_tokens"),
                 "cache_read_tokens": total_usage.get("cached_input_tokens"),
@@ -204,7 +204,7 @@ class CodexTelemetryAdapter:
             )
         return events
 
-    def coverage_events(self, *, event_time: Optional[datetime] = None) -> List[TelemetryEvent]:
+    def coverage_events(self, *, event_time: datetime | None = None) -> list[TelemetryEvent]:
         return [
             self._event(
                 "telemetry.coverage",
@@ -239,8 +239,8 @@ class CodexTelemetryAdapter:
         ]
 
     def _consume_item(
-        self, payload: Dict[str, Any], *, event_time: Optional[datetime]
-    ) -> List[TelemetryEvent]:
+        self, payload: dict[str, Any], *, event_time: datetime | None
+    ) -> list[TelemetryEvent]:
         item = payload.get("item")
         if not isinstance(item, dict):
             return []
@@ -265,7 +265,7 @@ class CodexTelemetryAdapter:
 
         self._tool_sequence += 1
         lifecycle = "started" if payload.get("type") == "item.started" else "completed"
-        attributes: Dict[str, Any] = {
+        attributes: dict[str, Any] = {
             "tool_name": tool_name,
             "tool_category": category,
             "sequence": self._tool_sequence,
@@ -282,8 +282,8 @@ class CodexTelemetryAdapter:
         ]
 
     def _consume_usage(
-        self, payload: Dict[str, Any], *, event_time: Optional[datetime]
-    ) -> List[TelemetryEvent]:
+        self, payload: dict[str, Any], *, event_time: datetime | None
+    ) -> list[TelemetryEvent]:
         usage = payload.get("usage")
         if not isinstance(usage, dict):
             return [
@@ -299,7 +299,7 @@ class CodexTelemetryAdapter:
                 )
             ]
 
-        attributes: Dict[str, Any] = {
+        attributes: dict[str, Any] = {
             "input_tokens": usage.get("input_tokens"),
             "output_tokens": usage.get("output_tokens"),
             "cache_read_tokens": usage.get("cached_input_tokens"),
@@ -310,9 +310,7 @@ class CodexTelemetryAdapter:
             "usage_source": "turn.completed.usage",
             "usage_coverage": "aggregate_only",
             "counter_semantics": "final_invocation_total",
-            "work_category": (
-                "retry" if self.context.spawn_reason == "retry" else "primary"
-            ),
+            "work_category": ("retry" if self.context.spawn_reason == "retry" else "primary"),
         }
         # Omit absent optional counters rather than turning unknown into zero.
         attributes = {key: value for key, value in attributes.items() if value is not None}
@@ -325,7 +323,7 @@ class CodexTelemetryAdapter:
         ]
 
     @staticmethod
-    def _tool_status(item: Dict[str, Any]) -> str:
+    def _tool_status(item: dict[str, Any]) -> str:
         status = str(item.get("status") or "").lower()
         if status in ("completed", "success", "succeeded"):
             return "success"
@@ -337,10 +335,10 @@ class CodexTelemetryAdapter:
         self,
         event_name: str,
         *,
-        event_time: Optional[datetime],
-        attributes: Dict[str, Any],
-        tool_call_id: Optional[str] = None,
-        model_request_id: Optional[str] = None,
+        event_time: datetime | None,
+        attributes: dict[str, Any],
+        tool_call_id: str | None = None,
+        model_request_id: str | None = None,
     ) -> TelemetryEvent:
         self._sequence += 1
         return build_event(
@@ -361,7 +359,7 @@ class CodexTelemetryAdapter:
         )
 
     @staticmethod
-    def _tool_mapping(item_type: str, item: Dict[str, Any]) -> Optional[tuple[str, str]]:
+    def _tool_mapping(item_type: str, item: dict[str, Any]) -> tuple[str, str] | None:
         if item_type == "mcp_tool_call":
             server = str(item.get("server") or "").strip()
             tool = str(item.get("tool") or "").strip()

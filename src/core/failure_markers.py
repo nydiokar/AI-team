@@ -14,9 +14,10 @@ about* "timeout", "503" or "usage limit" must never change the class. Only
 error-bearing fields are read; the reply is a fallback for results that carry
 their error nowhere else.
 """
+
 import json
 import re
-from typing import Any, List
+from typing import Any
 
 # Wording that means the ACCOUNT's subscription window is spent (reopens hours
 # later): a quota PAUSE, never a quick retry. ``overagestatus`` is the key of a
@@ -37,7 +38,7 @@ RATE_LIMIT_MARKERS = (
     "rate limit",
     "rate-limit",
     "too many requests",
-    "\"error\":\"rate_limit\"",
+    '"error":"rate_limit"',
 )
 
 # The failure-label set: either class above (plus the raw event type) is
@@ -78,7 +79,9 @@ def user_failure_message(value: object) -> str:
         return ""
     line = lines[0].strip() if lines else ""
     # Some providers append a serialized HTTP response to their summary.
-    line = re.split(r"(?i)\s+(?:response )?body\s*[:=]|\s+[{\[]\s*\x22", line, maxsplit=1)[0].strip()
+    line = re.split(r"(?i)\s+(?:response )?body\s*[:=]|\s+[{\[]\s*\x22", line, maxsplit=1)[
+        0
+    ].strip()
     if not line or len(line) > 1000 or _FAILURE_DIAGNOSTIC.match(line):
         return ""
     if any(ord(char) < 32 or ord(char) == 127 for char in line):
@@ -144,13 +147,13 @@ def error_detail_without_stdout(detail: Any) -> str:
     return text if cut < 0 else text[:cut]
 
 
-def error_bearing_stdout_lines(result: Any) -> List[str]:
+def error_bearing_stdout_lines(result: Any) -> list[str]:
     """The raw JSON lines of ``result.raw_stdout`` that carry the failure itself
     (see ``_is_error_event``). Returned verbatim so structural markers
     (``"error":"rate_limit"``, ``overageStatus``) still match. Non-JSON lines
     are not evidence, and nothing is read when ``raw_stdout`` mirrors the reply
     (``stdout_is_reply_mirror``)."""
-    lines: List[str] = []
+    lines: list[str] = []
     if stdout_is_reply_mirror(result):
         return lines
     for line in str(getattr(result, "raw_stdout", "") or "").splitlines():
@@ -166,12 +169,12 @@ def error_bearing_stdout_lines(result: Any) -> List[str]:
     return lines
 
 
-def error_bearing_values(result: Any) -> List[Any]:
+def error_bearing_values(result: Any) -> list[Any]:
     """The values of a failed result that carry the error: ``errors``,
     ``raw_stderr``, and the error fields of a terminal error ``parsed_output``
     (never its ``assistant_text``). Callers render each with their own text
     extractor and add ``error_bearing_stdout_lines`` verbatim."""
-    values: List[Any] = list(getattr(result, "errors", None) or [])
+    values: list[Any] = list(getattr(result, "errors", None) or [])
     values.append(getattr(result, "raw_stderr", "") or "")
     parsed = getattr(result, "parsed_output", None)
     if _is_error_event(parsed):

@@ -14,6 +14,7 @@ Then set these in your environment (never commit the private key):
 The public key is safe to expose (the SW subscribes with it). The private key is
 a secret. VAPID_SUBJECT is a contact URI the push service can use to reach you.
 """
+
 import base64
 import sys
 
@@ -28,7 +29,7 @@ def main() -> int:
         from cryptography.hazmat.primitives.asymmetric import ec
     except Exception:
         print(
-                "cryptography is not installed. Run:  uv sync --locked",
+            "cryptography is not installed. Run:  uv sync --locked",
             file=sys.stderr,
         )
         return 1

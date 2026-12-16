@@ -8,15 +8,16 @@ render) and sessions an operator unenrolled — so tests that exercise the code
 reading them build that state through these helpers instead of the now-fenced
 production writers. Never used to bypass a fence in a test OF the fence.
 """
+
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 
 def _now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def unenrolled(db: Any, session_id: str) -> None:
@@ -29,27 +30,42 @@ def unenrolled(db: Any, session_id: str) -> None:
 def enqueue_pre_cutover(
     db: Any,
     task_id: str,
-    session_id: Optional[str],
-    machine_id: Optional[str],
+    session_id: str | None,
+    machine_id: str | None,
     backend: str,
     action: str,
-    payload: Dict[str, Any],
-    artifact_path: Optional[str] = None,
-    parent_task_id: Optional[str] = None,
+    payload: dict[str, Any],
+    artifact_path: str | None = None,
+    parent_task_id: str | None = None,
     status: str = "pending",
 ) -> None:
     """``MeshDB.enqueue_task`` as it wrote a protocol-0 row before the Stage-8a
     insert fence (same columns, same values)."""
     now = _now()
     prompt = payload.get("prompt") if isinstance(payload.get("prompt"), str) else None
-    completed = now if status in ("completed", "failed", "failed_node_offline", "cancelled") else None
+    completed = (
+        now if status in ("completed", "failed", "failed_node_offline", "cancelled") else None
+    )
     with db._write() as conn:
         conn.execute(
             "INSERT INTO mesh_tasks (id, session_id, machine_id, backend, action, payload, prompt, "
             "status, artifact_path, parent_task_id, created_at, updated_at, completed_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (task_id, session_id, machine_id, backend, action, json.dumps(payload), prompt,
-             status, artifact_path, parent_task_id, now, now, completed),
+            (
+                task_id,
+                session_id,
+                machine_id,
+                backend,
+                action,
+                json.dumps(payload),
+                prompt,
+                status,
+                artifact_path,
+                parent_task_id,
+                now,
+                now,
+                completed,
+            ),
         )
 
 

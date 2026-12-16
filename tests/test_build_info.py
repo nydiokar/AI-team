@@ -4,6 +4,7 @@ The image bakes AI_TEAM_GIT_SHA at build time; a worker running from a checkout
 falls back to `git rev-parse`. /health surfaces it, and the task-server counts
 online nodes whose heartbeat reports a different build (version skew).
 """
+
 from types import SimpleNamespace
 
 import pytest
@@ -48,13 +49,16 @@ def test_skew_counts_only_online_nodes_with_a_different_known_build():
         return SimpleNamespace(status=status, live_state=live)
 
     nodes = [
-        node("online", "aaaaaaa"),   # same build
+        node("online", "aaaaaaa"),  # same build
         node("online", "aaaaaaa1"),  # same build, longer short-SHA
-        node("online", "bbbbbbb"),   # skewed
-        node("online", None),        # old worker: no build reported
+        node("online", "bbbbbbb"),  # skewed
+        node("online", None),  # old worker: no build reported
         node("offline", "ccccccc"),  # offline: ignored
     ]
-    assert bi.node_build_skew(nodes, "aaaaaaa") == {"nodes_build_mismatch": 1, "nodes_build_unknown": 1}
+    assert bi.node_build_skew(nodes, "aaaaaaa") == {
+        "nodes_build_mismatch": 1,
+        "nodes_build_unknown": 1,
+    }
 
 
 def test_gateway_health_reports_build(monkeypatch):
@@ -63,7 +67,9 @@ def test_gateway_health_reports_build(monkeypatch):
     from src.services.session_store import SessionStore
 
     monkeypatch.setenv("AI_TEAM_GIT_SHA", "abc1234")
-    orch = SimpleNamespace(session_service=SessionService(SessionStore(), repo_path_validator=lambda _p: None))
+    orch = SimpleNamespace(
+        session_service=SessionService(SessionStore(), repo_path_validator=lambda _p: None)
+    )
     client = TestClient(control_api.build_control_api(orch))
     build = client.get("/health").json()["build"]
     assert build["git_sha"] == "abc1234" and build["version"]
@@ -73,9 +79,11 @@ def test_task_server_health_reports_build_and_skew(monkeypatch):
     import src.control.task_server as ts
 
     monkeypatch.setenv("AI_TEAM_GIT_SHA", "abc1234")
-    fake_registry = SimpleNamespace(list_all=lambda: [
-        SimpleNamespace(status="online", live_state={"build_sha": "def5678"}),
-    ])
+    fake_registry = SimpleNamespace(
+        list_all=lambda: [
+            SimpleNamespace(status="online", live_state={"build_sha": "def5678"}),
+        ]
+    )
     monkeypatch.setattr(ts, "get_registry", lambda: fake_registry)
     monkeypatch.setattr(ts, "get_db", lambda: None)
     body = TestClient(ts.app).get("/health").json()

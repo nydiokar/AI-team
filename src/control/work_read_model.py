@@ -17,8 +17,7 @@ Honesty-first (WORK_CONTROL_SUBSTRATE_MILESTONE.md authority rules):
 
 import re
 from collections.abc import Iterable
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # Attention buckets for the mobile default screen (operations inbox).
 BUCKETS = ("needs_decision", "blocked", "review", "active", "closed", "unknown")
@@ -53,7 +52,7 @@ _ENTITY_SECTIONS = {
 }
 
 
-def case_bucket(flow_row: Dict[str, Any]) -> str:
+def case_bucket(flow_row: dict[str, Any]) -> str:
     """Derive the attention bucket from AUTHORITATIVE status/stage only.
 
     Never guesses "closed": a case with no status and no stage is `unknown`, and
@@ -74,13 +73,13 @@ def case_bucket(flow_row: Dict[str, Any]) -> str:
     return "unknown"
 
 
-def _case_summary(flow_row: Dict[str, Any]) -> Dict[str, Any]:
+def _case_summary(flow_row: dict[str, Any]) -> dict[str, Any]:
     summary = {k: flow_row.get(k) for k in _CASE_SUMMARY_FIELDS}
     summary["bucket"] = case_bucket(flow_row)
     return summary
 
 
-def build_work_list(flow_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def build_work_list(flow_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Project flow_runs rows into Work/Case summaries + bucket tallies.
 
     Small by design — no per-case link/event queries (those belong to the detail
@@ -93,7 +92,7 @@ def build_work_list(flow_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"cases": cases, "bucket_counts": counts, "total": len(cases)}
 
 
-def _link_view(link_row: Dict[str, Any]) -> Dict[str, Any]:
+def _link_view(link_row: dict[str, Any]) -> dict[str, Any]:
     return {
         "entity_type": link_row.get("entity_type"),
         "entity_id": link_row.get("entity_id"),
@@ -104,15 +103,20 @@ def _link_view(link_row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_case_ledger(link_rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+def build_case_ledger(link_rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Group authoritative links into ledger sections by entity type.
 
     Sections are always present (empty list when unlinked) so the UI shows an
     explicit "none linked" instead of inferring from other signals.
     """
-    ledger: Dict[str, List[Dict[str, Any]]] = {
-        "tasks": [], "sessions": [], "approvals": [],
-        "artifacts": [], "jobs": [], "flows": [], "other": [],
+    ledger: dict[str, list[dict[str, Any]]] = {
+        "tasks": [],
+        "sessions": [],
+        "approvals": [],
+        "artifacts": [],
+        "jobs": [],
+        "flows": [],
+        "other": [],
     }
     for link in link_rows or []:
         section = _ENTITY_SECTIONS.get(link.get("entity_type"), "other")
@@ -121,12 +125,12 @@ def build_case_ledger(link_rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[st
 
 
 def build_case_detail(
-    flow_row: Dict[str, Any],
-    link_rows: List[Dict[str, Any]],
+    flow_row: dict[str, Any],
+    link_rows: list[dict[str, Any]],
     event_count: int,
-    parent_row: Optional[Dict[str, Any]] = None,
-    child_rows: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    parent_row: dict[str, Any] | None = None,
+    child_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Full case detail: summary + full record + grouped ledger + lineage.
 
     `parent` is the resolved parent case summary (or None → root). `children`
@@ -156,7 +160,7 @@ def build_case_detail(
     }
 
 
-def _event_view(event_row: Dict[str, Any]) -> Dict[str, Any]:
+def _event_view(event_row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": event_row.get("id"),
         "event_type": event_row.get("event_type"),
@@ -172,9 +176,9 @@ def _event_view(event_row: Dict[str, Any]) -> Dict[str, Any]:
 
 def build_case_timeline(
     flow_run_id: str,
-    event_rows: List[Dict[str, Any]],
-    link_rows: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    event_rows: list[dict[str, Any]],
+    link_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """The case audit trail: append-only flow_events in order + linked evidence
     references. Evidence is a pointer list (entity ids) — bulk content stays in
     the existing per-entity surfaces (task results, session timelines)."""
@@ -198,7 +202,9 @@ _JS_WHITESPACE = r"\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202
 
 
 def _js_trim(value: str) -> str:
-    return value.strip("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+    return value.strip(
+        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+    )
 
 
 def _strip_markup(value: str) -> str:
@@ -209,7 +215,9 @@ def _strip_markup(value: str) -> str:
 
 
 def _js_slice(value: str, units: int) -> str:
-    return value.encode("utf-16-le", "surrogatepass")[:units * 2].decode("utf-16-le", "surrogatepass")
+    return value.encode("utf-16-le", "surrogatepass")[: units * 2].decode(
+        "utf-16-le", "surrogatepass"
+    )
 
 
 def case_title(objective: str | None, flow_run_id: str) -> str:
@@ -227,16 +235,24 @@ def case_title(objective: str | None, flow_run_id: str) -> str:
     chosen = ""
     for tag in ("real_objective", "interpreted_task", "task_name"):
         opening = re.search(f"<{tag}>", raw, re.IGNORECASE | re.ASCII)
-        closing = re.search(f"</{tag}>", raw[opening.end():], re.IGNORECASE | re.ASCII) if opening else None
+        closing = (
+            re.search(f"</{tag}>", raw[opening.end() :], re.IGNORECASE | re.ASCII)
+            if opening
+            else None
+        )
         if opening and closing:
-            inner = _strip_markup(raw[opening.end():opening.end() + closing.start()])
+            inner = _strip_markup(raw[opening.end() : opening.end() + closing.start()])
             chosen = _js_trim(re.sub(f"[{_JS_WHITESPACE}]+", " ", inner))
             if chosen:
                 break
     if not chosen:
         lines = _strip_markup(raw).split("\n")
         chosen = next((_js_trim(line) for line in lines if _js_trim(line)), fallback)
-    return _js_slice(chosen, 117) + "…" if len(chosen.encode("utf-16-le", "surrogatepass")) > 240 else chosen
+    return (
+        _js_slice(chosen, 117) + "…"
+        if len(chosen.encode("utf-16-le", "surrogatepass")) > 240
+        else chosen
+    )
 
 
 def build_compact_session_affiliations(links: list[dict], cases: Iterable[dict]) -> dict:
@@ -251,22 +267,26 @@ def build_compact_session_affiliations(links: list[dict], cases: Iterable[dict])
         if fid not in by_case:
             by_case[fid] = (case_title(None, fid or ""), None)
         title, status = by_case[fid]
-        affiliations.append({
-            "session_id": row["session_id"], "flow_run_id": fid,
-            "role": _session_role(row.get("role")),
-            "case_status": status, "case_title": title,
-        })
+        affiliations.append(
+            {
+                "session_id": row["session_id"],
+                "flow_run_id": fid,
+                "role": _session_role(row.get("role")),
+                "case_status": status,
+                "case_title": title,
+            }
+        )
     return {"affiliations": affiliations, "total": len(affiliations)}
 
 
-def _session_role(role: Optional[str]) -> str:
+def _session_role(role: str | None) -> str:
     r = (role or "").strip().lower()
     return r if r in _SESSION_ROLES else "session"
 
 
 def build_session_affiliations(
-    link_rows: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+    link_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Project session→case links (db.list_session_case_links rows) into an
     authoritative affiliation index for the Sessions surface.
 
@@ -288,7 +308,7 @@ def build_session_affiliations(
     display title with the SAME ``caseTitle`` logic it uses for the Work list and
     detail — one source of truth, so a case never shows two different titles.
     """
-    seen: Dict[str, Dict[str, Any]] = {}
+    seen: dict[str, dict[str, Any]] = {}
     for row in link_rows or []:
         sid = row.get("session_id")
         if not sid or sid in seen:
@@ -304,14 +324,14 @@ def build_session_affiliations(
     return {"affiliations": affiliations, "total": len(affiliations)}
 
 
-def _truncate(text: Optional[str], limit: int) -> Optional[str]:
+def _truncate(text: str | None, limit: int) -> str | None:
     if not text:
         return None
     t = str(text).strip()
     return t if len(t) <= limit else t[: limit - 1].rstrip() + "…"
 
 
-def _is_agent_spawn(command: Optional[str]) -> bool:
+def _is_agent_spawn(command: str | None) -> bool:
     """Heuristic: does this watched-job command invoke an agent CLI (the exact
     misuse we want visible — a Manager shelling out `claude -p …` as a worker)?
     Flags the `claude` binary invoked with a print/model flag. Best-effort only,
@@ -325,11 +345,11 @@ def _is_agent_spawn(command: Optional[str]) -> bool:
 
 
 def _roster_session(
-    link_row: Dict[str, Any],
-    session_row: Optional[Dict[str, Any]],
-    tokens: Optional[Dict[str, int]],
+    link_row: dict[str, Any],
+    session_row: dict[str, Any] | None,
+    tokens: dict[str, int] | None,
     turn_count: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     s = session_row or {}
     tok = tokens or {}
     return {
@@ -341,9 +361,7 @@ def _roster_session(
         "model": s.get("model"),
         "node": s.get("machine_id") or "__local__",
         "last_activity": s.get("updated_at"),
-        "last_report": _truncate(
-            s.get("last_result_summary") or s.get("last_summary"), 200
-        ),
+        "last_report": _truncate(s.get("last_result_summary") or s.get("last_summary"), 200),
         "turn_count": turn_count,
         "tokens": {
             "input": tok.get("input", 0),
@@ -355,7 +373,7 @@ def _roster_session(
     }
 
 
-def _roster_job(job_row: Dict[str, Any]) -> Dict[str, Any]:
+def _roster_job(job_row: dict[str, Any]) -> dict[str, Any]:
     command = job_row.get("command")
     status = (job_row.get("status") or "").strip().lower()
     return {
@@ -382,12 +400,12 @@ def _roster_job(job_row: Dict[str, Any]) -> Dict[str, Any]:
 
 def build_case_roster(
     flow_run_id: str,
-    session_link_rows: List[Dict[str, Any]],
-    session_rows_by_id: Dict[str, Dict[str, Any]],
-    token_totals: Dict[str, Dict[str, int]],
-    turn_counts: Dict[str, int],
-    job_rows: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+    session_link_rows: list[dict[str, Any]],
+    session_rows_by_id: dict[str, dict[str, Any]],
+    token_totals: dict[str, dict[str, int]],
+    turn_counts: dict[str, int],
+    job_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
     """[Cockpit] The operational "who is doing what right now" projection for a Case.
 
     PURE — the control API fetches the session links, the session rows, the batched
@@ -398,7 +416,7 @@ def build_case_roster(
     than being dropped; token/turn totals default to 0 when unrecorded; job
     orphaned/lost states come from worker-maintained job status, never a live probe.
     """
-    sessions: List[Dict[str, Any]] = []
+    sessions: list[dict[str, Any]] = []
     seen_sids: set = set()
     for link in session_link_rows or []:
         sid = link.get("entity_id")
@@ -439,14 +457,15 @@ def build_case_roster(
 
 def build_case_graph(
     flow_run_id: str,
-    flow_row: Dict[str, Any],
-    parent_row: Optional[Dict[str, Any]] = None,
-    child_rows: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    flow_row: dict[str, Any],
+    parent_row: dict[str, Any] | None = None,
+    child_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Compact lineage graph (navigation, NOT an editable canvas): the case, its
     parent, and its direct children, with parent→child edges from AUTHORITATIVE
     lineage (parent_flow_run_id / child_flow links)."""
-    def _node(row: Dict[str, Any], rel: str) -> Dict[str, Any]:
+
+    def _node(row: dict[str, Any], rel: str) -> dict[str, Any]:
         return {
             "flow_run_id": row.get("flow_run_id"),
             "rel": rel,  # self | parent | child
@@ -456,14 +475,14 @@ def build_case_graph(
             "objective_lock": row.get("objective_lock"),
         }
 
-    nodes: List[Dict[str, Any]] = [_node(flow_row, "self")]
-    edges: List[Dict[str, Any]] = []
+    nodes: list[dict[str, Any]] = [_node(flow_row, "self")]
+    edges: list[dict[str, Any]] = []
     if parent_row:
         nodes.append(_node(parent_row, "parent"))
-        edges.append({"from": parent_row.get("flow_run_id"), "to": flow_run_id,
-                      "role": "child_flow"})
-    for child in (child_rows or []):
+        edges.append(
+            {"from": parent_row.get("flow_run_id"), "to": flow_run_id, "role": "child_flow"}
+        )
+    for child in child_rows or []:
         nodes.append(_node(child, "child"))
-        edges.append({"from": flow_run_id, "to": child.get("flow_run_id"),
-                      "role": "child_flow"})
+        edges.append({"from": flow_run_id, "to": child.get("flow_run_id"), "role": "child_flow"})
     return {"flow_run_id": flow_run_id, "nodes": nodes, "edges": edges}

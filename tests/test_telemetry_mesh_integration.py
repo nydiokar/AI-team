@@ -95,9 +95,7 @@ class TelemetryAwareCodexBackend:
         )
 
 
-def test_remote_worker_turn_is_correlated_across_gateway_worker_and_backend(
-    tmp_path, monkeypatch
-):
+def test_remote_worker_turn_is_correlated_across_gateway_worker_and_backend(tmp_path, monkeypatch):
     db = MeshDB(str(tmp_path / "mesh.db"))
     store = TelemetryStore(db)
     sink = DatabaseTelemetrySink(store)

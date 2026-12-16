@@ -50,7 +50,11 @@ def historical_mesh_db(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, int], 
             conn.close()
         migrations = db_module._get_migrations
         with monkeypatch.context() as setup:
-            setup.setattr(db_module, "_get_migrations", lambda: [(v, sql) for v, sql in migrations() if v <= version])
+            setup.setattr(
+                db_module,
+                "_get_migrations",
+                lambda: [(v, sql) for v, sql in migrations() if v <= version],
+            )
             setup.setattr(db_module, "_CURRENT_VERSION", version)
             return db_module.MeshDB(path)
 
@@ -124,6 +128,7 @@ def _enforce_test_mode():
     os.environ["MESH_ENABLED"] = "false"
     # If config was already imported, make sure its mesh flag reflects test mode.
     from config import config
+
     config.mesh.enabled = False
     yield
 
@@ -141,8 +146,8 @@ def _isolate_db():
     tmp.close()
     test_db = Path(tmp.name)
 
-    from config import config
     import src.control.db as db_mod
+    from config import config
 
     previous_db_path = config.mesh.db_path
     previous_shadow_write = config.mesh.shadow_write
@@ -229,6 +234,7 @@ def _session_turns_route_without_mesh(monkeypatch):
 
 
 # --- 4. e2e marker + opt-in gate --------------------------------------------
+
 
 def pytest_addoption(parser):
     parser.addoption(

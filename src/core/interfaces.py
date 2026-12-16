@@ -1,13 +1,15 @@
 """
 Core interfaces for the Telegram Coding Gateway.
 """
+
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 from src.core.turn_liveness import TurnControl
+
 
 class TaskType(Enum):
     CODE_REVIEW = "code_review"
@@ -15,10 +17,12 @@ class TaskType(Enum):
     FIX = "fix"
     ANALYZE = "analyze"
 
+
 class TaskPriority(Enum):
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
+
 
 class TaskStatus(Enum):
     PENDING = "pending"
@@ -26,38 +30,42 @@ class TaskStatus(Enum):
     COMPLETED = "completed"
     FAILED = "failed"
 
+
 @dataclass
 class Task:
     """Task data structure"""
+
     id: str
     type: TaskType
     priority: TaskPriority
     status: TaskStatus
     created: str
     title: str
-    target_files: List[str]
+    target_files: list[str]
     prompt: str
-    success_criteria: List[str]
+    success_criteria: list[str]
     context: str
-    metadata: Dict[str, Any] = None
+    metadata: dict[str, Any] = None
+
 
 @dataclass
 class TaskResult:
     """Task execution result"""
+
     task_id: str
     success: bool
     output: str
-    errors: List[str]
-    files_modified: List[str]
+    errors: list[str]
+    files_modified: list[str]
     execution_time: float
     timestamp: str
-    file_changes: List[Dict[str, Any]] = None
+    file_changes: list[dict[str, Any]] = None
     # Raw process data for artifact persistence and diagnostics
     raw_stdout: str = ""
     raw_stderr: str = ""
     parsed_output: Any = None
     return_code: int = 0
-    usage: Optional[Dict[str, Any]] = None
+    usage: dict[str, Any] | None = None
     # Retry metadata (filled by orchestrator)
     retries: int = 0
     error_class: str = ""
@@ -66,88 +74,100 @@ class TaskResult:
         if self.file_changes is None:
             self.file_changes = []
 
+
 @dataclass
 class ValidationResult:
     """Validation result"""
+
     valid: bool
     similarity: float
     entropy: float
-    issues: List[str]
+    issues: list[str]
+
 
 class ITaskParser(ABC):
     """Interface for parsing task files"""
-    
+
     @abstractmethod
     def parse_task_file(self, file_path: str) -> Task:
         """Parse a .task.md file into a Task object"""
         pass
-    
+
     @abstractmethod
-    def validate_task_format(self, file_path: str) -> List[str]:
+    def validate_task_format(self, file_path: str) -> list[str]:
         """Validate task file format and return errors"""
         pass
 
+
 class ILlamaMediator(ABC):
     """Interface for local LLAMA integration"""
-    
+
     @abstractmethod
-    def parse_task(self, task_content: str) -> Dict[str, Any]:
+    def parse_task(self, task_content: str) -> dict[str, Any]:
         """Parse task content using LLAMA"""
         pass
-    
+
     @abstractmethod
-    def create_claude_prompt(self, parsed_task: Dict[str, Any]) -> str:
+    def create_claude_prompt(self, parsed_task: dict[str, Any]) -> str:
         """Create Claude-optimized prompt"""
         pass
-    
+
     @abstractmethod
     def summarize_result(self, result: TaskResult, original_task: Task) -> str:
         """Summarize task result for user notification"""
         pass
 
+
 class IValidationEngine(ABC):
     """Interface for validation operations"""
-    
+
     @abstractmethod
-    def validate_llama_output(self, input_text: str, output: str, task_type: TaskType) -> ValidationResult:
+    def validate_llama_output(
+        self, input_text: str, output: str, task_type: TaskType
+    ) -> ValidationResult:
         """Validate LLAMA's output for hallucinations"""
         pass
-    
+
     @abstractmethod
-    def validate_task_result(self, result: TaskResult, expected_files: List[str]) -> ValidationResult:
+    def validate_task_result(
+        self, result: TaskResult, expected_files: list[str]
+    ) -> ValidationResult:
         """Validate task execution result"""
         pass
 
+
 class ITelegramInterface(ABC):
     """Interface for Telegram bot operations"""
-    
+
     @abstractmethod
     async def notify_completion(self, task_id: str, summary: str, success: bool):
         """Notify user of task completion"""
         pass
-    
+
     @abstractmethod
     async def notify_error(self, error_message: str):
         """Notify user of system errors"""
         pass
-    
+
     @abstractmethod
     async def handle_task_command(self, task_description: str) -> str:
         """Handle /task command and return task ID"""
         pass
 
+
 class IFileWatcher(ABC):
     """Interface for file system monitoring"""
-    
+
     @abstractmethod
     def start(self, callback):
         """Start watching for new task files"""
         pass
-    
+
     @abstractmethod
     def stop(self):
         """Stop file watching"""
         pass
+
 
 class SessionStatus(Enum):
     IDLE = "idle"
@@ -167,6 +187,7 @@ class SessionStatus(Enum):
     PAUSED_PINNED_NODE_OFFLINE = "paused_pinned_node_offline"
     PINNED_NODE_OFFLINE = "pinned_node_offline"
 
+
 @dataclass(frozen=True)
 class SessionOrigin:
     """Transport-neutral tag describing where a session came from.
@@ -175,48 +196,50 @@ class SessionOrigin:
     routing policy — see docs/COCKPIT_REFACTOR_SPEC.md §B.0. Defaults reproduce
     today's behavior so existing sessions are unchanged.
     """
-    channel: str = "telegram"   # "telegram" | "web" | "cli" | future surfaces
-    kind: str = "user"          # "user" | "cron" | "subagent" (future workflow)
+
+    channel: str = "telegram"  # "telegram" | "web" | "cli" | future surfaces
+    kind: str = "user"  # "user" | "cron" | "subagent" (future workflow)
 
 
 @dataclass
 class Session:
     """Gateway session — maps a Telegram conversation to a backend coding agent session."""
+
     session_id: str
-    backend: str                        # "claude" | "codex"
-    repo_path: str                      # working directory / repo root
+    backend: str  # "claude" | "codex"
+    repo_path: str  # working directory / repo root
     status: SessionStatus
     created_at: str
     updated_at: str
     machine_id: str = ""
-    backend_session_id: str = ""        # native session ID returned by the backend
-    model: Optional[str] = None         # picked model name; None = use backend default
-    effort: Optional[str] = None        # thinking/reasoning effort; None = backend default
+    backend_session_id: str = ""  # native session ID returned by the backend
+    model: str | None = None  # picked model name; None = use backend default
+    effort: str | None = None  # thinking/reasoning effort; None = backend default
     last_task_id: str = ""
     last_artifact_path: str = ""
     last_summary: str = ""
     last_user_message: str = ""
     last_result_summary: str = ""
-    last_files_modified: List[str] = None
-    telegram_chat_id: Optional[int] = None
-    telegram_thread_id: Optional[int] = None
-    owner_user_id: Optional[int] = None
-    task_history: List[Dict[str, Any]] = None  # [{task_id, timestamp, success, execution_time}]
-    origin: Optional[SessionOrigin] = None      # where the session came from; defaults telegram/user
+    last_files_modified: list[str] = None
+    telegram_chat_id: int | None = None
+    telegram_thread_id: int | None = None
+    owner_user_id: int | None = None
+    task_history: list[dict[str, Any]] = None  # [{task_id, timestamp, success, execution_time}]
+    origin: SessionOrigin | None = None  # where the session came from; defaults telegram/user
 
     # Driver state (P0 replacement engine)
-    driver_type: str = ""               # "sdk" | "print_resume" | "" (unknown/legacy)
-    driver_status: str = ""             # "live" | "lost" | "closed" | ""
-    cache_health: str = "unknown"       # "unknown" | "healthy" | "unhealthy"
+    driver_type: str = ""  # "sdk" | "print_resume" | "" (unknown/legacy)
+    driver_status: str = ""  # "live" | "lost" | "closed" | ""
+    cache_health: str = "unknown"  # "unknown" | "healthy" | "unhealthy"
     cache_unhealthy_count: int = 0
-    previous_backend_session_ids: List[str] = None  # history when rolling over
+    previous_backend_session_ids: list[str] = None  # history when rolling over
 
     # [A36] Durable Case affiliation. A session attached to (or opened for) a
     # managed Case carries its flow_run_id + role here so membership survives
     # across turns — set on attach/open, cleared on Case close (A37). None ⇒ the
     # session is standalone (Pattern A: many Tasks, no Case).
-    current_case_id: Optional[str] = None
-    case_role: Optional[str] = None     # "manager" | "worker" | "reviewer"
+    current_case_id: str | None = None
+    case_role: str | None = None  # "manager" | "worker" | "reviewer"
 
     # [Worker role] EXPLICIT, opt-in role-boot signal — distinct from `case_role`.
     # Set at session-create time by dispatch_worker(role='worker'); read by the
@@ -224,7 +247,7 @@ class Session:
     # `case_role` on purpose: every Case-joined worker already carries
     # case_role='worker' and must stay tier-0 (role-less). Only this field opts a
     # worker into a role-ful boot. None ⇒ byte-identical legacy default.
-    role_boot: Optional[str] = None     # "worker" | None
+    role_boot: str | None = None  # "worker" | None
 
     # [Session-fork] Session→session lineage. When a session is forked (continue a
     # stalled thread as a fresh session), the new session records the id of the one
@@ -232,7 +255,7 @@ class Session:
     # is INDEPENDENT of Case membership (current_case_id/case_role) and behavioral
     # role (role_boot), so a fork never collides with Manager/Worker semantics.
     # INSERT-seeded at create time, read-only after. None ⇒ not a continuation.
-    continued_from: Optional[str] = None
+    continued_from: str | None = None
 
     # Operator keep marker. This is intentionally NOT mesh affinity pinning
     # (`machine_id`); it only records that the operator wants this session easy to
@@ -256,26 +279,27 @@ class ExecutionTelemetry:
     """Bounded telemetry summary returned alongside a backend result."""
 
     invocation_id: str
-    events: List[Dict[str, Any]] = field(default_factory=list)
-    coverage: Dict[str, str] = field(default_factory=dict)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    coverage: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ExecutionResult:
     """Result returned by a CodingBackend after one turn."""
+
     success: bool
     output: str
-    backend_session_id: str = ""   # native session ID to store for next resume
-    files_modified: List[str] = None
-    errors: List[str] = None
+    backend_session_id: str = ""  # native session ID to store for next resume
+    files_modified: list[str] = None
+    errors: list[str] = None
     execution_time: float = 0.0
     raw_stdout: str = ""
     raw_stderr: str = ""
     parsed_output: Any = None
     return_code: int = 0
-    file_changes: List[Dict[str, Any]] = None
-    error_class: str = ""   # categorised failure reason, e.g. "permission_block"
-    telemetry: Optional[ExecutionTelemetry] = None
+    file_changes: list[dict[str, Any]] = None
+    error_class: str = ""  # categorised failure reason, e.g. "permission_block"
+    telemetry: ExecutionTelemetry | None = None
 
     def __post_init__(self):
         if self.files_modified is None:
@@ -291,23 +315,38 @@ class CodingBackend(ABC):
 
     @abstractmethod
     def create_session(
-        self, session: "Session", *, turn: "TurnControl", telemetry_context: Any = None, telemetry_sink: Any = None
+        self,
+        session: "Session",
+        *,
+        turn: "TurnControl",
+        telemetry_context: Any = None,
+        telemetry_sink: Any = None,
     ) -> ExecutionResult:
         """Start a new session — runs the first turn with no prior context."""
         pass
 
     @abstractmethod
     def resume_session(
-        self, session: "Session", message: str, *, turn: "TurnControl", telemetry_context: Any = None,
-        telemetry_sink: Any = None
+        self,
+        session: "Session",
+        message: str,
+        *,
+        turn: "TurnControl",
+        telemetry_context: Any = None,
+        telemetry_sink: Any = None,
     ) -> ExecutionResult:
         """Continue an existing session using the backend's native resume mechanism."""
         pass
 
     @abstractmethod
     def run_oneoff(
-        self, cwd: str, message: str, *, turn: Optional[TurnControl] = None, telemetry_context: Any = None,
-        telemetry_sink: Any = None
+        self,
+        cwd: str,
+        message: str,
+        *,
+        turn: TurnControl | None = None,
+        telemetry_context: Any = None,
+        telemetry_sink: Any = None,
     ) -> ExecutionResult:
         """Run a single stateless turn with no session tracking."""
         pass
@@ -323,18 +362,29 @@ class CodingBackend(ABC):
         pass
 
     def compact_session(
-        self, session: "Session", *, turn: "TurnControl",
-        telemetry_context: Any = None, telemetry_sink: Any = None,
+        self,
+        session: "Session",
+        *,
+        turn: "TurnControl",
+        telemetry_context: Any = None,
+        telemetry_sink: Any = None,
     ) -> ExecutionResult:
         """Compact native context without interrupting another turn."""
         from src.control.turn_queue import ManagedUnsupportedError
 
         raise ManagedUnsupportedError(
-            "backend has no compaction operation", backend=type(self).__name__,
+            "backend has no compaction operation",
+            backend=type(self).__name__,
         )
 
-    def recover_turn(self, session: "Session", *, turn_uuid: str, native_claim: Mapping[str, object],
-                     cancel_requested: bool = False) -> ExecutionResult | None:
+    def recover_turn(
+        self,
+        session: "Session",
+        *,
+        turn_uuid: str,
+        native_claim: Mapping[str, object],
+        cancel_requested: bool = False,
+    ) -> ExecutionResult | None:
         """Recover a durably identified attempt without submitting a new prompt."""
         from src.control.turn_queue import RecoveryRequiredError
 
@@ -352,37 +402,35 @@ class CodingBackend(ABC):
         (unknown ⇒ not quiescent, fail closed)."""
         return False
 
-    def quiescence_reason(self, session: "Session") -> Optional[str]:
+    def quiescence_reason(self, session: "Session") -> str | None:
         """[A82 pre-cutover, m2] Why the last :meth:`is_quiescent` for
         ``session`` was False (short, operator-visible), or None if unknown.
         Default: None (the carrier then reports a generic reason)."""
         return None
 
-    def provision_sender_capability(self, session_id: str, token: Optional[str]) -> bool:
+    def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Give (or, with ``None``, withdraw) the session's scoped
         ``send_instruction`` capability to THIS backend instance — memory only,
         per session, never global env/config. Returns True iff the backend
         supports a per-session sender tool. Default: unsupported."""
         return False
 
-
     # [A82 Stage 4b] Producer 2 — managed compaction + operator cancel.
-
 
 
 class ITaskOrchestrator(ABC):
     """Main orchestrator interface"""
-    
+
     @abstractmethod
     async def start(self):
         """Start all system components"""
         pass
-    
+
     @abstractmethod
     async def stop(self):
         """Stop all system components"""
         pass
-    
+
     @abstractmethod
     async def process_task(self, task: Task) -> TaskResult:
         """Process a single task through the complete pipeline"""
@@ -392,17 +440,19 @@ class ITaskOrchestrator(ABC):
     async def submit_instruction(
         self,
         description: str,
-        task_type: Optional[str] = None,
-        target_files: List[str] = None,
-        session_id: Optional[str] = None,
-        cwd: Optional[str] = None,
+        task_type: str | None = None,
+        target_files: list[str] = None,
+        session_id: str | None = None,
+        cwd: str | None = None,
         source: str = "runtime",
-        extra_metadata: Optional[Dict[str, Any]] = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> str:
         """Queue an instruction directly without writing a compatibility task file."""
         pass
-    
+
     @abstractmethod
-    def create_task_from_description(self, description: str, task_type: str = None, target_files: List[str] = None) -> str:
+    def create_task_from_description(
+        self, description: str, task_type: str = None, target_files: list[str] = None
+    ) -> str:
         """Compatibility helper that writes a .task.md file for external ingestion."""
         pass

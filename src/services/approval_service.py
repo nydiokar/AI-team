@@ -26,11 +26,14 @@ Separation of concerns
 - The DISPATCH callback is INJECTED (no orchestrator import) so there is no import
   cycle; the orchestrator/control layer wires "on approve, do X".
 """
+
 from __future__ import annotations
 
+import builtins
 import logging
 import uuid
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
@@ -41,7 +44,7 @@ logger = logging.getLogger(__name__)
 # Called when an approval is APPROVED, with the approval row. May be sync or
 # async; the resolver awaits it if it returns an awaitable. Optional — a service
 # wired without one is a pure queue (the demo/queue case).
-OnApprove = Callable[[Dict[str, Any]], Optional[Awaitable[None]]]
+OnApprove = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
 class ApprovalService:
@@ -50,8 +53,8 @@ class ApprovalService:
     def __init__(
         self,
         db,
-        workflow: Optional[WorkflowService] = None,
-        on_approve: Optional[OnApprove] = None,
+        workflow: WorkflowService | None = None,
+        on_approve: OnApprove | None = None,
     ) -> None:
         self._db = db
         self._workflow = workflow or WorkflowService()
@@ -63,14 +66,14 @@ class ApprovalService:
         self,
         *,
         action: str,
-        session_id: Optional[str] = None,
-        task_id: Optional[str] = None,
+        session_id: str | None = None,
+        task_id: str | None = None,
         risk: str = "medium",
         reversible: bool = True,
         requested_by: str = "",
-        payload: Optional[Dict[str, Any]] = None,
-        expires_at: Optional[str] = None,
-        case_id: Optional[str] = None,
+        payload: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+        case_id: str | None = None,
     ) -> CommandResult:
         """Record a pending approval and emit ``approval.requested``.
 
@@ -102,15 +105,20 @@ class ApprovalService:
         # truth for the event name + correlation).
         if session_id:
             self._workflow.approval_requested(
-                session_id=session_id, action=action,
-                task_id=task_id, requested_by=requested_by,
+                session_id=session_id,
+                action=action,
+                task_id=task_id,
+                requested_by=requested_by,
             )
         # [A29] Record the approval on the case substrate (deferred A26 seam):
         # link approval→flow + append `approval.requested`. Best-effort/isolated
         # and flag-guarded — it can NEVER affect the approval gate itself.
         self._record_approval_flow(
-            approval_id=approval_id, task_id=task_id, case_id=case_id,
-            event_type="approval.requested", actor="system",
+            approval_id=approval_id,
+            task_id=task_id,
+            case_id=case_id,
+            event_type="approval.requested",
+            actor="system",
             to_state="pending",
         )
         # The id is what the caller needs; carry it in reason ONLY here where it
@@ -123,11 +131,11 @@ class ApprovalService:
         self,
         *,
         approval_id: str,
-        task_id: Optional[str],
+        task_id: str | None,
         event_type: str,
         actor: str,
-        to_state: Optional[str] = None,
-        case_id: Optional[str] = None,
+        to_state: str | None = None,
+        case_id: str | None = None,
     ) -> None:
         """Best-effort Work-substrate record for an approval lifecycle change.
 
@@ -146,17 +154,26 @@ class ApprovalService:
                 return
             # Idempotent link (unique-keyed); safe to repeat across request/resolve.
             self._db.create_flow_link(
-                flow_run_id, "approval", approval_id, "approval",
+                flow_run_id,
+                "approval",
+                approval_id,
+                "approval",
                 created_by="system",
             )
             self._db.append_flow_event(
-                flow_run_id, event_type, actor,
-                to_state=to_state, entity_type="approval", entity_id=approval_id,
+                flow_run_id,
+                event_type,
+                actor,
+                to_state=to_state,
+                entity_type="approval",
+                entity_id=approval_id,
             )
         except Exception as e:
             logger.warning(
                 "event=approval_flow_record_failed approval_id=%s type=%s err=%s",
-                approval_id, event_type, e,
+                approval_id,
+                event_type,
+                e,
             )
 
     # -- resolve -----------------------------------------------------------
@@ -206,13 +223,16 @@ class ApprovalService:
         resolved_case_id = None
         try:
             import json as _json
+
             resolved_case_id = _json.loads(existing.get("payload") or "{}").get("case_id")
         except Exception:
             resolved_case_id = None
         self._record_approval_flow(
-            approval_id=approval_id, task_id=existing.get("task_id"),
+            approval_id=approval_id,
+            task_id=existing.get("task_id"),
             case_id=resolved_case_id,
-            event_type="approval.resolved", actor="operator",
+            event_type="approval.resolved",
+            actor="operator",
             to_state=decision,
         )
 
@@ -226,11 +246,11 @@ class ApprovalService:
 
     # -- reads -------------------------------------------------------------
 
-    def pending(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def pending(self, limit: int = 50) -> builtins.list[dict[str, Any]]:
         return self._db.list_approvals(status="pending", limit=limit)
 
-    def list(self, status: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def list(self, status: str | None = None, limit: int = 50) -> builtins.list[dict[str, Any]]:
         return self._db.list_approvals(status=status, limit=limit)
 
-    def get(self, approval_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, approval_id: str) -> dict[str, Any] | None:
         return self._db.get_approval(approval_id)

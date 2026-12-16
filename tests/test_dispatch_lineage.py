@@ -25,13 +25,13 @@ import pytest
 
 import src.control.db as db_module
 from src.control.db import MeshDB
-from src.core.interfaces import Task, TaskType, TaskPriority, TaskStatus
+from src.core.interfaces import Task, TaskPriority, TaskStatus, TaskType
 from src.orchestrator import TaskOrchestrator
-
 
 # --------------------------------------------------------------------------- #
 # Fixtures / helpers
 # --------------------------------------------------------------------------- #
+
 
 def _orch() -> TaskOrchestrator:
     """A bare orchestrator: the lineage methods use only class attrs + the flag,
@@ -67,6 +67,7 @@ def db(tmp_path, monkeypatch) -> MeshDB:
 # (1) Flag ON: child flow_runs row records the parent linkage
 # --------------------------------------------------------------------------- #
 
+
 def test_child_row_gets_lineage(db):
     """A parent that already has a flow_run (its id stashed under
     _FLOW_RUN_META_KEY) dispatches a child; the child's row records all three
@@ -79,16 +80,14 @@ def test_child_row_gets_lineage(db):
     parent = _task("task_parent", {TaskOrchestrator._FLOW_RUN_META_KEY: parent_fr})
 
     child = _task("task_child")
-    orch._stamp_child_dispatch_lineage(
-        child, parent, dispatch_file=".ai/dispatch/AGENT_99_DEMO.md"
-    )
+    orch._stamp_child_dispatch_lineage(child, parent, dispatch_file=".ai/dispatch/AGENT_99_DEMO.md")
 
     child_fr = orch._record_flow_run_start(child)
     assert child_fr is not None
 
     row = db.get_flow_run(child_fr)
     assert row["parent_flow_run_id"] == parent_fr
-    assert row["dispatched_by"] == "task_parent"          # defaulted to parent id
+    assert row["dispatched_by"] == "task_parent"  # defaulted to parent id
     assert row["dispatch_file"] == ".ai/dispatch/AGENT_99_DEMO.md"
     # ON path writes the §11 initial stage, not the legacy value.
     assert row["current_stage"] == "intent"
@@ -149,6 +148,7 @@ def test_explicit_dispatched_by_wins(db):
 # (2) Flag OFF: stamping is a no-op; columns stay NULL; byte-identical create
 # --------------------------------------------------------------------------- #
 
+
 def test_lineage_fields_empty_for_unstamped_task():
     """An unstamped task yields no lineage kwargs ⇒ NULL columns."""
     orch = _orch()
@@ -158,6 +158,7 @@ def test_lineage_fields_empty_for_unstamped_task():
 # --------------------------------------------------------------------------- #
 # (3) Reverse lookup: parent → children
 # --------------------------------------------------------------------------- #
+
 
 def test_reverse_lookup_parent_to_children(db):
     """Given a parent flow_run, list the child flows it dispatched, in order."""
@@ -196,6 +197,7 @@ def test_reverse_lookup_empty_when_no_children(db):
 # --------------------------------------------------------------------------- #
 # (4) A forced DB write failure never raises into the dispatch path
 # --------------------------------------------------------------------------- #
+
 
 def test_db_write_failure_does_not_raise(db, monkeypatch):
     """If create_flow_run blows up, _record_flow_run_start swallows it and

@@ -5,6 +5,7 @@ gateway (it must be able to record an outage even when the gateway itself is
 unresponsive), so these tests exercise it the same way: raw sqlite3 inserts,
 never MeshDB write helpers (the gateway has none — it's read-only here).
 """
+
 import sqlite3
 
 import pytest
@@ -12,7 +13,6 @@ from fastapi.testclient import TestClient
 
 from src.control import control_api
 from src.control.db import MeshDB
-
 
 TOKEN = "test-alerts-token"
 
@@ -38,16 +38,24 @@ def _insert(db_path, kind, message, detail, opened_at, resolved_at=None):
 def test_migration_creates_table(db):
     # The migration must have run — an external writer's own defensive
     # CREATE TABLE IF NOT EXISTS is a safety net, not the primary path.
-    row = db._conn().execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='system_alerts'"
-    ).fetchone()
+    row = (
+        db._conn()
+        .execute("SELECT name FROM sqlite_master WHERE type='table' AND name='system_alerts'")
+        .fetchone()
+    )
     assert row is not None
 
 
 def test_list_recent_system_alerts_orders_newest_first(db):
     path = str(db._path)
     _insert(path, "unresponsive", "gateway /health http=000", "stack...", "2026-08-21T12:50:00Z")
-    _insert(path, "process_down", "pm2 ai-team-gateway status=stopped", "traceback...", "2026-08-21T13:00:00Z")
+    _insert(
+        path,
+        "process_down",
+        "pm2 ai-team-gateway status=stopped",
+        "traceback...",
+        "2026-08-21T13:00:00Z",
+    )
 
     alerts = db.list_recent_system_alerts(limit=20)
     assert [a["kind"] for a in alerts] == ["process_down", "unresponsive"]
@@ -69,6 +77,7 @@ def test_list_recent_system_alerts_respects_limit(db):
 # ---------------------------------------------------------------------------
 # Control API
 # ---------------------------------------------------------------------------
+
 
 class _StubOrchestrator:
     pass
@@ -102,8 +111,10 @@ def test_system_alerts_empty(client):
 
 def test_system_alerts_returns_rows(client):
     _insert(
-        str(client._test_db._path), "unresponsive",
-        "gateway /health http=000", "main-thread stack: prune_snapshots(...)",
+        str(client._test_db._path),
+        "unresponsive",
+        "gateway /health http=000",
+        "main-thread stack: prune_snapshots(...)",
         "2026-08-21T12:50:00Z",
     )
     r = client.get("/api/system-alerts", headers=_auth())

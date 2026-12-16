@@ -89,9 +89,7 @@ def test_duplicate_batch_upload_does_not_duplicate_accounting(tmp_path, monkeypa
     assert count == 1
 
 
-def test_encoded_payload_size_is_enforced_without_content_length(
-    tmp_path, monkeypatch
-):
+def test_encoded_payload_size_is_enforced_without_content_length(tmp_path, monkeypatch):
     from config import config
 
     db = MeshDB(str(tmp_path / "mesh.db"))
@@ -150,6 +148,7 @@ def test_drain_projection_is_bounded_for_fairness():
     """A backlog must not be projected in one lock-hogging shot: each drain takes
     at most ``max_turns`` and leaves the rest queued for the next tick."""
     import src.control.task_server as ts
+
     ts._drain_projection()  # clear leaked state
     ts._enqueue_projection([f"turn_{i}" for i in range(60)], [])
 

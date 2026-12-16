@@ -26,9 +26,14 @@ class InvalidTranscript(ValueError):
 class RecoveryObservationError(RecoveryRequiredError):
     """The original attempt is still recoverable, or its native state is ambiguous."""
 
-    def __init__(self, reason: str, *, kind: Literal["transient", "ambiguity"] = "transient",
-                 native_state: Literal["unknown", "active", "quiescent"] = "unknown",
-                 partial: str = "") -> None:
+    def __init__(
+        self,
+        reason: str,
+        *,
+        kind: Literal["transient", "ambiguity"] = "transient",
+        native_state: Literal["unknown", "active", "quiescent"] = "unknown",
+        partial: str = "",
+    ) -> None:
         super().__init__(reason[:500])
         self.kind = kind
         self.native_state = native_state
@@ -63,11 +68,17 @@ def validate_history_page(page: object, *, wire: bool = False) -> list:
         if not isinstance(token, str) or not 1 <= len(token) <= 512 or not messages:
             raise InvalidTranscript("invalid OpenCode history cursor")
         try:
-            decoded = json.loads(base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True))
+            decoded = json.loads(
+                base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+            )
         except (ValueError, UnicodeError, binascii.Error) as exc:
             raise InvalidTranscript("invalid OpenCode history cursor encoding") from exc
         anchor = messages[index]
-        if not isinstance(anchor, dict) or decoded != {"id": anchor.get("id"), "order": "desc", "direction": direction}:
+        if not isinstance(anchor, dict) or decoded != {
+            "id": anchor.get("id"),
+            "order": "desc",
+            "direction": direction,
+        }:
             raise InvalidTranscript("inconsistent OpenCode history cursor anchor")
     return messages
 
@@ -81,8 +92,7 @@ def _msg_diag(item: object) -> str:
     role = item.get("role")
     metadata = item.get("metadata")
     owner = isinstance(metadata, dict) and OWNER_KEY in metadata
-    parts = [f"id={_field_diag(identity)}",
-             f"type={_field_diag(kind)}"]
+    parts = [f"id={_field_diag(identity)}", f"type={_field_diag(kind)}"]
     if isinstance(role, str):
         parts.append(f"role={_field_diag(role)}")
     if isinstance(reason, str):
@@ -114,7 +124,9 @@ def _nearby_diag(messages: list, index: int, *, window: int = 2) -> str:
     return "[" + ", ".join(nearby) + "]" if nearby else "[]"
 
 
-def _foreign_ingress(kind: str, item: dict, *, compaction: bool, private_writer: bool) -> str | None:
+def _foreign_ingress(
+    kind: str, item: dict, *, compaction: bool, private_writer: bool
+) -> str | None:
     """Return a reason when a message proves foreign/ambiguous ownership, else None.
 
     Unknown kinds default to ignorable unless they prove foreign ingress or
@@ -145,7 +157,12 @@ def _foreign_ingress(kind: str, item: dict, *, compaction: bool, private_writer:
 
 
 def native_outcome(
-    page: object, item_id: str, turn_uuid: str, *, compaction: bool, predecessor: str,
+    page: object,
+    item_id: str,
+    turn_uuid: str,
+    *,
+    compaction: bool,
+    predecessor: str,
     private_writer: bool = False,
 ) -> NativeOutcome:
     """Read the documented input-to-idle interval in a fenced native session.
@@ -167,9 +184,16 @@ def native_outcome(
             raise InvalidTranscript(f"invalid OpenCode message at index {index}")
         identity = item.get("id")
         kind = item.get("type")
-        if not isinstance(identity, str) or not identity or not isinstance(kind, str) or not kind or identity in seen:
+        if (
+            not isinstance(identity, str)
+            or not identity
+            or not isinstance(kind, str)
+            or not kind
+            or identity in seen
+        ):
             raise InvalidTranscript(
-                f"invalid or repeated OpenCode message identity: {_msg_diag(item)} nearby={_nearby_diag(messages, index)}")
+                f"invalid or repeated OpenCode message identity: {_msg_diag(item)} nearby={_nearby_diag(messages, index)}"
+            )
         seen.add(identity)
         if identity == item_id:
             input_index = index
@@ -182,14 +206,19 @@ def native_outcome(
             raise InvalidTranscript(f"OpenCode compaction identity mismatch: {_msg_diag(item)}")
     else:
         metadata = item.get("metadata")
-        if item["type"] != "user" or not isinstance(metadata, dict) or metadata.get(OWNER_KEY) != turn_uuid:
+        if (
+            item["type"] != "user"
+            or not isinstance(metadata, dict)
+            or metadata.get(OWNER_KEY) != turn_uuid
+        ):
             raise InvalidTranscript(f"OpenCode input identity mismatch: {_msg_diag(item)}")
-    older = messages[input_index + 1:input_index + 2]
+    older = messages[input_index + 1 : input_index + 2]
     if predecessor:
         if not older or older[0]["id"] != predecessor:
             actual = _msg_diag(older[0]) if older else "none"
             raise InvalidTranscript(
-                f"OpenCode input does not follow its admission checkpoint: expected={_field_diag(predecessor)} actual={actual}")
+                f"OpenCode input does not follow its admission checkpoint: expected={_field_diag(predecessor)} actual={actual}"
+            )
     elif older or page["cursor"].get("next"):
         raise InvalidTranscript("OpenCode input does not follow an empty admission checkpoint")
 
@@ -202,40 +231,58 @@ def native_outcome(
         kind = step["type"]
         if kind == "idle":
             if index != 0 and not private_writer:
-                raise InvalidTranscript("unexpected native message after the idle boundary", tuple(assistants))
+                raise InvalidTranscript(
+                    "unexpected native message after the idle boundary", tuple(assistants)
+                )
             terminal = step
             break
         ingress = _foreign_ingress(kind, step, compaction=compaction, private_writer=private_writer)
         if ingress is not None:
             raise InvalidTranscript(
                 f"unexpected native message inside the owned execution: {ingress}; "
-                f"{_msg_diag(step)} nearby={_nearby_diag(messages, index)}", tuple(assistants))
+                f"{_msg_diag(step)} nearby={_nearby_diag(messages, index)}",
+                tuple(assistants),
+            )
         if kind == "assistant":
             assistants.append(step)
     if terminal is None:
         return NativeOutcome(state="running", assistants=tuple(assistants))
     outcome = terminal.get("outcome")
     if outcome not in ("succeeded", "failed", "interrupted"):
-        raise InvalidTranscript(f"invalid OpenCode idle outcome: {_msg_diag(terminal)}", tuple(assistants))
+        raise InvalidTranscript(
+            f"invalid OpenCode idle outcome: {_msg_diag(terminal)}", tuple(assistants)
+        )
     if compaction:
         status = item.get("status")
         if status not in ("completed", "failed"):
-            raise InvalidTranscript(f"OpenCode compaction settled without a terminal summary: {_msg_diag(item)}")
-    if outcome == "succeeded" and not compaction and (
-        not assistants or assistants[-1].get("finish") in (None, "tool-calls")
+            raise InvalidTranscript(
+                f"OpenCode compaction settled without a terminal summary: {_msg_diag(item)}"
+            )
+    if (
+        outcome == "succeeded"
+        and not compaction
+        and (not assistants or assistants[-1].get("finish") in (None, "tool-calls"))
     ):
         last = _msg_diag(assistants[-1]) if assistants else "none"
         raise InvalidTranscript(
             f"OpenCode success has no terminal assistant step: terminal={_msg_diag(terminal)} last_assistant={last}",
-            tuple(assistants))
-    return NativeOutcome(state="completed", terminal=terminal, assistants=tuple(assistants),
-                         compaction=item if compaction else None)
+            tuple(assistants),
+        )
+    return NativeOutcome(
+        state="completed",
+        terminal=terminal,
+        assistants=tuple(assistants),
+        compaction=item if compaction else None,
+    )
 
 
 def assistant_text(assistants: tuple[dict, ...]) -> str:
     return "".join(
-        part["text"] for step in assistants
+        part["text"]
+        for step in assistants
         if isinstance(content := step.get("content"), list)
-        for part in content if isinstance(part, dict) and part.get("type") == "text"
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
         and isinstance(part.get("text"), str)
     ).strip()

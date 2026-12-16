@@ -9,7 +9,6 @@ from src.core.task_state_truth import (
 )
 from tests.stage8a_legacy import claim_pre_cutover, enqueue_pre_cutover
 
-
 NOW = datetime(2026, 7, 1, 12, 0, 0)
 
 
@@ -241,7 +240,13 @@ def test_state_derivation_distinguishes_non_terminal_authority_states() -> None:
         (
             "waiting_for_input",
             {"status": "pending"},
-            {"session_row": {"session_id": "sess_vocab", "status": "awaiting_input", "updated_at": NOW.isoformat()}},
+            {
+                "session_row": {
+                    "session_id": "sess_vocab",
+                    "status": "awaiting_input",
+                    "updated_at": NOW.isoformat(),
+                }
+            },
             "waiting_for_input",
         ),
         (
@@ -265,7 +270,13 @@ def test_state_derivation_distinguishes_non_terminal_authority_states() -> None:
         (
             "backend_running",
             {"status": "processing"},
-            {"telemetry_turn": {"turn_id": "task_vocab", "final_status": "running", "updated_at": NOW.isoformat()}},
+            {
+                "telemetry_turn": {
+                    "turn_id": "task_vocab",
+                    "final_status": "running",
+                    "updated_at": NOW.isoformat(),
+                }
+            },
             "backend_running",
         ),
         (

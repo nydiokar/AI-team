@@ -16,6 +16,7 @@ terminal txn on EVERY terminal path, so no ledger backfill is needed. What remai
 here: reconcile resolves from task truth, and recovery still emits the durable
 ``task.finished`` fact onto the Case resolved from task lineage.
 """
+
 import asyncio
 import json
 import types
@@ -34,6 +35,7 @@ def _orch() -> TaskOrchestrator:
 
 def _patch_db(monkeypatch, db) -> None:
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
@@ -48,6 +50,7 @@ def _finished(db: MeshDB, case_id: str):
 
 
 # --- A46 per-task waits also covered, end to end via reconcile ------------------
+
 
 def test_reconcile_resolves_from_task_truth(tmp_path, monkeypatch):
     """A104: the inbox row is written in the child's TERMINAL txn, whichever path
@@ -70,6 +73,7 @@ def test_reconcile_resolves_from_task_truth(tmp_path, monkeypatch):
 
 
 # --- cross-path invariant: a task id ALONE must reach the right Case ------------
+
 
 def test_emit_task_finished_resolves_case_from_lineage(tmp_path, monkeypatch):
     # The seam the recovery path depends on: given ONLY a task id (no flow_run_id
@@ -112,9 +116,15 @@ def test_recover_completed_session_emits_task_finished(tmp_path, monkeypatch):
     orch._emit_event = lambda *a, **k: None
 
     session = types.SimpleNamespace(
-        session_id="sess-w", status=None, last_result_summary="",
-        last_files_modified=[], backend_session_id="", last_artifact_path="",
-        task_history=[], last_user_message="do it", telegram_chat_id=None,
+        session_id="sess-w",
+        status=None,
+        last_result_summary="",
+        last_files_modified=[],
+        backend_session_id="",
+        last_artifact_path="",
+        task_history=[],
+        last_user_message="do it",
+        telegram_chat_id=None,
         backend="claude",
     )
     task_row = {"id": "task_rec", "result": json.dumps({"output": "done"}), "artifact_path": ""}

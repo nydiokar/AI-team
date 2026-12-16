@@ -31,27 +31,28 @@ import json
 import logging
 import re
 import sys
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any
 
 from src.core.timeutil import now_iso
-from pathlib import Path
-from typing import Any, Callable, Dict, Optional
 
 # ---------------------------------------------------------------------------
 # Module state — set once by init_logging()
 # ---------------------------------------------------------------------------
 
 _NODE_ID: str = ""
-_LOGS_DIR: Optional[Path] = None
+_LOGS_DIR: Path | None = None
 # Optional out-of-process fan-out for emitted events. A remote worker registers a
 # forwarder here so its live activity reaches the gateway that owns the SSE
 # stream (the worker's own events.ndjson is never tailed by the UI). Best-effort:
 # a forwarder must never break local NDJSON logging.
-_event_forwarder: Optional[Callable[[Dict[str, Any]], None]] = None
+_event_forwarder: Callable[[dict[str, Any]], None] | None = None
 
 
-def register_event_forwarder(fn: Optional[Callable[[Dict[str, Any]], None]]) -> None:
+def register_event_forwarder(fn: Callable[[dict[str, Any]], None] | None) -> None:
     """Install (or clear with ``None``) a best-effort per-event forwarder.
 
     ``fn`` receives a shallow copy of the emitted event payload dict and must not
@@ -61,16 +62,18 @@ def register_event_forwarder(fn: Optional[Callable[[Dict[str, Any]], None]]) -> 
     global _event_forwarder
     _event_forwarder = fn
 
+
 # Per-task correlation context. Set/cleared around a unit of work so the
 # formatter and emit_event can pick up task_id/session_id automatically.
-_log_context: "contextvars.ContextVar[Dict[str, str]]" = contextvars.ContextVar(
-    "log_context", default={}
+_log_context: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "log_context", default=None
 )
 
 
 # ---------------------------------------------------------------------------
 # Correlation context
 # ---------------------------------------------------------------------------
+
 
 def set_log_context(**fields: str) -> "contextvars.Token":
     """Merge correlation fields into the current context.
@@ -81,7 +84,7 @@ def set_log_context(**fields: str) -> "contextvars.Token":
     Supported accounting fields include ``turn_id``, ``invocation_id``, and
     ``backend``. ``task_id`` remains the compatibility alias for ``turn_id``.
     """
-    current = dict(_log_context.get())
+    current = dict(_log_context.get() or {})
     incoming = {k: v for k, v in fields.items() if v}
     current.update(incoming)
     # ``task_id`` and ``turn_id`` are aliases in this correlation envelope; the
@@ -113,13 +116,13 @@ def reset_log_context(token: "contextvars.Token") -> None:
 class log_context:
     """Context manager: scope correlation fields to a block.
 
-        with log_context(task_id=task.id, session_id=session.session_id):
-            ...  # every log line + emit_event in here carries these IDs
+    with log_context(task_id=task.id, session_id=session.session_id):
+        ...  # every log line + emit_event in here carries these IDs
     """
 
     def __init__(self, **fields: str) -> None:
         self._fields = fields
-        self._token: Optional[contextvars.Token] = None
+        self._token: contextvars.Token | None = None
 
     def __enter__(self) -> "log_context":
         self._token = set_log_context(**self._fields)
@@ -130,8 +133,8 @@ class log_context:
             reset_log_context(self._token)
 
 
-def _current_context() -> Dict[str, str]:
-    return dict(_log_context.get())
+def _current_context() -> dict[str, str]:
+    return dict(_log_context.get() or {})
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +182,7 @@ class RedactFilter(logging.Filter):
 # Formatter — bracketed-context human format
 # ---------------------------------------------------------------------------
 
+
 class _BracketedFormatter(logging.Formatter):
     """Produces:
 
@@ -190,7 +194,7 @@ class _BracketedFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
-        ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         ctx = _current_context()
         parts = []
         if _NODE_ID:
@@ -225,11 +229,12 @@ class _BracketedFormatter(logging.Formatter):
 # init_logging — single entry point for all processes
 # ---------------------------------------------------------------------------
 
+
 def init_logging(
     node_id: str,
     level: str = "INFO",
-    log_file: Optional[str] = None,
-    logs_dir: Optional[str] = None,
+    log_file: str | None = None,
+    logs_dir: str | None = None,
 ) -> None:
     """Configure root logging with the bracketed-context formatter + redaction.
 
@@ -297,6 +302,7 @@ def init_logging(
 # emit_event — process-agnostic structured NDJSON writer
 # ---------------------------------------------------------------------------
 
+
 def _events_path() -> Path:
     base = _LOGS_DIR if _LOGS_DIR is not None else Path("logs")
     return base / "events.ndjson"
@@ -305,9 +311,9 @@ def _events_path() -> Path:
 def emit_event(
     name: str,
     *,
-    node_id: Optional[str] = None,
-    session_id: Optional[str] = None,
-    task_id: Optional[str] = None,
+    node_id: str | None = None,
+    session_id: str | None = None,
+    task_id: str | None = None,
     **fields: Any,
 ) -> None:
     """Append one NDJSON event line to logs/events.ndjson. Never raises.
@@ -331,7 +337,7 @@ def emit_event(
     """
     try:
         ctx = _current_context()
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "timestamp": now_iso(),
             "event": name,
             "node_id": node_id or _NODE_ID or None,
@@ -379,7 +385,7 @@ def events_path() -> Path:
     return _events_path()
 
 
-def read_recent_events(limit: int = 100, *, since_offset: int = 0) -> Dict[str, Any]:
+def read_recent_events(limit: int = 100, *, since_offset: int = 0) -> dict[str, Any]:
     """Read up to ``limit`` most-recent events from events.ndjson. Never raises.
 
     Returns ``{"events": [...], "offset": <byte offset>}``. ``offset`` is a **raw
@@ -403,13 +409,13 @@ def read_recent_events(limit: int = 100, *, since_offset: int = 0) -> Dict[str, 
       * A partial trailing line (a writer mid-append) is not consumed; its bytes
         are excluded from the returned offset so the next poll re-reads it whole.
     """
-    result: Dict[str, Any] = {"events": [], "offset": since_offset}
+    result: dict[str, Any] = {"events": [], "offset": since_offset}
     try:
         path = _events_path()
         if not path.exists():
             return result
         with path.open("rb") as f:
-            f.seek(0, 2)            # SEEK_END
+            f.seek(0, 2)  # SEEK_END
             size = f.tell()
             if since_offset == size:
                 result["offset"] = size

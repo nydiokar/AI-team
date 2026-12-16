@@ -1,4 +1,5 @@
 """A105: cross-process hints, shared subscribers and recovery; no network/CLI."""
+
 from __future__ import annotations
 
 import asyncio
@@ -38,11 +39,15 @@ async def test_signal_during_pass_is_retained_and_cancellation_unsubscribes() ->
 async def test_internal_signal_requires_auth_and_empty_body(monkeypatch) -> None:
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "signal-test")
     app = control_api.build_control_api(SimpleNamespace())
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://gateway") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://gateway"
+    ) as client:
         with ts.subscribe_turn_changes() as changed:
             assert (await client.post("/internal/turn-signal")).status_code == 401
             headers = {"Authorization": "Bearer signal-test"}
-            assert (await client.post("/internal/turn-signal", headers=headers, content=b"garbage")).status_code == 413
+            assert (
+                await client.post("/internal/turn-signal", headers=headers, content=b"garbage")
+            ).status_code == 413
             assert not await changed.wait(0.01)
             response = await client.post("/internal/turn-signal", headers=headers)
             assert response.status_code == 202
@@ -61,7 +66,9 @@ async def test_sender_is_single_flight_and_retains_hint_during_send(monkeypatch)
         await release.wait()
 
     monkeypatch.setattr(transport, "_send_signal", send)
-    task = asyncio.create_task(transport.forward_turn_changes("http://gateway:9003/internal/turn-signal", "secret"))
+    task = asyncio.create_task(
+        transport.forward_turn_changes("http://gateway:9003/internal/turn-signal", "secret")
+    )
     try:
         await asyncio.sleep(0)
         for _ in range(1000):
@@ -90,7 +97,9 @@ async def test_sender_exception_does_not_log_request_credentials(monkeypatch, ca
     send = AsyncMock(side_effect=UnicodeError("credential-that-must-not-be-logged"))
     monkeypatch.setattr(transport, "_send_signal", send)
     caplog.set_level("DEBUG", logger=transport.__name__)
-    task = asyncio.create_task(transport.forward_turn_changes("http://gateway:9003/internal/turn-signal", "secret"))
+    task = asyncio.create_task(
+        transport.forward_turn_changes("http://gateway:9003/internal/turn-signal", "secret")
+    )
     try:
         await asyncio.sleep(0)
         ts.notify_turn_queue_changed()
@@ -105,7 +114,9 @@ async def test_sender_exception_does_not_log_request_credentials(monkeypatch, ca
 
 
 @pytest.mark.parametrize("loop_name", ["_wake_dispatcher_loop", "_managed_effects_loop"])
-async def test_consumers_react_before_poll_and_recover_without_signal(monkeypatch, loop_name) -> None:
+async def test_consumers_react_before_poll_and_recover_without_signal(
+    monkeypatch, loop_name
+) -> None:
     import src.control.db as db_mod
     from src.orchestrator import TaskOrchestrator
 
@@ -116,9 +127,12 @@ async def test_consumers_react_before_poll_and_recover_without_signal(monkeypatc
         calls += 1
         return 0
 
-    obj = SimpleNamespace(running=True, _wake_dispatcher_tick_once=passed,
-                          _drain_managed_turn_effects_once=passed)
-    monkeypatch.setattr(db_mod, "get_db", lambda: SimpleNamespace(any_session_enrolled=lambda: True))
+    obj = SimpleNamespace(
+        running=True, _wake_dispatcher_tick_once=passed, _drain_managed_turn_effects_once=passed
+    )
+    monkeypatch.setattr(
+        db_mod, "get_db", lambda: SimpleNamespace(any_session_enrolled=lambda: True)
+    )
     task = asyncio.create_task(getattr(TaskOrchestrator, loop_name)(obj, 30))
     try:
         async with asyncio.timeout(1):
@@ -152,7 +166,9 @@ async def test_signaled_effects_pass_checks_even_when_enrollment_is_empty(monkey
 
     drain = AsyncMock(return_value=0)
     obj = SimpleNamespace(running=True, _drain_managed_turn_effects_once=drain)
-    monkeypatch.setattr(db_mod, "get_db", lambda: SimpleNamespace(any_session_enrolled=lambda: False))
+    monkeypatch.setattr(
+        db_mod, "get_db", lambda: SimpleNamespace(any_session_enrolled=lambda: False)
+    )
     task = asyncio.create_task(TaskOrchestrator._managed_effects_loop(obj, 30))
     try:
         async with asyncio.timeout(1):
@@ -180,8 +196,9 @@ def test_consumer_loops_use_shared_subscription_only() -> None:
 async def test_http_sender_bounds_failures_and_closes_socket(monkeypatch, failure) -> None:
     from src.control import turn_signal_transport as transport
 
-    writer = SimpleNamespace(write=lambda data: None, drain=AsyncMock(),
-                             close=AsyncMock(), wait_closed=AsyncMock())
+    writer = SimpleNamespace(
+        write=lambda data: None, drain=AsyncMock(), close=AsyncMock(), wait_closed=AsyncMock()
+    )
     # StreamWriter.close is synchronous.
     closed: list[bool] = []
     writer.close = lambda: closed.append(True)
@@ -198,7 +215,9 @@ async def test_http_sender_bounds_failures_and_closes_socket(monkeypatch, failur
         connect.side_effect = OSError("gateway down")
     monkeypatch.setattr(asyncio, "open_connection", connect)
     monkeypatch.setattr(transport, "SIGNAL_TIMEOUT_SEC", 0.02)
-    task = asyncio.create_task(transport._send_signal("http://gateway:9003/internal/turn-signal", "secret"))
+    task = asyncio.create_task(
+        transport._send_signal("http://gateway:9003/internal/turn-signal", "secret")
+    )
     if failure == "cancel":
         await asyncio.sleep(0)
         task.cancel()
@@ -214,13 +233,18 @@ async def test_http_sender_request_is_empty_authenticated_and_has_no_redirect(mo
     from src.control import turn_signal_transport as transport
 
     requests: list[bytes] = []
-    writer = SimpleNamespace(write=requests.append, drain=AsyncMock(),
-                             close=lambda: None, wait_closed=AsyncMock())
+    writer = SimpleNamespace(
+        write=requests.append, drain=AsyncMock(), close=lambda: None, wait_closed=AsyncMock()
+    )
     reader = SimpleNamespace(readline=AsyncMock(return_value=b"HTTP/1.1 202 Accepted\r\n"))
     monkeypatch.setattr(asyncio, "open_connection", AsyncMock(return_value=(reader, writer)))
     await transport._send_signal("http://gateway:9003/internal/turn-signal", "secret")
-    assert requests == [(b"POST /internal/turn-signal HTTP/1.1\r\nHost: gateway:9003\r\n"
-                        b"Authorization: Bearer secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")]
+    assert requests == [
+        (
+            b"POST /internal/turn-signal HTTP/1.1\r\nHost: gateway:9003\r\n"
+            b"Authorization: Bearer secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    ]
 
 
 async def test_internal_signal_caps_concurrent_slow_reads_and_recovers(monkeypatch) -> None:
@@ -274,7 +298,9 @@ async def test_internal_signal_caps_concurrent_slow_reads_and_recovers(monkeypat
 
 
 @pytest.mark.parametrize("gateway_down", [False, True])
-def test_terminal_http_commit_reaches_real_inbox_and_scheduler_without_poll(tmp_path, monkeypatch, gateway_down) -> None:
+def test_terminal_http_commit_reaches_real_inbox_and_scheduler_without_poll(
+    tmp_path, monkeypatch, gateway_down
+) -> None:
     """H3: real result API → committed inbox → signal → wake admission/activation.
 
     The HTTP hop is in-process ASGI; paid backends and network are never used.
@@ -313,32 +339,57 @@ def test_terminal_http_commit_reaches_real_inbox_and_scheduler_without_poll(tmp_
         gateway_app = control_api.build_control_api(obj)
         sent = 0
 
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(gateway_app), base_url="http://gateway") as gateway:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(gateway_app), base_url="http://gateway"
+        ) as gateway:
+
             async def send(url: str, token: str) -> None:
                 nonlocal sent
                 assert db.get_task("child-signal")["status"] == "completed"
                 sent += 1
                 if gateway_down:
                     await asyncio.Future()
-                response = await gateway.post("/internal/turn-signal", headers={"Authorization": f"Bearer {token}"})
+                response = await gateway.post(
+                    "/internal/turn-signal", headers={"Authorization": f"Bearer {token}"}
+                )
                 assert response.status_code == 202
 
             monkeypatch.setattr(transport, "_send_signal", send)
-            scheduler = ts.TurnScheduler(db, obj._prepare_managed_turn, safety_net_sec=30,
-                                         allowance=ta.SharedWaitingAllowance(),
-                                         recover_lineage=obj._recover_managed_lineage,
-                                         void_lineage=obj._void_withdrawn_lineage_async)
-            tasks = [asyncio.create_task(obj._wake_dispatcher_loop(30)),
-                     asyncio.create_task(scheduler.run()),
-                     asyncio.create_task(transport.forward_turn_changes("http://gateway:9003/internal/turn-signal", "signal-test"))]
+            scheduler = ts.TurnScheduler(
+                db,
+                obj._prepare_managed_turn,
+                safety_net_sec=30,
+                allowance=ta.SharedWaitingAllowance(),
+                recover_lineage=obj._recover_managed_lineage,
+                void_lineage=obj._void_withdrawn_lineage_async,
+            )
+            tasks = [
+                asyncio.create_task(obj._wake_dispatcher_loop(30)),
+                asyncio.create_task(scheduler.run()),
+                asyncio.create_task(
+                    transport.forward_turn_changes(
+                        "http://gateway:9003/internal/turn-signal", "signal-test"
+                    )
+                ),
+            ]
             try:
                 # Let the initial empty inbox/scheduler passes finish before commit.
                 await asyncio.sleep(0.1)
                 assert _wakes(db) == []
                 started = asyncio.get_running_loop().time()
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(task_server.app), base_url="http://task-server") as carrier:
-                    response = await carrier.post("/tasks/child-signal/result-managed", headers={"Authorization": "Bearer signal-test"},
-                                                  json={"node_id": "worker-a", "claim_token": "tok-seed", "success": True, "output": "done"})
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(task_server.app), base_url="http://task-server"
+                ) as carrier:
+                    response = await carrier.post(
+                        "/tasks/child-signal/result-managed",
+                        headers={"Authorization": "Bearer signal-test"},
+                        json={
+                            "node_id": "worker-a",
+                            "claim_token": "tok-seed",
+                            "success": True,
+                            "output": "done",
+                        },
+                    )
                 assert response.status_code == 200, response.text
                 if gateway_down:
                     assert asyncio.get_running_loop().time() - started < 1
@@ -373,8 +424,16 @@ async def test_lifespan_owns_sender_and_cleans_up_on_exception(monkeypatch) -> N
     monkeypatch.setattr(config.system, "local_execution_enabled", False)
     monkeypatch.setattr(config.mesh, "worker_token", "signal-test")
     monkeypatch.setenv("GATEWAY_TURN_SIGNAL_URL", "http://gateway:9003/internal/turn-signal")
-    monkeypatch.setattr(task_server, "get_registry", lambda: SimpleNamespace(start=lambda: None, stop=lambda: stopped.append(True)))
-    for name in ("_stale_claim_reaper_loop", "_mesh_health_sampler_loop", "_telemetry_projection_flusher_loop"):
+    monkeypatch.setattr(
+        task_server,
+        "get_registry",
+        lambda: SimpleNamespace(start=lambda: None, stop=lambda: stopped.append(True)),
+    )
+    for name in (
+        "_stale_claim_reaper_loop",
+        "_mesh_health_sampler_loop",
+        "_telemetry_projection_flusher_loop",
+    ):
         monkeypatch.setattr(task_server, name, background)
     monkeypatch.setattr(task_server, "_drain_projection", lambda: ([], []))
     send = AsyncMock()
@@ -385,7 +444,10 @@ async def test_lifespan_owns_sender_and_cleans_up_on_exception(monkeypatch) -> N
             async with asyncio.timeout(1):
                 while send.await_count < 1:
                     await asyncio.sleep(0)
-            assert send.call_args.args == ("http://gateway:9003/internal/turn-signal", "signal-test")
+            assert send.call_args.args == (
+                "http://gateway:9003/internal/turn-signal",
+                "signal-test",
+            )
             raise RuntimeError("lifespan interrupted")
     assert stopped == [True]
     assert not ts._SUBSCRIBERS

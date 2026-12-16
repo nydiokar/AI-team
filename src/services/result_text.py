@@ -9,10 +9,11 @@ outcome without coupling to the orchestrator or Telegram.
 Each function takes a TaskResult (or similar duck-typed dict/object) and
 returns plain text.  No Telegram Markdown, no emoji, no transport concern.
 """
+
 import json
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from src.core.failure_markers import (
     QUOTA_FAILURE_LABEL_MARKERS,
@@ -26,7 +27,7 @@ def _text_from_content_blocks(content: Any) -> str:
     """Join the ``text`` of a claude-style content block array (skip tool_use etc.)."""
     if not isinstance(content, list):
         return ""
-    out: List[str] = []
+    out: list[str] = []
     for block in content:
         if isinstance(block, dict) and block.get("type") == "text":
             t = (block.get("text") or "").strip()
@@ -49,7 +50,7 @@ def _extract_from_ndjson(text: str) -> str:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if len(lines) < 2 or not all(ln.startswith("{") for ln in lines):
         return ""
-    parts: List[str] = []
+    parts: list[str] = []
     result_text = ""
     saw_event = False
     for ln in lines:
@@ -103,7 +104,7 @@ def _normalize_usage(
     cached_input_tokens: int = 0,
     output_tokens: int = 0,
     reasoning_output_tokens: int = 0,
-) -> Optional[Dict[str, int]]:
+) -> dict[str, int] | None:
     """One canonical usage shape across all backends (codex key names — the Web UI
     already maps these). Returns None when there's nothing meaningful to show."""
     if input_tokens + output_tokens + reasoning_output_tokens <= 0:
@@ -116,7 +117,7 @@ def _normalize_usage(
     }
 
 
-def extract_usage_from_ndjson(text: str) -> Optional[Dict[str, Any]]:
+def extract_usage_from_ndjson(text: str) -> dict[str, Any] | None:
     """Pull per-turn token usage out of any backend's NDJSON event stream, or None.
 
     Normalizes the THREE backend shapes into one canonical dict:
@@ -129,7 +130,7 @@ def extract_usage_from_ndjson(text: str) -> Optional[Dict[str, Any]]:
     The last usage-bearing event in the stream wins (the final turn total)."""
     if not isinstance(text, str):
         return None
-    result: Optional[Dict[str, Any]] = None
+    result: dict[str, Any] | None = None
     for ln in text.splitlines():
         ln = ln.strip()
         if not ln.startswith("{") or ("usage" not in ln and "tokens" not in ln):
@@ -228,7 +229,7 @@ def extract_text_from_payload(payload: Any) -> str:
     return ""
 
 
-def extract_rate_limit_info(result) -> Optional[Dict[str, Any]]:
+def extract_rate_limit_info(result) -> dict[str, Any] | None:
     """Parse the first rejected rate_limit_event from raw_stdout NDJSON, or None.
     A raw_stdout that only mirrors the reply holds no stream events (A97)."""
     if stdout_is_reply_mirror(result):
@@ -282,7 +283,7 @@ def failure_text(result) -> str:
     """Aggregate the error-bearing text of a failed result; the agent's reply is
     read only when nothing error-bearing exists (A97 — same scoping as the
     orchestrator's ``_failure_text``, see ``src.core.failure_markers``)."""
-    parts: List[str] = []
+    parts: list[str] = []
 
     def _append(value: Any) -> None:
         if value is None:
@@ -309,7 +310,9 @@ def short_failure_reason(result) -> str:
     if getattr(result, "success", False):
         return ""
 
-    texts: List[str] = [str(err).strip() for err in (getattr(result, "errors", []) or []) if str(err).strip()]
+    texts: list[str] = [
+        str(err).strip() for err in (getattr(result, "errors", []) or []) if str(err).strip()
+    ]
     haystack = failure_text(result)
     haystack_lower = haystack.lower()
 
@@ -322,11 +325,17 @@ def short_failure_reason(result) -> str:
         if info:
             limit_type = info.get("rateLimitType", "")
             resets_at = info.get("resetsAt")
-            type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(limit_type, limit_type.replace("_", "-") if limit_type else "")
-            prefix = f"Claude {type_label} usage limit reached" if type_label else "Claude usage limit reached"
+            type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(
+                limit_type, limit_type.replace("_", "-") if limit_type else ""
+            )
+            prefix = (
+                f"Claude {type_label} usage limit reached"
+                if type_label
+                else "Claude usage limit reached"
+            )
             if resets_at:
                 try:
-                    reset_dt = datetime.fromtimestamp(int(resets_at))
+                    reset_dt = datetime.fromtimestamp(int(resets_at), UTC).astimezone()
                     reset_str = reset_dt.strftime("%H:%M")
                     return f"{prefix} — resets at {reset_str}"
                 except Exception:
@@ -339,9 +348,15 @@ def short_failure_reason(result) -> str:
         if reset_match:
             return f"Claude usage limit reached — resets {reset_match.group(1).strip()}"
         return "Claude usage limit reached"
-    if any(s in haystack_lower for s in ("prompt is too long", "blocking_limit", "context_window", "context window")):
+    if any(
+        s in haystack_lower
+        for s in ("prompt is too long", "blocking_limit", "context_window", "context window")
+    ):
         return "Session context full — use /compact or start a new session"
-    if any(s in haystack_lower for s in ("not logged in", "authentication", "unauthorized", "forbidden")):
+    if any(
+        s in haystack_lower
+        for s in ("not logged in", "authentication", "unauthorized", "forbidden")
+    ):
         return "Claude authentication error"
     if any(s in haystack_lower for s in ("timeout", "timed out", "inactivity")):
         for t in texts:
@@ -351,9 +366,21 @@ def short_failure_reason(result) -> str:
                 if len(compact) > 20:
                     return compact[:300]
         return "Backend timeout"
-    if any(s in haystack_lower for s in ("connection reset", "connection aborted", "network error", "temporarily unavailable", "service unavailable")):
+    if any(
+        s in haystack_lower
+        for s in (
+            "connection reset",
+            "connection aborted",
+            "network error",
+            "temporarily unavailable",
+            "service unavailable",
+        )
+    ):
         return "Claude network error"
-    if any(isinstance(e, str) and "interactive_prompt_detected" in e for e in (getattr(result, "errors", []) or [])):
+    if any(
+        isinstance(e, str) and "interactive_prompt_detected" in e
+        for e in (getattr(result, "errors", []) or [])
+    ):
         return "Claude needs interactive approval"
 
     for text in texts:
@@ -397,7 +424,7 @@ def trim_reply_for_chat(text: str, max_chars: int) -> str:
     for sep in ("\n\n", "\n"):
         idx = tail_raw.find(sep)
         if idx != -1 and idx < tail_budget // 4:  # within the first quarter
-            tail_raw = tail_raw[idx + len(sep):]
+            tail_raw = tail_raw[idx + len(sep) :]
             break
 
     omitted = len(text) - len(head_raw) - len(tail_raw)
@@ -405,11 +432,11 @@ def trim_reply_for_chat(text: str, max_chars: int) -> str:
     return head_raw.rstrip() + notice + tail_raw.lstrip()
 
 
-def format_file_change_lines(result, limit: int = 20) -> List[str]:
+def format_file_change_lines(result, limit: int = 20) -> list[str]:
     """Format a list of changed files for display."""
     changes = list(getattr(result, "file_changes", None) or [])
     if changes:
-        lines: List[str] = []
+        lines: list[str] = []
         for item in changes[:limit]:
             path = item.get("path", "")
             change_type = str(item.get("change_type", "modified")).capitalize()

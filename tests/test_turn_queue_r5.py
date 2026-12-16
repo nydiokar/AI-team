@@ -1,7 +1,7 @@
 """A82 Stage 3 round 5 (ACCEPT with minors): refused managed write ⇒ not
 submitted; guards that kill the surviving mutants M1 (dead session with a late
 handoff) and M3 (starved loop must not attest not-submitted). Offline only."""
-import asyncio
+
 import threading
 import time
 from types import SimpleNamespace
@@ -12,13 +12,22 @@ from fastapi.testclient import TestClient
 import src.control.task_server as ts
 from src.backends.claude_driver import ClaudeSDKClientDriver
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
-    _ClientHTTP, _row, _run_one, _seed_session_turn, _worker, db, real_claude,
+    _ClientHTTP,
+    _row,
+    _run_one,
+    _seed_session_turn,
+    _worker,
 )
+from tests.test_turn_queue_carrier_integration import db as db
+from tests.test_turn_queue_carrier_integration import real_claude as real_claude
 from tests.test_turn_queue_carrier_recovery import _claims
 from tests.test_turn_queue_r2 import _managed_in_thread, _wait_query
 from tests.test_turn_queue_r4 import _END, _EOFClient
 from tests.test_turn_queue_sdk_ownership import (
-    _FakeClient, _emit_autonomous, _result, _start_fake_session,
+    _emit_autonomous,
+    _FakeClient,
+    _result,
+    _start_fake_session,
 )
 
 
@@ -34,10 +43,19 @@ def test_R5_refused_managed_write_is_not_submitted_at_driver(monkeypatch):
     sess = _start_fake_session(fake)
     drv = ClaudeSDKClientDriver()
     monkeypatch.setattr(ClaudeSDKClientDriver, "_get_or_create", lambda self, *a, **k: sess)
-    session = SimpleNamespace(session_id="s1", repo_path="", backend_session_id="n", effort=None,
-                              driver_type="", driver_status="")
+    session = SimpleNamespace(
+        session_id="s1",
+        repo_path="",
+        backend_session_id="n",
+        effort=None,
+        driver_type="",
+        driver_status="",
+    )
     from src.core.turn_liveness import turn_control
-    res = drv._run_turn(session, "m", model=None, effort=None, proc_env={}, turn=turn_control("u-r5"))
+
+    res = drv._run_turn(
+        session, "m", model=None, effort=None, proc_env={}, turn=turn_control("u-r5")
+    )
     assert res.success is False and res.error_class == "managed_conflict"
     assert "not_submitted" in res.errors[0]
 
@@ -78,7 +96,9 @@ def test_R5_M1_dead_session_with_pending_late_handoff_is_not_quiescent():
         assert sess.is_quiescent() is False, "dead session reported quiescent mid late-handoff"
         drv = ClaudeSDKClientDriver()
         drv._sessions = {"s": sess}
-        assert drv.is_session_quiescent("s") is False  # the reconciler cannot resolve in this window
+        assert (
+            drv.is_session_quiescent("s") is False
+        )  # the reconciler cannot resolve in this window
         release.set()
         time.sleep(0.3)
         assert sess.is_quiescent() is True
@@ -94,7 +114,6 @@ def test_R5_M3_starved_loop_past_deadline_does_not_attest_not_submitted():
     know whether the prompt will be sent — it must raise RecoveryRequiredError,
     never the not-submitted attestation (the prompt IS sent once the loop runs)."""
     from src.control.turn_queue import OwnershipConflictError, RecoveryRequiredError
-
     from src.core.turn_liveness import turn_control
 
     fake = _FakeClient()

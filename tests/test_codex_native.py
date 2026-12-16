@@ -5,6 +5,7 @@ from a ``TurnControl``. These tests drive it with a throwaway ``turn_control``
 (unique uuid per call) + a lightweight mock ``Runtime`` — complementing the
 full-protocol fake app-server suite in ``test_codex_managed_turns``.
 """
+
 import queue
 import threading
 import uuid
@@ -67,27 +68,46 @@ class Runtime(CodexAppServerClient):
         self.dead = True
 
     def emit(self, thread_id, method, **params):
-        self.channels[thread_id].queue.put({"method": method, "params": {"threadId": thread_id, **params}})
+        self.channels[thread_id].queue.put(
+            {"method": method, "params": {"threadId": thread_id, **params}}
+        )
 
     def complete(self, thread_id, status=None):
         turn = self.active[thread_id]
-        self.emit(thread_id, "turn/completed", turn={"id": turn, "items": [],
-                  "status": status or self.status, "error": {"message": "failed"} if self.status == "failed" else None})
+        self.emit(
+            thread_id,
+            "turn/completed",
+            turn={
+                "id": turn,
+                "items": [],
+                "status": status or self.status,
+                "error": {"message": "failed"} if self.status == "failed" else None,
+            },
+        )
 
     def request(self, method, params, timeout=30, on_late=None):
         self.check()
         self.calls.append((method, params))
         if method == self.reject:
-            raise CodexRPCError({"code": -32000, "message": "native rejected", "data": {"reason": "test"}})
+            raise CodexRPCError(
+                {"code": -32000, "message": "native rejected", "data": {"reason": "test"}}
+            )
         if method == "config/read":
             return {"config": {}}
         if method in ("thread/start", "thread/resume"):
             tid = params.get("threadId", "native-" + str(len(self.threads)))
             self.threads[tid] = params["cwd"]
-            return {"thread": {"id": tid, "cwd": params["cwd"], "status": {"type": "idle"},
-                               "ephemeral": params.get("ephemeral"),
-                               "environments": params.get("environments")},
-                    "model": params["model"], "serviceTier": params["config"].get("service_tier")}
+            return {
+                "thread": {
+                    "id": tid,
+                    "cwd": params["cwd"],
+                    "status": {"type": "idle"},
+                    "ephemeral": params.get("ephemeral"),
+                    "environments": params.get("environments"),
+                },
+                "model": params["model"],
+                "serviceTier": params["config"].get("service_tier"),
+            }
         tid = params["threadId"]
         if method == "thread/read":
             # [A102] A loaded thread's native status probe before a submit.
@@ -97,12 +117,24 @@ class Runtime(CodexAppServerClient):
             self.active[tid] = turn_id
             self.emit(tid, "turn/started", turn={"id": turn_id, "status": "inProgress"})
             if "environments" not in params:
-                self.emit(tid, "item/started", turnId=turn_id,
-                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
-                self.emit(tid, "item/completed", turnId=turn_id,
-                          item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"})
-            self.emit(tid, "item/completed", turnId=turn_id,
-                      item={"id": "message", "type": "agentMessage", "text": "native answer"})
+                self.emit(
+                    tid,
+                    "item/started",
+                    turnId=turn_id,
+                    item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"},
+                )
+                self.emit(
+                    tid,
+                    "item/completed",
+                    turnId=turn_id,
+                    item={"id": "tool-1", "type": "commandExecution", "command": "SECRET_COMMAND"},
+                )
+            self.emit(
+                tid,
+                "item/completed",
+                turnId=turn_id,
+                item={"id": "message", "type": "agentMessage", "text": "native answer"},
+            )
             self.started.set()
             if not self.hold:
                 self.complete(tid)
@@ -139,9 +171,20 @@ def _call(key):
 
 
 def run(backend, cwd, key="gateway", native_id=None, task="task"):
-    return backend._run(cwd, "hello", native_id, key, call=_call(key),
-                        telemetry_context=TelemetryContext(turn_id=task, invocation_id="inv-" + task,
-                                                           node_id="node", session_id=key, backend="codex"))
+    return backend._run(
+        cwd,
+        "hello",
+        native_id,
+        key,
+        call=_call(key),
+        telemetry_context=TelemetryContext(
+            turn_id=task,
+            invocation_id="inv-" + task,
+            node_id="node",
+            session_id=key,
+            backend="codex",
+        ),
+    )
 
 
 def test_quota_prewarm_pins_luna_low_at_standard_speed(native, monkeypatch) -> None:
@@ -162,7 +205,9 @@ def test_quota_prewarm_pins_luna_low_at_standard_speed(native, monkeypatch) -> N
     assert turn_start["effort"] == "low"
 
 
-@pytest.mark.parametrize(("field", "fallback"), [("model", "gpt-6.2-sol"), ("serviceTier", "priority")])
+@pytest.mark.parametrize(
+    ("field", "fallback"), [("model", "gpt-6.2-sol"), ("serviceTier", "priority")]
+)
 def test_quota_prewarm_refuses_native_fallback(native, monkeypatch, field, fallback) -> None:
     backend, runtime, _ = native
     request = runtime.request
@@ -190,7 +235,11 @@ def test_generic_contract_and_exact_continuation(native):
     assert second.output == "native answer"
     # [A102] The second (loaded-thread) turn probes native status before submit.
     assert [method for method, _ in runtime.calls] == [
-        "thread/start", "turn/start", "thread/read", "turn/start"]
+        "thread/start",
+        "turn/start",
+        "thread/read",
+        "turn/start",
+    ]
     assert all(params["cwd"] == cwd for method, params in runtime.calls if method == "turn/start")
 
 
@@ -214,17 +263,28 @@ def test_codex_item_activity_and_durable_tool_telemetry_are_separate_and_once(na
 
     sink = Sink()
     context = TelemetryContext(
-        turn_id="task-codex", invocation_id="inv-codex", node_id="worker",
-        session_id="session-codex", backend="codex",
+        turn_id="task-codex",
+        invocation_id="inv-codex",
+        node_id="worker",
+        session_id="session-codex",
+        backend="codex",
     )
-    result = backend._run(cwd, "hello", None, "session-codex", call=_call("session-codex"),
-                          telemetry_context=context, telemetry_sink=sink)
+    result = backend._run(
+        cwd,
+        "hello",
+        None,
+        "session-codex",
+        call=_call("session-codex"),
+        telemetry_context=context,
+        telemetry_sink=sink,
+    )
 
     assert result.success
     assert [event[1]["label"] for event in activity] == ["Using Bash", "Finished Bash"]
     tool_events = [event for event in sink.events if event.event_name.startswith("tool.call.")]
     assert [event.event_name for event in tool_events] == [
-        "tool.call.started", "tool.call.completed"
+        "tool.call.started",
+        "tool.call.completed",
     ]
     assert all(
         event.turn_id == "task-codex" and event.session_id == "session-codex"
@@ -287,7 +347,10 @@ def test_cancel_interrupts_exact_turn_and_does_not_poison_followup(native):
             if not future.done():
                 runtime.dead = True
     assert result.errors == ["cancelled"]
-    assert ("turn/interrupt", {"threadId": "native-0", "turnId": runtime.active["native-0"]}) in runtime.calls
+    assert (
+        "turn/interrupt",
+        {"threadId": "native-0", "turnId": runtime.active["native-0"]},
+    ) in runtime.calls
     _cancel_task(backend, "task")
     runtime.hold = False
     assert run(backend, cwd, task="later").success
@@ -296,11 +359,13 @@ def test_cancel_interrupts_exact_turn_and_does_not_poison_followup(native):
 def test_completion_wins_late_interrupt(native):
     backend, runtime, cwd = native
     original = runtime.request
+
     def request(method, params, timeout=30, on_late=None):
         reply = original(method, params, timeout)
         if method == "turn/start":
             _cancel_task(backend, "task")
         return reply
+
     runtime.request = request
     assert run(backend, cwd).success
 
@@ -330,7 +395,10 @@ def test_distinct_sessions_run_concurrently(native):
         assert not first.done() and not second.done()
         _cancel_task(backend, "first")
         _cancel_task(backend, "second")
-        assert first.result(timeout=3).backend_session_id != second.result(timeout=3).backend_session_id
+        assert (
+            first.result(timeout=3).backend_session_id
+            != second.result(timeout=3).backend_session_id
+        )
 
 
 def test_death_during_turn_fails_without_replaying(native):
@@ -348,8 +416,12 @@ def test_death_during_turn_fails_without_replaying(native):
 
 def test_wrong_turn_event_fails_closed(native):
     backend, runtime, cwd = native
+
     def complete(thread_id, status=None):
-        runtime.emit(thread_id, "turn/completed", turn={"id": "foreign", "status": "completed", "items": []})
+        runtime.emit(
+            thread_id, "turn/completed", turn={"id": "foreign", "status": "completed", "items": []}
+        )
+
     runtime.complete = complete
     result = run(backend, cwd)
     assert not result.success and "identity_mismatch" in result.errors[0]
@@ -379,6 +451,7 @@ def test_thread_identity_in_tool_configuration_is_scoped(native):
 # [#236] Codex per-thread MCP servers leaked because close() sent
 # thread/unsubscribe (which only drops the subscription — the thread and its
 # mcp_jobs/mcp_sender children stay alive). close() now archives the thread.
+
 
 def test_close_archives_thread_instead_of_unsubscribing(native):
     backend, runtime, cwd = native
@@ -444,37 +517,67 @@ def test_reactivated_session_cancels_a_deferred_close(native):
 
 def test_archive_is_a_known_rpc_method():
     from src.backends.codex_app_server import REQUEST_METHODS
+
     assert "thread/archive" in REQUEST_METHODS
 
 
 def test_native_context_updates_forward_account_limits_to_durable_telemetry(native):
     backend, runtime, cwd = native
-    runtime.rate_limits = {'plan_type': 'plus', 'primary': {'used_percent': 23, 'window_minutes': 300, 'resets_at': 2000000000}}
+    runtime.rate_limits = {
+        "plan_type": "plus",
+        "primary": {"used_percent": 23, "window_minutes": 300, "resets_at": 2000000000},
+    }
     original_complete = runtime.complete
+
     def complete(thread_id, status=None):
-        counters = {'inputTokens': 200, 'outputTokens': 10, 'cachedInputTokens': 100,
-                    'reasoningOutputTokens': 0, 'totalTokens': 210}
-        runtime.emit(thread_id, 'thread/tokenUsage/updated', tokenUsage={
-            'last': counters, 'total': counters, 'modelContextWindow': 100000})
+        counters = {
+            "inputTokens": 200,
+            "outputTokens": 10,
+            "cachedInputTokens": 100,
+            "reasoningOutputTokens": 0,
+            "totalTokens": 210,
+        }
+        runtime.emit(
+            thread_id,
+            "thread/tokenUsage/updated",
+            tokenUsage={"last": counters, "total": counters, "modelContextWindow": 100000},
+        )
         original_complete(thread_id, status)
+
     runtime.complete = complete
+
     class Sink:
         def __init__(self):
             self.events = []
+
         def emit_many(self, events):
             self.events.extend(events)
+
         def emit(self, event):
             self.events.append(event)
+
     sink = Sink()
-    context = TelemetryContext(turn_id='t-limits', invocation_id='i-limits',
-                               node_id='node', session_id='session', backend='codex')
-    result = backend._run(cwd, 'hello', None, 'session', call=_call('session'),
-                          telemetry_context=context, telemetry_sink=sink)
+    context = TelemetryContext(
+        turn_id="t-limits",
+        invocation_id="i-limits",
+        node_id="node",
+        session_id="session",
+        backend="codex",
+    )
+    result = backend._run(
+        cwd,
+        "hello",
+        None,
+        "session",
+        call=_call("session"),
+        telemetry_context=context,
+        telemetry_sink=sink,
+    )
     assert result.success
-    event = next(e for e in sink.events if e.event_name == 'model.session_usage')
-    assert event.attributes['context_window_tokens'] == 100000
-    assert event.attributes['rate_limit_primary_used_percent'] == 23
-    assert event.attributes['rate_limit_primary_window_minutes'] == 300
+    event = next(e for e in sink.events if e.event_name == "model.session_usage")
+    assert event.attributes["context_window_tokens"] == 100000
+    assert event.attributes["rate_limit_primary_used_percent"] == 23
+    assert event.attributes["rate_limit_primary_window_minutes"] == 300
 
 
 def _cancel_task(backend, task_id):

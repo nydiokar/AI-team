@@ -16,6 +16,7 @@ Proves the acceptance contract:
 
 Run: `pytest tests/test_spec_authoring_decompose.py -q`
 """
+
 from __future__ import annotations
 
 import importlib
@@ -27,12 +28,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src.control import control_api
 import src.control.db as db_mod
+from src.control import control_api
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 
 os.environ["AI_TEAM_ENV_FILE"] = "/nonexistent/mcp_manager_test.env"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -66,6 +67,7 @@ CRITICAL_ZERO_SCORES = {
 # db-layer helpers
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def db(tmp_path):
     return MeshDB(str(tmp_path / "mesh.db"))
@@ -78,6 +80,7 @@ def _count_flow_runs(db):
 # ---------------------------------------------------------------------------
 # (0) MCP tool registration + input validation
 # ---------------------------------------------------------------------------
+
 
 def test_m4_tools_registered():
     names = {t["name"] for t in mcp_manager._TOOLS}
@@ -99,6 +102,7 @@ def test_decompose_rejects_empty_tasks():
 # ---------------------------------------------------------------------------
 # (1) pure rubric scoring — the R1 gate is COMPUTED, not trusted
 # ---------------------------------------------------------------------------
+
 
 def test_score_passes_at_threshold_no_critical_zero():
     g = db_mod._score_spec_review(GOOD_SCORES)
@@ -125,6 +129,7 @@ def test_score_blocked_when_malformed():
 # ---------------------------------------------------------------------------
 # (2) db layer — publish_spec, review, decompose: ONE Case + N task_attached links
 # ---------------------------------------------------------------------------
+
 
 def test_publish_spec_links_artifact_and_events(monkeypatch, db):
     cid = db.open_case("build feature X", "sess-1")
@@ -239,6 +244,7 @@ def test_review_seat_is_separate_from_author(monkeypatch, db):
 # (3) publish_artifact — generic durable evidence
 # ---------------------------------------------------------------------------
 
+
 def test_publish_artifact(monkeypatch, db):
     cid = db.open_case("obj", "sess-1")
     r = db.publish_artifact(cid, "art-1", kind="report", title="R", uri="path/to/r")
@@ -251,6 +257,7 @@ def test_publish_artifact(monkeypatch, db):
 # ---------------------------------------------------------------------------
 # Control API fixtures (real orchestrator seams over a real temp db)
 # ---------------------------------------------------------------------------
+
 
 class _StubOrchestrator:
     def __init__(self) -> None:
@@ -279,31 +286,48 @@ def test_e2e_route_flow_end_to_end(monkeypatch, client, db):
     cid = db.open_case("build feature X", "sess-1")
 
     # author
-    r = client.post(f"/api/cases/{cid}/spec",
-                    json={"spec_id": "spec-x", "body": "the spec", "title": "X"}, headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/spec",
+        json={"spec_id": "spec-x", "body": "the spec", "title": "X"},
+        headers=_auth(),
+    )
     assert r.status_code == 200 and r.json()["ok"] is True
 
     # score LOW ⇒ decompose blocked (422)
-    r = client.post(f"/api/cases/{cid}/spec-review",
-                    json={"spec_id": "spec-x", "scores": LOW_SCORES}, headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/spec-review",
+        json={"spec_id": "spec-x", "scores": LOW_SCORES},
+        headers=_auth(),
+    )
     assert r.status_code == 200 and r.json()["passed"] is False
-    r = client.post(f"/api/cases/{cid}/decompose",
-                    json={"spec_id": "spec-x", "tasks": [{"task_key": "t1"}]}, headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/decompose",
+        json={"spec_id": "spec-x", "tasks": [{"task_key": "t1"}]},
+        headers=_auth(),
+    )
     assert r.status_code == 422
     assert r.json()["detail"]["reason"] == "spec_not_approved"
     assert db.list_flow_links(flow_run_id=cid, role="task_attached") == []
 
     # score PASS ⇒ decompose allowed (200)
-    r = client.post(f"/api/cases/{cid}/spec-review",
-                    json={"spec_id": "spec-x", "scores": GOOD_SCORES, "reviewer": "cheap-reviewer"},
-                    headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/spec-review",
+        json={"spec_id": "spec-x", "scores": GOOD_SCORES, "reviewer": "cheap-reviewer"},
+        headers=_auth(),
+    )
     assert r.status_code == 200 and r.json()["passed"] is True
     frbefore = _count_flow_runs(db)
-    r = client.post(f"/api/cases/{cid}/decompose",
-                    json={"spec_id": "spec-x", "tasks": [
-                        {"task_key": "t1", "depends_on": []},
-                        {"task_key": "t2", "depends_on": ["t1"]},
-                    ]}, headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/decompose",
+        json={
+            "spec_id": "spec-x",
+            "tasks": [
+                {"task_key": "t1", "depends_on": []},
+                {"task_key": "t2", "depends_on": ["t1"]},
+            ],
+        },
+        headers=_auth(),
+    )
     assert r.status_code == 200 and r.json()["ok"] is True
     assert _count_flow_runs(db) == frbefore  # no orphan flow_runs
     assert len(db.list_dag_tasks(cid)) == 2
@@ -313,16 +337,19 @@ def test_spec_body_capped_server_side(monkeypatch, client, db):
     """[A72 review] The M4 case write surface shares the server-side bounds: an
     oversized spec body is rejected by pydantic (422) without touching the db."""
     from src.control.control_api import _MAX_INSTRUCTION_CHARS
+
     cid = db.open_case("obj", "sess-1")
     big = "x" * (_MAX_INSTRUCTION_CHARS + 1)
-    r = client.post(f"/api/cases/{cid}/spec",
-                    json={"spec_id": "spec-big", "body": big}, headers=_auth())
+    r = client.post(
+        f"/api/cases/{cid}/spec", json={"spec_id": "spec-big", "body": big}, headers=_auth()
+    )
     assert r.status_code == 422
     assert db.list_flow_links(flow_run_id=cid, role="artifact") == []
     # Just under the cap still lands.
     ok = "y" * (_MAX_INSTRUCTION_CHARS - 1)
-    r2 = client.post(f"/api/cases/{cid}/spec",
-                     json={"spec_id": "spec-ok", "body": ok}, headers=_auth())
+    r2 = client.post(
+        f"/api/cases/{cid}/spec", json={"spec_id": "spec-ok", "body": ok}, headers=_auth()
+    )
     assert r2.status_code == 200 and r2.json()["ok"] is True
 
 
@@ -336,26 +363,32 @@ def test_decompose_uses_latest_applicable_review_past_history_window(db):
            VALUES (?, 'spec.review_scored', 'reviewer', 'artifact', ?, ?, 'now')""",
         ((cid, spec_id if i % 2 else "unrelated", '{"passed":true}') for i in range(5000)),
     )
-    db.append_flow_event(cid, "spec.review_scored", "reviewer", entity_id=spec_id,
-                         payload={"passed": False})
-    db.append_flow_event(cid, "spec.review_scored", "reviewer", entity_id="unrelated",
-                         payload={"passed": True})
-    db.append_flow_event(other_cid, "spec.review_scored", "reviewer", entity_id=spec_id,
-                         payload={"passed": True})
-    db.append_flow_event(cid, "spec.review_approved", "reviewer", entity_id=spec_id,
-                         payload={"passed": True})
+    db.append_flow_event(
+        cid, "spec.review_scored", "reviewer", entity_id=spec_id, payload={"passed": False}
+    )
+    db.append_flow_event(
+        cid, "spec.review_scored", "reviewer", entity_id="unrelated", payload={"passed": True}
+    )
+    db.append_flow_event(
+        other_cid, "spec.review_scored", "reviewer", entity_id=spec_id, payload={"passed": True}
+    )
+    db.append_flow_event(
+        cid, "spec.review_approved", "reviewer", entity_id=spec_id, payload={"passed": True}
+    )
     tasks = [{"task_key": "a", "objective": "A"}]
     assert db.latest_spec_review(cid, spec_id) == {"passed": False}
     assert db.latest_spec_review(cid) == {"passed": True}
     assert db.decompose_case(cid, spec_id, tasks)["reason"] == "spec_not_approved"
     assert db.list_dag_tasks(cid) == []
 
-    db.append_flow_event(cid, "spec.review_scored", "reviewer", entity_id=spec_id,
-                         payload={"passed": True})
+    db.append_flow_event(
+        cid, "spec.review_scored", "reviewer", entity_id=spec_id, payload={"passed": True}
+    )
     assert db.decompose_case(cid, spec_id, tasks)["ok"] is True
 
-    db.append_flow_event(cid, "spec.review_scored", "reviewer", entity_id=spec_id,
-                         payload={"passed": "false"})
+    db.append_flow_event(
+        cid, "spec.review_scored", "reviewer", entity_id=spec_id, payload={"passed": "false"}
+    )
     assert db.decompose_case(cid, spec_id, tasks)["reason"] == "spec_not_approved"
     db._conn().execute(
         "UPDATE flow_events SET payload_json = 'not json' WHERE id = "
@@ -367,14 +400,19 @@ def test_decompose_uses_latest_applicable_review_past_history_window(db):
 
 def test_decompose_rechecks_review_in_the_publication_transaction(db, monkeypatch):
     cid = db.open_case("Plan", "manager")
-    db.append_flow_event(cid, "spec.review_scored", "reviewer", entity_id="spec",
-                         payload={"passed": True})
+    db.append_flow_event(
+        cid, "spec.review_scored", "reviewer", entity_id="spec", payload={"passed": True}
+    )
     topological_order = db_mod._topological_order
 
     def reject_during_validation(keys: list[str], edges: dict[str, list[str]]) -> list[str] | None:
         other_connection = MeshDB(str(db._path))
         other_connection.append_flow_event(
-            cid, "spec.review_scored", "reviewer", entity_id="spec", payload={"passed": False},
+            cid,
+            "spec.review_scored",
+            "reviewer",
+            entity_id="spec",
+            payload={"passed": False},
         )
         return topological_order(keys, edges)
 

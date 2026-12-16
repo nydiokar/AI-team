@@ -59,6 +59,7 @@ def test_prune_empty_closed_sessions_keeps_sessions_with_content_or_refs():
     svc.store.save(session)
 
     from src.control.db import get_db
+
     db = get_db()
     enqueue_pre_cutover(
         db,

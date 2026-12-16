@@ -6,6 +6,7 @@ pointing AI_TEAM_ENV_FILE at a nonexistent path BEFORE import.
 
 Run: `pytest tests/test_mcp_manager.py` (plain pytest — respects the cost guard).
 """
+
 from __future__ import annotations
 
 import importlib
@@ -39,6 +40,7 @@ def _token(monkeypatch):
 # --------------------------------------------------------------------------
 # Pure helpers
 # --------------------------------------------------------------------------
+
 
 def test_classify_status_done():
     for s in ("closed", "completed", "done", "failed", "error", "cancelled", "CANCELED"):
@@ -92,21 +94,34 @@ def test_submit_case_evidence_uses_stable_idempotency_key_and_bounded_body(monke
         return {"ok": True, "submission_id": "submission-1", "revision": 3}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    result = mcp_manager._submit_case_evidence({
-        "case_id": "case-1",
-        "submission_id": "submission-1",
-        "obligation_id": "owner-goal",
-        "task_id": "turn-1",
-        "claims": [{"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}],
-    })
+    result = mcp_manager._submit_case_evidence(
+        {
+            "case_id": "case-1",
+            "submission_id": "submission-1",
+            "obligation_id": "owner-goal",
+            "task_id": "turn-1",
+            "claims": [{"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}],
+        }
+    )
 
-    assert result == "Protected Case submission submission-1 recorded for obligation owner-goal at contract revision 3."
-    assert calls == [(
-        "POST", "/api/cases/case-1/submissions",
-        {"obligation_id": "owner-goal", "task_id": "turn-1",
-         "claims": [{"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}]},
-        {"headers": {"Idempotency-Key": "submission-1"}},
-    )]
+    assert (
+        result
+        == "Protected Case submission submission-1 recorded for obligation owner-goal at contract revision 3."
+    )
+    assert calls == [
+        (
+            "POST",
+            "/api/cases/case-1/submissions",
+            {
+                "obligation_id": "owner-goal",
+                "task_id": "turn-1",
+                "claims": [
+                    {"claim": "Output meets the requirement", "evidence_refs": ["job:job-1"]}
+                ],
+            },
+            {"headers": {"Idempotency-Key": "submission-1"}},
+        )
+    ]
 
 
 def test_revise_case_contract_uses_deterministic_idempotency_and_is_manager_tool(monkeypatch):
@@ -132,24 +147,37 @@ def test_revise_case_contract_uses_deterministic_idempotency_and_is_manager_tool
     assert repeated == result
     assert calls[0] == calls[1]
     assert calls[0][0:3] == (
-        "POST", "/api/cases/case-1/contract",
-        {"expected_revision": 1, "interpretation": "Preserve the complete owner intent.",
-         "obligations": [{"obligation_id": "goal", "requirement": "Complete the requested work.",
-                          "required": True}],
-         "completion_criteria": ["evidence reviewed"]},
+        "POST",
+        "/api/cases/case-1/contract",
+        {
+            "expected_revision": 1,
+            "interpretation": "Preserve the complete owner intent.",
+            "obligations": [
+                {
+                    "obligation_id": "goal",
+                    "requirement": "Complete the requested work.",
+                    "required": True,
+                }
+            ],
+            "completion_criteria": ["evidence reviewed"],
+        },
     )
     key = calls[0][3]["headers"]["Idempotency-Key"]
     assert key.startswith("case-revision:")
     assert len(key) <= 128
     tool = next(item for item in mcp_manager._TOOLS if item["name"] == "revise_case_contract")
     assert tool["inputSchema"]["required"] == [
-        "case_id", "expected_revision", "interpretation", "obligations",
+        "case_id",
+        "expected_revision",
+        "interpretation",
+        "obligations",
     ]
 
 
 # --------------------------------------------------------------------------
 # dispatch_worker
 # --------------------------------------------------------------------------
+
 
 def test_dispatch_worker_posts_and_reports(monkeypatch):
     calls = {}
@@ -162,12 +190,14 @@ def test_dispatch_worker_posts_and_reports(monkeypatch):
         return {"ok": True, "task_id": "task_abc", "session": {"session_id": "sess_1"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "Fix the widget",
-        "session_id": "sess_1",
-        "cwd": "/repo",
-        "files": ["a.py", "b.py"],
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "Fix the widget",
+            "session_id": "sess_1",
+            "cwd": "/repo",
+            "files": ["a.py", "b.py"],
+        }
+    )
     assert calls["method"] == "POST"
     # [A82 Stage 4b rework 2] dispatch_worker declares itself automation.
     assert calls["headers"] == {"X-AI-Team-Principal": "automation"}
@@ -224,7 +254,8 @@ def test_dispatch_worker_refuses_sessionless_dispatch(monkeypatch):
     any API call, so no dispatch is emitted."""
     calls = []
     monkeypatch.setattr(
-        mcp_manager, "_api_request",
+        mcp_manager,
+        "_api_request",
         lambda *a, **k: calls.append(a) or {"task_id": "x"},
     )
     with pytest.raises(ValueError, match="sessionless"):
@@ -242,7 +273,8 @@ def test_dispatch_worker_refuses_new_session_without_model_decision(monkeypatch)
     """A new worker must declare its boot model before any control API call."""
     calls = []
     monkeypatch.setattr(
-        mcp_manager, "_api_request",
+        mcp_manager,
+        "_api_request",
         lambda *a, **k: calls.append(a) or {"task_id": "x"},
     )
 
@@ -255,14 +287,19 @@ def test_dispatch_worker_refuses_new_session_without_model_decision(monkeypatch)
 def test_dispatch_worker_refuses_unknown_claude_model_before_api_call(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        mcp_manager, "_api_request",
+        mcp_manager,
+        "_api_request",
         lambda *a, **k: calls.append(a) or {"task_id": "x"},
     )
 
     with pytest.raises(ValueError, match="unknown model"):
-        mcp_manager._dispatch_worker({
-            "objective": "Implement T1", "cwd": "/repo", "model": "not-a-claude-model",
-        })
+        mcp_manager._dispatch_worker(
+            {
+                "objective": "Implement T1",
+                "cwd": "/repo",
+                "model": "not-a-claude-model",
+            }
+        )
 
     assert calls == []
 
@@ -277,7 +314,9 @@ def test_dispatch_worker_refuses_malformed_session_create_response(monkeypatch):
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
 
     with pytest.raises(RuntimeError, match="session_id"):
-        mcp_manager._dispatch_worker({"objective": "Implement T1", "cwd": "/repo", "model": "sonnet"})
+        mcp_manager._dispatch_worker(
+            {"objective": "Implement T1", "cwd": "/repo", "model": "sonnet"}
+        )
 
     assert [call[1] for call in calls] == ["/api/sessions"]
 
@@ -295,13 +334,15 @@ def test_dispatch_worker_opens_observable_session_when_cwd_and_no_session(monkey
         return {"ok": True, "task_id": "task_w", "session": {"session_id": "worker_sess_9"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "Implement T1",
-        "cwd": "/repo",
-        "case_id": "case_1",
-        "node_id": "worker-node",
-        "model": "sonnet",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "Implement T1",
+            "cwd": "/repo",
+            "case_id": "case_1",
+            "node_id": "worker-node",
+            "model": "sonnet",
+        }
+    )
 
     # First call opens the session (rooted at the repo, pinned to the node).
     # backend is MANDATORY — CreateSessionBody.backend has no default, so omitting
@@ -332,13 +373,15 @@ def test_protected_case_session_creation_sends_case_scope_before_creating_worker
     monkeypatch.delenv("AI_TEAM_CASE_CAPABILITY", raising=False)
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     with pytest.raises(RuntimeError, match="403"):
-        mcp_manager._dispatch_worker({
-            "objective": "Verify a protected Case obligation",
-            "case_id": "case-protected-1",
-            "cwd": "/repo",
-            "role": "worker",
-            "model": "sonnet",
-        })
+        mcp_manager._dispatch_worker(
+            {
+                "objective": "Verify a protected Case obligation",
+                "case_id": "case-protected-1",
+                "cwd": "/repo",
+                "role": "worker",
+                "model": "sonnet",
+            }
+        )
 
     assert len(calls) == 1
     assert calls[0][1] == "/api/sessions"
@@ -372,7 +415,9 @@ def test_case_birth_uses_claim_secret_and_exact_manager_session(monkeypatch):
     monkeypatch.setattr(mcp_manager.urllib.request, "urlopen", open_url)
 
     result = mcp_manager._api_request(
-        "POST", "/api/cases", {"objective": "new objective", "session_id": "manager-session"},
+        "POST",
+        "/api/cases",
+        {"objective": "new objective", "session_id": "manager-session"},
     )
 
     assert result["case_id"] == "case-born"
@@ -393,9 +438,13 @@ def test_dispatch_worker_reuses_given_session_without_creating(monkeypatch):
         return {"ok": True, "task_id": "t", "session": {"session_id": "sess_existing"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "reuse me", "session_id": "sess_existing", "cwd": "/repo",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "reuse me",
+            "session_id": "sess_existing",
+            "cwd": "/repo",
+        }
+    )
     assert [c[1] for c in calls] == ["/api/instructions"]
     assert "reused existing session" in out
 
@@ -413,9 +462,14 @@ def test_dispatch_worker_tiers_model_on_new_session(monkeypatch):
         return {"ok": True, "task_id": "t", "session": {"session_id": "w_opus"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "hard design", "cwd": "/repo", "case_id": "c1", "model": "opus",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "hard design",
+            "cwd": "/repo",
+            "case_id": "c1",
+            "model": "opus",
+        }
+    )
     # model lands in the session-create body...
     assert calls[0][1] == "/api/sessions"
     assert calls[0][2]["model"] == "opus"
@@ -434,9 +488,13 @@ def test_dispatch_worker_model_ignored_on_reused_session(monkeypatch):
         return {"ok": True, "task_id": "t", "session": {"session_id": "sess_existing"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "reuse", "session_id": "sess_existing", "model": "opus",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "reuse",
+            "session_id": "sess_existing",
+            "model": "opus",
+        }
+    )
     # No session created, so no model plumbing happened.
     assert [c[1] for c in calls] == ["/api/instructions"]
     assert "NOT applied" in out
@@ -481,9 +539,13 @@ def test_dispatch_worker_warm_reuse_after_case_close(monkeypatch):
         return {"ok": True, "task_id": "t2", "session": {"session_id": "warm_worker"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._dispatch_worker({
-        "objective": "follow-up turn", "session_id": "warm_worker", "cwd": "/repo",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "follow-up turn",
+            "session_id": "warm_worker",
+            "cwd": "/repo",
+        }
+    )
     # No POST /api/sessions — the warm session is reused, no cold re-open.
     assert [c[1] for c in calls] == ["/api/instructions"]
     assert calls[0][2]["session_id"] == "warm_worker"
@@ -494,12 +556,21 @@ def test_dispatch_worker_warm_reuse_after_case_close(monkeypatch):
 # release_worker  (A48 — the Manager's explicit worker-close decision)
 # --------------------------------------------------------------------------
 
+
 def _affil(session_id="w1", role="worker", case_id="case_1"):
     """One affiliation index response with a single row for the target session."""
-    return {"affiliations": [
-        {"session_id": session_id, "flow_run_id": case_id, "role": role,
-         "objective_lock": "obj", "case_status": None},
-    ], "total": 1}
+    return {
+        "affiliations": [
+            {
+                "session_id": session_id,
+                "flow_run_id": case_id,
+                "role": role,
+                "objective_lock": "obj",
+                "case_status": None,
+            },
+        ],
+        "total": 1,
+    }
 
 
 def test_release_worker_closes_verified_worker_of_own_case(monkeypatch):
@@ -523,15 +594,21 @@ def test_release_worker_closes_verified_worker_of_own_case(monkeypatch):
 
 
 def test_release_worker_requires_session_id(monkeypatch):
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")))
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")),
+    )
     with pytest.raises(ValueError):
         mcp_manager._release_worker({"case_id": "case_1"})
 
 
 def test_release_worker_requires_case_id(monkeypatch):
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")))
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")),
+    )
     with pytest.raises(ValueError):
         mcp_manager._release_worker({"session_id": "w1"})
 
@@ -592,6 +669,7 @@ def test_release_worker_reports_refusal_on_close_404(monkeypatch):
     """[Defect 3] The backend /close raises HTTPError 404 → _api_request raises
     RuntimeError for an already-closed/unknown session. That must return the SAME
     structured-refusal shape, not leak an exception (the old else-branch was dead)."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         if path == "/api/work/affiliations/sessions":
             return _affil(session_id="w1", role="worker", case_id="case_1")
@@ -606,6 +684,7 @@ def test_release_worker_reports_refusal_on_close_404(monkeypatch):
 # --------------------------------------------------------------------------
 # wait_for_worker
 # --------------------------------------------------------------------------
+
 
 def test_wait_requires_an_id():
     with pytest.raises(ValueError):
@@ -643,20 +722,27 @@ def test_wait_returns_on_attention(monkeypatch):
 def test_wait_returns_on_task_finished_event(monkeypatch):
     """[A37] Honest closure: the worker flow's status never flips on task-end, so
     wait_for_worker must terminate on the authoritative `task.finished` event."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         if path.startswith("/api/flows/"):
             return {"flow": {"status": None, "current_stage": "execution"}}
         if path.startswith("/api/work/") and path.endswith("/timeline"):
-            return {"events": [
-                {"event_type": "task.attached", "entity_id": "task_abc"},
-                {"event_type": "task.finished", "entity_id": "task_abc",
-                 "payload_json": '{"outcome": "success"}'},
-            ]}
+            return {
+                "events": [
+                    {"event_type": "task.attached", "entity_id": "task_abc"},
+                    {
+                        "event_type": "task.finished",
+                        "entity_id": "task_abc",
+                        "payload_json": '{"outcome": "success"}',
+                    },
+                ]
+            }
         raise AssertionError(f"unexpected path {path}")
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     out = mcp_manager._wait_for_worker(
-        {"flow_run_id": "flow_1", "task_id": "task_abc", "timeout": 5})
+        {"flow_run_id": "flow_1", "task_id": "task_abc", "timeout": 5}
+    )
     assert "DONE (task.finished)" in out
     assert "remains OPEN" in out
 
@@ -666,10 +752,15 @@ def test_wait_task_finished_failure_is_attention(monkeypatch):
         if path.startswith("/api/flows/"):
             return {"flow": {"status": None, "current_stage": "execution"}}
         if path.endswith("/timeline"):
-            return {"events": [
-                {"event_type": "task.finished", "entity_id": "task_z",
-                 "payload_json": '{"outcome": "failed", "error_class": "timeout"}'},
-            ]}
+            return {
+                "events": [
+                    {
+                        "event_type": "task.finished",
+                        "entity_id": "task_z",
+                        "payload_json": '{"outcome": "failed", "error_class": "timeout"}',
+                    },
+                ]
+            }
         raise AssertionError(f"unexpected path {path}")
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
@@ -720,7 +811,9 @@ def test_wait_gives_up_after_persistent_errors(monkeypatch):
         raise RuntimeError("gateway down")
 
     monkeypatch.setattr(mcp_manager, "_api_request", always_fail)
-    out = mcp_manager._wait_for_worker({"flow_run_id": "flow_1", "timeout": 3600, "poll_interval": 1})
+    out = mcp_manager._wait_for_worker(
+        {"flow_run_id": "flow_1", "timeout": 3600, "poll_interval": 1}
+    )
     assert "ERROR" in out
     assert "gave up" in out
     assert "gateway down" in out
@@ -737,6 +830,7 @@ def test_api_request_requires_token(monkeypatch):
 # MCP protocol surface
 # --------------------------------------------------------------------------
 
+
 def test_dispatch_tools_list(monkeypatch):
     sent = []
     monkeypatch.setattr(mcp_manager, "_send", lambda o: sent.append(o))
@@ -747,20 +841,35 @@ def test_dispatch_tools_list(monkeypatch):
     # (it previously missed get_case_brief). Every advertised tool must be a
     # registered impl and vice-versa.
     assert names == set(mcp_manager._TOOL_IMPLS)
-    assert {"dispatch_worker", "record_review", "publish_spec", "record_spec_review",
-            "decompose_case", "publish_artifact"} <= names
+    assert {
+        "dispatch_worker",
+        "record_review",
+        "publish_spec",
+        "record_spec_review",
+        "decompose_case",
+        "publish_artifact",
+    } <= names
 
 
 def test_dispatch_tool_call_success(monkeypatch):
     sent = []
     monkeypatch.setattr(mcp_manager, "_send", lambda o: sent.append(o))
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: {"task_id": "t9", "session": {"session_id": "s"}})
-    mcp_manager._dispatch({
-        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "dispatch_worker",
-                   "arguments": {"objective": "go", "cwd": "/repo", "model": "sonnet"}},
-    })
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: {"task_id": "t9", "session": {"session_id": "s"}},
+    )
+    mcp_manager._dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "dispatch_worker",
+                "arguments": {"objective": "go", "cwd": "/repo", "model": "sonnet"},
+            },
+        }
+    )
     result = sent[0]["result"]
     assert result["content"][0]["type"] == "text"
     assert "t9" in result["content"][0]["text"]
@@ -773,10 +882,14 @@ def test_dispatch_tool_call_missing_new_worker_model_is_structured_error(monkeyp
     monkeypatch.setattr(mcp_manager, "_send", lambda obj: sent.append(obj))
     monkeypatch.setattr(mcp_manager, "_api_request", lambda *args, **kwargs: calls.append(args))
 
-    mcp_manager._dispatch({
-        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "dispatch_worker", "arguments": {"objective": "go", "cwd": "/repo"}},
-    })
+    mcp_manager._dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "dispatch_worker", "arguments": {"objective": "go", "cwd": "/repo"}},
+        }
+    )
 
     result = sent[0]["result"]
     assert result["isError"] is True
@@ -829,12 +942,23 @@ def test_open_case_tool_posts_to_cases(monkeypatch):
 
     monkeypatch.setattr(mcp_manager, "_api_request", _fake_api)
     out = mcp_manager._open_case(
-        {"objective": "ship the next thing", "session_id": "sess-1",
-         "completion_criteria": "tests green"}
+        {
+            "objective": "ship the next thing",
+            "session_id": "sess-1",
+            "completion_criteria": "tests green",
+        }
     )
-    assert calls == [("POST", "/api/cases",
-                      {"objective": "ship the next thing", "session_id": "sess-1",
-                       "completion_criteria": "tests green"})]
+    assert calls == [
+        (
+            "POST",
+            "/api/cases",
+            {
+                "objective": "ship the next thing",
+                "session_id": "sess-1",
+                "completion_criteria": "tests green",
+            },
+        )
+    ]
     assert "case-777" in out
 
 
@@ -843,8 +967,11 @@ def test_open_case_no_identity_returns_guidance(monkeypatch):
     NO Case opened (points the agent at whoami)."""
     monkeypatch.delenv("AI_TEAM_SESSION_ID", raising=False)
     monkeypatch.delenv("SESSION_ID", raising=False)
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")))
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")),
+    )
     out = mcp_manager._open_case({"objective": "no session"})
     assert "could not resolve your session identity" in out
     assert "whoami" in out
@@ -871,8 +998,11 @@ def test_open_case_rejects_other_session(monkeypatch):
     """Passing an id that is NOT the caller's own ⇒ refusal, and NO Case opened —
     the fix for the silent mis-owned Case."""
     monkeypatch.setenv("AI_TEAM_SESSION_ID", "mgr-self")
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")))
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")),
+    )
     out = mcp_manager._open_case({"objective": "go", "session_id": "someone-else"})
     assert "REFUSED" in out
     assert "someone-else" in out and "mgr-self" in out
@@ -897,6 +1027,7 @@ def test_open_case_accepts_matching_session(monkeypatch):
 # whoami / check_inbox — caller-only identity + inbox read
 # --------------------------------------------------------------------------
 
+
 def test_whoami_reports_self_and_current_case(monkeypatch):
     """whoami returns the caller's OWN session id + current Case, filtered to the
     caller — another agent's affiliation row is never surfaced."""
@@ -906,10 +1037,22 @@ def test_whoami_reports_self_and_current_case(monkeypatch):
 
     def _fake_api(method, path, payload=None, timeout=20.0, headers=None):
         assert path == "/api/work/affiliations/sessions"
-        return {"affiliations": [
-            {"session_id": "other", "flow_run_id": "c-X", "role": "manager", "case_status": "open"},
-            {"session_id": "mgr-self", "flow_run_id": "c-1", "role": "manager", "case_status": "open"},
-        ]}
+        return {
+            "affiliations": [
+                {
+                    "session_id": "other",
+                    "flow_run_id": "c-X",
+                    "role": "manager",
+                    "case_status": "open",
+                },
+                {
+                    "session_id": "mgr-self",
+                    "flow_run_id": "c-1",
+                    "role": "manager",
+                    "case_status": "open",
+                },
+            ]
+        }
 
     monkeypatch.setattr(mcp_manager, "_api_request", _fake_api)
     out = mcp_manager._whoami({})
@@ -920,8 +1063,11 @@ def test_whoami_reports_self_and_current_case(monkeypatch):
 def test_whoami_no_identity(monkeypatch):
     monkeypatch.delenv("AI_TEAM_SESSION_ID", raising=False)
     monkeypatch.delenv("SESSION_ID", raising=False)
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")))
+    monkeypatch.setattr(
+        mcp_manager,
+        "_api_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call")),
+    )
     out = mcp_manager._whoami({})
     assert "not present" in out
 
@@ -942,9 +1088,11 @@ def test_check_inbox_lists_resolved_and_pending(monkeypatch):
     monkeypatch.setenv("AI_TEAM_SESSION_ID", "mgr-self")
 
     def _fake_api(method, path, payload=None, timeout=20.0, headers=None):
-        return {"ok": True,
-                "resolved": [{"task_id": "t1", "outcome": "success", "case_id": "c-1"}],
-                "pending": [{"task_id": "t2"}]}
+        return {
+            "ok": True,
+            "resolved": [{"task_id": "t1", "outcome": "success", "case_id": "c-1"}],
+            "pending": [{"task_id": "t2"}],
+        }
 
     monkeypatch.setattr(mcp_manager, "_api_request", _fake_api)
     out = mcp_manager._check_inbox({})
@@ -956,10 +1104,14 @@ def test_dispatch_tool_call_error_is_soft(monkeypatch):
     """A tool raising must become an isError MCP reply, not a crash."""
     sent = []
     monkeypatch.setattr(mcp_manager, "_send", lambda o: sent.append(o))
-    mcp_manager._dispatch({
-        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "dispatch_worker", "arguments": {}},  # missing objective
-    })
+    mcp_manager._dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "dispatch_worker", "arguments": {}},  # missing objective
+        }
+    )
     result = sent[0]["result"]
     assert result.get("isError") is True
     assert "Error in dispatch_worker" in result["content"][0]["text"]
@@ -968,10 +1120,14 @@ def test_dispatch_tool_call_error_is_soft(monkeypatch):
 def test_dispatch_unknown_tool(monkeypatch):
     sent = []
     monkeypatch.setattr(mcp_manager, "_send", lambda o: sent.append(o))
-    mcp_manager._dispatch({
-        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "nope", "arguments": {}},
-    })
+    mcp_manager._dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "nope", "arguments": {}},
+        }
+    )
     assert sent[0]["error"]["code"] == -32601
 
 
@@ -992,12 +1148,20 @@ def test_read_session_history_formats_turns(monkeypatch):
     def fake_request(method, path, *a, **k):
         calls["method"] = method
         calls["path"] = path
-        return {"messages": [
-            {"timestamp": "2026-07-21T10:00:00Z", "instruction": "fix the loader",
-             "result": "it double-frees on retry"},
-            {"timestamp": "2026-07-21T10:05:00Z", "instruction": "ship the fix",
-             "result": "done, tests green"},
-        ]}
+        return {
+            "messages": [
+                {
+                    "timestamp": "2026-07-21T10:00:00Z",
+                    "instruction": "fix the loader",
+                    "result": "it double-frees on retry",
+                },
+                {
+                    "timestamp": "2026-07-21T10:05:00Z",
+                    "instruction": "ship the fix",
+                    "result": "done, tests green",
+                },
+            ]
+        }
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     out = mcp_manager._read_session_history({"session_id": "sess-abc", "limit": 5})
@@ -1016,8 +1180,9 @@ def test_read_session_history_empty(monkeypatch):
 
 def test_read_session_history_clamps_limit(monkeypatch):
     seen = {}
-    monkeypatch.setattr(mcp_manager, "_api_request",
-                        lambda m, p, *a, **k: seen.update(path=p) or {"messages": []})
+    monkeypatch.setattr(
+        mcp_manager, "_api_request", lambda m, p, *a, **k: seen.update(path=p) or {"messages": []}
+    )
     mcp_manager._read_session_history({"session_id": "s", "limit": 99999})
     assert f"limit={mcp_manager._HISTORY_TURNS_MAX}" in seen["path"]
 
@@ -1030,6 +1195,7 @@ def test_read_session_history_registered():
 # ---------------------------------------------------------------------------
 # [A46 / M3.3] durable worker-wait relay — client side
 # ---------------------------------------------------------------------------
+
 
 def test_dispatch_worker_records_durable_wait_when_case(monkeypatch):
     """[A104] A worker dispatched INTO a Case is durable WITHOUT a wait marker: the
@@ -1064,6 +1230,7 @@ def test_dispatch_worker_records_durable_wait_when_case(monkeypatch):
 def test_dispatch_worker_wait_relay_failure_is_nonfatal(monkeypatch):
     """A relay failure (e.g. the 404 from the removed /waits route) must NOT
     break the dispatch — the worker is still dispatched, just without the note."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         if path.endswith("/waits"):
             raise RuntimeError("HTTP 404 on POST /api/cases/case_1/waits: not_found")
@@ -1075,7 +1242,7 @@ def test_dispatch_worker_wait_relay_failure_is_nonfatal(monkeypatch):
     out = mcp_manager._dispatch_worker(
         {"objective": "do x", "cwd": "/repo", "case_id": "case_1", "model": "sonnet"}
     )
-    assert "task_w" in out                    # dispatch itself succeeded
+    assert "task_w" in out  # dispatch itself succeeded
     assert "durable wait recorded" not in out  # note suppressed on relay failure
 
 
@@ -1097,6 +1264,7 @@ def test_reconcile_waits_formats_resolved_and_pending(monkeypatch):
     """reconcile_waits summarizes the Case's inbox: finished-unreviewed (with
     outcome, told to review) and still-running requests (A104: told to return
     control — the completion wakes it; no wait_for_worker re-arm)."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         assert method == "POST" and path == "/api/cases/case_1/waits/reconcile"
         return {
@@ -1116,7 +1284,8 @@ def test_reconcile_waits_formats_resolved_and_pending(monkeypatch):
 def test_reconcile_waits_reports_failure(monkeypatch):
     """A failed reconcile (ok:false) is surfaced, not silently swallowed."""
     monkeypatch.setattr(
-        mcp_manager, "_api_request",
+        mcp_manager,
+        "_api_request",
         lambda *a, **k: {"ok": False, "reason": "db_unavailable"},
     )
     out = mcp_manager._reconcile_waits({"case_id": "case_1"})
@@ -1131,6 +1300,7 @@ def test_reconcile_waits_registered():
 # --------------------------------------------------------------------------
 # Auth: token candidates + 401 retry with the alternate mesh secret
 # --------------------------------------------------------------------------
+
 
 def test_token_candidates_order_and_dedup(monkeypatch):
     monkeypatch.setenv("DASHBOARD_TOKEN", "dash")
@@ -1147,8 +1317,10 @@ def test_token_candidates_order_and_dedup(monkeypatch):
 
 class _FakeHTTPError(Exception):
     """Stand-in for urllib.error.HTTPError with the bits _api_request reads."""
+
     def __init__(self, code):
         self.code = code
+
     def read(self):
         return b'{"detail":"Invalid token"}'
 
@@ -1156,10 +1328,13 @@ class _FakeHTTPError(Exception):
 class _FakeResp:
     def __init__(self, body):
         self._body = body
+
     def read(self):
         return self._body
+
     def __enter__(self):
         return self
+
     def __exit__(self, *a):
         return False
 
@@ -1196,7 +1371,8 @@ def test_api_request_raises_when_all_tokens_401(monkeypatch):
     monkeypatch.setattr(mcp_manager, "_base_url", lambda: "http://gw:9003")
     monkeypatch.setattr(mcp_manager.urllib.error, "HTTPError", _FakeHTTPError)
     monkeypatch.setattr(
-        mcp_manager.urllib.request, "urlopen",
+        mcp_manager.urllib.request,
+        "urlopen",
         lambda req, timeout=0: (_ for _ in ()).throw(_FakeHTTPError(401)),
     )
     with pytest.raises(RuntimeError) as ei:
@@ -1208,6 +1384,7 @@ def test_api_request_raises_when_all_tokens_401(monkeypatch):
 # [A52] open_case round_cap threading + get_case dual-shape display            #
 # --------------------------------------------------------------------------- #
 
+
 def test_open_case_threads_round_cap_into_body(monkeypatch):
     calls = []
 
@@ -1216,25 +1393,32 @@ def test_open_case_threads_round_cap_into_body(monkeypatch):
         return {"ok": True, "case_id": "case_9"}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    out = mcp_manager._open_case({
-        "objective": "Ship the thing",
-        "session_id": "mgr_1",
-        "completion_criteria": "tests green",
-        "round_cap": 6,
-    })
+    out = mcp_manager._open_case(
+        {
+            "objective": "Ship the thing",
+            "session_id": "mgr_1",
+            "completion_criteria": "tests green",
+            "round_cap": 6,
+        }
+    )
     assert calls[0][2]["round_cap"] == 6
     assert "round_cap: 6" in out
 
 
 def test_open_case_rejects_non_positive_round_cap(monkeypatch):
     monkeypatch.setattr(
-        mcp_manager, "_api_request",
+        mcp_manager,
+        "_api_request",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not reach API")),
     )
     for bad in (0, -3):
-        out = mcp_manager._open_case({
-            "objective": "x", "session_id": "mgr_1", "round_cap": bad,
-        })
+        out = mcp_manager._open_case(
+            {
+                "objective": "x",
+                "session_id": "mgr_1",
+                "round_cap": bad,
+            }
+        )
         assert "positive integer" in out
 
 
@@ -1253,13 +1437,16 @@ def test_open_case_omits_round_cap_when_absent(monkeypatch):
 def test_get_case_unpacks_dual_shape_criteria(monkeypatch):
     """A Case opened with round_cap stores the object shape; get_case must show the
     human criteria (not a JSON blob) and the cap on its own line."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
-        return {"flow": {
-            "status": None,
-            "completion_criteria": '{"round_cap": 5, "criteria": "tests green"}',
-            "current_stage": "objective_lock",
-            "objective_lock": "obj",
-        }}
+        return {
+            "flow": {
+                "status": None,
+                "completion_criteria": '{"round_cap": 5, "criteria": "tests green"}',
+                "current_stage": "objective_lock",
+                "objective_lock": "obj",
+            }
+        }
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     out = mcp_manager._get_case({"case_id": "case_9"})
@@ -1270,12 +1457,14 @@ def test_get_case_unpacks_dual_shape_criteria(monkeypatch):
 
 def test_get_case_plain_criteria_unchanged(monkeypatch):
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
-        return {"flow": {
-            "status": None,
-            "completion_criteria": "just plain text",
-            "current_stage": "objective_lock",
-            "objective_lock": "obj",
-        }}
+        return {
+            "flow": {
+                "status": None,
+                "completion_criteria": "just plain text",
+                "current_stage": "objective_lock",
+                "objective_lock": "obj",
+            }
+        }
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     out = mcp_manager._get_case({"case_id": "case_9"})
@@ -1292,6 +1481,7 @@ def test_get_case_plain_criteria_unchanged(monkeypatch):
 # dispatch. Assert the fix directly and deterministically (no interpreter
 # assumptions): stripped from sys.path, _bootstrap re-inserts the repo root.
 # --------------------------------------------------------------------------
+
 
 def test_bootstrap_inserts_repo_root_on_sys_path():
     repo_root = str(Path(mcp_manager.__file__).resolve().parent.parent)
@@ -1346,15 +1536,31 @@ def test_dispatch_worker_sends_its_own_session_as_requester(monkeypatch):
 _NODES_FIXTURE = {
     "nodes": [
         # Horse uses the REAL DB-fallback shape: managed_backends as a JSON STRING.
-        {"node_id": "Horse", "status": "online", "tailscale_ip": "100.112.245.29",
-         "managed_backends": '["claude", "codex", "opencode-server"]'},
-        {"node_id": "kanebra", "status": "online", "tailscale_ip": "100.88.11.88",
-         "managed_backends": ["claude", "codex", "opencode-server"]},
-        {"node_id": "kanebra-worker", "status": "offline", "tailscale_ip": "100.88.11.88",
-         "managed_backends": []},
+        {
+            "node_id": "Horse",
+            "status": "online",
+            "tailscale_ip": "100.112.245.29",
+            "managed_backends": '["claude", "codex", "opencode-server"]',
+        },
+        {
+            "node_id": "kanebra",
+            "status": "online",
+            "tailscale_ip": "100.88.11.88",
+            "managed_backends": ["claude", "codex", "opencode-server"],
+        },
+        {
+            "node_id": "kanebra-worker",
+            "status": "offline",
+            "tailscale_ip": "100.88.11.88",
+            "managed_backends": [],
+        },
         # A hypothetical codex-only online carrier: must NOT appear for backend=claude.
-        {"node_id": "codex-only", "status": "online", "tailscale_ip": "100.99.0.1",
-         "managed_backends": ["codex"]},
+        {
+            "node_id": "codex-only",
+            "status": "online",
+            "tailscale_ip": "100.99.0.1",
+            "managed_backends": ["codex"],
+        },
     ]
 }
 
@@ -1364,6 +1570,7 @@ def _patch_nodes(monkeypatch, fixture=_NODES_FIXTURE):
         if method == "GET" and path == "/api/nodes":
             return fixture
         raise AssertionError(f"unexpected call {method} {path}")
+
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
 
 
@@ -1374,8 +1581,10 @@ def _clear_identity(monkeypatch):
 
 def test_node_managed_backends_reads_both_shapes():
     # Live DB-fallback shape: top-level managed_backends as a real list.
-    assert mcp_manager._node_managed_backends(
-        {"managed_backends": ["claude", "x"]}) == ["claude", "x"]
+    assert mcp_manager._node_managed_backends({"managed_backends": ["claude", "x"]}) == [
+        "claude",
+        "x",
+    ]
     # Live DB-fallback shape AS ACTUALLY SERVED: a flat SELECT * row stores list
     # columns as raw JSON STRINGS. This is the real ground-truth shape (verified
     # against the running gateway) — the filter must parse it, or every carrier
@@ -1386,7 +1595,8 @@ def test_node_managed_backends_reads_both_shapes():
     ) == ["claude", "codex", "opencode-server"]
     # In-process registry shape: nested under capabilities.
     assert mcp_manager._node_managed_backends(
-        {"capabilities": {"managed_backends": ["codex"]}}) == ["codex"]
+        {"capabilities": {"managed_backends": ["codex"]}}
+    ) == ["codex"]
     # Malformed JSON string ⇒ empty, never raises.
     assert mcp_manager._node_managed_backends({"managed_backends": "{not json"}) == []
     # Neither ⇒ empty, never raises.
@@ -1396,9 +1606,12 @@ def test_node_managed_backends_reads_both_shapes():
 def test_online_managed_carriers_filters_offline_and_wrong_backend(monkeypatch):
     _patch_nodes(monkeypatch)
     ids = [c["node_id"] for c in mcp_manager._online_managed_carriers("claude")]
-    assert ids == ["Horse", "kanebra"]            # offline + codex-only excluded
+    assert ids == ["Horse", "kanebra"]  # offline + codex-only excluded
     assert [c["node_id"] for c in mcp_manager._online_managed_carriers("codex")] == [
-        "Horse", "kanebra", "codex-only"]
+        "Horse",
+        "kanebra",
+        "codex-only",
+    ]
 
 
 def test_resolve_local_carrier_prefers_carrier_id_env(monkeypatch):
@@ -1417,7 +1630,8 @@ def test_resolve_local_carrier_matches_tailscale_ip(monkeypatch):
     _patch_nodes(monkeypatch)
     _clear_identity(monkeypatch)
     monkeypatch.setattr(
-        mcp_manager, "_local_identity",
+        mcp_manager,
+        "_local_identity",
         lambda: {"env_ids": [], "tailscale_ip": "100.112.245.29", "hostname": "DESKTOP-3PGTBMF"},
     )
     res = mcp_manager._resolve_local_carrier("claude")
@@ -1431,7 +1645,8 @@ def test_resolve_local_carrier_hostname_does_not_match_is_unresolved(monkeypatch
     exposes the candidate list for an actionable error."""
     _patch_nodes(monkeypatch)
     monkeypatch.setattr(
-        mcp_manager, "_local_identity",
+        mcp_manager,
+        "_local_identity",
         lambda: {"env_ids": [], "tailscale_ip": "", "hostname": "DESKTOP-3PGTBMF"},
     )
     res = mcp_manager._resolve_local_carrier("claude")
@@ -1444,13 +1659,15 @@ def test_carrier_unavailable_hint_lists_online_carriers(monkeypatch):
     hint = mcp_manager._carrier_unavailable_hint("claude", "DESKTOP-3PGTBMF")
     assert "'DESKTOP-3PGTBMF' is not an online managed-capable carrier" in hint
     assert "Horse (100.112.245.29)" in hint and "kanebra (100.88.11.88)" in hint
-    assert "codex-only" not in hint                 # wrong backend, excluded
+    assert "codex-only" not in hint  # wrong backend, excluded
 
 
 def test_carrier_unavailable_hint_degrades_silently(monkeypatch):
     """A failure reaching /api/nodes must never mask the real 503 — empty suffix."""
+
     def boom(method, path, payload=None, timeout=20.0, headers=None):
         raise RuntimeError("gateway down")
+
     monkeypatch.setattr(mcp_manager, "_api_request", boom)
     assert mcp_manager._carrier_unavailable_hint("claude", "X") == ""
 
@@ -1458,10 +1675,10 @@ def test_carrier_unavailable_hint_degrades_silently(monkeypatch):
 def test_list_nodes_tool_lists_and_filters(monkeypatch):
     _patch_nodes(monkeypatch)
     out = mcp_manager._list_nodes_tool({})
-    assert "Horse" in out and "kanebra-worker" in out   # unfiltered: offline shown too
+    assert "Horse" in out and "kanebra-worker" in out  # unfiltered: offline shown too
     filtered = mcp_manager._list_nodes_tool({"backend": "claude"})
     assert "Horse" in filtered and "kanebra" in filtered
-    assert "codex-only" not in filtered                 # not managed-capable for claude
+    assert "codex-only" not in filtered  # not managed-capable for claude
 
 
 def test_dispatch_worker_resolves_local_sentinel_to_carrier(monkeypatch):
@@ -1480,11 +1697,16 @@ def test_dispatch_worker_resolves_local_sentinel_to_carrier(monkeypatch):
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     _clear_identity(monkeypatch)
     monkeypatch.setenv("WORKER_NODE_ID", "Horse")
-    out = mcp_manager._dispatch_worker({
-        "objective": "Implement T1", "cwd": "/repo", "node_id": "local", "model": "sonnet",
-    })
+    out = mcp_manager._dispatch_worker(
+        {
+            "objective": "Implement T1",
+            "cwd": "/repo",
+            "node_id": "local",
+            "model": "sonnet",
+        }
+    )
     sess_call = next(c for c in calls if c[1] == "/api/sessions")
-    assert sess_call[2]["node_id"] == "Horse"           # sentinel → carrier id
+    assert sess_call[2]["node_id"] == "Horse"  # sentinel → carrier id
     assert "resolved to carrier 'Horse'" in out
 
 
@@ -1492,6 +1714,7 @@ def test_dispatch_worker_local_sentinel_unresolved_fails_with_carrier_list(monke
     """Sentinel that resolves to nothing FAILS LOUD with the online-carrier list —
     it never silently mis-routes (acceptance: 'FAIL with the rewritten actionable
     error, never silently mis-route')."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         if method == "GET" and path == "/api/nodes":
             return _NODES_FIXTURE
@@ -1499,13 +1722,19 @@ def test_dispatch_worker_local_sentinel_unresolved_fails_with_carrier_list(monke
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     monkeypatch.setattr(
-        mcp_manager, "_local_identity",
+        mcp_manager,
+        "_local_identity",
         lambda: {"env_ids": [], "tailscale_ip": "", "hostname": "DESKTOP-3PGTBMF"},
     )
     with pytest.raises(ValueError) as ei:
-        mcp_manager._dispatch_worker({
-            "objective": "x", "cwd": "/repo", "node_id": "local", "model": "sonnet",
-        })
+        mcp_manager._dispatch_worker(
+            {
+                "objective": "x",
+                "cwd": "/repo",
+                "node_id": "local",
+                "model": "sonnet",
+            }
+        )
     assert "Horse (100.112.245.29)" in str(ei.value)
 
 
@@ -1521,9 +1750,14 @@ def test_dispatch_worker_explicit_node_id_unchanged(monkeypatch):
         return {"ok": True, "task_id": "t2", "session": {"session_id": "ws_2"}}
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
-    mcp_manager._dispatch_worker({
-        "objective": "x", "cwd": "/repo", "node_id": "Horse", "model": "sonnet",
-    })
+    mcp_manager._dispatch_worker(
+        {
+            "objective": "x",
+            "cwd": "/repo",
+            "node_id": "Horse",
+            "model": "sonnet",
+        }
+    )
     assert not any(c[1] == "/api/nodes" for c in calls)  # no resolution round-trip
     sess_call = next(c for c in calls if c[1] == "/api/sessions")
     assert sess_call[2]["node_id"] == "Horse"
@@ -1532,6 +1766,7 @@ def test_dispatch_worker_explicit_node_id_unchanged(monkeypatch):
 def test_dispatch_worker_rewrites_carrier_unavailable_503(monkeypatch):
     """DEFECT 1/2: a carrier_unavailable 503 from the dispatch is REWRITTEN to list
     the valid online carriers (self-resolving error, modelled on the symbol index)."""
+
     def fake_request(method, path, payload=None, timeout=20.0, headers=None):
         if method == "GET" and path == "/api/nodes":
             return _NODES_FIXTURE
@@ -1545,9 +1780,14 @@ def test_dispatch_worker_rewrites_carrier_unavailable_503(monkeypatch):
 
     monkeypatch.setattr(mcp_manager, "_api_request", fake_request)
     with pytest.raises(RuntimeError) as ei:
-        mcp_manager._dispatch_worker({
-            "objective": "x", "cwd": "/repo", "node_id": "DESKTOP-3PGTBMF", "model": "sonnet",
-        })
+        mcp_manager._dispatch_worker(
+            {
+                "objective": "x",
+                "cwd": "/repo",
+                "node_id": "DESKTOP-3PGTBMF",
+                "model": "sonnet",
+            }
+        )
     msg = str(ei.value)
-    assert "carrier_unavailable" in msg                      # original 503 preserved
+    assert "carrier_unavailable" in msg  # original 503 preserved
     assert "Online carriers for 'claude': Horse (100.112.245.29)" in msg  # actionable suffix

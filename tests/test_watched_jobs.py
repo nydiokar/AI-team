@@ -10,14 +10,11 @@ import threading
 import time
 import uuid
 from contextlib import nullcontext
-from datetime import datetime
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from config import config
-from src.control.db import MeshDB, get_db
+from src.control.db import MeshDB
 
 
 def _job_id() -> str:
@@ -31,8 +28,7 @@ def _mk_session(db: MeshDB, session_id: str) -> None:
         conn.execute(
             "INSERT INTO sessions (session_id, backend, repo_path, status, "
             "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, "claude", "/repo", "idle",
-             "2026-07-01T00:00:00Z", "2026-07-01T00:00:00Z"),
+            (session_id, "claude", "/repo", "idle", "2026-07-01T00:00:00Z", "2026-07-01T00:00:00Z"),
         )
 
 
@@ -174,10 +170,10 @@ def test_list_jobs_surfaces_orphaned_as_unowned(tmp_path):
     orphaned — rather than vanish. A genuinely-owned job stays out."""
     db = MeshDB(str(tmp_path / "mesh.db"))
     _mk_session(db, "sess_real")
-    db.register_job(job_id="job_owned", node_id="n", label="owned",
-                    session_id="sess_real")
-    db.register_job(job_id="job_orphan", node_id="n", label="orphan",
-                    session_id="native-uuid-does-not-exist")
+    db.register_job(job_id="job_owned", node_id="n", label="owned", session_id="sess_real")
+    db.register_job(
+        job_id="job_orphan", node_id="n", label="orphan", session_id="native-uuid-does-not-exist"
+    )
     db.register_job(job_id="job_null", node_id="n", label="null", session_id=None)
 
     unowned_ids = {j["id"] for j in db.list_jobs(ownership="unowned", limit=20)}
@@ -192,6 +188,7 @@ def test_list_jobs_surfaces_orphaned_as_unowned(tmp_path):
 
 def test_get_terminal_jobs_since(tmp_path):
     from src.control.db import _now
+
     db = MeshDB(str(tmp_path / "mesh.db"))
     jid = _job_id()
     db.register_job(job_id=jid, node_id="n1", label="l1")
@@ -220,9 +217,11 @@ def test_job_endpoint_functions(tmp_path):
 
     # Point the DB singleton at a temp path
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "mesh_api.db")
     cfg.mesh.worker_token = "test-token-api"
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old is not None:
@@ -230,6 +229,8 @@ def test_job_endpoint_functions(tmp_path):
 
     try:
         from fastapi import HTTPException
+        from fastapi.security import HTTPAuthorizationCredentials
+
         from src.control.task_server import (
             JobDonePayload,
             JobProbePayload,
@@ -243,16 +244,17 @@ def test_job_endpoint_functions(tmp_path):
             report_job_done,
             start_job,
         )
-        from fastapi.security import HTTPAuthorizationCredentials
 
         # Register a job
-        data = register_job(RegisterJobPayload(
-            node_id="test-node",
-            label="api-test",
-            session_id="sess_api",
-            command="echo ok",
-            notify=True,
-        ))
+        data = register_job(
+            RegisterJobPayload(
+                node_id="test-node",
+                label="api-test",
+                session_id="sess_api",
+                command="echo ok",
+                notify=True,
+            )
+        )
         assert data["status"] == "registered"
         jid = data["job_id"]
         assert jid.startswith("job_")
@@ -261,29 +263,38 @@ def test_job_endpoint_functions(tmp_path):
         assert get_job(jid)["status"] == "running"
 
         # Start the job
-        resp = start_job(jid, JobStartPayload(
-            node_id="test-node",
-            pid=8888,
-            pgid=8888,
-            started_epoch=333.75,
-            observed_command="echo ok",
-        ))
+        resp = start_job(
+            jid,
+            JobStartPayload(
+                node_id="test-node",
+                pid=8888,
+                pgid=8888,
+                started_epoch=333.75,
+                observed_command="echo ok",
+            ),
+        )
         assert resp["status"] == "started"
 
-        resp = record_job_probe(jid, JobProbePayload(
-            node_id="test-node",
-            observed_command="echo ok",
-            observed_started_epoch=333.75,
-            probe_error="",
-        ))
+        resp = record_job_probe(
+            jid,
+            JobProbePayload(
+                node_id="test-node",
+                observed_command="echo ok",
+                observed_started_epoch=333.75,
+                probe_error="",
+            ),
+        )
         assert resp["status"] == "recorded"
 
         # Report done
-        resp = report_job_done(jid, JobDonePayload(
-            node_id="test-node",
-            exit_code=0,
-            tail="api test passed",
-        ))
+        resp = report_job_done(
+            jid,
+            JobDonePayload(
+                node_id="test-node",
+                exit_code=0,
+                tail="api test passed",
+            ),
+        )
         assert resp["status"] == "accepted"
 
         # Verify terminal state
@@ -298,18 +309,23 @@ def test_job_endpoint_functions(tmp_path):
         with pytest.raises(HTTPException):
             list_jobs(ownership="invalid")
 
-        lost_data = register_job(RegisterJobPayload(
-            node_id="test-node",
-            label="lost-test",
-            command="sleep 10",
-        ))
+        lost_data = register_job(
+            RegisterJobPayload(
+                node_id="test-node",
+                label="lost-test",
+                command="sleep 10",
+            )
+        )
         lost_id = lost_data["job_id"]
-        resp = report_job_done(lost_id, JobDonePayload(
-            node_id="test-node",
-            exit_code=-1,
-            status="lost",
-            tail="pid start time changed",
-        ))
+        resp = report_job_done(
+            lost_id,
+            JobDonePayload(
+                node_id="test-node",
+                exit_code=-1,
+                status="lost",
+                tail="pid start time changed",
+            ),
+        )
         assert resp["status"] == "accepted"
         assert get_job(lost_id)["status"] == "lost"
 
@@ -333,12 +349,14 @@ def test_job_endpoint_functions(tmp_path):
 def test_report_job_done_does_not_call_telegram_api(tmp_path, monkeypatch):
     """The task server records terminal jobs; the gateway routes notifications."""
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "mesh_api.db")
     cfg.mesh.worker_token = "test-token-api"
     cfg.telegram.bot_token = "test-bot-token"
     cfg.telegram.allowed_users = [123]
     cfg.telegram.notification_chat_id = None
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old is not None:
@@ -350,19 +368,29 @@ def test_report_job_done_does_not_call_telegram_api(tmp_path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", _urlopen_should_not_run)
 
     try:
-        from src.control.task_server import JobDonePayload, RegisterJobPayload, register_job, report_job_done
+        from src.control.task_server import (
+            JobDonePayload,
+            RegisterJobPayload,
+            register_job,
+            report_job_done,
+        )
 
-        data = register_job(RegisterJobPayload(
-            node_id="test-node",
-            label="api-test",
-            command="echo ok",
-            notify=True,
-        ))
-        resp = report_job_done(data["job_id"], JobDonePayload(
-            node_id="test-node",
-            exit_code=0,
-            tail="api test passed",
-        ))
+        data = register_job(
+            RegisterJobPayload(
+                node_id="test-node",
+                label="api-test",
+                command="echo ok",
+                notify=True,
+            )
+        )
+        resp = report_job_done(
+            data["job_id"],
+            JobDonePayload(
+                node_id="test-node",
+                exit_code=0,
+                tail="api test passed",
+            ),
+        )
         assert resp["status"] == "accepted"
     finally:
         db_mod._db_instance = None
@@ -397,13 +425,17 @@ async def test_gateway_terminal_job_notifies_session_and_agent(tmp_path, monkeyp
         def __init__(self):
             self.calls = []
 
-        async def notify_task_outcome(self, task_id, result, *, session=None, chat_id=None, prefix="", reliable=False):
-            self.calls.append({
-                "task_id": task_id,
-                "output": result.output,
-                "chat_id": chat_id,
-                "session_id": session.session_id if session else None,
-            })
+        async def notify_task_outcome(
+            self, task_id, result, *, session=None, chat_id=None, prefix="", reliable=False
+        ):
+            self.calls.append(
+                {
+                    "task_id": task_id,
+                    "output": result.output,
+                    "chat_id": chat_id,
+                    "session_id": session.session_id if session else None,
+                }
+            )
 
     notifier = _Notifier()
     submitted = []
@@ -417,24 +449,28 @@ async def test_gateway_terminal_job_notifies_session_and_agent(tmp_path, monkeyp
     orch.notifier = notifier
     orch.submit_instruction = _submit_instruction
 
-    await orch._process_terminal_job({
-        "id": "job_test123",
-        "session_id": session.session_id,
-        "node_id": "worker-a",
-        "label": "npm test",
-        "status": "done",
-        "exit_code": 0,
-        "tail": "all tests passed",
-        "notify": 1,
-        "notify_agent": 1,
-    })
+    await orch._process_terminal_job(
+        {
+            "id": "job_test123",
+            "session_id": session.session_id,
+            "node_id": "worker-a",
+            "label": "npm test",
+            "status": "done",
+            "exit_code": 0,
+            "tail": "all tests passed",
+            "notify": 1,
+            "notify_agent": 1,
+        }
+    )
 
-    assert notifier.calls == [{
-        "task_id": "job_test123",
-        "output": "Watched job `npm test` done.\nExit code: `0`\nAgent continuation requested.\n\nLast log lines:\n```\nall tests passed\n```",
-        "chat_id": 100,
-        "session_id": session.session_id,
-    }]
+    assert notifier.calls == [
+        {
+            "task_id": "job_test123",
+            "output": "Watched job `npm test` done.\nExit code: `0`\nAgent continuation requested.\n\nLast log lines:\n```\nall tests passed\n```",
+            "chat_id": 100,
+            "session_id": session.session_id,
+        }
+    ]
     assert submitted[0]["session_id"] == session.session_id
     assert submitted[0]["source"] == "watched_job"
     assert submitted[0]["extra_metadata"]["job_id"] == "job_test123"
@@ -447,17 +483,19 @@ async def test_gateway_terminal_job_notifies_session_and_agent(tmp_path, monkeyp
 
     # Notify-only retains its internal audit but renders one system notice,
     # including a federated completion with no local jobs row.
-    await orch._process_terminal_job({
-        "id": "job_notify_only",
-        "session_id": session.session_id,
-        "node_id": "worker-a",
-        "label": "npm test",
-        "status": "done",
-        "exit_code": 0,
-        "tail": "all tests passed",
-        "notify": 1,
-        "notify_agent": 0,
-    })
+    await orch._process_terminal_job(
+        {
+            "id": "job_notify_only",
+            "session_id": session.session_id,
+            "node_id": "worker-a",
+            "label": "npm test",
+            "status": "done",
+            "exit_code": 0,
+            "tail": "all tests passed",
+            "notify": 1,
+            "notify_agent": 0,
+        }
+    )
     assert len(submitted) == 1
 
     turns = transcript.get_transcript(tmp_path / "results", sessions_dir, session.session_id)
@@ -468,12 +506,14 @@ async def test_gateway_terminal_job_notifies_session_and_agent(tmp_path, monkeyp
     assert "npm test done" in turns[-1]["result"]
 
     from src.control.db import get_db
+
     row = get_db().get_task("job_notify_only")
     assert row["completed_at"] and row["reply_text"]
 
 
 def test_pid_alive_with_nonexistent_pid():
     from src.worker.agent import _pid_alive
+
     assert _pid_alive(999999999) is False
 
 
@@ -492,7 +532,16 @@ def test_orchestrator_lists_local_and_remote_jobs(monkeypatch):
             return [{"id": "local-done", "status": "done"}]
 
     class _FakeClient:
-        def list_jobs(self, node_id=None, status=None, session_id=None, ownership=None, limit=20, *, reliable=False):
+        def list_jobs(
+            self,
+            node_id=None,
+            status=None,
+            session_id=None,
+            ownership=None,
+            limit=20,
+            *,
+            reliable=False,
+        ):
             if status == "running":
                 return [{"id": "remote-running", "status": "running"}]
             return [
@@ -533,16 +582,29 @@ def test_orchestrator_filters_local_and_remote_jobs_by_session(monkeypatch):
             if session_id != "sess_jobs":
                 return []
             if status == "running":
-                return [{"id": "local-owned-running", "status": "running", "session_id": session_id}]
+                return [
+                    {"id": "local-owned-running", "status": "running", "session_id": session_id}
+                ]
             return [{"id": "local-owned-done", "status": "done", "session_id": session_id}]
 
     class _FakeClient:
-        def list_jobs(self, node_id=None, status=None, session_id=None, ownership=None, limit=20, *, reliable=False):
+        def list_jobs(
+            self,
+            node_id=None,
+            status=None,
+            session_id=None,
+            ownership=None,
+            limit=20,
+            *,
+            reliable=False,
+        ):
             calls.append(("remote", status, session_id, ownership, limit))
             if session_id != "sess_jobs":
                 return []
             if status == "running":
-                return [{"id": "remote-owned-running", "status": "running", "session_id": session_id}]
+                return [
+                    {"id": "remote-owned-running", "status": "running", "session_id": session_id}
+                ]
             return [{"id": "remote-owned-done", "status": "done", "session_id": session_id}]
 
     monkeypatch.setattr(db_mod, "get_db", lambda: _FakeDB())
@@ -583,7 +645,16 @@ def test_orchestrator_filters_local_and_remote_jobs_by_unowned(monkeypatch):
             return [{"id": "local-unowned-done", "status": "done", "session_id": None}]
 
     class _FakeClient:
-        def list_jobs(self, node_id=None, status=None, session_id=None, ownership=None, limit=20, *, reliable=False):
+        def list_jobs(
+            self,
+            node_id=None,
+            status=None,
+            session_id=None,
+            ownership=None,
+            limit=20,
+            *,
+            reliable=False,
+        ):
             calls.append(("remote", status, session_id, ownership, limit))
             if status == "running":
                 return [{"id": "remote-unowned-running", "status": "running", "session_id": None}]
@@ -627,15 +698,26 @@ def test_orchestrator_reconciles_remote_orphan_flag_against_gateway_sessions(mon
             return {"session_id": session_id} if session_id == "sess_live" else None
 
     class _FakeClient:
-        def list_jobs(self, node_id=None, status=None, session_id=None, ownership=None, limit=20, *, reliable=False):
+        def list_jobs(
+            self,
+            node_id=None,
+            status=None,
+            session_id=None,
+            ownership=None,
+            limit=20,
+            *,
+            reliable=False,
+        ):
             calls.append(("remote", status, session_id, ownership, limit))
             if status == "running":
-                return [{
-                    "id": "remote-attached",
-                    "status": "running",
-                    "session_id": "sess_live",
-                    "orphaned": 1,
-                }]
+                return [
+                    {
+                        "id": "remote-attached",
+                        "status": "running",
+                        "session_id": "sess_live",
+                        "orphaned": 1,
+                    }
+                ]
             return []
 
     monkeypatch.setattr(db_mod, "get_db", lambda: _FakeDB())
@@ -666,6 +748,7 @@ def test_orchestrator_rejects_expired_remote_cache_when_fetch_in_progress():
     orch._watched_jobs_remote_cache_ttl_sec = 2.0
     assert orch._watched_jobs_cache_lock.acquire(blocking=False)
     from src.control.jobs_read_model import JobsUnavailableError
+
     try:
         with pytest.raises(JobsUnavailableError):
             orch._cached_remote_watched_jobs(limit=20, session_id=None, ownership=None)
@@ -684,6 +767,7 @@ def test_remote_completion_protocol_requires_an_explicit_client() -> None:
 
 def test_process_identity_for_current_process():
     from src.worker.agent import _process_identity
+
     ident = _process_identity(os.getpid())
     assert ident["alive"] is True
     assert "error" in ident
@@ -691,6 +775,7 @@ def test_process_identity_for_current_process():
 
 def test_job_identity_mismatch_detects_reused_pid():
     from src.worker.agent import _job_identity_mismatch
+
     reason = _job_identity_mismatch(
         {"last_seen_started_epoch": 100.0, "last_seen_command": "sleep 30"},
         {"alive": True, "started_epoch": 200.0, "command": "python other.py"},
@@ -700,6 +785,7 @@ def test_job_identity_mismatch_detects_reused_pid():
 
 def test_job_identity_mismatch_accepts_matching_identity():
     from src.worker.agent import _job_identity_mismatch
+
     reason = _job_identity_mismatch(
         {"last_seen_started_epoch": 100.0, "last_seen_command": "sleep 30"},
         {"alive": True, "started_epoch": 100.5, "command": "sleep 30"},
@@ -709,11 +795,13 @@ def test_job_identity_mismatch_accepts_matching_identity():
 
 def test_read_log_tail_with_missing_file():
     from src.worker.agent import _read_log_tail
+
     assert _read_log_tail("/nonexistent/path.log") == ""
 
 
 def test_read_log_tail_returns_last_lines(tmp_path):
     from src.worker.agent import _read_log_tail
+
     log = tmp_path / "test.log"
     log.write_text("line1\nline2\nline3\nline4\nline5\n")
     tail = _read_log_tail(str(log), max_lines=2)

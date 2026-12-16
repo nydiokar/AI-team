@@ -44,40 +44,52 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+# A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
+# agent_inbox imports only pydantic/stdlib).
+from . import agent_inbox as _agent_inbox
+from . import delegated_assignment as _assignment
 
 # A82 Stage 2 — managed turn-queue typed outcomes. Import at module load (no
 # cycle: turn_queue.py imports only pydantic/stdlib). The Pydantic result MODELS
 # are imported lazily inside the strict helpers to keep them out of the hot
 # legacy import path, but the exception TYPES are needed for `except` clauses.
 from .turn_queue import (
-    TurnQueueError,
+    BackingStoreError,
+    ByteCapError,
+    CapacityError,
     InvalidCredentialError,
+    MalformedTurnError,
+    OwnershipConflictError,
     ScopeForbiddenError,
     TurnNotFoundError,
-    OwnershipConflictError,
-    ByteCapError,
-    MalformedTurnError,
-    CapacityError,
-    BackingStoreError,
+    TurnQueueError,
 )
-# A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
-# agent_inbox imports only pydantic/stdlib).
-from . import agent_inbox as _agent_inbox
-from . import delegated_assignment as _assignment
+
 if False:  # typing-only forward refs for the strict helper signatures
-    from .turn_queue import ClaimToken, StartAuthorization, CompletionResult, RecoveryResolution, TurnAdmission
-    from .turn_queue import TurnCancelOutcome, SessionCloseTurns, SenderCapabilityGrant, SenderIdentity
+    from .turn_queue import (
+        ClaimToken,
+        CompletionResult,
+        RecoveryResolution,
+        SenderCapabilityGrant,
+        SenderIdentity,
+        SessionCloseTurns,
+        StartAuthorization,
+        TurnAdmission,
+        TurnCancelOutcome,
+    )
 
 logger = logging.getLogger(__name__)
 
 _mesh_health_sample_lock = threading.Lock()
-_mesh_health_last_sample: Dict[str, float] = {}
+_mesh_health_last_sample: dict[str, float] = {}
 _CASE_EVIDENCE_MAX_BYTES = 256 * 1024
 _PROTECTED_CASE_MAX_SUBMISSIONS = 128
 _PROTECTED_CASE_MAX_REVISIONS = 32
@@ -88,6 +100,7 @@ _CASE_CAPABILITY_PRUNE_BATCH = 256
 
 class CaseReasonEvidence(BaseModel):
     """Compact, read-only evidence for the session reason projection."""
+
     model_config = ConfigDict(frozen=True)
 
     status: str | None
@@ -97,6 +110,7 @@ class CaseReasonEvidence(BaseModel):
 
 class CaseEvidenceReference(BaseModel):
     """One controller-resolved, Case-scoped evidence source."""
+
     model_config = ConfigDict(frozen=True)
 
     case_id: str
@@ -157,6 +171,7 @@ class CaseCapabilityGrant(BaseModel):
     capability_id: str
     token: str | None = None
     birth: bool = False
+
 
 # ---------------------------------------------------------------------------
 # Schema version — DERIVED from the migration list (see _get_migrations()).
@@ -242,9 +257,9 @@ FLOW_EVENT_TYPES = (
     "flow.unlinked",
     "task.dispatched",
     "task.dispatch_voided",
-    "worker.wait_pending",      # pre-A104 history (no longer written)
-    "worker.wait_resolved",     # pre-A104 history (no longer written)
-    "inbox.filter_armed",       # A104 D2 delivery filter (audit)
+    "worker.wait_pending",  # pre-A104 history (no longer written)
+    "worker.wait_resolved",  # pre-A104 history (no longer written)
+    "inbox.filter_armed",  # A104 D2 delivery filter (audit)
     "inbox.requester_unresolved",  # A104 R1: a dispatch whose requester was ambiguous (audit)
     "session.attached",
     "approval.requested",
@@ -307,7 +322,7 @@ _BUSY_TIMEOUT_MS = 15000
 # the cached tokens. Claude (``claude.result.usage``) is recorded exclusive-cache
 # (input excludes the cache) and is left untouched. Proven against the live DB:
 # every row from the inclusive sources satisfies input >= cache_read.
-_INCLUSIVE_CACHE_SOURCES: Tuple[str, ...] = (
+_INCLUSIVE_CACHE_SOURCES: tuple[str, ...] = (
     "codex.rollout.token_count.last_token_usage",
     "turn.completed.usage",
 )
@@ -325,7 +340,7 @@ _COST_INPUT_EXPR = (
 # Cost-explorer GROUP BY targets. Values are evaluated against the cost query's
 # aliases (s=session row, t=turn row, r=request row). ``model`` keeps the raw
 # (possibly empty) model so the assembler can price and label honestly.
-_COST_DIMENSIONS: Dict[str, str] = {
+_COST_DIMENSIONS: dict[str, str] = {
     "project": "COALESCE(NULLIF(s.repo_path, ''), '<no repo path>')",
     "backend": "COALESCE(NULLIF(t.backend, ''), s.backend, 'unknown')",
     "model": "COALESCE(NULLIF(r.model, ''), '')",
@@ -344,7 +359,7 @@ _COST_DIMENSIONS: Dict[str, str] = {
 # DELETE, which removes the row and falls back to env → default. A ``"positive":
 # "1"`` numeric entry rejects values <= 0 on write, so null is the ONLY way to
 # store "no cap" (a 0 must never silently mean "unlimited" on a money knob).
-RUNTIME_FLAG_DEFINITIONS: Dict[str, Dict[str, str]] = {
+RUNTIME_FLAG_DEFINITIONS: dict[str, dict[str, str]] = {
     "CASE_RESPAWN_REQUIRES_APPROVAL": {
         "default": "1",
         "effect_scope": "live",
@@ -466,9 +481,9 @@ RUNTIME_FLAG_DEFINITIONS: Dict[str, Dict[str, str]] = {
         "registry_writable": "1",
         "description": (
             "JSON overlay of agent tool profiles honored only when "
-            "TOOL_PROFILES_DYNAMIC is ON. Shape: {\"profiles\": {\"<profile>\": "
-            "[\"mcp__srv__tool\", ...]}, \"role_profiles\": {\"<role>\": "
-            "\"<profile>\"}}. Validated on read; any malformation falls back to the "
+            'TOOL_PROFILES_DYNAMIC is ON. Shape: {"profiles": {"<profile>": '
+            '["mcp__srv__tool", ...]}, "role_profiles": {"<role>": '
+            '"<profile>"}}. Validated on read; any malformation falls back to the '
             "static map (fail-closed, least-privilege)."
         ),
     },
@@ -502,7 +517,7 @@ RUNTIME_FLAG_VALUE_TYPES = ("bool", "int", "float", "str")
 RUNTIME_FLAG_MAX_VALUE_CHARS = 32_768
 
 
-def _truthy_flag(value: Optional[str]) -> bool:
+def _truthy_flag(value: str | None) -> bool:
     return str(value or "").strip().lower() in _TRUTHY_FLAG_VALUES
 
 
@@ -578,13 +593,14 @@ def runtime_flag_registry_writable(flag_name: str) -> bool:
     return bool(definition) and _truthy_flag(definition.get("registry_writable"))
 
 
-def _runtime_flag_row(flag_name: str, db: Optional[Any] = None) -> Optional[Dict[str, Any]]:
+def _runtime_flag_row(flag_name: str, db: Any | None = None) -> dict[str, Any] | None:
     if not runtime_flag_registry_writable(flag_name):
         return None
     try:
         if db is None:
             # [A88] A non-controller process resolves rows from the controller.
             from src.control import controller_state
+
             remote = controller_state.active()
             if remote is not None:
                 return remote.runtime_flag_row(flag_name)
@@ -613,7 +629,7 @@ def runtime_flag_enabled(flag_name: str) -> bool:
     return _truthy_flag(os.environ.get(flag_name, definition["default"]))
 
 
-def runtime_flag_value(flag_name: str) -> Optional[str]:
+def runtime_flag_value(flag_name: str) -> str | None:
     """The effective RAW string value of a known runtime flag (registry → env →
     default), routed through the same worker-safe seam as ``runtime_flag_enabled``.
 
@@ -634,7 +650,7 @@ def runtime_flag_value(flag_name: str) -> Optional[str]:
     return definition.get("default")
 
 
-def render_runtime_flag(flag_name: str, db: Optional[Any] = None) -> Dict[str, Any]:
+def render_runtime_flag(flag_name: str, db: Any | None = None) -> dict[str, Any]:
     definition = RUNTIME_FLAG_DEFINITIONS[flag_name]
     writable = runtime_flag_registry_writable(flag_name)
     row = _runtime_flag_row(flag_name, db=db) if writable else None
@@ -677,7 +693,7 @@ _SDK_GOVERNOR_FLAGS = (
 )
 
 
-def sdk_governor_ceilings() -> Dict[str, Any]:
+def sdk_governor_ceilings() -> dict[str, Any]:
     """[A62] Effective SDK-driver governor ceilings: registry → env → no cap.
 
     The env/default layer is the existing ``config.claude`` parse (A53), so with
@@ -692,9 +708,10 @@ def sdk_governor_ceilings() -> Dict[str, Any]:
     Never raises: a glitch here must not block a session boot."""
     import math
 
-    out: Dict[str, Any] = {attr: None for _flag, attr in _SDK_GOVERNOR_FLAGS}
+    out: dict[str, Any] = {attr: None for _flag, attr in _SDK_GOVERNOR_FLAGS}
     try:
         from config import config as _cfg
+
         for _flag, attr in _SDK_GOVERNOR_FLAGS:
             out[attr] = getattr(_cfg.claude, attr, None)
     except Exception:
@@ -704,7 +721,9 @@ def sdk_governor_ceilings() -> Dict[str, Any]:
         if row is None:
             continue
         try:
-            parsed = _parse_runtime_flag_raw(runtime_flag_value_type(flag), str(row.get("value") or ""))
+            parsed = _parse_runtime_flag_raw(
+                runtime_flag_value_type(flag), str(row.get("value") or "")
+            )
             valid = parsed is None or (math.isfinite(parsed) and parsed > 0)
         except ValueError:
             valid = False
@@ -713,7 +732,6 @@ def sdk_governor_ceilings() -> Dict[str, Any]:
             continue
         out[attr] = parsed
     return out
-
 
 
 def case_respawn_requires_approval() -> bool:
@@ -727,7 +745,6 @@ def case_respawn_requires_approval() -> bool:
     M3.4 Job 3 behavior.
     """
     return runtime_flag_enabled("CASE_RESPAWN_REQUIRES_APPROVAL")
-
 
 
 def case_quota_resume_auto() -> bool:
@@ -755,8 +772,6 @@ def case_quota_resume_auto_max_usd() -> float:
         return 0.0
 
 
-
-
 def cache_heartbeat_active_enabled() -> bool:
     """Whether due eligible heartbeat controllers may send paid keepalive turns."""
     return runtime_flag_enabled("CACHE_HEARTBEAT_ACTIVE")
@@ -769,7 +784,7 @@ def _env_int(name: str, default: int, minimum: int = 0) -> int:
         return max(minimum, int(default))
 
 
-def _parse_datetime_utc(value: Any) -> Optional[datetime]:
+def _parse_datetime_utc(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
     try:
@@ -777,8 +792,8 @@ def _parse_datetime_utc(value: Any) -> Optional[datetime]:
     except Exception:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def cache_heartbeat_ttl_sec() -> int:
@@ -818,7 +833,6 @@ def cache_heartbeat_hard_max_beats() -> int:
     return _env_int("CACHE_HEARTBEAT_MAX_BEATS_HARD", 15, 1)
 
 
-
 def cache_heartbeat_awareness_beat() -> int:
     """Which beat (since the controller was armed) is the early awareness
     checkpoint. Default 6 ≈ 4.5h of unbroken silence at the 45-min interval."""
@@ -853,7 +867,7 @@ SPEC_REVIEW_PASS_THRESHOLD = 8
 SPEC_REVIEW_CRITICAL_DIMENSIONS: tuple = ("objective_clarity", "decomposability")
 
 
-def _score_spec_review(scores: Dict[str, Any]) -> Dict[str, Any]:
+def _score_spec_review(scores: dict[str, Any]) -> dict[str, Any]:
     """[A56/M4] Grade a spec-review score-card against R1. Pure/no I/O.
 
     ``scores`` maps each of ``SPEC_REVIEW_DIMENSIONS`` to an int in
@@ -863,10 +877,10 @@ def _score_spec_review(scores: Dict[str, Any]) -> Dict[str, Any]:
     meets the threshold AND no critical dimension scored zero. A malformed
     score-card (missing/out-of-range dims) never passes and is reported explicitly.
     """
-    missing: List[str] = []
-    out_of_range: List[str] = []
+    missing: list[str] = []
+    out_of_range: list[str] = []
     total = 0
-    critical_zero: List[str] = []
+    critical_zero: list[str] = []
     for dim in SPEC_REVIEW_DIMENSIONS:
         raw = scores.get(dim)
         if raw is None:
@@ -884,11 +898,7 @@ def _score_spec_review(scores: Dict[str, Any]) -> Dict[str, Any]:
         if val == 0 and dim in SPEC_REVIEW_CRITICAL_DIMENSIONS:
             critical_zero.append(dim)
     well_formed = not missing and not out_of_range
-    passed = bool(
-        well_formed
-        and total >= SPEC_REVIEW_PASS_THRESHOLD
-        and not critical_zero
-    )
+    passed = bool(well_formed and total >= SPEC_REVIEW_PASS_THRESHOLD and not critical_zero)
     return {
         "total": total,
         "max": SPEC_REVIEW_MAX_SCORE,
@@ -902,9 +912,9 @@ def _score_spec_review(scores: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _topological_order(
-    keys: List[str],
-    deps: Dict[str, List[str]],
-) -> Optional[List[str]]:
+    keys: list[str],
+    deps: dict[str, list[str]],
+) -> list[str] | None:
     """[A56/M4] Kahn's topological sort of a task-DAG. Pure/no I/O.
 
     ``deps[key]`` are the task_keys ``key`` DEPENDS ON (its prerequisites, which
@@ -912,14 +922,14 @@ def _topological_order(
     or ``None`` if the graph contains a cycle (⇒ unschedulable). Deterministic:
     ties are broken by the original ``keys`` order so two runs agree.
     """
-    indegree: Dict[str, int] = {k: 0 for k in keys}
-    dependents: Dict[str, List[str]] = {k: [] for k in keys}
+    indegree: dict[str, int] = {k: 0 for k in keys}
+    dependents: dict[str, list[str]] = {k: [] for k in keys}
     for k in keys:
         for prereq in deps.get(k, []):
             indegree[k] += 1
             dependents[prereq].append(k)
     ready = [k for k in keys if indegree[k] == 0]
-    order: List[str] = []
+    order: list[str] = []
     while ready:
         node = ready.pop(0)
         order.append(node)
@@ -1099,14 +1109,24 @@ RETRY_PAUSE_ERROR_CLASSES = ("usage_limit", "rate_limit", "upstream_error")
 # closes a pause and the event types that decide which pause is current (the
 # same sets `case_quota_pause` / `transient_pause` read).
 RETRY_PAUSE_EVENTS = {
-    "quota": ("flow.quota_resumed", (
-        "flow.quota_paused", "flow.quota_resumed", "flow.quota_pause_declined",
-        "case.manager_respawned",
-    )),
-    "transient": ("flow.transient_resumed", (
-        "flow.transient_paused", "flow.transient_resumed",
-        "flow.transient_pause_exhausted", "case.manager_respawned",
-    )),
+    "quota": (
+        "flow.quota_resumed",
+        (
+            "flow.quota_paused",
+            "flow.quota_resumed",
+            "flow.quota_pause_declined",
+            "case.manager_respawned",
+        ),
+    ),
+    "transient": (
+        "flow.transient_resumed",
+        (
+            "flow.transient_paused",
+            "flow.transient_resumed",
+            "flow.transient_pause_exhausted",
+            "case.manager_respawned",
+        ),
+    ),
 }
 # [#177] Every ``machine_id`` value that is a reserved internal sentinel rather
 # than a real ``node_id``. A pending row pinned to one of these is NOT orphaned
@@ -1120,8 +1140,8 @@ _RESERVED_MACHINE_SENTINELS = frozenset(
 # [#177] Pending-task reaper defaults (also the fallbacks used by ``stats()`` for
 # the ``tasks_stale_pending`` figure). Overridable per-deploy via MeshConfig env
 # (MESH_PENDING_REAPER_GRACE_SEC / MESH_PENDING_MAX_AGE_SEC).
-_DEFAULT_PENDING_GRACE_SEC = 1800       # unknown/offline pinned node must persist this long
-_DEFAULT_PENDING_MAX_AGE_SEC = 604800   # 7d absolute ceiling for ANY pending row
+_DEFAULT_PENDING_GRACE_SEC = 1800  # unknown/offline pinned node must persist this long
+_DEFAULT_PENDING_MAX_AGE_SEC = 604800  # 7d absolute ceiling for ANY pending row
 # Out-of-slot CONTROL/teardown actions (worker/agent.py handles these outside the
 # turn slot). They are dispatched *precisely because* a session is being stopped or
 # torn down, so their target session is legitimately ``cancelled``/``closed`` the
@@ -1164,7 +1184,11 @@ def respawn_task_id(case_id: str, generation: int) -> str:
 
 
 def producer_turn_id(
-    trigger_key: str, session_id: str, attempt: int = 1, *, prefix: str = "cturn",
+    trigger_key: str,
+    session_id: str,
+    attempt: int = 1,
+    *,
+    prefix: str = "cturn",
 ) -> str:
     """[A82 Stage 4c] Deterministic managed-turn id for a producer trigger.
 
@@ -1177,9 +1201,9 @@ def producer_turn_id(
 
     [A82 Stage 4d] ``prefix`` names the producer family (``jturn`` watched-job
     notification, ``hturn`` cache heartbeat); the digest is the same function."""
-    digest = hashlib.sha256(
-        f"{session_id}\0{trigger_key}\0{int(attempt)}".encode("utf-8")
-    ).hexdigest()[:24]
+    digest = hashlib.sha256(f"{session_id}\0{trigger_key}\0{int(attempt)}".encode()).hexdigest()[
+        :24
+    ]
     return f"{prefix}_{digest}"
 
 
@@ -1642,6 +1666,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_turns_session
 # MeshDB — the public interface
 # ---------------------------------------------------------------------------
 
+
 class MeshDB:
     """SQLite-backed mesh database.
 
@@ -1661,11 +1686,11 @@ class MeshDB:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.Lock()
-        self._local = threading.local()   # per-thread connection cache
+        self._local = threading.local()  # per-thread connection cache
         self._init_schema()
         # [A82 Stage 4a rework] Process-level "any session enrolled" presence so
         # the legacy path does no enrollment-marker read while none exists.
-        self._any_enrolled: Optional[bool] = None
+        self._any_enrolled: bool | None = None
         self._enroll_generation = 0
         self._enrolls_in_flight = 0
         self._presence_lock = threading.Lock()
@@ -1682,7 +1707,7 @@ class MeshDB:
             conn = sqlite3.connect(
                 str(self._path),
                 check_same_thread=False,
-                isolation_level=None,   # autocommit; we manage transactions explicitly
+                isolation_level=None,  # autocommit; we manage transactions explicitly
             )
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL;")
@@ -1695,8 +1720,8 @@ class MeshDB:
             # without per-page syscalls, which is what cold reads on the large
             # file were paying for.
             conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute("PRAGMA cache_size=-8000;")       # ~8 MB page cache / connection
-            conn.execute("PRAGMA mmap_size=268435456;")    # 256 MB memory-mapped reads
+            conn.execute("PRAGMA cache_size=-8000;")  # ~8 MB page cache / connection
+            conn.execute("PRAGMA mmap_size=268435456;")  # 256 MB memory-mapped reads
             conn.execute("PRAGMA wal_autocheckpoint=400;")  # ~1.6 MB WAL before auto-checkpoint
             self._local.conn = conn
         return conn
@@ -1745,7 +1770,7 @@ class MeshDB:
         "database is locked"/"busy" with escalating backoff, then re-raises so a
         genuine, sustained lock still surfaces instead of hanging forever.
         """
-        last_exc: Optional[sqlite3.OperationalError] = None
+        last_exc: sqlite3.OperationalError | None = None
         for attempt in range(1, _WRITE_BEGIN_MAX_ATTEMPTS + 1):
             try:
                 conn.execute("BEGIN IMMEDIATE;")
@@ -1758,12 +1783,15 @@ class MeshDB:
                 if attempt < _WRITE_BEGIN_MAX_ATTEMPTS:
                     logger.warning(
                         "event=db_write_begin_retry attempt=%d/%d err=%s",
-                        attempt, _WRITE_BEGIN_MAX_ATTEMPTS, exc,
+                        attempt,
+                        _WRITE_BEGIN_MAX_ATTEMPTS,
+                        exc,
                     )
                     time.sleep(_WRITE_BEGIN_BACKOFF_SEC * attempt)
         logger.error(
             "event=db_write_begin_exhausted attempts=%d err=%s",
-            _WRITE_BEGIN_MAX_ATTEMPTS, last_exc,
+            _WRITE_BEGIN_MAX_ATTEMPTS,
+            last_exc,
         )
         assert last_exc is not None
         raise last_exc
@@ -1783,7 +1811,9 @@ class MeshDB:
 
     @contextmanager
     def _managed_write(
-        self, op: str, deadline_sec: float = 5.0,
+        self,
+        op: str,
+        deadline_sec: float = 5.0,
     ) -> Generator[sqlite3.Connection, None, None]:
         """[A82 Stage 4a] Bounded write transaction for queue mutations (design §8
         "Time"): ONE monotonic deadline covers the in-process write lock AND the
@@ -1796,7 +1826,8 @@ class MeshDB:
         end = time.monotonic() + max(0.0, deadline_sec)
         if not self._write_lock.acquire(timeout=max(0.0, deadline_sec)):
             raise BackingStoreError(
-                f"managed {op} deadline exceeded waiting for the write lock", op=op,
+                f"managed {op} deadline exceeded waiting for the write lock",
+                op=op,
             )
         try:
             conn = self._conn()
@@ -1827,7 +1858,7 @@ class MeshDB:
         finally:
             self._write_lock.release()
 
-    def checkpoint_wal(self, mode: str = "PASSIVE") -> Optional[tuple]:
+    def checkpoint_wal(self, mode: str = "PASSIVE") -> tuple | None:
         """Checkpoint the WAL to bound its on-disk growth. Best-effort.
 
         PASSIVE never blocks readers/writers — it checkpoints what it can and
@@ -1966,10 +1997,7 @@ class MeshDB:
         column: str,
         declaration: str,
     ) -> None:
-        columns = {
-            str(row[1])
-            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-        }
+        columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         if column not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
@@ -1977,28 +2005,36 @@ class MeshDB:
     # Runtime flags
     # ------------------------------------------------------------------
 
-    def get_runtime_flag(self, flag_name: str) -> Optional[Dict[str, Any]]:
+    def get_runtime_flag(self, flag_name: str) -> dict[str, Any] | None:
         name = (flag_name or "").strip().upper()
         if name not in RUNTIME_FLAG_DEFINITIONS:
             return None
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT flag_name, value, source, set_at, set_by
             FROM runtime_flags
             WHERE flag_name = ?
             """,
-            (name,),
-        ).fetchone()
+                (name,),
+            )
+            .fetchone()
+        )
         return dict(row) if row is not None else None
 
-    def list_runtime_flags(self) -> List[Dict[str, Any]]:
-        rows = self._conn().execute(
-            """
+    def list_runtime_flags(self) -> list[dict[str, Any]]:
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT flag_name, value, source, set_at, set_by
             FROM runtime_flags
             ORDER BY flag_name
             """
-        ).fetchall()
+            )
+            .fetchall()
+        )
         return [dict(row) for row in rows]
 
     def set_runtime_flag(
@@ -2008,7 +2044,7 @@ class MeshDB:
         *,
         source: str = "api",
         set_by: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         name = (flag_name or "").strip().upper()
         if name not in RUNTIME_FLAG_DEFINITIONS:
             raise ValueError(f"unknown runtime flag: {flag_name}")
@@ -2128,46 +2164,56 @@ class MeshDB:
                     RETURNING turn_queue_enrolled
                     """,
                     {
-                        "session_id":          session.session_id,
-                        "backend":             session.backend,
-                        "repo_path":           session.repo_path,
-                        "status":              session.status.value if hasattr(session.status, "value") else session.status,
-                        "created_at":          session.created_at,
-                        "updated_at":          session.updated_at,
-                        "machine_id":          session.machine_id or "",
-                        "backend_session_id":  session.backend_session_id or "",
-                        "model":               getattr(session, "model", None),
-                        "effort":              getattr(session, "effort", None),
-                        "last_task_id":        session.last_task_id or "",
-                        "last_artifact_path":  session.last_artifact_path or "",
-                        "last_summary":        session.last_summary or "",
-                        "last_user_message":   session.last_user_message or "",
+                        "session_id": session.session_id,
+                        "backend": session.backend,
+                        "repo_path": session.repo_path,
+                        "status": session.status.value
+                        if hasattr(session.status, "value")
+                        else session.status,
+                        "created_at": session.created_at,
+                        "updated_at": session.updated_at,
+                        "machine_id": session.machine_id or "",
+                        "backend_session_id": session.backend_session_id or "",
+                        "model": getattr(session, "model", None),
+                        "effort": getattr(session, "effort", None),
+                        "last_task_id": session.last_task_id or "",
+                        "last_artifact_path": session.last_artifact_path or "",
+                        "last_summary": session.last_summary or "",
+                        "last_user_message": session.last_user_message or "",
                         "last_result_summary": session.last_result_summary or "",
                         "last_files_modified": json.dumps(session.last_files_modified or []),
-                        "telegram_chat_id":    session.telegram_chat_id,
-                        "telegram_thread_id":  session.telegram_thread_id,
-                        "owner_user_id":       session.owner_user_id,
-                        "task_history":        json.dumps(session.task_history or []),
-                        "origin":              _origin_json(getattr(session, "origin", None)),
-                        "driver_type":           getattr(session, "driver_type", "") or "",
-                        "driver_status":         getattr(session, "driver_status", "") or "",
-                        "cache_health":          getattr(session, "cache_health", "unknown") or "unknown",
-                        "cache_unhealthy_count": int(getattr(session, "cache_unhealthy_count", 0) or 0),
-                        "previous_backend_session_ids": json.dumps(getattr(session, "previous_backend_session_ids", None) or []),
-                        "current_case_id":       getattr(session, "current_case_id", None) or None,
-                        "case_role":             getattr(session, "case_role", None) or None,
-                        "role_boot":             getattr(session, "role_boot", None) or None,
-                        "continued_from":        getattr(session, "continued_from", None) or None,
-                        "keep_pinned":           1 if bool(getattr(session, "keep_pinned", False)) else 0,
-                        "keep_note":             getattr(session, "keep_note", "") or "",
+                        "telegram_chat_id": session.telegram_chat_id,
+                        "telegram_thread_id": session.telegram_thread_id,
+                        "owner_user_id": session.owner_user_id,
+                        "task_history": json.dumps(session.task_history or []),
+                        "origin": _origin_json(getattr(session, "origin", None)),
+                        "driver_type": getattr(session, "driver_type", "") or "",
+                        "driver_status": getattr(session, "driver_status", "") or "",
+                        "cache_health": getattr(session, "cache_health", "unknown") or "unknown",
+                        "cache_unhealthy_count": int(
+                            getattr(session, "cache_unhealthy_count", 0) or 0
+                        ),
+                        "previous_backend_session_ids": json.dumps(
+                            getattr(session, "previous_backend_session_ids", None) or []
+                        ),
+                        "current_case_id": getattr(session, "current_case_id", None) or None,
+                        "case_role": getattr(session, "case_role", None) or None,
+                        "role_boot": getattr(session, "role_boot", None) or None,
+                        "continued_from": getattr(session, "continued_from", None) or None,
+                        "keep_pinned": 1 if bool(getattr(session, "keep_pinned", False)) else 0,
+                        "keep_note": getattr(session, "keep_note", "") or "",
                     },
                 ).fetchone()
-                status_val = session.status.value if hasattr(session.status, "value") else session.status
+                status_val = (
+                    session.status.value if hasattr(session.status, "value") else session.status
+                )
                 if status_val in ("closed", "cancelled"):
                     # [A82 Stage 5] A closed session's sender capability is revoked.
                     _revoke_sender_caps(conn, _now(), session.session_id)
         except Exception as e:
-            logger.warning("event=db_upsert_session_failed session_id=%s err=%s", session.session_id, e)
+            logger.warning(
+                "event=db_upsert_session_failed session_id=%s err=%s", session.session_id, e
+            )
             return
         if marker is not None and marker[0]:
             # [A82 Stage 8a] A born-managed row committed: raise the process
@@ -2178,8 +2224,8 @@ class MeshDB:
     def set_session_case(
         self,
         session_id: str,
-        case_id: Optional[str],
-        role: Optional[str] = None,
+        case_id: str | None,
+        role: str | None = None,
     ) -> None:
         """Authoritative, targeted write of a session's Case affiliation.
 
@@ -2209,7 +2255,9 @@ class MeshDB:
         except Exception as e:
             logger.warning(
                 "event=set_session_case_failed session_id=%s case_id=%s err=%s",
-                sid, cid, e,
+                sid,
+                cid,
+                e,
             )
 
     def mark_driver_sessions_lost_for_node(self, node_id: str, *, backend: str = "claude") -> int:
@@ -2230,7 +2278,9 @@ class MeshDB:
                 )
                 return int(cur.rowcount or 0)
         except Exception as e:
-            logger.warning("event=db_mark_driver_sessions_lost_failed node_id=%s err=%s", node_id, e)
+            logger.warning(
+                "event=db_mark_driver_sessions_lost_failed node_id=%s err=%s", node_id, e
+            )
             return 0
 
     def count_lost_sessions_for_node(self, node_id: str) -> int:
@@ -2238,46 +2288,56 @@ class MeshDB:
         driver_status='lost' — used to describe a detected restart to the operator.
         Read-only; never raises."""
         try:
-            row = self._conn().execute(
-                "SELECT COUNT(*) FROM sessions WHERE machine_id = ? AND driver_status = 'lost'",
-                (node_id,),
-            ).fetchone()
+            row = (
+                self._conn()
+                .execute(
+                    "SELECT COUNT(*) FROM sessions WHERE machine_id = ? AND driver_status = 'lost'",
+                    (node_id,),
+                )
+                .fetchone()
+            )
             return int(row[0]) if row else 0
         except Exception:
             return 0
 
-    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
+        row = (
+            self._conn()
+            .execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
+            .fetchone()
+        )
         return dict(row) if row else None
 
-    def terminal_session_ids(self, session_ids: List[str]) -> List[str]:
+    def terminal_session_ids(self, session_ids: list[str]) -> list[str]:
         """The subset of ``session_ids`` whose session row is ``closed``/``cancelled``.
 
         One query for the whole batch (a worker's pooled-session reconcile). Ids
         with no row are NOT returned — an unknown id may be a transient one-off
         the worker is still running, so absence is never proof of closure.
         """
-        ids: List[str] = [s for s in dict.fromkeys(session_ids) if s]
+        ids: list[str] = [s for s in dict.fromkeys(session_ids) if s]
         if not ids:
             return []
         placeholders = ",".join("?" * len(ids))
-        rows = self._conn().execute(
-            f"SELECT session_id FROM sessions WHERE session_id IN ({placeholders}) "
-            "AND status IN ('closed', 'cancelled')",
-            ids,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT session_id FROM sessions WHERE session_id IN ({placeholders}) "
+                "AND status IN ('closed', 'cancelled')",
+                ids,
+            )
+            .fetchall()
+        )
         return [str(r[0]) for r in rows]
 
     def list_sessions(
         self,
-        status: Optional[str] = None,
-        backend: Optional[str] = None,
-        machine_id: Optional[str] = None,
-        keep_pinned: Optional[bool] = None,
+        status: str | None = None,
+        backend: str | None = None,
+        machine_id: str | None = None,
+        keep_pinned: bool | None = None,
         limit: int = 100,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         clauses, params = [], []
         if status:
             clauses.append("status = ?")
@@ -2293,15 +2353,22 @@ class MeshDB:
             params.append(1 if keep_pinned else 0)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
-        rows = self._conn().execute(
-            f"SELECT * FROM sessions {where} ORDER BY updated_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM sessions {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def list_session_summaries(
-        self, limit: int = 200, *, keep_pinned: Optional[bool] = None,
-    ) -> List[Dict[str, Any]]:
+        self,
+        limit: int = 200,
+        *,
+        keep_pinned: bool | None = None,
+    ) -> list[dict[str, Any]]:
         """View/reason columns only; full lifecycle reads stay in list_sessions.
 
         cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
@@ -2310,14 +2377,18 @@ class MeshDB:
         where = "" if keep_pinned is None else "WHERE COALESCE(keep_pinned, 0) = ?"
         params: list[int] = [] if keep_pinned is None else [int(keep_pinned)]
         params.append(limit)
-        rows = self._conn().execute(
-            "SELECT session_id, backend, repo_path, status, created_at, updated_at, "
-            "machine_id, backend_session_id, model, effort, last_task_id, last_summary, "
-            "last_result_summary, last_files_modified, origin, previous_backend_session_ids, "
-            "current_case_id, case_role, continued_from, keep_pinned, keep_note, "
-            f"cache_unhealthy_count FROM sessions {where} ORDER BY updated_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT session_id, backend, repo_path, status, created_at, updated_at, "
+                "machine_id, backend_session_id, model, effort, last_task_id, last_summary, "
+                "last_result_summary, last_files_modified, origin, previous_backend_session_ids, "
+                "current_case_id, case_role, continued_from, keep_pinned, keep_note, "
+                f"cache_unhealthy_count FROM sessions {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(row) for row in rows]
 
     _EMPTY_CLOSED_SESSION_PREDICATE = """
@@ -2348,26 +2419,30 @@ class MeshDB:
         )
     """
 
-    def list_empty_closed_sessions(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def list_empty_closed_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
         """Closed sessions that have no conversation/evidence rows anywhere.
 
         This is intentionally stricter than "closed with no task_id": any
         historical reference in the task/event/job/approval/telemetry/Case ledgers
         makes the session ineligible for pruning.
         """
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT s.*
             FROM sessions s
             WHERE {self._EMPTY_CLOSED_SESSION_PREDICATE}
             ORDER BY s.updated_at ASC
             LIMIT ?
             """,
-            (max(1, int(limit)),),
-        ).fetchall()
+                (max(1, int(limit)),),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def delete_empty_closed_sessions(self, session_ids: List[str]) -> List[str]:
+    def delete_empty_closed_sessions(self, session_ids: list[str]) -> list[str]:
         """Delete still-empty closed session rows, rechecking eligibility."""
         ids: list[str] = [sid.strip() for sid in session_ids if sid and sid.strip()]
         if not ids:
@@ -2393,7 +2468,7 @@ class MeshDB:
             )
             return eligible
 
-    def list_stale_busy_sessions(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def list_stale_busy_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
         """Return BUSY sessions with no active mesh task (legacy pending/claimed or
         a managed running/recovery_required slot holder — A82 Stage 6).
 
@@ -2402,8 +2477,10 @@ class MeshDB:
         no active task for that session. Completed/failed historical rows do not
         count as active work.
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT s.*
             FROM sessions s
             WHERE s.status = 'busy'
@@ -2416,11 +2493,15 @@ class MeshDB:
             ORDER BY s.updated_at ASC
             LIMIT ?
             """,
-            (limit,),
-        ).fetchall()
+                (limit,),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def list_idle_warm_workers(self, idle_before_iso: str, limit: int = 100) -> List[Dict[str, Any]]:
+    def list_idle_warm_workers(
+        self, idle_before_iso: str, limit: int = 100
+    ) -> list[dict[str, Any]]:
         """[A60] Return warm WORKER sessions eligible for the idle-reaper.
 
         A session qualifies when ALL hold: ``case_role = 'worker'`` · status is
@@ -2432,8 +2513,10 @@ class MeshDB:
         fact — mirrors ``list_stale_busy_sessions``' shape.
         """
         placeholders = ",".join("?" for _ in self._CLOSED_STATUSES)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT s.*
             FROM sessions s
             LEFT JOIN flow_runs fr ON fr.flow_run_id = s.current_case_id
@@ -2444,8 +2527,10 @@ class MeshDB:
             ORDER BY s.updated_at ASC
             LIMIT ?
             """,
-            (idle_before_iso, *self._CLOSED_STATUSES, limit),
-        ).fetchall()
+                (idle_before_iso, *self._CLOSED_STATUSES, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
@@ -2455,13 +2540,13 @@ class MeshDB:
     def enqueue_task(
         self,
         task_id: str,
-        session_id: Optional[str],
-        machine_id: Optional[str],
+        session_id: str | None,
+        machine_id: str | None,
         backend: str,
         action: str,
-        payload: Dict[str, Any],
-        artifact_path: Optional[str] = None,
-        parent_task_id: Optional[str] = None,
+        payload: dict[str, Any],
+        artifact_path: str | None = None,
+        parent_task_id: str | None = None,
         status: str = "pending",
     ) -> None:
         """Insert a new pending task into the dispatch queue.
@@ -2476,14 +2561,18 @@ class MeshDB:
         from .turn_queue import LegacyExecutionRefusedError, TurnQueueError
 
         now = _now()
-        prompt: str | None = payload.get("prompt") if isinstance(payload.get("prompt"), str) else None
-        completed_at: Optional[str] = (
+        prompt: str | None = (
+            payload.get("prompt") if isinstance(payload.get("prompt"), str) else None
+        )
+        completed_at: str | None = (
             now if status in ("completed", "failed", "failed_node_offline", "cancelled") else None
         )
         if status == "pending" and bool(session_id) and action in LEGACY_EXECUTION_ACTIONS:
             raise LegacyExecutionRefusedError(
                 "legacy session execution is retired: session turns run on the managed turn queue",
-                task_id=task_id, session_id=session_id, action=action,
+                task_id=task_id,
+                session_id=session_id,
+                action=action,
             )
         try:
             with self._write() as conn:
@@ -2518,7 +2607,9 @@ class MeshDB:
                 # Idempotent — task already exists (e.g. duplicate dispatch on retry)
                 logger.debug("event=db_enqueue_task_duplicate task_id=%s", task_id)
             else:
-                logger.warning("event=db_enqueue_task_integrity_failed task_id=%s err=%s", task_id, e)
+                logger.warning(
+                    "event=db_enqueue_task_integrity_failed task_id=%s err=%s", task_id, e
+                )
         except Exception as e:
             logger.warning("event=db_enqueue_task_failed task_id=%s err=%s", task_id, e)
 
@@ -2527,9 +2618,9 @@ class MeshDB:
         task_id: str,
         session_id: str,
         backend: str,
-        machine_id: Optional[str],
+        machine_id: str | None,
         reply_text: str,
-        usage: Optional[Dict[str, Any]] = None,
+        usage: dict[str, Any] | None = None,
     ) -> None:
         """Persist an autonomous (background-job continuation) turn as a first-
         class, already-completed conversation turn.
@@ -2568,7 +2659,9 @@ class MeshDB:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 logger.debug("event=db_record_proactive_duplicate task_id=%s", task_id)
             else:
-                logger.warning("event=db_record_proactive_integrity_failed task_id=%s err=%s", task_id, e)
+                logger.warning(
+                    "event=db_record_proactive_integrity_failed task_id=%s err=%s", task_id, e
+                )
         except Exception as e:
             logger.warning("event=db_record_proactive_failed task_id=%s err=%s", task_id, e)
 
@@ -2576,12 +2669,12 @@ class MeshDB:
         self,
         task_id: str,
         session_id: str,
-        machine_id: Optional[str],
+        machine_id: str | None,
         backend: str,
         action: str,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         prompt: str,
-        result: Dict[str, Any],
+        result: dict[str, Any],
         *,
         success: bool,
         error: str = "",
@@ -2594,10 +2687,14 @@ class MeshDB:
         record it replaces (an audit write, not an execution)."""
         now = _now()
         try:
-            with (self._managed_write("record_job_audit") if strict else self._write()) as conn:
+            with self._managed_write("record_job_audit") if strict else self._write() as conn:
                 if strict:
-                    existing = conn.execute("SELECT session_id, action FROM mesh_tasks WHERE id=?", (task_id,)).fetchone()
-                    if existing is not None and (existing["session_id"] != session_id or existing["action"] != action):
+                    existing = conn.execute(
+                        "SELECT session_id, action FROM mesh_tasks WHERE id=?", (task_id,)
+                    ).fetchone()
+                    if existing is not None and (
+                        existing["session_id"] != session_id or existing["action"] != action
+                    ):
                         raise ValueError("job audit identity collision")
                 conn.execute(
                     """
@@ -2608,11 +2705,20 @@ class MeshDB:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        task_id, session_id, machine_id, backend, action,
-                        json.dumps(payload), prompt,
+                        task_id,
+                        session_id,
+                        machine_id,
+                        backend,
+                        action,
+                        json.dumps(payload),
+                        prompt,
                         "completed" if success else "failed",
-                        json.dumps(result), None if success else error,
-                        now, now, now, str(result.get("output") or "") if strict else None,
+                        json.dumps(result),
+                        None if success else error,
+                        now,
+                        now,
+                        now,
+                        str(result.get("output") or "") if strict else None,
                     ),
                 )
         except Exception as e:
@@ -2660,16 +2766,15 @@ class MeshDB:
                         """,
                         (node_id, now, now, node_id, task_id, quota, quota, node_id),
                     )
-                    claimed = conn.execute(
-                        "SELECT changes()"
-                    ).fetchone()[0] > 0
+                    claimed = conn.execute("SELECT changes()").fetchone()[0] > 0
         except Exception as e:
             logger.warning("event=db_claim_task_failed task_id=%s err=%s", task_id, e)
             return False
         if refused:  # committed above (terminal); refused outside the txn
             raise LegacyExecutionRefusedError(
                 "legacy session execution is retired: session turns run on the managed turn queue",
-                task_id=task_id, node_id=node_id,
+                task_id=task_id,
+                node_id=node_id,
             )
         return claimed
 
@@ -2696,7 +2801,7 @@ class MeshDB:
             logger.warning("event=db_release_task_failed task_id=%s err=%s", task_id, e)
             return False
 
-    def release_node_claims(self, node_id: str) -> List[str]:
+    def release_node_claims(self, node_id: str) -> list[str]:
         """Release all claimed tasks for node_id back to pending. Returns released task ids.
 
         Called when a node re-registers (startup sweep). A re-registering node
@@ -2728,7 +2833,7 @@ class MeshDB:
             logger.warning("event=db_release_node_claims_failed node_id=%s err=%s", node_id, e)
             return []
 
-    def release_superseded_managed_grants(self, node_id: str, incarnation_id: str) -> List[str]:
+    def release_superseded_managed_grants(self, node_id: str, incarnation_id: str) -> list[str]:
         """[A82 Stage 4e, A83 "restart cannot reuse an old grant"] The node
         re-registered under ``incarnation_id``: every managed grant a PREVIOUS
         incarnation minted that never STARTED (``claimed``) is dead. Release each
@@ -2737,13 +2842,17 @@ class MeshDB:
         ``cancelled``), so a replayed old grant can start nothing. Nothing was
         invoked: the carrier invokes only after a committed start. Started rows
         stay with the Stage-3 recovery machinery. Bounded by the node's claims."""
-        rows = self._conn().execute(
-            "SELECT id, claim_token FROM mesh_tasks WHERE queue_protocol = 1 "
-            "AND status = 'claimed' AND claimed_by = ? "
-            "AND (claim_incarnation IS NULL OR claim_incarnation != ?) LIMIT 100",
-            (node_id, incarnation_id),
-        ).fetchall()
-        released: List[str] = []
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT id, claim_token FROM mesh_tasks WHERE queue_protocol = 1 "
+                "AND status = 'claimed' AND claimed_by = ? "
+                "AND (claim_incarnation IS NULL OR claim_incarnation != ?) LIMIT 100",
+                (node_id, incarnation_id),
+            )
+            .fetchall()
+        )
+        released: list[str] = []
         for r in rows:
             try:
                 if self.release_turn(str(r["id"]), str(r["claim_token"])):
@@ -2753,18 +2862,21 @@ class MeshDB:
         return released
 
     @staticmethod
-    def _parse_dt(value: Any) -> Optional[datetime]:
+    def _parse_dt(value: Any) -> datetime | None:
+        """Normalize stored timestamps to the claim reaper's legacy naive UTC clock."""
         if not value:
             return None
+        raw = str(value)
         try:
-            dt = datetime.fromisoformat(str(value))
-        except Exception:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
             try:
-                dt = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S.%f")
-            except Exception:
+                # The old writer allowed non-padded components; these values were UTC.
+                dt = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC)
+            except ValueError:
                 return None
         if dt.tzinfo is not None:
-            return dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt.astimezone(UTC).replace(tzinfo=None)
         return dt
 
     @classmethod
@@ -2774,9 +2886,11 @@ class MeshDB:
         now: datetime,
         live_state_max_age_sec: int,
         active_task_max_runtime_sec: int,
-    ) -> Optional[str]:
+    ) -> str | None:
         live_raw = row["live_state"] if "live_state" in row.keys() else None
-        updated_raw = row["live_state_updated_at"] if "live_state_updated_at" in row.keys() else None
+        updated_raw = (
+            row["live_state_updated_at"] if "live_state_updated_at" in row.keys() else None
+        )
         if not live_raw or not updated_raw:
             # Compatibility for old workers: without live_state, online still
             # means unknown. Offline/incarnation checks remain active.
@@ -2827,7 +2941,7 @@ class MeshDB:
         lease_sec: int,
         live_state_max_age_sec: int,
         active_task_max_runtime_sec: int,
-    ) -> Optional[str]:
+    ) -> str | None:
         """The single node-truth predicate shared by the protocol-0 claim reaper
         (:func:`list_stale_claims`) and the protocol-1 managed-child reaper
         (:func:`list_stale_managed_children`). A claim is stale iff ``claimed_at``
@@ -2855,7 +2969,10 @@ class MeshDB:
             ):
                 return "incarnation_mismatch"
             return cls._stale_online_claim_reason(
-                r, now, live_state_max_age_sec, active_task_max_runtime_sec,
+                r,
+                now,
+                live_state_max_age_sec,
+                active_task_max_runtime_sec,
             )
         return None
 
@@ -2865,7 +2982,7 @@ class MeshDB:
         *,
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Return claimed tasks whose claim has expired.
 
         A claim is stale when:
@@ -2890,6 +3007,7 @@ class MeshDB:
             # Open a fresh connection for stale-claim queries to avoid potential
             # stale cache issues when SQLite connections are reused across tests.
             import sqlite3 as _sqlite3
+
             conn = _sqlite3.connect(str(self._path))
             conn.row_factory = _sqlite3.Row
             rows = conn.execute(
@@ -2905,11 +3023,15 @@ class MeshDB:
                 """,
             ).fetchall()
             conn.close()
-            now = datetime.utcnow()
+            # The legacy parser returns naive UTC for subtraction.
+            now = datetime.now(UTC).replace(tzinfo=None)
             result = []
             for r in rows:
                 reason = self._claim_staleness_reason(
-                    r, now, lease_sec, live_state_max_age_sec,
+                    r,
+                    now,
+                    lease_sec,
+                    live_state_max_age_sec,
                     active_task_max_runtime_sec,
                 )
                 if reason:
@@ -2929,7 +3051,7 @@ class MeshDB:
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
         limit: int = 25,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """[A84 TASK 6 — lost-carrier reaper] The protocol-1 analog of
         :func:`list_stale_claims`: managed Case worker children of an **open,
         outbox-mode** Case that are still in a live state (``claimed`` / ``running``
@@ -2951,6 +3073,7 @@ class MeshDB:
         """
         try:
             import sqlite3 as _sqlite3
+
             placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
             conn = _sqlite3.connect(str(self._path))
             conn.row_factory = _sqlite3.Row
@@ -2979,20 +3102,26 @@ class MeshDB:
                 (*self._CLOSED_STATUSES, int(limit)),
             ).fetchall()
             conn.close()
-            now = datetime.utcnow()
-            result: List[Dict[str, Any]] = []
+            # The legacy parser returns naive UTC for subtraction.
+            now = datetime.now(UTC).replace(tzinfo=None)
+            result: list[dict[str, Any]] = []
             for r in rows:
                 reason = self._claim_staleness_reason(
-                    r, now, lease_sec, live_state_max_age_sec,
+                    r,
+                    now,
+                    lease_sec,
+                    live_state_max_age_sec,
                     active_task_max_runtime_sec,
                 )
                 if reason:
-                    result.append({
-                        "id": r["id"],
-                        "flow_run_id": r["flow_run_id"],
-                        "session_id": r["session_id"],
-                        "_stale_reason": reason,
-                    })
+                    result.append(
+                        {
+                            "id": r["id"],
+                            "flow_run_id": r["flow_run_id"],
+                            "session_id": r["session_id"],
+                            "_stale_reason": reason,
+                        }
+                    )
             return result
         except Exception as e:
             logger.warning("event=db_list_stale_managed_children_failed err=%s", e)
@@ -3028,11 +3157,13 @@ class MeshDB:
         """
         now = _now()
         synthetic = f"carrier_lost: {reason}"[:500]
-        result_json = json.dumps({
-            "output": "",
-            "errors": [synthetic],
-            "synthesized_by": "lost_carrier_reaper",
-        })
+        result_json = json.dumps(
+            {
+                "output": "",
+                "errors": [synthetic],
+                "synthesized_by": "lost_carrier_reaper",
+            }
+        )
         try:
             with self._write() as conn:
                 row = conn.execute(
@@ -3044,6 +3175,7 @@ class MeshDB:
                     return "skipped"
                 cur_status = row["status"]
                 from .turn_queue import TERMINAL_STATUSES
+
                 if cur_status in TERMINAL_STATUSES:
                     # A real result (or a prior synthesis) already landed — fenced.
                     return "already_terminal"
@@ -3055,7 +3187,11 @@ class MeshDB:
                     conn.execute(
                         """UPDATE mesh_tasks SET status='recovery_required', blocked_reason=?, updated_at=?
                            WHERE id=? AND status='running'""",
-                        ("OpenCode carrier unavailable or overdue. Awaiting native observation.", now, task_id),
+                        (
+                            "OpenCode carrier unavailable or overdue. Awaiting native observation.",
+                            now,
+                            task_id,
+                        ),
                     )
                     return "held"
                 conn.execute(
@@ -3083,7 +3219,11 @@ class MeshDB:
                 # The load-bearing half: the durable Case completion-outbox row, in
                 # THIS same txn, through the exact same seam as a real completion.
                 self._record_case_child_outbox(
-                    conn, task_id, row["flow_run_id"], "failed", now,
+                    conn,
+                    task_id,
+                    row["flow_run_id"],
+                    "failed",
+                    now,
                 )
                 return "synthesized"
         except Exception as e:
@@ -3092,8 +3232,8 @@ class MeshDB:
     def complete_task(
         self,
         task_id: str,
-        result: Dict[str, Any],
-        artifact_path: Optional[str] = None,
+        result: dict[str, Any],
+        artifact_path: str | None = None,
     ) -> None:
         """Mark a claimed task as completed and store the ExecutionResult."""
         now = _now()
@@ -3116,8 +3256,8 @@ class MeshDB:
         task_id: str,
         error: str,
         status: str = "failed",
-        result: Optional[Dict[str, Any]] = None,
-        artifact_path: Optional[str] = None,
+        result: dict[str, Any] | None = None,
+        artifact_path: str | None = None,
     ) -> None:
         """Mark a task as failed. status can be 'failed' or 'failed_node_offline'."""
         now = _now()
@@ -3161,41 +3301,41 @@ class MeshDB:
 
     def enqueue_turn(
         self,
-        task_id: Optional[str] = None,
+        task_id: str | None = None,
         session_id: str = "",
-        backend: Optional[str] = None,
+        backend: str | None = None,
         action: str = "resume_session",
-        payload: Optional[Dict[str, Any]] = None,
+        payload: dict[str, Any] | None = None,
         *,
-        body: Optional[str] = None,
-        operation_id: Optional[str] = None,
+        body: str | None = None,
+        operation_id: str | None = None,
         turn_source: str = "system",
         turn_kind: str = "instruction",
-        sender_session_id: Optional[str] = None,
-        sender_capability_hash: Optional[str] = None,
-        requester_session_id: Optional[str] = None,
-        actor_identity: Optional[str] = None,
-        expected_deliverable: Optional[str] = None,
-        idempotency_scope: Optional[str] = None,
-        idempotency_key: Optional[str] = None,
-        admission_hash: Optional[str] = None,
-        coalesce_key: Optional[str] = None,
-        flow_run_id: Optional[str] = None,
-        machine_id: Optional[str] = None,
-        parent_task_id: Optional[str] = None,
-        not_before: Optional[str] = None,
-        expires_at: Optional[str] = None,
+        sender_session_id: str | None = None,
+        sender_capability_hash: str | None = None,
+        requester_session_id: str | None = None,
+        actor_identity: str | None = None,
+        expected_deliverable: str | None = None,
+        idempotency_scope: str | None = None,
+        idempotency_key: str | None = None,
+        admission_hash: str | None = None,
+        coalesce_key: str | None = None,
+        flow_run_id: str | None = None,
+        machine_id: str | None = None,
+        parent_task_id: str | None = None,
+        not_before: str | None = None,
+        expires_at: str | None = None,
         require_enrolled: bool = False,
-        lineage_token: Optional[str] = None,
+        lineage_token: str | None = None,
         lineage_lease_sec: float = 30.0,
-        producer_token: Optional[str] = None,
-        producer_meta: Optional[Dict[str, Any]] = None,
-        inbox_message_ids: Optional[List[str]] = None,
+        producer_token: str | None = None,
+        producer_meta: dict[str, Any] | None = None,
+        inbox_message_ids: list[str] | None = None,
         idle_only: bool = False,
         external_waiting: int = 0,
-        fleet_cap: Optional[int] = None,
-        per_session_cap: Optional[int] = None,
-        deadline_sec: Optional[float] = None,
+        fleet_cap: int | None = None,
+        per_session_cap: int | None = None,
+        deadline_sec: float | None = None,
     ) -> "TurnAdmission":
         """Admit a MANAGED (protocol-1) turn in ONE bounded transaction
         (design §4 + §8; A82 Stage 4a).
@@ -3234,8 +3374,11 @@ class MeshDB:
         `operation_id=` is the idempotency key, `task_id`/`backend` default to a
         fresh id / the session's backend. `queue_protocol` is SERVER-OWNED."""
         from .turn_queue import (
-            ADMISSION_DEADLINE_SEC, MAX_INTENT_BYTES_FLEET, MAX_INTENT_BYTES_PER_ROW,
-            PER_SESSION_WAITING_CAP, TurnAdmission,
+            ADMISSION_DEADLINE_SEC,
+            MAX_INTENT_BYTES_FLEET,
+            MAX_INTENT_BYTES_PER_ROW,
+            PER_SESSION_WAITING_CAP,
+            TurnAdmission,
         )
 
         sid = (session_id or "").strip()
@@ -3249,8 +3392,10 @@ class MeshDB:
             payload = {"prompt": body}
         if not isinstance(payload, dict):
             raise MalformedTurnError("managed turn payload must be an object", session_id=sid)
-        prompt: Optional[str] = body if body is not None else (
-            payload.get("prompt") if isinstance(payload.get("prompt"), str) else None
+        prompt: str | None = (
+            body
+            if body is not None
+            else (payload.get("prompt") if isinstance(payload.get("prompt"), str) else None)
         )
         if coalesce_key is not None and turn_source == "human":
             # design §3: a coalesce key is never used to merge human instructions.
@@ -3260,11 +3405,16 @@ class MeshDB:
         if idempotency_key is not None and idempotency_scope is None:
             idempotency_scope = f"{turn_source}:{sid}"
         if admission_hash is None:
-            admission_hash = _canonical_admission_hash({
-                "session_id": sid, "action": action, "turn_kind": turn_kind,
-                "prompt": prompt, "flow_run_id": flow_run_id,
-                "coalesce_key": coalesce_key,
-            })
+            admission_hash = _canonical_admission_hash(
+                {
+                    "session_id": sid,
+                    "action": action,
+                    "turn_kind": turn_kind,
+                    "prompt": prompt,
+                    "flow_run_id": flow_run_id,
+                    "coalesce_key": coalesce_key,
+                }
+            )
         try:
             payload_json = json.dumps(payload)
         except (TypeError, ValueError) as e:
@@ -3274,17 +3424,20 @@ class MeshDB:
         )
         if intent_bytes > MAX_INTENT_BYTES_PER_ROW:
             raise ByteCapError(
-                "stored intent exceeds the per-row cap", session_id=sid,
-                intent_bytes=intent_bytes, cap=MAX_INTENT_BYTES_PER_ROW,
+                "stored intent exceeds the per-row cap",
+                session_id=sid,
+                intent_bytes=intent_bytes,
+                cap=MAX_INTENT_BYTES_PER_ROW,
             )
         if fleet_cap is None:
             from config import config as _cfg
+
             fleet_cap = int(_cfg.system.max_queue_size)
         per_cap = PER_SESSION_WAITING_CAP if per_session_cap is None else int(per_session_cap)
         deadline = ADMISSION_DEADLINE_SEC if deadline_sec is None else float(deadline_sec)
         new_id = task_id or f"turn_{uuid.uuid4().hex[:12]}"
         now = _now()
-        admitted: Optional[Dict[str, Any]] = None
+        admitted: dict[str, Any] | None = None
         try:
             with self._managed_write("enqueue_turn", deadline) as conn:
                 # 1. Idempotency resolution (design §4 step 1).
@@ -3307,10 +3460,12 @@ class MeshDB:
                                 task_id=existing["id"],
                             )
                         admitted = {
-                            "task_id": existing["id"], "status": existing["status"],
+                            "task_id": existing["id"],
+                            "status": existing["status"],
                             "revision": existing["revision"],
                             "queue_sequence": existing["queue_sequence"],
-                            "idempotent_replay": True, "coalesced": False,
+                            "idempotent_replay": True,
+                            "coalesced": False,
                             "lineage_pending": existing["lineage_state"] == "pending",
                         }
                 # 2. Active coalesce (internal producers only, design §3/§7).
@@ -3325,10 +3480,12 @@ class MeshDB:
                     ).fetchone()
                     if existing is not None:
                         admitted = {
-                            "task_id": existing["id"], "status": existing["status"],
+                            "task_id": existing["id"],
+                            "status": existing["status"],
                             "revision": existing["revision"],
                             "queue_sequence": existing["queue_sequence"],
-                            "idempotent_replay": True, "coalesced": True,
+                            "idempotent_replay": True,
+                            "coalesced": True,
                         }
                         if turn_source in ("human", "operator"):
                             # [A82 Stage 4b final] A coalesced operator action
@@ -3352,7 +3509,8 @@ class MeshDB:
                             )
                         if (srow["status"] or "") == "closed":
                             raise OwnershipConflictError(
-                                "session is closed; admission refused", session_id=sid,
+                                "session is closed; admission refused",
+                                session_id=sid,
                             )
                     if sender_session_id is not None:
                         if turn_source != "agent" or not flow_run_id:
@@ -3372,36 +3530,46 @@ class MeshDB:
                         ).fetchone()
                         sender = conn.execute(
                             "SELECT status, current_case_id, case_role, turn_queue_enrolled "
-                            "FROM sessions WHERE session_id = ?", (sender_session_id,),
+                            "FROM sessions WHERE session_id = ?",
+                            (sender_session_id,),
                         ).fetchone()
                         case = conn.execute(
-                            "SELECT status FROM flow_runs WHERE flow_run_id = ?", (flow_run_id,),
+                            "SELECT status FROM flow_runs WHERE flow_run_id = ?",
+                            (flow_run_id,),
                         ).fetchone()
                         manager = _case_latest_manager(conn, flow_run_id)
                         if (
-                            cap is None or sender is None
+                            cap is None
+                            or sender is None
                             or sender["status"] in ("closed", "cancelled")
                             or not sender["turn_queue_enrolled"]
                             or sender["current_case_id"] != flow_run_id
                             or sender["case_role"] != cap["role"]
                             or (sender["case_role"] == "manager" and manager != sender_session_id)
-                            or case is None or case["status"] in self._CLOSED_STATUSES
+                            or case is None
+                            or case["status"] in self._CLOSED_STATUSES
                         ):
                             raise InvalidCredentialError("sender capability revoked or stale")
                         if (
-                            sender_session_id == sid or srow is None
+                            sender_session_id == sid
+                            or srow is None
                             or srow["status"] in ("closed", "cancelled")
                             or srow["current_case_id"] != flow_run_id
                             or not _sender_pair_allowed(sender["case_role"], srow["case_role"])
                             or (srow["case_role"] == "manager" and manager != sid)
                         ):
-                            raise ScopeForbiddenError("sender and recipient no longer share an open Case")
+                            raise ScopeForbiddenError(
+                                "sender and recipient no longer share an open Case"
+                            )
                         recent = conn.execute(
                             "SELECT COUNT(*) FROM mesh_tasks INDEXED BY idx_mesh_turns_sender_rate "
                             "WHERE queue_protocol = 1 AND sender_session_id = ? "
                             "AND flow_run_id = ? AND created_at >= ?",
-                            (sender_session_id, flow_run_id,
-                             (datetime.now(tz=timezone.utc) - timedelta(minutes=10)).isoformat()),
+                            (
+                                sender_session_id,
+                                flow_run_id,
+                                (datetime.now(tz=UTC) - timedelta(minutes=10)).isoformat(),
+                            ),
                         ).fetchone()[0]
                         if int(recent) >= 30:
                             raise CapacityError("sender Case fanout limit reached", retry_after=60)
@@ -3416,19 +3584,28 @@ class MeshDB:
                             (requester_session_id,),
                         ).fetchone()
                         if (
-                            requester_session_id != sid and req is not None
+                            requester_session_id != sid
+                            and req is not None
                             and (req["status"] or "") not in ("closed", "cancelled")
                         ):
                             sender_session_id = requester_session_id
                     assignment_id = None
                     if expected_deliverable is not None:
                         case = conn.execute(
-                            "SELECT status FROM flow_runs WHERE flow_run_id=?", (flow_run_id,),
+                            "SELECT status FROM flow_runs WHERE flow_run_id=?",
+                            (flow_run_id,),
                         ).fetchone()
-                        if (not sender_session_id or case is None or case["status"] in self._CLOSED_STATUSES
-                                or srow is None or srow["case_role"] == "manager"
-                                or sender_session_id != _case_latest_manager(conn, flow_run_id)):
-                            raise ScopeForbiddenError("delegation requires the open Case's current Manager")
+                        if (
+                            not sender_session_id
+                            or case is None
+                            or case["status"] in self._CLOSED_STATUSES
+                            or srow is None
+                            or srow["case_role"] == "manager"
+                            or sender_session_id != _case_latest_manager(conn, flow_run_id)
+                        ):
+                            raise ScopeForbiddenError(
+                                "delegation requires the open Case's current Manager"
+                            )
                         assignment_id = new_id
                     if turn_kind == "retry" and parent_task_id:
                         # A human B can commit after the producer's read-side
@@ -3439,24 +3616,34 @@ class MeshDB:
                         if decision.action != "retry":
                             raise OwnershipConflictError(
                                 "automatic retry was superseded before admission",
-                                session_id=sid, failed_task_id=parent_task_id,
+                                session_id=sid,
+                                failed_task_id=parent_task_id,
                                 decision=decision.action,
                             )
                     inherited = self._assignment_for_turn(
-                        conn, turn_kind, sid, idempotency_key, inbox_message_ids,
+                        conn,
+                        turn_kind,
+                        sid,
+                        idempotency_key,
+                        inbox_message_ids,
                     )
                     if inherited is not None:
                         assignment_id = inherited["assignment_id"]
                         sender_session_id = inherited["requester_session_id"]
                         flow_run_id = inherited["case_id"]
-                    if turn_kind == "watched_job" and idempotency_key and idempotency_key.startswith("watched:"):
+                    if (
+                        turn_kind == "watched_job"
+                        and idempotency_key
+                        and idempotency_key.startswith("watched:")
+                    ):
                         consumed = conn.execute(
                             "SELECT consumed_at FROM job_completion_effects WHERE job_id=?",
-                            (idempotency_key[len("watched:"):],),
+                            (idempotency_key[len("watched:") :],),
                         ).fetchone()
                         if consumed is not None and consumed["consumed_at"]:
                             raise OwnershipConflictError(
-                                "watched job result already consumed", reason="job_consumed",
+                                "watched job result already consumed",
+                                reason="job_consumed",
                             )
                     if idle_only and not _session_idle_for_optional_turn(conn, sid):
                         # [A82 Stage 4d] Optional automation (heartbeat) is
@@ -3464,7 +3651,8 @@ class MeshDB:
                         # work, never into a held/closed session.
                         raise OwnershipConflictError(
                             "session is not idle; optional automation refused",
-                            session_id=sid, reason="not_idle",
+                            session_id=sid,
+                            reason="not_idle",
                         )
                     row_backend = backend or (srow["backend"] if srow is not None else None)
                     if not row_backend:
@@ -3480,15 +3668,19 @@ class MeshDB:
                     ).fetchone()
                     if int(fleet["n"]) + max(0, int(external_waiting)) + 1 > fleet_cap:
                         raise CapacityError(
-                            "fleet waiting capacity reached", session_id=sid,
+                            "fleet waiting capacity reached",
+                            session_id=sid,
                             managed_waiting=int(fleet["n"]),
-                            legacy_waiting=int(external_waiting), cap=fleet_cap,
+                            legacy_waiting=int(external_waiting),
+                            cap=fleet_cap,
                             retry_after=1,
                         )
                     if int(fleet["b"]) + intent_bytes > MAX_INTENT_BYTES_FLEET:
                         raise CapacityError(
-                            "fleet stored-intent byte budget reached", session_id=sid,
-                            stored_bytes=int(fleet["b"]), cap=MAX_INTENT_BYTES_FLEET,
+                            "fleet stored-intent byte budget reached",
+                            session_id=sid,
+                            stored_bytes=int(fleet["b"]),
+                            cap=MAX_INTENT_BYTES_FLEET,
                             retry_after=1,
                         )
                     per_session = conn.execute(
@@ -3501,8 +3693,10 @@ class MeshDB:
                     ).fetchone()[0]
                     if int(per_session) + 1 > per_cap:
                         raise CapacityError(
-                            "per-session waiting capacity reached", session_id=sid,
-                            session_waiting=int(per_session), cap=per_cap,
+                            "per-session waiting capacity reached",
+                            session_id=sid,
+                            session_waiting=int(per_session),
+                            cap=per_cap,
                             retry_after=1,
                         )
                     # 5. Allocate per-session monotonic sequence via the
@@ -3535,11 +3729,28 @@ class MeshDB:
                                   1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            new_id, sid, machine_id, row_backend, action,
-                            payload_json, prompt, parent_task_id, now, now,
-                            sequence, turn_source, actor_identity, sender_session_id, turn_kind,
-                            idempotency_scope, idempotency_key, admission_hash,
-                            not_before, expires_at, coalesce_key, flow_run_id,
+                            new_id,
+                            sid,
+                            machine_id,
+                            row_backend,
+                            action,
+                            payload_json,
+                            prompt,
+                            parent_task_id,
+                            now,
+                            now,
+                            sequence,
+                            turn_source,
+                            actor_identity,
+                            sender_session_id,
+                            turn_kind,
+                            idempotency_scope,
+                            idempotency_key,
+                            admission_hash,
+                            not_before,
+                            expires_at,
+                            coalesce_key,
+                            flow_run_id,
                             intent_bytes,
                             "pending" if lineage_token else None,
                             lineage_token,
@@ -3552,12 +3763,21 @@ class MeshDB:
                             "INSERT INTO delegated_assignments "
                             "(assignment_id,case_id,requester_session_id,worker_session_id,expected_deliverable,"
                             "active_turn_id,state,updated_at) VALUES (?,?,?,?,?,?,'active',?)",
-                            (new_id, flow_run_id, sender_session_id, sid, expected_deliverable, new_id, now),
+                            (
+                                new_id,
+                                flow_run_id,
+                                sender_session_id,
+                                sid,
+                                expected_deliverable,
+                                new_id,
+                                now,
+                            ),
                         )
                     elif inherited is not None:
                         conn.execute(
                             "UPDATE delegated_assignments SET active_turn_id=?, state='active', "
-                            "updated_at=? WHERE assignment_id=?", (new_id, now, assignment_id),
+                            "updated_at=? WHERE assignment_id=?",
+                            (new_id, now, assignment_id),
                         )
                         if turn_kind == "watched_job":
                             conn.execute(
@@ -3565,14 +3785,22 @@ class MeshDB:
                                 (new_id, inherited["job_id"]),
                             )
                     admitted = {
-                        "task_id": new_id, "status": "queued", "revision": 1,
-                        "queue_sequence": sequence, "idempotent_replay": False,
-                        "coalesced": False, "lineage_pending": bool(lineage_token),
+                        "task_id": new_id,
+                        "status": "queued",
+                        "revision": 1,
+                        "queue_sequence": sequence,
+                        "idempotent_replay": False,
+                        "coalesced": False,
+                        "lineage_pending": bool(lineage_token),
                     }
                 if producer_token is not None:
                     _link_producer_token(
-                        conn, producer_token, admitted["task_id"],
-                        str(admitted["status"]), producer_meta, now,
+                        conn,
+                        producer_token,
+                        admitted["task_id"],
+                        str(admitted["status"]),
+                        producer_meta,
+                        now,
                     )
                 if turn_kind == "retry" and parent_task_id and not admitted["idempotent_replay"]:
                     # [A104] A retry of a failed wake carries that wake's messages.
@@ -3591,7 +3819,8 @@ class MeshDB:
             raise
         except sqlite3.IntegrityError as e:
             raise OwnershipConflictError(
-                f"managed enqueue integrity conflict: {e}", task_id=new_id,
+                f"managed enqueue integrity conflict: {e}",
+                task_id=new_id,
             )
         except Exception as e:
             raise _turn_backing_error("enqueue_turn", task_id=new_id, err=e)
@@ -3631,7 +3860,11 @@ class MeshDB:
             raise _turn_backing_error("claim_turn_lineage", task_id=task_id, err=e)
 
     def finalize_turn_lineage(
-        self, task_id: str, token: str, flow_run_id: Optional[str], metadata: Dict[str, Any],
+        self,
+        task_id: str,
+        token: str,
+        flow_run_id: str | None,
+        metadata: dict[str, Any],
     ) -> bool:
         """[A82 Stage 4a rework 2] Commit Case membership + lineage metadata and
         clear the durable "lineage pending" state — a CAS on
@@ -3667,63 +3900,85 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("finalize_turn_lineage", task_id=task_id, err=e)
 
-    def turn_lineage_owner(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def turn_lineage_owner(self, task_id: str) -> dict[str, Any] | None:
         """[A82 Stage 4a rework 3] (status, lineage_state, lineage_token) for the
         lease fence of the managed-lineage procedure."""
-        row = self._conn().execute(
-            "SELECT status, lineage_state, lineage_token FROM mesh_tasks "
-            "WHERE id = ? AND queue_protocol = 1",
-            (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT status, lineage_state, lineage_token FROM mesh_tasks "
+                "WHERE id = ? AND queue_protocol = 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
-    def turn_lineage_state(self, task_id: str) -> Optional[str]:
-        row = self._conn().execute(
-            "SELECT lineage_state FROM mesh_tasks WHERE id = ? AND queue_protocol = 1",
-            (task_id,),
-        ).fetchone()
+    def turn_lineage_state(self, task_id: str) -> str | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT lineage_state FROM mesh_tasks WHERE id = ? AND queue_protocol = 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         return row[0] if row else None
 
-    def list_lineage_recovery(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def list_lineage_recovery(self, limit: int = 25) -> list[dict[str, Any]]:
         """[A82 Stage 4a rework 2] Queued lineage-pending rows whose writer lease
         expired (crash / stall). Bounded: waiting subset, LIMIT."""
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM mesh_tasks
             WHERE queue_protocol = 1 AND status = 'queued' AND lineage_state = 'pending'
               AND (lineage_lease_until IS NULL OR lineage_lease_until <= ?)
             ORDER BY created_at ASC, id ASC LIMIT ?
             """,
-            (_now(), max(0, int(limit))),
-        ).fetchall()
+                (_now(), max(0, int(limit))),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def existing_task_lineage(self, task_id: str) -> Optional[Dict[str, str]]:
+    def existing_task_lineage(self, task_id: str) -> dict[str, str] | None:
         """[A82 Stage 4a rework 2] Lineage already written for ``task_id`` by an
         earlier (crashed) writer, so recovery never births a second Case:
         a flow_runs row created FOR the task (birth / dispatch record), else a
         Case membership link (join / attach). Index-served."""
-        row = self._conn().execute(
-            "SELECT flow_run_id FROM flow_runs WHERE task_id = ? ORDER BY created_at LIMIT 1",
-            (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT flow_run_id FROM flow_runs WHERE task_id = ? ORDER BY created_at LIMIT 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         if row is not None:
             return {"kind": "own_flow", "flow_run_id": row[0]}
-        row = self._conn().execute(
-            "SELECT flow_run_id FROM flow_links WHERE entity_type = 'task' AND entity_id = ? "
-            "AND role = 'task' LIMIT 1",
-            (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT flow_run_id FROM flow_links WHERE entity_type = 'task' AND entity_id = ? "
+                "AND role = 'task' LIMIT 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         if row is not None:
             return {"kind": "member", "flow_run_id": row[0]}
         return None
 
-    def managed_waiting_totals(self) -> Dict[str, int]:
+    def managed_waiting_totals(self) -> dict[str, int]:
         """[A82 Stage 4a] Fleet managed queued+pending count and persisted
         stored-intent bytes (design §8). Bounded: served by the open-row partial
         index; the waiting subset itself is capped (count + bytes)."""
-        row = self._conn().execute(
-            f"""
+        row = (
+            self._conn()
+            .execute(
+                f"""
             SELECT COALESCE(SUM(status IN ('queued', 'pending')), 0) AS n,
                    COALESCE(SUM(CASE WHEN status IN ('queued', 'pending')
                                      THEN intent_bytes ELSE 0 END), 0) AS b,
@@ -3732,11 +3987,17 @@ class MeshDB:
             FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
             WHERE {_MANAGED_OPEN_PREDICATE} AND status IN ('queued', 'pending', 'claimed')
             """
-        ).fetchone()
+            )
+            .fetchone()
+        )
         # [A82 Stage 7] ``claimed`` (granted, not started) is reported apart:
         # the shared legacy gate counts it, the admission caps do not.
-        return {"count": int(row["n"]), "bytes": int(row["b"]), "queued": int(row["q"]),
-                "claimed": int(row["c"])}
+        return {
+            "count": int(row["n"]),
+            "bytes": int(row["b"]),
+            "queued": int(row["q"]),
+            "claimed": int(row["c"]),
+        }
 
     def managed_queued_bytes(self) -> int:
         """[A82 Stage 4a] Persisted stored-intent byte accounting for the waiting
@@ -3745,24 +4006,32 @@ class MeshDB:
         return self.managed_waiting_totals()["bytes"]
 
     def find_turn_by_idempotency(
-        self, idempotency_scope: Optional[str], idempotency_key: str,
-    ) -> Optional[Dict[str, Any]]:
+        self,
+        idempotency_scope: str | None,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
         """[A82 Stage 4a] Read-only durable idempotency probe (index-served) so a
         producer can short-circuit a replay BEFORE side effects such as Case
         lineage writes. The admission transaction re-checks authoritatively."""
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT id, status, revision, admission_hash, queue_sequence
             FROM mesh_tasks
             WHERE queue_protocol = 1 AND idempotency_scope IS ? AND idempotency_key = ?
             """,
-            (idempotency_scope, idempotency_key),
-        ).fetchone()
+                (idempotency_scope, idempotency_key),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def select_eligible_turn_heads(
-        self, limit: int = 25, now: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+        self,
+        limit: int = 25,
+        now: str | None = None,
+    ) -> list[dict[str, Any]]:
         """[A82 Stage 4a] Fair-scheduler head selection (design §5 step 1-2).
 
         Reads ONLY the bounded waiting subset (`idx_mesh_turns_waiting`; the
@@ -3774,8 +4043,10 @@ class MeshDB:
         closed. Ordered by acceptance time + stable id. Returns small summaries
         (no prompt/payload bodies); the caller fetches one full row at a time."""
         ts = now or _now()
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT t.id, t.session_id, t.revision, t.queue_sequence, t.created_at,
                    t.expires_at, t.turn_source, s.config_revision
             FROM mesh_tasks t INDEXED BY idx_mesh_turns_waiting
@@ -3805,8 +4076,10 @@ class MeshDB:
             ORDER BY t.created_at ASC, t.id ASC
             LIMIT ?
             """,
-            (ts, ts, max(0, int(limit))),
-        ).fetchall()
+                (ts, ts, max(0, int(limit))),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def activate_prepared_turn(
@@ -3816,9 +4089,9 @@ class MeshDB:
         expected_revision: int,
         expected_config_revision: int,
         action: str,
-        payload: Dict[str, Any],
-        machine_id: Optional[str],
-        deadline_sec: Optional[float] = None,
+        payload: dict[str, Any],
+        machine_id: str | None,
+        deadline_sec: float | None = None,
     ) -> str:
         """[A82 Stage 4a] Conditionally commit `queued -> pending` with the
         IMMUTABLE prepared execution payload + carrier assignment (design §5
@@ -3862,7 +4135,8 @@ class MeshDB:
                     (row["session_id"],),
                 ).fetchone()
                 if (
-                    srow is None or not srow["turn_queue_enrolled"]
+                    srow is None
+                    or not srow["turn_queue_enrolled"]
                     or srow["turn_queue_paused"]
                     or (srow["status"] or "") in ("closed", "cancelled")
                     or srow["turn_queue_hold"]
@@ -3884,7 +4158,7 @@ class MeshDB:
                 if allowed is None:
                     return "ineligible"
                 blocker = conn.execute(
-                    f"""
+                    """
                     SELECT 1 FROM mesh_tasks e
                     WHERE e.session_id = ? AND e.queue_protocol = 1
                     AND e.status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required')
@@ -3902,13 +4176,19 @@ class MeshDB:
                 # it. Index-served; the head backs off with a visible reason.
                 legacy = conn.execute(_LEGACY_EXEC_LIVE_SQL, (row["session_id"],)).fetchone()
                 if legacy is not None:
-                    _apply_turn_block(conn, task_id, f"legacy_work_draining: {legacy[0]}",
-                                      cap_sec=_LEGACY_DRAIN_BACKOFF_CAP_SEC)
+                    _apply_turn_block(
+                        conn,
+                        task_id,
+                        f"legacy_work_draining: {legacy[0]}",
+                        cap_sec=_LEGACY_DRAIN_BACKOFF_CAP_SEC,
+                    )
                     return "blocked"
                 prompt_bytes = len((row["prompt"] or "").encode("utf-8"))
                 if prepared_bytes + prompt_bytes > MAX_INTENT_BYTES_PER_ROW:
                     _apply_turn_block(
-                        conn, task_id, f"prepared_payload_oversize bytes={prepared_bytes}",
+                        conn,
+                        task_id,
+                        f"prepared_payload_oversize bytes={prepared_bytes}",
                     )
                     return "oversize"
                 conn.execute(
@@ -3925,8 +4205,16 @@ class MeshDB:
                       AND (lineage_state IS NULL OR lineage_state != 'pending')
                       AND revision = ?
                     """,
-                    (now, now, action, payload_json, machine_id,
-                     prepared_bytes + prompt_bytes, task_id, int(expected_revision)),
+                    (
+                        now,
+                        now,
+                        action,
+                        payload_json,
+                        machine_id,
+                        prepared_bytes + prompt_bytes,
+                        task_id,
+                        int(expected_revision),
+                    ),
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     return "stale"
@@ -3959,8 +4247,10 @@ class MeshDB:
         from a completion, which is hinted in-process but may commit in another
         process (out-of-process task server), so the scheduler rechecks them on
         a bounded backoff. Bounded by the waiting subset."""
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT COUNT(DISTINCT t.session_id)
             FROM mesh_tasks t INDEXED BY idx_mesh_turns_waiting
             JOIN sessions s ON s.session_id = t.session_id
@@ -3975,16 +4265,20 @@ class MeshDB:
                     AND a.status IN ('pending', 'claimed', 'running', 'recovery_required')
               )
             """
-        ).fetchone()
+            )
+            .fetchone()
+        )
         return int(row[0] or 0)
 
-    def next_turn_wake_at(self, now: Optional[str] = None) -> Optional[str]:
+    def next_turn_wake_at(self, now: str | None = None) -> str | None:
         """[A82 Stage 4a rework] Earliest future time a queued row becomes
         time-eligible again (`not_before` / `blocked_until`), or None. Bounded:
         reads only the waiting subset (`idx_mesh_turns_waiting`)."""
         ts_now = now or _now()
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT MIN(w) FROM (
                 SELECT CASE WHEN lineage_state = 'pending'
                             THEN COALESCE(lineage_lease_until, '')
@@ -3993,8 +4287,10 @@ class MeshDB:
                 FROM mesh_tasks WHERE queue_protocol = 1 AND status = 'queued'
             ) WHERE w > ?
             """,
-            (ts_now,),
-        ).fetchone()
+                (ts_now,),
+            )
+            .fetchone()
+        )
         return row[0] if row and row[0] else None
 
     def activate_turn(self, task_id: str) -> bool:
@@ -4028,7 +4324,8 @@ class MeshDB:
                 return conn.execute("SELECT changes()").fetchone()[0] > 0
         except sqlite3.IntegrityError as e:
             raise OwnershipConflictError(
-                f"activation would create a second active slot: {e}", task_id=task_id,
+                f"activation would create a second active slot: {e}",
+                task_id=task_id,
             )
         except Exception as e:
             raise _turn_backing_error("activate_turn", task_id=task_id, err=e)
@@ -4038,11 +4335,11 @@ class MeshDB:
         task_id: str,
         expected_revision: int,
         *,
-        body: Optional[str] = None,
-        attachments: Optional[List[Any]] = None,
+        body: str | None = None,
+        attachments: list[Any] | None = None,
         actor: str = "",
         max_edits: int = 20,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Conditional edit of a QUEUED managed turn + bounded audit, in ONE
         transaction (design §4/§3 revision).
 
@@ -4064,30 +4361,36 @@ class MeshDB:
                 if row["status"] != "queued":
                     raise OwnershipConflictError(
                         "only a queued turn is editable (consumption race)",
-                        task_id=task_id, status=row["status"],
+                        task_id=task_id,
+                        status=row["status"],
                     )
                 if row["revision"] != expected_revision:
                     raise OwnershipConflictError(
-                        "stale revision", task_id=task_id,
-                        expected=expected_revision, current=row["revision"],
+                        "stale revision",
+                        task_id=task_id,
+                        expected=expected_revision,
+                        current=row["revision"],
                     )
                 if expected_revision >= max_edits:
                     raise CapacityError(
-                        "edit cap reached for this turn", task_id=task_id,
+                        "edit cap reached for this turn",
+                        task_id=task_id,
                         max_edits=max_edits,
                     )
                 new_rev = expected_revision + 1
                 # An edit re-arms a blocked head (its backoff is cleared).
-                sets = ["revision = ?", "updated_at = ?", "blocked_until = NULL",
-                        "blocked_attempts = 0"]
-                params: List[Any] = [new_rev, now]
+                sets = [
+                    "revision = ?",
+                    "updated_at = ?",
+                    "blocked_until = NULL",
+                    "blocked_attempts = 0",
+                ]
+                params: list[Any] = [new_rev, now]
                 if body is not None:
                     sets.append("prompt = ?")
                     params.append(body)
                     # Keep the payload prompt mirror consistent for the edited body.
-                    sets.append(
-                        "payload = json_set(COALESCE(payload, '{}'), '$.prompt', ?)"
-                    )
+                    sets.append("payload = json_set(COALESCE(payload, '{}'), '$.prompt', ?)")
                     params.append(body)
                 params.append(task_id)
                 conn.execute(
@@ -4098,13 +4401,15 @@ class MeshDB:
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     raise OwnershipConflictError(
-                        "revise lost the state race", task_id=task_id,
+                        "revise lost the state race",
+                        task_id=task_id,
                     )
                 if body is not None:
                     # [A82 Stage 4a] Re-account the stored intent and hold the
                     # per-row + fleet byte caps (design §8: an edit cannot grow
                     # the budget beyond its cap). Raising rolls the edit back.
                     from .turn_queue import MAX_INTENT_BYTES_FLEET, MAX_INTENT_BYTES_PER_ROW
+
                     conn.execute(
                         "UPDATE mesh_tasks SET intent_bytes = "
                         "COALESCE(length(CAST(payload AS BLOB)), 0) + "
@@ -4112,12 +4417,15 @@ class MeshDB:
                         (task_id,),
                     )
                     own = conn.execute(
-                        "SELECT intent_bytes FROM mesh_tasks WHERE id = ?", (task_id,),
+                        "SELECT intent_bytes FROM mesh_tasks WHERE id = ?",
+                        (task_id,),
                     ).fetchone()[0]
                     if int(own) > MAX_INTENT_BYTES_PER_ROW:
                         raise ByteCapError(
-                            "edited intent exceeds the per-row cap", task_id=task_id,
-                            intent_bytes=int(own), cap=MAX_INTENT_BYTES_PER_ROW,
+                            "edited intent exceeds the per-row cap",
+                            task_id=task_id,
+                            intent_bytes=int(own),
+                            cap=MAX_INTENT_BYTES_PER_ROW,
                         )
                     total = conn.execute(
                         f"SELECT COALESCE(SUM(intent_bytes), 0) FROM mesh_tasks "
@@ -4127,7 +4435,8 @@ class MeshDB:
                     if int(total) > MAX_INTENT_BYTES_FLEET:
                         raise CapacityError(
                             "edit would exceed the fleet stored-intent budget",
-                            task_id=task_id, stored_bytes=int(total),
+                            task_id=task_id,
+                            stored_bytes=int(total),
                             cap=MAX_INTENT_BYTES_FLEET,
                         )
                 # Atomic audit row (design §3: inserted with the queued revision).
@@ -4138,8 +4447,14 @@ class MeshDB:
                          attachments_json, created_at)
                     VALUES (?, ?, ?, 'edit', ?, ?, ?)
                     """,
-                    (task_id, new_rev, actor, body,
-                     json.dumps(attachments) if attachments is not None else None, now),
+                    (
+                        task_id,
+                        new_rev,
+                        actor,
+                        body,
+                        json.dumps(attachments) if attachments is not None else None,
+                        now,
+                    ),
                 )
                 return {"id": task_id, "revision": new_rev, "status": "queued"}
         except TurnQueueError:
@@ -4150,10 +4465,10 @@ class MeshDB:
     def withdraw_turn(
         self,
         task_id: str,
-        expected_revision: Optional[int] = None,
+        expected_revision: int | None = None,
         *,
         actor: str = "",
-        audit_reason: Optional[str] = None,
+        audit_reason: str | None = None,
         void_lineage: bool = False,
     ) -> bool:
         """Conditional withdrawal of a QUEUED managed turn + audit, ONE
@@ -4182,12 +4497,15 @@ class MeshDB:
                 if row["status"] != "queued":
                     raise OwnershipConflictError(
                         "only a queued turn is withdrawable here",
-                        task_id=task_id, status=row["status"],
+                        task_id=task_id,
+                        status=row["status"],
                     )
                 if expected_revision is not None and row["revision"] != expected_revision:
                     raise OwnershipConflictError(
-                        "stale revision on withdraw", task_id=task_id,
-                        expected=expected_revision, current=row["revision"],
+                        "stale revision on withdraw",
+                        task_id=task_id,
+                        expected=expected_revision,
+                        current=row["revision"],
                     )
                 new_rev = int(row["revision"]) + 1
                 # [A82 Stage 4a rework 3] A withdrawal resolves a pending
@@ -4208,7 +4526,8 @@ class MeshDB:
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     raise OwnershipConflictError(
-                        "withdraw lost the state race", task_id=task_id,
+                        "withdraw lost the state race",
+                        task_id=task_id,
                     )
                 conn.execute(
                     """
@@ -4227,8 +4546,10 @@ class MeshDB:
                 # a silent re-arm. A rebind withdrawal is not a delivery failure:
                 # refunded, no backoff (the messages follow the new seat holder).
                 _agent_inbox.settle_turn(
-                    conn, task_id,
-                    "rebound" if actor.endswith(":manager_rebound") else "withdrawn", now,
+                    conn,
+                    task_id,
+                    "rebound" if actor.endswith(":manager_rebound") else "withdrawn",
+                    now,
                 )
                 return True
         except TurnQueueError:
@@ -4242,7 +4563,11 @@ class MeshDB:
     # each, typed errors, never swallowed.
     # ------------------------------------------------------------------ #
     def request_turn_cancel(
-        self, task_id: str, *, actor: str = "operator", hold_session: bool = False,
+        self,
+        task_id: str,
+        *,
+        actor: str = "operator",
+        hold_session: bool = False,
     ) -> "TurnCancelOutcome":
         """Cancel ONE managed turn, token-fenced, in ONE transaction.
 
@@ -4280,7 +4605,12 @@ class MeshDB:
                     raise TurnNotFoundError("no managed turn to cancel", task_id=task_id)
                 status = row["status"]
                 if hold_session and status not in (
-                    "completed", "failed", "cancelled", "failed_node_offline", "withdrawn", "queued",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "failed_node_offline",
+                    "withdrawn",
+                    "queued",
                 ):
                     conn.execute(
                         "UPDATE sessions SET status = 'cancelled', "
@@ -4288,8 +4618,16 @@ class MeshDB:
                         "WHERE session_id = ? AND COALESCE(status, '') != 'closed'",
                         (now, row["session_id"]),
                     )
-                if status in ("completed", "failed", "cancelled", "failed_node_offline", "withdrawn"):
-                    return TurnCancelOutcome(task_id=task_id, outcome="already_terminal", status=status)
+                if status in (
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "failed_node_offline",
+                    "withdrawn",
+                ):
+                    return TurnCancelOutcome(
+                        task_id=task_id, outcome="already_terminal", status=status
+                    )
                 if status == "queued":
                     return TurnCancelOutcome(task_id=task_id, outcome="not_active", status=status)
                 note = f"cancelled by {actor or 'operator'} before start"[:200]
@@ -4333,20 +4671,26 @@ class MeshDB:
                     if conn.execute("SELECT changes()").fetchone()[0] == 0:
                         raise OwnershipConflictError("cancel lost the state race", task_id=task_id)
                     control_id = (
-                        f"cancelm-{task_id}-"
-                        f"{hashlib.sha256(token.encode()).hexdigest()[:12]}"
+                        f"cancelm-{task_id}-{hashlib.sha256(token.encode()).hexdigest()[:12]}"
                     )
                     retry_prefix = control_id + "-retry-"
                     outstanding = conn.execute(
                         "SELECT id FROM mesh_tasks WHERE session_id = ? AND action = ? "
                         "AND status IN ('pending', 'claimed') "
                         "AND (id = ? OR substr(id, 1, ?) = ?) LIMIT 1",
-                        (row["session_id"], CANCEL_MANAGED_ACTION, control_id,
-                         len(retry_prefix), retry_prefix),
+                        (
+                            row["session_id"],
+                            CANCEL_MANAGED_ACTION,
+                            control_id,
+                            len(retry_prefix),
+                            retry_prefix,
+                        ),
                     ).fetchone()
                     if outstanding:
                         control_id = outstanding["id"]
-                    elif conn.execute("SELECT 1 FROM mesh_tasks WHERE id = ?", (control_id,)).fetchone():
+                    elif conn.execute(
+                        "SELECT 1 FROM mesh_tasks WHERE id = ?", (control_id,)
+                    ).fetchone():
                         # A receipt is not native termination. An explicit retry
                         # must deliver again, with a fresh control identity so a
                         # late protocol-0 result cannot consume the new request.
@@ -4362,16 +4706,29 @@ class MeshDB:
                             status, created_at, updated_at
                         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
                         """,
-                        (control_id, row["session_id"], node or None, row["backend"],
-                         CANCEL_MANAGED_ACTION, json.dumps(payload), now, now),
+                        (
+                            control_id,
+                            row["session_id"],
+                            node or None,
+                            row["backend"],
+                            CANCEL_MANAGED_ACTION,
+                            json.dumps(payload),
+                            now,
+                            now,
+                        ),
                     )
                     return TurnCancelOutcome(
-                        task_id=task_id, outcome="requested", status=status,
-                        node_id=node or None, control_task_id=control_id,
+                        task_id=task_id,
+                        outcome="requested",
+                        status=status,
+                        node_id=node or None,
+                        control_task_id=control_id,
                     )
                 else:
                     raise OwnershipConflictError(
-                        "managed turn in an uncancellable shape", task_id=task_id, status=status,
+                        "managed turn in an uncancellable shape",
+                        task_id=task_id,
+                        status=status,
                     )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     raise OwnershipConflictError("cancel lost the state race", task_id=task_id)
@@ -4382,7 +4739,9 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("request_turn_cancel", task_id=task_id, err=e)
 
-    def close_session_turns(self, session_id: str, *, actor: str = "operator") -> "SessionCloseTurns":
+    def close_session_turns(
+        self, session_id: str, *, actor: str = "operator"
+    ) -> "SessionCloseTurns":
         """Durably close an ENROLLED session and withdraw ALL its queued managed
         rows in ONE transaction (design §7: close persists the authoritative
         closed state + the withdrawal, checked by admission and activation,
@@ -4401,7 +4760,8 @@ class MeshDB:
         try:
             with self._managed_write("close_session_turns") as conn:
                 srow = conn.execute(
-                    "SELECT status FROM sessions WHERE session_id = ?", (sid,),
+                    "SELECT status FROM sessions WHERE session_id = ?",
+                    (sid,),
                 ).fetchone()
                 if srow is None:
                     raise TurnNotFoundError("unknown session", session_id=sid)
@@ -4419,7 +4779,7 @@ class MeshDB:
                     """,
                     (sid,),
                 ).fetchall()
-                withdrawn: List[str] = []
+                withdrawn: list[str] = []
                 for q in queued:
                     new_rev = int(q["revision"]) + 1
                     conn.execute(
@@ -4459,7 +4819,8 @@ class MeshDB:
                     (sid,),
                 ).fetchone()
                 return SessionCloseTurns(
-                    session_id=sid, withdrawn=withdrawn,
+                    session_id=sid,
+                    withdrawn=withdrawn,
                     active_task_id=str(active["id"]) if active else None,
                 )
         except TurnQueueError:
@@ -4467,20 +4828,24 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("close_session_turns", session_id=sid, err=e)
 
-    def list_void_lineage(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def list_void_lineage(self, limit: int = 25) -> list[dict[str, Any]]:
         """[A82 Stage 4b] Withdrawn managed rows whose Case lineage still has to
         be voided (``lineage_state='void'``), oldest first, bounded. Served by
         the ``idx_mesh_turns_lineage_void`` partial index (rows leave it once
         voided). Includes each row's inherited writer lease expiry."""
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT id, session_id, status, lineage_state, lineage_lease_until
             FROM mesh_tasks INDEXED BY idx_mesh_turns_lineage_void
             WHERE queue_protocol = 1 AND lineage_state = 'void'
             ORDER BY created_at ASC, id ASC LIMIT ?
             """,
-            (max(0, int(limit)),),
-        ).fetchall()
+                (max(0, int(limit)),),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def mark_lineage_voided(self, task_id: str) -> bool:
@@ -4521,12 +4886,16 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("clear_session_case_if", session_id=session_id, err=e)
 
-    def get_turn_revisions(self, task_id: str) -> List[Dict[str, Any]]:
+    def get_turn_revisions(self, task_id: str) -> list[dict[str, Any]]:
         """Return the append-only edit audit for a managed turn (design §3)."""
-        rows = self._conn().execute(
-            "SELECT * FROM mesh_turn_revisions WHERE task_id = ? ORDER BY revision ASC",
-            (task_id,),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM mesh_turn_revisions WHERE task_id = ? ORDER BY revision ASC",
+                (task_id,),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def enroll_session(self, session_id: str) -> None:
@@ -4601,11 +4970,15 @@ class MeshDB:
                 status = str(row["status"] or "")
                 if status in ("closed", "cancelled"):
                     raise EnrollmentRefusedError(
-                        f"session is {status}", reason="session_closed", session_id=sid)
+                        f"session is {status}", reason="session_closed", session_id=sid
+                    )
                 if status not in ("idle", "awaiting_input", "error"):
                     raise EnrollmentRefusedError(
                         f"session is not quiescent ({status})",
-                        reason="session_not_quiescent", session_id=sid, status=status)
+                        reason="session_not_quiescent",
+                        session_id=sid,
+                        status=status,
+                    )
                 legacy = conn.execute(
                     "SELECT COUNT(*) FROM mesh_tasks WHERE session_id = ? "
                     "AND COALESCE(queue_protocol, 0) = 0 "
@@ -4616,7 +4989,10 @@ class MeshDB:
                 if legacy:
                     raise EnrollmentRefusedError(
                         f"{legacy} legacy execution row(s) still open",
-                        reason="legacy_work_in_flight", session_id=sid, legacy_rows=int(legacy))
+                        reason="legacy_work_in_flight",
+                        session_id=sid,
+                        legacy_rows=int(legacy),
+                    )
                 conn.execute(
                     "UPDATE sessions SET turn_queue_enrolled = 1, updated_at = ? "
                     "WHERE session_id = ?",
@@ -4647,7 +5023,8 @@ class MeshDB:
             raise TurnNotFoundError("unenrollment requires a session_id")
         with self._managed_write("unenroll_session") as conn:
             row = conn.execute(
-                "SELECT turn_queue_enrolled FROM sessions WHERE session_id = ?", (sid,),
+                "SELECT turn_queue_enrolled FROM sessions WHERE session_id = ?",
+                (sid,),
             ).fetchone()
             if row is None:
                 raise TurnNotFoundError("session not found", session_id=sid)
@@ -4661,8 +5038,10 @@ class MeshDB:
             if open_rows:
                 raise EnrollmentRefusedError(
                     f"{open_rows} managed turn(s) still waiting/active/in recovery",
-                    reason="managed_obligation_remaining", session_id=sid,
-                    open_rows=int(open_rows))
+                    reason="managed_obligation_remaining",
+                    session_id=sid,
+                    open_rows=int(open_rows),
+                )
             # [A82 Stage 8a, final-review F3] Terminal managed turns can still
             # carry obligations: a retry-pause mark the gateway has not recorded
             # yet, or a producer token (Case continuation / watched job /
@@ -4683,8 +5062,11 @@ class MeshDB:
             if pending_pause or linked:
                 raise EnrollmentRefusedError(
                     f"{pending_pause} retry pause(s) unrecorded, {linked} producer link(s) unfinalized",
-                    reason="managed_obligation_remaining", session_id=sid,
-                    retry_pauses=int(pending_pause), producer_links=int(linked))
+                    reason="managed_obligation_remaining",
+                    session_id=sid,
+                    retry_pauses=int(pending_pause),
+                    producer_links=int(linked),
+                )
             # [final-review F2] The queue-level pause / operator-stop hold are
             # managed-queue state: an unenrolled session must not keep them (a
             # later re-enrollment would otherwise be skipped forever).
@@ -4701,7 +5083,7 @@ class MeshDB:
         claim_token: str,
         node_id: str,
         incarnation_id: str,
-        presented_generation: Optional[int] = None,
+        presented_generation: int | None = None,
     ) -> Optional["SenderCapabilityGrant"]:
         """[A82 Stage 5] Mint (or confirm) the session's scoped sender capability
         at a CURRENT carrier's managed claim — the authenticated provisioning
@@ -4731,28 +5113,36 @@ class MeshDB:
                     "s.turn_queue_enrolled, n.incarnation_id AS node_incarnation "
                     "FROM mesh_tasks t JOIN sessions s ON s.session_id = t.session_id "
                     "JOIN nodes n ON n.node_id = t.claimed_by "
-                    "WHERE t.id = ? AND t.queue_protocol = 1", (task_id,),
+                    "WHERE t.id = ? AND t.queue_protocol = 1",
+                    (task_id,),
                 ).fetchone()
                 if (
-                    row is None or row["status"] not in ("claimed", "running")
-                    or not secrets.compare_digest(str(row["claim_token"] or ""), str(claim_token or ""))
+                    row is None
+                    or row["status"] not in ("claimed", "running")
+                    or not secrets.compare_digest(
+                        str(row["claim_token"] or ""), str(claim_token or "")
+                    )
                     or row["claimed_by"] != node_id
                     or not incarnation_id
                     or row["claim_incarnation"] != incarnation_id
                     or row["node_incarnation"] != incarnation_id
                 ):
-                    raise InvalidCredentialError("current carrier ownership required", task_id=task_id)
+                    raise InvalidCredentialError(
+                        "current carrier ownership required", task_id=task_id
+                    )
                 sid: str = row["session_id"]
-                case_id: Optional[str] = row["current_case_id"] or None
-                role: Optional[str] = row["case_role"] or None
+                case_id: str | None = row["current_case_id"] or None
+                role: str | None = row["case_role"] or None
                 eligible: bool = (
                     bool(row["turn_queue_enrolled"])
                     and row["session_status"] not in ("closed", "cancelled")
-                    and role in _SENDER_ROLES and case_id is not None
+                    and role in _SENDER_ROLES
+                    and case_id is not None
                 )
                 if eligible:
                     case = conn.execute(
-                        "SELECT status FROM flow_runs WHERE flow_run_id = ?", (case_id,),
+                        "SELECT status FROM flow_runs WHERE flow_run_id = ?",
+                        (case_id,),
                     ).fetchone()
                     eligible = case is not None and case["status"] not in self._CLOSED_STATUSES
                 if eligible and role == "manager":
@@ -4770,11 +5160,14 @@ class MeshDB:
                     (sid, case_id, role, node_id, incarnation_id),
                 ).fetchone()
                 if (
-                    live is not None and presented_generation is not None
+                    live is not None
+                    and presented_generation is not None
                     and int(live["generation"]) == int(presented_generation)
                 ):
                     return SenderCapabilityGrant(
-                        session_id=sid, case_id=str(case_id), role=str(role),
+                        session_id=sid,
+                        case_id=str(case_id),
+                        role=str(role),
                         generation=int(live["generation"]),
                     )
                 top = conn.execute(
@@ -4783,17 +5176,31 @@ class MeshDB:
                 ).fetchone()[0]
                 generation: int = int(top or 0) + 1
                 raw: str = secrets.token_urlsafe(32)
-                conn.execute("DELETE FROM mesh_sender_capabilities WHERE sender_session_id = ?", (sid,))
+                conn.execute(
+                    "DELETE FROM mesh_sender_capabilities WHERE sender_session_id = ?", (sid,)
+                )
                 conn.execute(
                     "INSERT INTO mesh_sender_capabilities "
                     "(token_hash, sender_session_id, case_id, role, node_id, incarnation_id, "
                     "created_at, generation, issued_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (_sender_cap_hash(raw), sid, case_id, role, node_id, incarnation_id,
-                     now, generation, task_id),
+                    (
+                        _sender_cap_hash(raw),
+                        sid,
+                        case_id,
+                        role,
+                        node_id,
+                        incarnation_id,
+                        now,
+                        generation,
+                        task_id,
+                    ),
                 )
             return SenderCapabilityGrant(
-                session_id=sid, case_id=str(case_id), role=str(role),
-                generation=generation, token=raw,
+                session_id=sid,
+                case_id=str(case_id),
+                role=str(role),
+                generation=generation,
+                token=raw,
             )
         except TurnQueueError:
             raise
@@ -4820,10 +5227,12 @@ class MeshDB:
                 "FROM mesh_sender_capabilities c "
                 "JOIN sessions s ON s.session_id = c.sender_session_id "
                 "LEFT JOIN nodes n ON n.node_id = c.node_id "
-                "WHERE c.token_hash = ? AND c.revoked_at IS NULL", (_sender_cap_hash(raw),),
+                "WHERE c.token_hash = ? AND c.revoked_at IS NULL",
+                (_sender_cap_hash(raw),),
             ).fetchone()
             if (
-                row is None or row["status"] in ("closed", "cancelled")
+                row is None
+                or row["status"] in ("closed", "cancelled")
                 or not row["turn_queue_enrolled"]
                 or row["current_case_id"] != row["case_id"]
                 or row["case_role"] != row["role"]
@@ -4831,7 +5240,8 @@ class MeshDB:
             ):
                 raise InvalidCredentialError("sender capability revoked or unknown")
             case = conn.execute(
-                "SELECT status FROM flow_runs WHERE flow_run_id = ?", (row["case_id"],),
+                "SELECT status FROM flow_runs WHERE flow_run_id = ?",
+                (row["case_id"],),
             ).fetchone()
             if case is None or case["status"] in self._CLOSED_STATUSES:
                 raise InvalidCredentialError("sender Case is closed")
@@ -4843,15 +5253,20 @@ class MeshDB:
                 (target_session_id,),
             ).fetchone()
             if (
-                target is None or target_session_id == row["sender_session_id"]
+                target is None
+                or target_session_id == row["sender_session_id"]
                 or target["status"] in ("closed", "cancelled")
                 or target["current_case_id"] != row["case_id"]
                 or not _sender_pair_allowed(row["role"], target["case_role"])
                 or (target["case_role"] == "manager" and manager != target_session_id)
             ):
-                raise ScopeForbiddenError("recipient is not a permitted session of the sender's open Case")
+                raise ScopeForbiddenError(
+                    "recipient is not a permitted session of the sender's open Case"
+                )
             return SenderIdentity(
-                session_id=row["sender_session_id"], case_id=row["case_id"], role=row["role"],
+                session_id=row["sender_session_id"],
+                case_id=row["case_id"],
+                role=row["role"],
                 capability_hash=_sender_cap_hash(raw),
             )
         except TurnQueueError:
@@ -4871,7 +5286,7 @@ class MeshDB:
         except Exception as exc:
             raise _turn_backing_error("revoke_sender_capabilities", session_id=session_id, err=exc)
 
-    def node_managed_backends(self, node_id: str, *, live: bool = True) -> List[str]:
+    def node_managed_backends(self, node_id: str, *, live: bool = True) -> list[str]:
         """[A82 Stage 4a rework] Backends the node REGISTERED as managed-capable
         (persisted at registration, so any gateway process can resolve a carrier
         assignment even when the task server runs out of process). Only a LIVE
@@ -4881,13 +5296,22 @@ class MeshDB:
         liveness (the offline-carrier admission policy); unknown node ⇒ []."""
         if not node_id:
             return []
-        row = self._conn().execute(
-            "SELECT managed_backends FROM nodes WHERE node_id = ? "
-            "AND status = 'online' AND last_heartbeat >= ?",
-            (node_id, _carrier_fresh_cutoff()),
-        ).fetchone() if live else self._conn().execute(
-            "SELECT managed_backends FROM nodes WHERE node_id = ?", (node_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT managed_backends FROM nodes WHERE node_id = ? "
+                "AND status = 'online' AND last_heartbeat >= ?",
+                (node_id, _carrier_fresh_cutoff()),
+            )
+            .fetchone()
+            if live
+            else self._conn()
+            .execute(
+                "SELECT managed_backends FROM nodes WHERE node_id = ?",
+                (node_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return []
         try:
@@ -4896,7 +5320,7 @@ class MeshDB:
             return []
         return [v for v in vals if isinstance(v, str)] if isinstance(vals, list) else []
 
-    def requeue_turns_on_dead_carriers(self, limit: int = 25) -> List[str]:
+    def requeue_turns_on_dead_carriers(self, limit: int = 25) -> list[str]:
         """[A82 Stage 4a rework 2] A managed row activated to a carrier that then
         went offline / stopped heart-beating must not wedge silently. An
         UNCLAIMED `pending` row (nothing started, no token) on such a carrier is
@@ -4906,14 +5330,16 @@ class MeshDB:
         session is never relocated). Claimed/running rows are the Stage-3
         recovery machinery's, untouched. Bounded (LIMIT)."""
         cutoff = _carrier_fresh_cutoff()
-        moved: List[str] = []
+        moved: list[str] = []
         # Read first (no write lock): the common case — nothing to requeue — never
         # takes BEGIN IMMEDIATE on every scheduler pass.
         # [A82 Stage 7] INDEXED BY the open-row partial index (+ its exact
         # predicate): with history + ANALYZE stats SQLite otherwise chose a full
         # mesh_tasks scan on every scheduler pass.
-        if self._conn().execute(
-            f"""
+        if (
+            self._conn()
+            .execute(
+                f"""
             SELECT 1 FROM mesh_tasks t INDEXED BY idx_mesh_turns_session_open
             LEFT JOIN nodes n ON n.node_id = t.machine_id
             WHERE {_MANAGED_OPEN_PREDICATE.replace("queue_protocol", "t.queue_protocol").replace("status IN", "t.status IN")}
@@ -4921,8 +5347,11 @@ class MeshDB:
               AND (n.node_id IS NULL OR n.status != 'online' OR n.last_heartbeat < ?)
             LIMIT 1
             """,
-            (cutoff,),
-        ).fetchone() is None:
+                (cutoff,),
+            )
+            .fetchone()
+            is None
+        ):
             return moved
         try:
             with self._managed_write("requeue_turns_on_dead_carriers") as conn:
@@ -4960,9 +5389,14 @@ class MeshDB:
         scheduler activates (or re-blocks) the row. Read first: the common case
         (nothing held for the node) takes no write lock. Returns rows released."""
         reason = f"carrier_offline: {node_id}"
-        query = ("FROM mesh_tasks WHERE queue_protocol = 1 AND status = 'queued' "
-                 "AND blocked_reason = ? AND blocked_until IS NOT NULL")
-        if not node_id or self._conn().execute(f"SELECT 1 {query} LIMIT 1", (reason,)).fetchone() is None:
+        query = (
+            "FROM mesh_tasks WHERE queue_protocol = 1 AND status = 'queued' "
+            "AND blocked_reason = ? AND blocked_until IS NOT NULL"
+        )
+        if (
+            not node_id
+            or self._conn().execute(f"SELECT 1 {query} LIMIT 1", (reason,)).fetchone() is None
+        ):
             return 0
         try:
             with self._managed_write("release_carrier_offline_holds") as conn:
@@ -4975,16 +5409,18 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("release_carrier_offline_holds", err=e)
 
-    def refresh_enrollment_presence(self) -> Optional[bool]:
+    def refresh_enrollment_presence(self) -> bool | None:
         """[A82 Stage 4a rework] Reload the process-level presence flag with one
         bounded query. On failure the previous value is kept (None = unknown ⇒
         callers treat enrollment as possibly present and fail closed)."""
         with self._presence_lock:
             generation = self._enroll_generation
         try:
-            row = self._conn().execute(
-                "SELECT 1 FROM sessions WHERE turn_queue_enrolled = 1 LIMIT 1"
-            ).fetchone()
+            row = (
+                self._conn()
+                .execute("SELECT 1 FROM sessions WHERE turn_queue_enrolled = 1 LIMIT 1")
+                .fetchone()
+            )
             present = row is not None
             with self._presence_lock:
                 # Never lower the flag while an enrollment is in flight or one
@@ -4998,24 +5434,31 @@ class MeshDB:
             logger.warning("event=turn_queue_enrollment_presence_failed err=%s", e)
         return self._any_enrolled
 
-    def any_session_enrolled(self) -> Optional[bool]:
+    def any_session_enrolled(self) -> bool | None:
         """True / False, or None when it could never be determined. Unknown is
         retried once per call (a single bounded read)."""
         if self._any_enrolled is None:
             return self.refresh_enrollment_presence()
         return self._any_enrolled
 
-    def operator_stop_hold(self, session_id: str) -> Optional[str]:
+    def operator_stop_hold(self, session_id: str) -> str | None:
         """[A82 Stage 4b rework 2] The durable operator-stop hold record of a
         session ('operator_stop') or None. One PK read."""
-        row = self._conn().execute(
-            "SELECT turn_queue_hold FROM sessions WHERE session_id = ?",
-            ((session_id or "").strip(),),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT turn_queue_hold FROM sessions WHERE session_id = ?",
+                ((session_id or "").strip(),),
+            )
+            .fetchone()
+        )
         return (row[0] or None) if row else None
 
     def heartbeat_eligible(
-        self, session_id: str, *, exclude_turn_id: Optional[str] = None,
+        self,
+        session_id: str,
+        *,
+        exclude_turn_id: str | None = None,
     ) -> bool:
         """[A82 Stage 4d] Is the session truly idle for OPTIONAL automation (a
         cache heartbeat)? See ``_session_idle_for_optional_turn``. Admission
@@ -5026,37 +5469,53 @@ class MeshDB:
             return False
         return _session_idle_for_optional_turn(self._conn(), sid, exclude_turn_id)
 
-    def open_session_routes(self) -> List[Dict[str, Any]]:
+    def open_session_routes(self) -> list[dict[str, Any]]:
         """[A82 Stage 8a] ``(machine_id, backend, sessions)`` groups of the
         enrolled, non-closed sessions — the carrier-coverage input. One bounded
         scan of the sessions table (no mesh_tasks read)."""
-        rows = self._conn().execute(
-            "SELECT COALESCE(machine_id, '') AS machine_id, COALESCE(backend, '') AS backend, "
-            "COUNT(*) AS sessions FROM sessions "
-            "WHERE turn_queue_enrolled = 1 AND COALESCE(status, '') != 'closed' "
-            "GROUP BY COALESCE(machine_id, ''), COALESCE(backend, '')"
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT COALESCE(machine_id, '') AS machine_id, COALESCE(backend, '') AS backend, "
+                "COUNT(*) AS sessions FROM sessions "
+                "WHERE turn_queue_enrolled = 1 AND COALESCE(status, '') != 'closed' "
+                "GROUP BY COALESCE(machine_id, ''), COALESCE(backend, '')"
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def session_ever_claimed(self, session_id: str) -> bool:
         """[A82 Stage 8a] Did any carrier ever claim a row of this session (any
         protocol)? One index-served existence read."""
-        row = self._conn().execute(
-            "SELECT 1 FROM mesh_tasks WHERE session_id = ? AND claimed_by IS NOT NULL LIMIT 1",
-            ((session_id or "").strip(),),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT 1 FROM mesh_tasks WHERE session_id = ? AND claimed_by IS NOT NULL LIMIT 1",
+                ((session_id or "").strip(),),
+            )
+            .fetchone()
+        )
         return row is not None
 
     def is_session_enrolled(self, session_id: str) -> bool:
-        row = self._conn().execute(
-            "SELECT turn_queue_enrolled FROM sessions WHERE session_id = ?",
-            ((session_id or "").strip(),),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT turn_queue_enrolled FROM sessions WHERE session_id = ?",
+                ((session_id or "").strip(),),
+            )
+            .fetchone()
+        )
         return bool(row and row[0])
 
     def list_turn_requests(
-        self, session_id: str, *, after_sequence: int = 0, limit: int = 50,
-    ) -> Dict[str, Any]:
+        self,
+        session_id: str,
+        *,
+        after_sequence: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
         """Bounded queue cards for one session, without result/payload secrets.
 
         [A82 Stage 6] Run order (``queue_sequence`` ASC — the active slot holder
@@ -5070,7 +5529,8 @@ class MeshDB:
             conn = self._conn()
             session = conn.execute(
                 "SELECT turn_queue_enrolled, turn_queue_paused, turn_queue_hold "
-                "FROM sessions WHERE session_id = ?", (sid,),
+                "FROM sessions WHERE session_id = ?",
+                (sid,),
             ).fetchone()
             if session is None:
                 raise TurnNotFoundError("unknown session", session_id=sid)
@@ -5104,8 +5564,13 @@ class MeshDB:
                 (cursor, sid),
             ).fetchone()
             for offset, item in enumerate(page):
-                item["preview"] = (item["preview"] or "").encode("utf-8")[:2048].decode(
-                    "utf-8", errors="ignore",
+                item["preview"] = (
+                    (item["preview"] or "")
+                    .encode("utf-8")[:2048]
+                    .decode(
+                        "utf-8",
+                        errors="ignore",
+                    )
                 )
                 item["queue_position"] = int(counts["before_cursor"]) + offset + 1
             # [A82 Stage 8a] Operator surface: finished turns whose post-commit
@@ -5140,12 +5605,14 @@ class MeshDB:
             # lineage) so the session window can surface the hold + the quota
             # resume decision co-located with the composer. Pure mirror of the
             # scheduler gates; no scheduling effect.
-            block = self._session_block_state(conn, sid, bool(session["turn_queue_paused"]),
-                                              session["turn_queue_hold"])
+            block = self._session_block_state(
+                conn, sid, bool(session["turn_queue_paused"]), session["turn_queue_hold"]
+            )
             return {
                 "effects_failed": int(effects[0] or 0),
                 "effects_failed_turn_id": effects[1],
-                "turns": page, "count": int(counts["open_count"]),
+                "turns": page,
+                "count": int(counts["open_count"]),
                 "queued": int(counts["queued"]),
                 "active_turn_id": counts["active_id"],
                 "active_status": counts["active_status"],
@@ -5162,13 +5629,15 @@ class MeshDB:
         except Exception as exc:
             raise _turn_backing_error("list_turn_requests", session_id=sid, err=exc)
 
-    def get_turn_request(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def get_turn_request(self, task_id: str) -> dict[str, Any] | None:
         """One managed editable intent; never expose claim or sender secrets.
         [A82 Stage 6] ``queue_position`` is the 1-based run-order snapshot among
         the session's open rows (None once terminal)."""
         try:
-            row = self._conn().execute(
-                f"""
+            row = (
+                self._conn()
+                .execute(
+                    f"""
                 SELECT t.id, t.session_id, t.status, t.revision, t.queue_sequence,
                        t.turn_source, t.turn_kind, t.sender_session_id,
                        CASE WHEN {_MANAGED_CASE_BINDING_GATE_SQL}
@@ -5186,23 +5655,35 @@ class MeshDB:
                        END AS queue_position
                 FROM mesh_tasks t WHERE t.id = ? AND t.queue_protocol = 1
                 """,
-                (task_id,),
-            ).fetchone()
+                    (task_id,),
+                )
+                .fetchone()
+            )
             return dict(row) if row else None
         except Exception as exc:
             raise _turn_backing_error("get_turn_request", task_id=task_id, err=exc)
 
-    def turn_session_id(self, task_id: str) -> Optional[str]:
+    def turn_session_id(self, task_id: str) -> str | None:
         """[A82 Stage 6] The session that owns a managed row (one PK read)."""
-        row = self._conn().execute(
-            "SELECT session_id FROM mesh_tasks WHERE id = ? AND queue_protocol = 1", (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT session_id FROM mesh_tasks WHERE id = ? AND queue_protocol = 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         return str(row[0]) if row and row[0] else None
 
     def _session_block_state(
-        self, conn: Any, session_id: str, paused: bool, hold: Optional[str],
-        *, now: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        self,
+        conn: Any,
+        session_id: str,
+        paused: bool,
+        hold: str | None,
+        *,
+        now: str | None = None,
+    ) -> dict[str, Any]:
         """[A101] Read-only projection: WHY the session's head managed turn is
         held, mirroring the scheduler gates (``_MANAGED_RETRY_GATE_SQL`` and its
         factored quota/transient/retry fragments, ``_MANAGED_CASE_BINDING_GATE_SQL``,
@@ -5221,7 +5702,7 @@ class MeshDB:
         Defensive by contract: any projection error degrades to "not blocked" so a
         read-model add can never break the queue page (§7 backing-resource failure).
         """
-        empty: Dict[str, Any] = {"blocked": False, "pause_reason": None, "resume_case_id": None}
+        empty: dict[str, Any] = {"blocked": False, "pause_reason": None, "resume_case_id": None}
         if hold:
             return {"blocked": True, "pause_reason": "operator_hold", "resume_case_id": None}
         if paused:
@@ -5250,8 +5731,11 @@ class MeshDB:
             if flags is None:
                 return dict(empty)
             if flags["quota_held"]:
-                return {"blocked": True, "pause_reason": "quota",
-                        "resume_case_id": flags["case_id"]}
+                return {
+                    "blocked": True,
+                    "pause_reason": "quota",
+                    "resume_case_id": flags["case_id"],
+                }
             if flags["transient_held"]:
                 return {"blocked": True, "pause_reason": "transient", "resume_case_id": None}
             if flags["retry_held"]:
@@ -5275,22 +5759,21 @@ class MeshDB:
                 return {"blocked": True, "pause_reason": "lineage", "resume_case_id": None}
             return dict(empty)
         except Exception as exc:  # never break the queue page on a projection error
-            logger.debug("session_block_state projection failed session=%s err=%s",
-                         session_id, exc)
+            logger.debug("session_block_state projection failed session=%s err=%s", session_id, exc)
             return dict(empty)
 
-    def session_turn_queue_states(self, session_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    def session_turn_queue_states(self, session_ids: list[str]) -> dict[str, dict[str, Any]]:
         """[A82 Stage 6] Batched queue overlay for a page of session views: for
         each ENROLLED session in ``session_ids``, the waiting count and the
         ledger's active slot holder (read from the ledger, never from
         ``sessions.status``) plus the operator pause/hold. Unenrolled sessions are
         absent. Chunked IN-lists, two indexed sub-reads per enrolled session;
         no N+1 round trips."""
-        out: Dict[str, Dict[str, Any]] = {}
+        out: dict[str, dict[str, Any]] = {}
         ids = [str(s) for s in dict.fromkeys(session_ids or []) if s]
         conn = self._conn()
         for start in range(0, len(ids), 500):
-            chunk = ids[start:start + 500]
+            chunk = ids[start : start + 500]
             marks = ",".join("?" for _ in chunk)
             rows = conn.execute(
                 f"""
@@ -5320,7 +5803,7 @@ class MeshDB:
                 }
         return out
 
-    def set_turn_queue_paused(self, session_id: str, paused: bool) -> Dict[str, Any]:
+    def set_turn_queue_paused(self, session_id: str, paused: bool) -> dict[str, Any]:
         """Operator pause/resume; resume clears only an operator-stop hold."""
         sid = (session_id or "").strip()
         try:
@@ -5332,7 +5815,9 @@ class MeshDB:
                 if row is None:
                     raise TurnNotFoundError("unknown session", session_id=sid)
                 if not row["turn_queue_enrolled"] or row["status"] == "closed":
-                    raise OwnershipConflictError("session cannot change queue pause", session_id=sid)
+                    raise OwnershipConflictError(
+                        "session cannot change queue pause", session_id=sid
+                    )
                 now = _now()
                 conn.execute(
                     "UPDATE sessions SET turn_queue_paused = ?, "
@@ -5350,14 +5835,17 @@ class MeshDB:
                     "SELECT turn_queue_paused, turn_queue_hold FROM sessions WHERE session_id = ?",
                     (sid,),
                 ).fetchone()
-                return {"session_id": sid, "paused": bool(state["turn_queue_paused"]),
-                        "hold": state["turn_queue_hold"]}
+                return {
+                    "session_id": sid,
+                    "paused": bool(state["turn_queue_paused"]),
+                    "hold": state["turn_queue_hold"],
+                }
         except TurnQueueError:
             raise
         except Exception as exc:
             raise _turn_backing_error("set_turn_queue_paused", session_id=sid, err=exc)
 
-    def get_active_turn(self, session_id: str) -> Optional[Dict[str, Any]]:
+    def get_active_turn(self, session_id: str) -> dict[str, Any] | None:
         """Return the single managed row that OWNS the session's active slot
         (design §4: stop must resolve the ACTIVE ledger row, not the newest
         submitted id).
@@ -5369,15 +5857,19 @@ class MeshDB:
         sid = (session_id or "").strip()
         if not sid:
             return None
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM mesh_tasks
             WHERE session_id = ? AND queue_protocol = 1
               AND status IN ('pending', 'claimed', 'running', 'recovery_required')
             LIMIT 1
             """,
-            (sid,),
-        ).fetchone()
+                (sid,),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def claim_turn(
@@ -5385,7 +5877,7 @@ class MeshDB:
         task_id: str,
         node_id: str,
         carrier_kind: str,
-        incarnation_id: Optional[str] = None,
+        incarnation_id: str | None = None,
     ) -> "ClaimToken":
         """Claim a managed pending/claimed turn, minting a FRESH opaque claim
         token bound to task + carrier kind + process incarnation + session
@@ -5410,7 +5902,7 @@ class MeshDB:
 
         now = _now()
         token = secrets.token_hex(16)
-        withdraw_reason: Optional[str] = None
+        withdraw_reason: str | None = None
         try:
             with self._write() as conn:
                 row = conn.execute(
@@ -5420,14 +5912,13 @@ class MeshDB:
                     (task_id,),
                 ).fetchone()
                 if row is None or row["queue_protocol"] != 1:
-                    raise TurnNotFoundError(
-                        "no managed turn for claim", task_id=task_id
-                    )
+                    raise TurnNotFoundError("no managed turn for claim", task_id=task_id)
                 status = row["status"]
                 if status not in ("pending", "claimed"):
                     raise OwnershipConflictError(
                         "turn not claimable in its current state",
-                        task_id=task_id, status=status,
+                        task_id=task_id,
+                        status=status,
                     )
                 if not _turn_case_binding_current(conn, row["flow_run_id"], row["session_id"]):
                     if status == "pending":
@@ -5446,7 +5937,8 @@ class MeshDB:
                         withdraw_reason = "case_manager_rebound"
                     else:
                         raise OwnershipConflictError(
-                            "Case Manager changed before claim", task_id=task_id,
+                            "Case Manager changed before claim",
+                            task_id=task_id,
                         )
                 # [A82 Stage 4a rework] Claim independently verifies the carrier
                 # assignment (design §5 step 5) — the poll filter is not a
@@ -5454,7 +5946,9 @@ class MeshDB:
                 if not node_id or row["machine_id"] != node_id:
                     raise OwnershipConflictError(
                         "turn is assigned to a different carrier",
-                        task_id=task_id, assigned=row["machine_id"], claimant=node_id,
+                        task_id=task_id,
+                        assigned=row["machine_id"],
+                        claimant=node_id,
                     )
                 if withdraw_reason is None:
                     _require_registered_incarnation(conn, node_id, incarnation_id, task_id)
@@ -5502,15 +5996,25 @@ class MeshDB:
                           AND status IN ('pending', 'claimed')
                           AND machine_id = ?
                         """,
-                        (token, node_id, carrier_kind, incarnation_id,
-                         incarnation_id, now, now, task_id, node_id),
+                        (
+                            token,
+                            node_id,
+                            carrier_kind,
+                            incarnation_id,
+                            incarnation_id,
+                            now,
+                            now,
+                            task_id,
+                            node_id,
+                        ),
                     )
                     if conn.execute("SELECT changes()").fetchone()[0] == 0:
                         # Lost the compare-and-swap race (status moved under us).
                         raise OwnershipConflictError(
-                            "claim lost the state race", task_id=task_id,
+                            "claim lost the state race",
+                            task_id=task_id,
                         )
-                    payload: Dict[str, Any] = {}
+                    payload: dict[str, Any] = {}
                     try:
                         payload = json.loads(row["payload"]) if row["payload"] else {}
                     except Exception:
@@ -5543,10 +6047,13 @@ class MeshDB:
         # rolled back).
         if withdraw_reason == "case_manager_rebound":
             raise OwnershipConflictError(
-                "Case Manager changed before claim", task_id=task_id, reason=withdraw_reason,
+                "Case Manager changed before claim",
+                task_id=task_id,
+                reason=withdraw_reason,
             )
         raise OwnershipConflictError(
-            f"optional turn withdrawn at claim ({withdraw_reason})", task_id=task_id,
+            f"optional turn withdrawn at claim ({withdraw_reason})",
+            task_id=task_id,
             reason=withdraw_reason,
         )
 
@@ -5554,7 +6061,7 @@ class MeshDB:
         self,
         task_id: str,
         claim_token: str,
-        incarnation_id: Optional[str] = None,
+        incarnation_id: str | None = None,
     ) -> "StartAuthorization":
         """Authorize `claimed -> running` for a SPECIFIC claim token, once only
         (design §6).
@@ -5580,9 +6087,13 @@ class MeshDB:
                     raise TurnNotFoundError("no managed turn for start", task_id=task_id)
                 if row["claim_token"] != claim_token:
                     raise OwnershipConflictError(
-                        "start presented a foreign/superseded token", task_id=task_id,
+                        "start presented a foreign/superseded token",
+                        task_id=task_id,
                     )
-                if incarnation_id is not None and row["claim_incarnation"] not in (None, incarnation_id):
+                if incarnation_id is not None and row["claim_incarnation"] not in (
+                    None,
+                    incarnation_id,
+                ):
                     # A restarted carrier (new incarnation) cannot start an
                     # authorization minted by the old incarnation (OWN04).
                     raise OwnershipConflictError(
@@ -5594,23 +6105,29 @@ class MeshDB:
                 # A start that presents no incarnation is fenced on the GRANT's
                 # incarnation: only a grant minted by the current one starts.
                 _require_registered_incarnation(
-                    conn, row["claimed_by"], incarnation_id or row["claim_incarnation"],
+                    conn,
+                    row["claimed_by"],
+                    incarnation_id or row["claim_incarnation"],
                     task_id,
                 )
                 if row["status"] == "running":
                     # Idempotent repeated start for the SAME token (OWN02).
                     return StartAuthorization(
-                        task_id=task_id, claim_token=claim_token,
-                        started_at=row["started_at"] or now, status="running",
+                        task_id=task_id,
+                        claim_token=claim_token,
+                        started_at=row["started_at"] or now,
+                        status="running",
                     )
                 if row["status"] != "claimed":
                     raise OwnershipConflictError(
                         "turn not in claimed state for start",
-                        task_id=task_id, status=row["status"],
+                        task_id=task_id,
+                        status=row["status"],
                     )
                 if not _turn_case_binding_current(conn, row["flow_run_id"], row["session_id"]):
                     raise OwnershipConflictError(
-                        "Case Manager changed before start", task_id=task_id,
+                        "Case Manager changed before start",
+                        task_id=task_id,
                     )
                 conn.execute(
                     """
@@ -5623,11 +6140,14 @@ class MeshDB:
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     raise OwnershipConflictError(
-                        "start lost the state race", task_id=task_id,
+                        "start lost the state race",
+                        task_id=task_id,
                     )
                 return StartAuthorization(
-                    task_id=task_id, claim_token=claim_token,
-                    started_at=now, status="running",
+                    task_id=task_id,
+                    claim_token=claim_token,
+                    started_at=now,
+                    status="running",
                 )
         except TurnQueueError:
             raise
@@ -5640,8 +6160,8 @@ class MeshDB:
         claim_token: str,
         *,
         backend_not_invoked: bool = False,
-        node_id: Optional[str] = None,
-        blocked_reason: Optional[str] = None,
+        node_id: str | None = None,
+        blocked_reason: str | None = None,
     ) -> bool:
         """Release a CLAIMED-but-not-started managed turn back to `pending` for
         the current token only (design §6: release before start is safe only for
@@ -5667,11 +6187,14 @@ class MeshDB:
             with self._write() as conn:
                 # [A82 Stage 4b] An attempt the operator cancelled is never
                 # re-offered: releasing it (nothing ran) ends it `cancelled`.
-                cancelled = conn.execute(
-                    "SELECT 1 FROM mesh_tasks WHERE id = ? AND queue_protocol = 1 "
-                    "AND cancel_token IS NOT NULL AND cancel_token = ? AND claim_token = ?",
-                    (task_id, claim_token, claim_token),
-                ).fetchone() is not None
+                cancelled = (
+                    conn.execute(
+                        "SELECT 1 FROM mesh_tasks WHERE id = ? AND queue_protocol = 1 "
+                        "AND cancel_token IS NOT NULL AND cancel_token = ? AND claim_token = ?",
+                        (task_id, claim_token, claim_token),
+                    ).fetchone()
+                    is not None
+                )
                 if cancelled:
                     conn.execute(
                         """
@@ -5684,8 +6207,15 @@ class MeshDB:
                           AND status IN ('claimed', 'running', 'recovery_required')
                           AND (? = 1 OR (status = 'claimed' AND started_at IS NULL))
                         """,
-                        (now, now, task_id, claim_token, node_id or "",
-                         1 if backend_not_invoked else 0, 1 if backend_not_invoked else 0),
+                        (
+                            now,
+                            now,
+                            task_id,
+                            claim_token,
+                            node_id or "",
+                            1 if backend_not_invoked else 0,
+                            1 if backend_not_invoked else 0,
+                        ),
                     )
                     return conn.execute("SELECT changes()").fetchone()[0] > 0
                 if backend_not_invoked:
@@ -5729,7 +6259,7 @@ class MeshDB:
         self,
         conn: sqlite3.Connection,
         task_id: str,
-        flow_run_id: Optional[str],
+        flow_run_id: str | None,
         status: str,
         now: str,
     ) -> None:
@@ -5755,15 +6285,15 @@ class MeshDB:
         self,
         task_id: str,
         claim_token: str,
-        result: Dict[str, Any],
+        result: dict[str, Any],
         *,
         status: str = "completed",
-        native_session_id: Optional[str] = None,
-        error: Optional[str] = None,
-        artifact_path: Optional[str] = None,
-        error_class: Optional[str] = None,
-        enrichment: Optional[Dict[str, Any]] = None,
-        driver_state: Optional[Dict[str, Any]] = None,
+        native_session_id: str | None = None,
+        error: str | None = None,
+        artifact_path: str | None = None,
+        error_class: str | None = None,
+        enrichment: dict[str, Any] | None = None,
+        driver_state: dict[str, Any] | None = None,
     ) -> "CompletionResult":
         """ATOMIC managed completion (design §6, A82 §15 decision 2).
 
@@ -5788,11 +6318,12 @@ class MeshDB:
         session ``task_events`` row (legacy result-route parity) and the
         post-commit effects outbox mark (``effects_state='pending'``) that the
         gateway consumer drains exactly once."""
-        from .turn_queue import CompletionResult, TERMINAL_STATUSES
+        from .turn_queue import TERMINAL_STATUSES, CompletionResult
 
         if status not in TERMINAL_STATUSES:
             raise MalformedTurnError(
-                "complete_turn given a non-terminal status", status=status,
+                "complete_turn given a non-terminal status",
+                status=status,
             )
         now = _now()
         try:
@@ -5822,7 +6353,8 @@ class MeshDB:
                     # Already terminal for the SAME token ⇒ idempotent replay
                     # (OWN06). No re-write, no duplicated session side effects.
                     return CompletionResult(
-                        task_id=task_id, status=cur_status,
+                        task_id=task_id,
+                        status=cur_status,
                         native_session_id=native_session_id,
                     )
                 if cur_status not in ("running", "recovery_required"):
@@ -5830,7 +6362,8 @@ class MeshDB:
                     # only a started/held turn produces a result (OWN08b).
                     raise OwnershipConflictError(
                         "turn not in a completable state (never started)",
-                        task_id=task_id, status=cur_status,
+                        task_id=task_id,
+                        status=cur_status,
                     )
                 # [A82 Stage 4b] The attempt was cancelled by the operator
                 # (recorded against THIS token): its failed/interrupted result
@@ -5842,16 +6375,23 @@ class MeshDB:
                 # provider class is marked for the durable pause recorder in
                 # THIS txn (the gateway records the Case pause from the mark).
                 eclass = (error_class or "").strip().lower() or None
-                manager = conn.execute(
-                    "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
-                    "AND entity_type = 'session' AND role = 'manager' "
-                    "ORDER BY id DESC LIMIT 1",
-                    (row["flow_run_id"],),
-                ).fetchone() if row["flow_run_id"] else None
+                manager = (
+                    conn.execute(
+                        "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
+                        "AND entity_type = 'session' AND role = 'manager' "
+                        "ORDER BY id DESC LIMIT 1",
+                        (row["flow_run_id"],),
+                    ).fetchone()
+                    if row["flow_run_id"]
+                    else None
+                )
                 pause_mark = (
-                    "pending" if status == "failed" and row["flow_run_id"]
+                    "pending"
+                    if status == "failed"
+                    and row["flow_run_id"]
                     and eclass in RETRY_PAUSE_ERROR_CLASSES
-                    and manager is not None and manager["entity_id"] == row["session_id"]
+                    and manager is not None
+                    and manager["entity_id"] == row["session_id"]
                     else None
                 )
                 # Write the canonical outcome + terminal transition.
@@ -5869,12 +6409,23 @@ class MeshDB:
                     WHERE id = ? AND queue_protocol = 1 AND claim_token = ?
                       AND status IN ('running', 'recovery_required')
                     """,
-                    (status, json.dumps(result), error, artifact_path, eclass, pause_mark,
-                     now, now, task_id, claim_token),
+                    (
+                        status,
+                        json.dumps(result),
+                        error,
+                        artifact_path,
+                        eclass,
+                        pause_mark,
+                        now,
+                        now,
+                        task_id,
+                        claim_token,
+                    ),
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     raise OwnershipConflictError(
-                        "completion lost the state race", task_id=task_id,
+                        "completion lost the state race",
+                        task_id=task_id,
                     )
                 conn.execute(
                     """UPDATE native_turn_recoveries SET decision=?, resolved_at=?, resolved_by='carrier',
@@ -5883,10 +6434,17 @@ class MeshDB:
                 )
                 if enrichment:
                     _apply_turn_enrichment(conn, task_id, enrichment, now)
-                if status == "completed" and row["turn_kind"] == "watched_job" and (
-                    not row["assignment_id"] or conn.execute(
-                        "SELECT 1 FROM assignment_dispositions WHERE turn_id=?", (task_id,),
-                    ).fetchone() is not None
+                if (
+                    status == "completed"
+                    and row["turn_kind"] == "watched_job"
+                    and (
+                        not row["assignment_id"]
+                        or conn.execute(
+                            "SELECT 1 FROM assignment_dispositions WHERE turn_id=?",
+                            (task_id,),
+                        ).fetchone()
+                        is not None
+                    )
                 ):
                     # A successful watched-job continuation consumed its result.
                     conn.execute(
@@ -5898,13 +6456,23 @@ class MeshDB:
                     conn.execute(
                         "INSERT INTO task_events (session_id, task_id, timestamp, success, "
                         "execution_time, error) VALUES (?, ?, ?, ?, ?, ?)",
-                        (row["session_id"], task_id, now, int(status == "completed"),
-                         result.get("execution_time"), error or ""),
+                        (
+                            row["session_id"],
+                            task_id,
+                            now,
+                            int(status == "completed"),
+                            result.get("execution_time"),
+                            error or "",
+                        ),
                     )
                 # [A84 carry (o)] In this SAME txn: the durable Case completion
                 # outbox row for a managed worker child of an outbox-mode Case.
                 self._record_case_child_outbox(
-                    conn, task_id, row["flow_run_id"], status, now,
+                    conn,
+                    task_id,
+                    row["flow_run_id"],
+                    status,
+                    now,
                 )
                 # ATOMICALLY commit the native session id + active identity onto
                 # the session row — field-scoped so a stale full-session save
@@ -5914,12 +6482,15 @@ class MeshDB:
                 sid = row["session_id"]
                 if sid:
                     self._commit_completion_identity(
-                        conn, sid, native_session_id=native_session_id,
+                        conn,
+                        sid,
+                        native_session_id=native_session_id,
                         last_task_id=task_id,
                         driver_state=_reported_driver_state(row["action"], driver_state),
                     )
                 return CompletionResult(
-                    task_id=task_id, status=status,
+                    task_id=task_id,
+                    status=status,
                     native_session_id=native_session_id,
                 )
         except TurnQueueError:
@@ -5932,9 +6503,9 @@ class MeshDB:
         conn: sqlite3.Connection,
         session_id: str,
         *,
-        native_session_id: Optional[str] = None,
-        last_task_id: Optional[str] = None,
-        driver_state: Optional[Dict[str, Any]] = None,
+        native_session_id: str | None = None,
+        last_task_id: str | None = None,
+        driver_state: dict[str, Any] | None = None,
     ) -> None:
         """Field-scoped write of the completion-owned session identity columns,
         executed INSIDE the caller's transaction (design §6 atomicity).
@@ -5944,14 +6515,15 @@ class MeshDB:
         whole-session upsert cannot revert it and a queued model/pin/close change
         is not clobbered. Mirrors the `set_session_case` field-ownership pattern."""
         sets = ["updated_at = ?", "config_revision = config_revision + 1"]
-        params: List[Any] = [_now()]
+        params: list[Any] = [_now()]
         if native_session_id is not None:
             # [A82 Stage 4b] A session closed meanwhile keeps its cleared native
             # id (legacy close parity: no resume path may pick up a closed
             # backend session), even when its cancelled turn reports later.
             sets.insert(
-                0, "backend_session_id = CASE WHEN status = 'closed' "
-                   "THEN backend_session_id ELSE ? END",
+                0,
+                "backend_session_id = CASE WHEN status = 'closed' "
+                "THEN backend_session_id ELSE ? END",
             )
             params.insert(0, native_session_id)
         if last_task_id is not None:
@@ -5974,8 +6546,8 @@ class MeshDB:
         self,
         session_id: str,
         *,
-        native_session_id: Optional[str] = None,
-        last_task_id: Optional[str] = None,
+        native_session_id: str | None = None,
+        last_task_id: str | None = None,
     ) -> bool:
         """Standalone field-scoped session identity update (design §6 / OWN09).
 
@@ -5988,7 +6560,9 @@ class MeshDB:
         try:
             with self._write() as conn:
                 self._commit_completion_identity(
-                    conn, sid, native_session_id=native_session_id,
+                    conn,
+                    sid,
+                    native_session_id=native_session_id,
                     last_task_id=last_task_id,
                 )
                 return conn.execute("SELECT changes()").fetchone()[0] > 0
@@ -6024,8 +6598,16 @@ class MeshDB:
             raise _turn_backing_error("enter_recovery", task_id=task_id, err=e)
 
     def reserve_native_recovery(
-        self, task_id: str, token: str, node: str, incarnation: str,
-        native_id: str, *, reason: str, observe_only: bool, partial: str,
+        self,
+        task_id: str,
+        token: str,
+        node: str,
+        incarnation: str,
+        native_id: str,
+        *,
+        reason: str,
+        observe_only: bool,
+        partial: str,
     ) -> dict:
         """Reserve one bounded observation before the worker touches native work."""
         now = time.time()
@@ -6038,22 +6620,34 @@ class MeshDB:
                 (task_id, native_id, reason, "observe" if observe_only else "retrieve", partial),
             )
             state = conn.execute(
-                "SELECT * FROM native_turn_recoveries WHERE task_id=?", (task_id,),
+                "SELECT * FROM native_turn_recoveries WHERE task_id=?",
+                (task_id,),
             ).fetchone()
             if state["native_id"] != native_id:
                 raise OwnershipConflictError("native recovery identity changed", task_id=task_id)
-            waiting_on_current_observer = state["state"] == "observing" and state["observer_incarnation"] == incarnation
-            if (state["state"] == "attention"
-                    or state["next_at"] > now and (state["state"] == "waiting" or waiting_on_current_observer)):
+            waiting_on_current_observer = (
+                state["state"] == "observing" and state["observer_incarnation"] == incarnation
+            )
+            if (
+                state["state"] == "attention"
+                or state["next_at"] > now
+                and (state["state"] == "waiting" or waiting_on_current_observer)
+            ):
                 return {"run": False, "delay": min(60, max(5, state["next_at"] - now))}
             if state["attempts"] >= 4:
                 conn.execute(
                     """UPDATE native_turn_recoveries SET state='attention', revision=revision+1,
                        reason=substr('Native observation budget exhausted. ' || reason, 1, 500),
                        native_state='unknown', observed_at=?, requested_decision=NULL
-                       WHERE task_id=?""", (_now(), task_id),
+                       WHERE task_id=?""",
+                    (_now(), task_id),
                 )
-                return {"run": False, "delay": 30, "changed": True, "session_id": task["session_id"]}
+                return {
+                    "run": False,
+                    "delay": 30,
+                    "changed": True,
+                    "session_id": task["session_id"],
+                }
             revision = state["revision"] + 1
             conn.execute(
                 """UPDATE native_turn_recoveries SET state='observing', attempts=attempts+1,
@@ -6063,36 +6657,59 @@ class MeshDB:
             return {"run": True, "revision": revision, "observe_only": state["mode"] == "observe"}
 
     def _native_recovery_claim(
-        self, conn: sqlite3.Connection, task_id: str, token: str, node: str, incarnation: str,
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        token: str,
+        node: str,
+        incarnation: str,
     ) -> sqlite3.Row:
         task = conn.execute(
             """SELECT status, claim_token, claimed_by, session_id FROM mesh_tasks
-               WHERE id=? AND queue_protocol=1 AND backend='opencode-server'""", (task_id,),
+               WHERE id=? AND queue_protocol=1 AND backend='opencode-server'""",
+            (task_id,),
         ).fetchone()
         if task is None:
             raise TurnNotFoundError("no managed OpenCode recovery", task_id=task_id)
-        if task["status"] != "recovery_required" or task["claim_token"] != token or task["claimed_by"] != node:
+        if (
+            task["status"] != "recovery_required"
+            or task["claim_token"] != token
+            or task["claimed_by"] != node
+        ):
             raise OwnershipConflictError("native recovery claim changed", task_id=task_id)
         _require_registered_incarnation(conn, node, incarnation, task_id)
         return task
 
     def record_native_recovery(
-        self, task_id: str, token: str, node: str, incarnation: str, native_id: str, revision: int,
-        *, kind: str, native_state: str, reason: str, partial: str,
+        self,
+        task_id: str,
+        token: str,
+        node: str,
+        incarnation: str,
+        native_id: str,
+        revision: int,
+        *,
+        kind: str,
+        native_state: str,
+        reason: str,
+        partial: str,
     ) -> tuple[str | None, str] | None:
         with self._managed_write("record_native_recovery") as conn:
             task = self._native_recovery_claim(conn, task_id, token, node, incarnation)
             row = conn.execute(
                 """SELECT attempts, mode, reason, requested_decision FROM native_turn_recoveries
                    WHERE task_id=? AND native_id=? AND revision=? AND state='observing'
-                     AND next_at >= ? AND observer_incarnation=?""", (task_id, native_id, revision, time.time(), incarnation),
+                     AND next_at >= ? AND observer_incarnation=?""",
+                (task_id, native_id, revision, time.time(), incarnation),
             ).fetchone()
             if row is None:
                 return None
             # A deterministic attribution failure can still require a bounded
             # quiescence check. This mode never repeats the history parser.
             mode = "observe" if kind == "ambiguity" else row["mode"]
-            needs_attention = (kind == "ambiguity" and (native_state == "quiescent" or not native_id)) or row["attempts"] >= 4
+            needs_attention = (
+                kind == "ambiguity" and (native_state == "quiescent" or not native_id)
+            ) or row["attempts"] >= 4
             if row["mode"] == "observe" and row["reason"]:
                 reason = row["reason"]
             if row["attempts"] >= 4 and kind == "transient":
@@ -6102,17 +6719,33 @@ class MeshDB:
                    SET state=?, mode=?, observation_kind=?, native_state=?, observed_at=?, revision=revision+1,
                        next_at=?, reason=?,
                        partial=CASE WHEN ?='' THEN partial ELSE ? END WHERE task_id=?""",
-                ("attention" if needs_attention else "waiting", mode, kind, native_state, _now(),
-                 time.time() + 5 * 2 ** (row["attempts"] - 1), reason[:500], partial, partial, task_id),
+                (
+                    "attention" if needs_attention else "waiting",
+                    mode,
+                    kind,
+                    native_state,
+                    _now(),
+                    time.time() + 5 * 2 ** (row["attempts"] - 1),
+                    reason[:500],
+                    partial,
+                    partial,
+                    task_id,
+                ),
             )
             if row["requested_decision"] and native_state == "quiescent" and needs_attention:
                 result = self._resolve_recovery_locked(
-                    conn, task_id, token, None, row["requested_decision"], native_revision=revision + 1,
+                    conn,
+                    task_id,
+                    token,
+                    None,
+                    row["requested_decision"],
+                    native_revision=revision + 1,
                 )
                 return task["session_id"], result.resolved_status
             if row["requested_decision"] and needs_attention:
                 conn.execute(
-                    "UPDATE native_turn_recoveries SET requested_decision=NULL WHERE task_id=?", (task_id,),
+                    "UPDATE native_turn_recoveries SET requested_decision=NULL WHERE task_id=?",
+                    (task_id,),
                 )
             return task["session_id"], "recovery_required"
 
@@ -6131,7 +6764,9 @@ class MeshDB:
                 raise OwnershipConflictError("native recovery approval is stale", task_id=task_id)
             return str(row[0])
 
-    def request_native_resolution(self, task_id: str, revision: int, decision: str, note: str) -> str:
+    def request_native_resolution(
+        self, task_id: str, revision: int, decision: str, note: str
+    ) -> str:
         if decision not in ("failed", "cancelled"):
             raise MalformedTurnError("invalid native recovery decision", task_id=task_id)
         with self._managed_write("request_native_resolution") as conn:
@@ -6149,8 +6784,10 @@ class MeshDB:
 
     def list_native_recoveries(self, after: str, limit: int) -> list[dict]:
         with self.read_snapshot(budget_sec=5):
-            return [dict(row) for row in self._conn().execute(
-                """SELECT t.id AS task_id, t.session_id, t.backend, t.status,
+            return [
+                dict(row)
+                for row in self._conn().execute(
+                    """SELECT t.id AS task_id, t.session_id, t.backend, t.status,
                           coalesce(t.started_at,t.created_at) AS started_at,
                           coalesce(r.state,'waiting') AS state,
                           coalesce(r.native_state,'unknown') AS native_state,
@@ -6159,23 +6796,27 @@ class MeshDB:
                    FROM mesh_tasks t LEFT JOIN native_turn_recoveries r ON r.task_id=t.id
                    WHERE t.id>? AND t.queue_protocol=1 AND t.status='recovery_required'
                    ORDER BY t.id LIMIT ?""",
-                (after, limit),
-            )]
+                    (after, limit),
+                )
+            ]
 
     def list_recent_native_resolutions(self) -> list[dict]:
         with self.read_snapshot(budget_sec=5):
-            return [dict(row) for row in self._conn().execute(
-                """SELECT r.task_id, t.session_id, t.status, r.reason, r.partial, r.resolved_at,
+            return [
+                dict(row)
+                for row in self._conn().execute(
+                    """SELECT r.task_id, t.session_id, t.status, r.reason, r.partial, r.resolved_at,
                           r.resolved_by, r.result_preview, r.late_preview
                    FROM native_turn_recoveries r JOIN mesh_tasks t ON t.id=r.task_id
                    WHERE r.resolved_at IS NOT NULL ORDER BY r.resolved_at DESC LIMIT 10""",
-            )]
+                )
+            ]
 
     def resolve_recovery(
         self,
         task_id: str,
         claim_token: str,
-        quiescence_evidence: Optional[Dict[str, Any]] = None,
+        quiescence_evidence: dict[str, Any] | None = None,
         *,
         resolved_status: str = "cancelled",
     ) -> "RecoveryResolution":
@@ -6204,7 +6845,11 @@ class MeshDB:
         try:
             with self._managed_write("resolve_recovery") as conn:
                 return self._resolve_recovery_locked(
-                    conn, task_id, claim_token, quiescence_evidence, resolved_status,
+                    conn,
+                    task_id,
+                    claim_token,
+                    quiescence_evidence,
+                    resolved_status,
                 )
         except TurnQueueError:
             raise
@@ -6212,9 +6857,14 @@ class MeshDB:
             raise _turn_backing_error("resolve_recovery", task_id=task_id, err=e)
 
     def _resolve_recovery_locked(
-        self, conn: sqlite3.Connection, task_id: str, claim_token: str,
-        quiescence_evidence: dict | None, resolved_status: str,
-        *, native_revision: int | None = None,
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        claim_token: str,
+        quiescence_evidence: dict | None,
+        resolved_status: str,
+        *,
+        native_revision: int | None = None,
     ) -> "RecoveryResolution":
         from .turn_queue import RecoveryResolution
 
@@ -6234,7 +6884,8 @@ class MeshDB:
         if row["status"] != "recovery_required":
             raise OwnershipConflictError(
                 "turn is not in recovery_required",
-                task_id=task_id, status=row["status"],
+                task_id=task_id,
+                status=row["status"],
             )
         # [A82 Stage 4b] An operator cancel recorded against THIS
         # attempt makes a result-less failed resolution truthful as
@@ -6249,30 +6900,49 @@ class MeshDB:
                 (task_id, native_revision),
             ).fetchone()
             if observed is None or resolved_status not in ("failed", "cancelled"):
-                raise OwnershipConflictError("OpenCode recovery requires verified native quiescence",
-                                             task_id=task_id)
+                raise OwnershipConflictError(
+                    "OpenCode recovery requires verified native quiescence", task_id=task_id
+                )
             quiescence_evidence = {
-                "source": "dashboard_operator", "outcome": "unattributed",
-                "reason": observed["reason"], "decision": resolved_status,
+                "source": "dashboard_operator",
+                "outcome": "unattributed",
+                "reason": observed["reason"],
+                "decision": resolved_status,
                 "note": observed["requested_note"] or "",
             }
             conn.execute(
                 """UPDATE native_turn_recoveries SET decision=?, resolved_at=?, resolved_by='dashboard_operator',
-                   requested_decision=NULL, revision=revision+1 WHERE task_id=?""", (resolved_status, now, task_id),
+                   requested_decision=NULL, revision=revision+1 WHERE task_id=?""",
+                (resolved_status, now, task_id),
             )
-            conn.execute("UPDATE mesh_tasks SET error_class='outcome_unattributed' WHERE id=?", (task_id,))
+            conn.execute(
+                "UPDATE mesh_tasks SET error_class='outcome_unattributed' WHERE id=?", (task_id,)
+            )
             if row["session_id"] and observed["native_id"]:
-                self._commit_completion_identity(conn, row["session_id"], native_session_id=observed["native_id"],
-                                                 last_task_id=task_id)
+                self._commit_completion_identity(
+                    conn,
+                    row["session_id"],
+                    native_session_id=observed["native_id"],
+                    last_task_id=task_id,
+                )
         elif native_revision is not None:
-            raise OwnershipConflictError("native observation belongs to a different backend", task_id=task_id)
+            raise OwnershipConflictError(
+                "native observation belongs to a different backend", task_id=task_id
+            )
         # [A82 Stage 3 rework] Record the evidence/decision that
         # resolved the hold (bounded) on the row itself.
-        evidence_note = "recovery_resolved: " + json.dumps(
-            {k: v for k, v in (quiescence_evidence or {}).items()
-             if k not in ("claim_token", "result")},
-            default=str, sort_keys=True,
-        )[:1800]
+        evidence_note = (
+            "recovery_resolved: "
+            + json.dumps(
+                {
+                    k: v
+                    for k, v in (quiescence_evidence or {}).items()
+                    if k not in ("claim_token", "result")
+                },
+                default=str,
+                sort_keys=True,
+            )[:1800]
+        )
         conn.execute(
             """
             UPDATE mesh_tasks
@@ -6286,14 +6956,20 @@ class MeshDB:
         )
         if conn.execute("SELECT changes()").fetchone()[0] == 0:
             raise OwnershipConflictError(
-                "recovery resolution lost the state race", task_id=task_id,
+                "recovery resolution lost the state race",
+                task_id=task_id,
             )
         # [A84 carry (o)] Same-txn durable Case completion outbox row.
         self._record_case_child_outbox(
-            conn, task_id, row["flow_run_id"], resolved_status, now,
+            conn,
+            task_id,
+            row["flow_run_id"],
+            resolved_status,
+            now,
         )
         return RecoveryResolution(
-            task_id=task_id, resolved_status=resolved_status,
+            task_id=task_id,
+            resolved_status=resolved_status,
         )
 
     def cancel_task(
@@ -6301,7 +6977,7 @@ class MeshDB:
         task_id: str,
         reason: str,
         *,
-        event_session_id: Optional[str] = None,
+        event_session_id: str | None = None,
     ) -> bool:
         """[#177] Terminally cancel a task that can never resolve.
 
@@ -6346,9 +7022,9 @@ class MeshDB:
         *,
         grace_sec: int = _DEFAULT_PENDING_GRACE_SEC,
         max_age_sec: int = _DEFAULT_PENDING_MAX_AGE_SEC,
-        now: Optional[datetime] = None,
+        now: datetime | None = None,
         limit: int = 1000,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """[#177] Pending tasks that can never be claimed, each tagged ``_stale_reason``.
 
         A ``pending`` row is stale when ONE holds:
@@ -6379,11 +7055,13 @@ class MeshDB:
         the reaper consume are selected (not ``payload``/``result``), so counting
         a large orphan backlog stays cheap.
         """
-        clock = now or datetime.now(tz=timezone.utc)
+        clock = now or datetime.now(tz=UTC)
         if clock.tzinfo is None:
-            clock = clock.replace(tzinfo=timezone.utc)
-        rows = self._conn().execute(
-            """
+            clock = clock.replace(tzinfo=UTC)
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT t.id        AS id,
                    t.session_id AS session_id,
                    t.machine_id AS machine_id,
@@ -6399,9 +7077,11 @@ class MeshDB:
             ORDER BY t.created_at ASC
             LIMIT ?
             """,
-            (limit,),
-        ).fetchall()
-        out: List[Dict[str, Any]] = []
+                (limit,),
+            )
+            .fetchall()
+        )
+        out: list[dict[str, Any]] = []
         for raw in rows:
             row = dict(raw)
             created = _parse_datetime_utc(row.get("created_at"))
@@ -6409,7 +7089,7 @@ class MeshDB:
             machine_id = row.get("machine_id")
             is_real_pin = bool(machine_id) and machine_id not in _RESERVED_MACHINE_SENTINELS
             pinned_online = is_real_pin and row.get("_node_status") == "online"
-            reason: Optional[str] = None
+            reason: str | None = None
             is_control = row.get("action") in _CONTROL_TEARDOWN_ACTIONS
             if (
                 not is_control
@@ -6417,9 +7097,19 @@ class MeshDB:
                 and (row.get("_session_status") in ("closed", "cancelled"))
             ):
                 reason = "session_closed"
-            elif is_real_pin and grace_sec > 0 and age_sec >= grace_sec and row.get("_node_row_id") is None:
+            elif (
+                is_real_pin
+                and grace_sec > 0
+                and age_sec >= grace_sec
+                and row.get("_node_row_id") is None
+            ):
                 reason = "node_unknown"
-            elif is_real_pin and grace_sec > 0 and age_sec >= grace_sec and row.get("_node_status") == "offline":
+            elif (
+                is_real_pin
+                and grace_sec > 0
+                and age_sec >= grace_sec
+                and row.get("_node_status") == "offline"
+            ):
                 reason = "node_offline"
             elif max_age_sec > 0 and age_sec >= max_age_sec and not pinned_online:
                 reason = "age_exceeded"
@@ -6431,17 +7121,17 @@ class MeshDB:
 
     def get_pending_tasks(
         self,
-        node_id: Optional[str] = None,
-        backends: Optional[List[str]] = None,
+        node_id: str | None = None,
+        backends: list[str] | None = None,
         accept_unpinned: bool = True,
         limit: int = 10,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Return pending tasks routable to this node.
 
         machine_id=NULL means any node can claim it.
         machine_id=<node_id> means only that node can claim it (session affinity).
         """
-        params: List[Any] = []
+        params: list[Any] = []
         machine_clause = ""
         if node_id:
             if accept_unpinned:
@@ -6457,8 +7147,10 @@ class MeshDB:
             params.extend(backends)
 
         params.append(limit)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT * FROM mesh_tasks
             WHERE status = 'pending'
             AND queue_protocol = 0
@@ -6467,17 +7159,19 @@ class MeshDB:
             ORDER BY created_at ASC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def get_pending_managed_turns(
         self,
-        node_id: Optional[str] = None,
-        backends: Optional[List[str]] = None,
+        node_id: str | None = None,
+        backends: list[str] | None = None,
         accept_unpinned: bool = True,
         limit: int = 10,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """[A82 Stage 3] Return protocol-1 (managed) PENDING turns routable to a
         carrier that negotiated managed-protocol support (design §6/§7).
 
@@ -6487,7 +7181,7 @@ class MeshDB:
         RESPONSE is the only channel that carries the token (design §3.13). The
         carrier executes the claim response's frozen payload, not this snapshot.
         """
-        params: List[Any] = []
+        params: list[Any] = []
         machine_clause = ""
         if node_id:
             if accept_unpinned:
@@ -6501,8 +7195,10 @@ class MeshDB:
             backend_clause = f"AND backend IN ({placeholders})"
             params.extend(backends)
         params.append(limit)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT * FROM mesh_tasks
             WHERE status = 'pending'
             AND queue_protocol = 1
@@ -6511,9 +7207,11 @@ class MeshDB:
             ORDER BY queue_sequence ASC, created_at ASC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
-        out: List[Dict[str, Any]] = []
+                params,
+            )
+            .fetchall()
+        )
+        out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
             # Never serialize the execution credential / admission material
@@ -6529,32 +7227,34 @@ class MeshDB:
             out.append(d)
         return out
 
-    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM mesh_tasks WHERE id = ?", (task_id,)
-        ).fetchone()
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT * FROM mesh_tasks WHERE id = ?", (task_id,)).fetchone()
         return dict(row) if row else None
 
-    def get_task_by_session(self, session_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+    def get_task_by_session(self, session_id: str, task_id: str) -> dict[str, Any] | None:
         """Return a task row matching both session_id and task_id."""
-        row = self._conn().execute(
-            "SELECT * FROM mesh_tasks WHERE session_id = ? AND id = ?",
-            (session_id, task_id),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM mesh_tasks WHERE session_id = ? AND id = ?",
+                (session_id, task_id),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def enrich_task(
         self,
         task_id: str,
         *,
-        prompt: Optional[str] = None,
-        reply_text: Optional[str] = None,
+        prompt: str | None = None,
+        reply_text: str | None = None,
         parsed_output: Any = None,
         file_changes: Any = None,
         files_modified: Any = None,
         usage: Any = None,
-        error_class: Optional[str] = None,
-        return_code: Optional[int] = None,
+        error_class: str | None = None,
+        return_code: int | None = None,
     ) -> None:
         """Populate the artifact-complete columns on a task row.
 
@@ -6598,7 +7298,7 @@ class MeshDB:
         except Exception as e:
             logger.warning("event=db_enrich_task_failed task_id=%s err=%s", task_id, e)
 
-    def enrich_tasks_batch(self, rows: List[Dict[str, Any]]) -> int:
+    def enrich_tasks_batch(self, rows: list[dict[str, Any]]) -> int:
         """Enrich many task rows in ONE transaction (fast backfill path).
 
         Each dict: {task_id, prompt?, reply_text?, parsed_output?, file_changes?,
@@ -6630,9 +7330,15 @@ class MeshDB:
                         (
                             r.get("prompt"),
                             r.get("reply_text"),
-                            json.dumps(r["parsed_output"]) if r.get("parsed_output") is not None else None,
-                            json.dumps(r["file_changes"]) if r.get("file_changes") is not None else None,
-                            json.dumps(r["files_modified"]) if r.get("files_modified") is not None else None,
+                            json.dumps(r["parsed_output"])
+                            if r.get("parsed_output") is not None
+                            else None,
+                            json.dumps(r["file_changes"])
+                            if r.get("file_changes") is not None
+                            else None,
+                            json.dumps(r["files_modified"])
+                            if r.get("files_modified") is not None
+                            else None,
                             json.dumps(r["usage"]) if r.get("usage") is not None else None,
                             r.get("error_class"),
                             r.get("return_code"),
@@ -6652,7 +7358,7 @@ class MeshDB:
         except Exception:
             return set()
 
-    def get_session_turns(self, session_id: str, limit: int = 200) -> List[Dict[str, Any]]:
+    def get_session_turns(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]:
         """Return the session's tasks as conversation turns, oldest→newest.
 
         The conversation is a projection of the task ledger: each task row yields
@@ -6664,8 +7370,10 @@ class MeshDB:
         # Keep the transcript list projection slim. Read failure metadata
         # from bounded fields and avoid duplicating the result blob when the
         # row already has reply_text. Legacy rows can still supply their output.
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             WITH recent AS (
                 SELECT id, prompt, reply_text, files_modified_json, usage_json,
                        status, result, action, created_at, completed_at, turn_kind,
@@ -6695,8 +7403,10 @@ class MeshDB:
             FROM recent
             ORDER BY created_at ASC
             """,
-            (session_id, limit),
-        ).fetchall()
+                (session_id, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def unconsumed_transcript_task_ids(self, session_id: str, task_ids: list[str]) -> set[str]:
@@ -6705,7 +7415,7 @@ class MeshDB:
         with self.read_snapshot():
             conn = self._conn()
             for offset in range(0, len(task_ids), 500):
-                batch = task_ids[offset:offset + 500]
+                batch = task_ids[offset : offset + 500]
                 placeholders = ",".join("?" for _ in batch)
                 rows = conn.execute(
                     f"SELECT id FROM mesh_tasks WHERE session_id = ? "
@@ -6717,36 +7427,40 @@ class MeshDB:
 
     def session_job_notices(self, session_id: str, limit: int = 200) -> list[dict[str, JsonValue]]:
         """One bounded operator notice per terminal job, including consumed history."""
-        rows = self._conn().execute(
-            "SELECT j.id, substr(j.label,1,512) AS label, j.status, j.exit_code, "
-            "j.finished_at, e.consumed_at FROM jobs j "
-            "LEFT JOIN job_completion_effects e ON e.job_id=j.id "
-            "WHERE j.session_id=? AND j.status != 'running' "
-            "AND (j.notify=1 OR j.notify_agent=1) "
-            # Federated completions can have a receipt/wake or an older audit
-            # without a local jobs row. Recover those through the session index,
-            # never by scanning every completion payload or issuing N+1 reads.
-            "UNION ALL "
-            "SELECT COALESCE(e.job_id,a.id) AS id, "
-            "substr(COALESCE(json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.label'), "
-            "json_extract(CASE WHEN json_valid(a.payload) THEN a.payload END,'$.job.label'),a.id),1,512) AS label, "
-            "COALESCE(json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.status'), "
-            "json_extract(CASE WHEN json_valid(a.payload) THEN a.payload END,'$.job.status'), "
-            "CASE WHEN a.status='failed' THEN 'failed' ELSE 'finished' END) AS status, "
-            "json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.exit_code') AS exit_code, "
-            "MIN(a.created_at) AS finished_at,e.consumed_at "
-            "FROM mesh_tasks a LEFT JOIN job_completion_effects e ON e.job_id= "
-            "CASE WHEN a.action='watched_job' THEN a.id ELSE substr(a.coalesce_key,9) END "
-            "WHERE a.session_id=? AND (a.action='watched_job' OR "
-            "(a.turn_kind='watched_job' AND e.job_id IS NOT NULL)) "
-            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=COALESCE(e.job_id,a.id)) "
-            "GROUP BY COALESCE(e.job_id,a.id) "
-            "ORDER BY finished_at DESC,id DESC LIMIT ?",
-            (session_id, session_id, max(1, min(int(limit), 1000))),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT j.id, substr(j.label,1,512) AS label, j.status, j.exit_code, "
+                "j.finished_at, e.consumed_at FROM jobs j "
+                "LEFT JOIN job_completion_effects e ON e.job_id=j.id "
+                "WHERE j.session_id=? AND j.status != 'running' "
+                "AND (j.notify=1 OR j.notify_agent=1) "
+                # Federated completions can have a receipt/wake or an older audit
+                # without a local jobs row. Recover those through the session index,
+                # never by scanning every completion payload or issuing N+1 reads.
+                "UNION ALL "
+                "SELECT COALESCE(e.job_id,a.id) AS id, "
+                "substr(COALESCE(json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.label'), "
+                "json_extract(CASE WHEN json_valid(a.payload) THEN a.payload END,'$.job.label'),a.id),1,512) AS label, "
+                "COALESCE(json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.status'), "
+                "json_extract(CASE WHEN json_valid(a.payload) THEN a.payload END,'$.job.status'), "
+                "CASE WHEN a.status='failed' THEN 'failed' ELSE 'finished' END) AS status, "
+                "json_extract(CASE WHEN json_valid(e.payload) THEN e.payload END,'$.exit_code') AS exit_code, "
+                "MIN(a.created_at) AS finished_at,e.consumed_at "
+                "FROM mesh_tasks a LEFT JOIN job_completion_effects e ON e.job_id= "
+                "CASE WHEN a.action='watched_job' THEN a.id ELSE substr(a.coalesce_key,9) END "
+                "WHERE a.session_id=? AND (a.action='watched_job' OR "
+                "(a.turn_kind='watched_job' AND e.job_id IS NOT NULL)) "
+                "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=COALESCE(e.job_id,a.id)) "
+                "GROUP BY COALESCE(e.job_id,a.id) "
+                "ORDER BY finished_at DESC,id DESC LIMIT ?",
+                (session_id, session_id, max(1, min(int(limit), 1000))),
+            )
+            .fetchall()
+        )
         return [dict(row) for row in rows]
 
-    def get_session_turns_tail(self, session_id: str, limit: int = 3) -> List[Dict[str, Any]]:
+    def get_session_turns_tail(self, session_id: str, limit: int = 3) -> list[dict[str, Any]]:
         """Return the session's most-recent ``limit`` *completed* turns, oldest→newest.
 
         Used by the restart-recovery context injector: when a session's driver was
@@ -6760,8 +7474,10 @@ class MeshDB:
         (the existing ``get_session_turns`` orders ASC from the front and would
         return the *oldest* N rows, not the most recent).
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT id AS task_id, prompt, reply_text, created_at
             FROM mesh_tasks
             WHERE session_id = ?
@@ -6773,16 +7489,18 @@ class MeshDB:
             ORDER BY created_at DESC
             LIMIT ?
             """,
-            (session_id, limit),
-        ).fetchall()
+                (session_id, limit),
+            )
+            .fetchall()
+        )
         return list(reversed([dict(r) for r in rows]))
 
     def list_tasks(
         self,
-        status: Optional[str] = None,
-        session_id: Optional[str] = None,
+        status: str | None = None,
+        session_id: str | None = None,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         clauses, params = [], []
         if status:
             clauses.append("status = ?")
@@ -6792,16 +7510,20 @@ class MeshDB:
             params.append(session_id)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
-        rows = self._conn().execute(
-            f"SELECT * FROM mesh_tasks {where} ORDER BY created_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM mesh_tasks {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         # [A82] Never serialize the managed-turn execution credential (or the
         # idempotency/admission material that could aid forgery/replay) through
         # this operator list surface (/api/tasks). The claim token is an
         # execution credential (design §6/§3.13); the carrier claim response is
         # the only place it may appear.
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
             for _secret in ("claim_token", "idempotency_key", "admission_hash"):
@@ -6809,7 +7531,7 @@ class MeshDB:
             out.append(d)
         return out
 
-    def live_task_sessions(self, session_ids: List[str]) -> set:
+    def live_task_sessions(self, session_ids: list[str]) -> set:
         """Sessions (from the given page) that own at least one non-terminal task.
 
         ONE index-served query for the whole page (``session_id IN (...) AND
@@ -6825,11 +7547,15 @@ class MeshDB:
             return set()
         placeholders = ",".join("?" for _ in ids)
         status_ph = ",".join("?" for _ in _MANAGED_OPEN_STATUSES)
-        rows = self._conn().execute(
-            f"SELECT DISTINCT session_id FROM mesh_tasks "
-            f"WHERE session_id IN ({placeholders}) AND status IN ({status_ph})",
-            [*ids, *_MANAGED_OPEN_STATUSES],
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT DISTINCT session_id FROM mesh_tasks "
+                f"WHERE session_id IN ({placeholders}) AND status IN ({status_ph})",
+                [*ids, *_MANAGED_OPEN_STATUSES],
+            )
+            .fetchall()
+        )
         return {str(r["session_id"]) for r in rows if r["session_id"]}
 
     # ------------------------------------------------------------------
@@ -6874,8 +7600,8 @@ class MeshDB:
         self,
         task_id: str,
         current_stage: str,
-        objective_lock: Optional[str] = None,
-        **fields: Optional[str],
+        objective_lock: str | None = None,
+        **fields: str | None,
     ) -> str:
         """Insert a new flow_runs row. Returns the generated flow_run_id.
 
@@ -6911,8 +7637,8 @@ class MeshDB:
         self,
         task_id: str,
         current_stage: str,
-        objective_lock: Optional[str] = None,
-        **fields: Optional[str],
+        objective_lock: str | None = None,
+        **fields: str | None,
     ) -> str:
         """[A82 Stage 4a rework 3] Convergent flow_run birth keyed on the task:
         return the flow_run already created FOR ``task_id``, else create it — in
@@ -6932,7 +7658,7 @@ class MeshDB:
                 return str(row[0])
             flow_run_id = uuid.uuid4().hex
             cols = ["flow_run_id", "task_id", "current_stage", "objective_lock", "created_at"]
-            vals: List[Any] = [flow_run_id, task_id, current_stage, objective_lock, _now()]
+            vals: list[Any] = [flow_run_id, task_id, current_stage, objective_lock, _now()]
             for name in self._FLOW_EXTRA_FIELDS:
                 if name in fields:
                     cols.append(name)
@@ -6948,12 +7674,12 @@ class MeshDB:
         flow_run_id: str,
         event_type: str,
         actor: str,
-        from_state: Optional[str] = None,
-        to_state: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[str] = None,
-        payload: Optional[Dict[str, Any]] = None,
-    ) -> Optional[int]:
+        from_state: str | None = None,
+        to_state: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> int | None:
         """[A82 Stage 4a rework 3] Idempotent append for the managed lineage:
         the event keyed by (flow_run_id, event_type, entity_type, entity_id) is
         written at most once (existence check + insert in one transaction).
@@ -6974,8 +7700,17 @@ class MeshDB:
                     entity_type, entity_id, payload_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (flow_run_id, event_type, actor, from_state, to_state,
-                 entity_type, entity_id, payload_json, _now()),
+                (
+                    flow_run_id,
+                    event_type,
+                    actor,
+                    from_state,
+                    to_state,
+                    entity_type,
+                    entity_id,
+                    payload_json,
+                    _now(),
+                ),
             )
             return int(cur.lastrowid)
 
@@ -6990,7 +7725,7 @@ class MeshDB:
                 (current_stage, _now(), flow_run_id),
             )
 
-    def update_flow_run(self, flow_run_id: str, **fields: Optional[str]) -> None:
+    def update_flow_run(self, flow_run_id: str, **fields: str | None) -> None:
         """Update any subset of the §11/lineage columns (and/or current_stage).
 
         Only the passed fields are written; each update stamps updated_at. A
@@ -7008,34 +7743,42 @@ class MeshDB:
         with self._write() as conn:
             if fields.get("status") in self._CLOSED_STATUSES:
                 protected = conn.execute(
-                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?", (flow_run_id,),
+                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?",
+                    (flow_run_id,),
                 ).fetchone()
                 if protected is not None and protected["protected_case"]:
                     raise ValueError("protected Case terminal status changes require close_case")
             if "objective_lock" in fields:
                 protected = conn.execute(
-                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?", (flow_run_id,),
+                    "SELECT protected_case FROM flow_runs WHERE flow_run_id=?",
+                    (flow_run_id,),
                 ).fetchone()
                 if protected is not None and protected["protected_case"]:
-                    raise ValueError("protected Case intent changes require an authorized contract revision")
+                    raise ValueError(
+                        "protected Case intent changes require an authorized contract revision"
+                    )
             conn.execute(
                 f"UPDATE flow_runs SET {assignments} WHERE flow_run_id = ?",
                 params,
             )
 
-    def get_flow_run(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
         """Read a single flow_runs row by id, or None if absent."""
-        row = self._conn().execute(
-            "SELECT * FROM flow_runs WHERE flow_run_id = ?",
-            (flow_run_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM flow_runs WHERE flow_run_id = ?",
+                (flow_run_id,),
+            )
+            .fetchone()
+        )
         return dict(row) if row is not None else None
 
     def list_flow_runs(
         self,
-        task_id: Optional[str] = None,
+        task_id: str | None = None,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Read path for flow_runs. Optional task_id filter; newest first."""
         clauses, params = [], []
         if task_id:
@@ -7043,28 +7786,36 @@ class MeshDB:
             params.append(task_id)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
-        rows = self._conn().execute(
-            f"SELECT * FROM flow_runs {where} ORDER BY created_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM flow_runs {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def list_child_flow_runs(
         self,
         parent_flow_run_id: str,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Reverse-lookup: flow_runs whose parent_flow_run_id is the given id.
 
         This is the child→parent recovery path (M2 dispatch lineage): given a
         Manager/parent flow_run, list the child flows it dispatched. Read-only —
         nothing reads these rows to drive execution. Oldest-first (dispatch order).
         """
-        rows = self._conn().execute(
-            "SELECT * FROM flow_runs WHERE parent_flow_run_id = ? "
-            "ORDER BY created_at ASC LIMIT ?",
-            (parent_flow_run_id, limit),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM flow_runs WHERE parent_flow_run_id = ? "
+                "ORDER BY created_at ASC LIMIT ?",
+                (parent_flow_run_id, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
@@ -7081,9 +7832,9 @@ class MeshDB:
         entity_type: str,
         entity_id: str,
         role: str,
-        created_by: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Optional[int]:
+        created_by: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> int | None:
         """Create (or reuse) an authoritative case↔entity link. Idempotent.
 
         The unique index on (flow_run_id, entity_type, entity_id, role) makes a
@@ -7100,8 +7851,7 @@ class MeshDB:
                     created_at, created_by, metadata_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (flow_run_id, entity_type, entity_id, role,
-                 _now(), created_by, payload),
+                (flow_run_id, entity_type, entity_id, role, _now(), created_by, payload),
             )
             if entity_type == "session" and role == "manager":
                 # [A82 Stage 5 rework] A Manager-seat rebind revokes the
@@ -7124,15 +7874,15 @@ class MeshDB:
 
     def list_flow_links(
         self,
-        flow_run_id: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[str] = None,
-        role: Optional[str] = None,
+        flow_run_id: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        role: str | None = None,
         limit: int = 200,
-        created_by: Optional[str] = None,
+        created_by: str | None = None,
         *,
         after_id: int = 0,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Read a bounded, oldest-first page of Case links.
         Every filter (incl. ``created_by``) is applied in SQL BEFORE ``limit``
         (A104 I7: unrelated links can never push a wanted one out).
@@ -7162,19 +7912,31 @@ class MeshDB:
             params.append(after_id)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
-        rows = self._conn().execute(
-            f"SELECT * FROM flow_links {where} ORDER BY id ASC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM flow_links {where} ORDER BY id ASC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def count_flow_links(self, flow_run_id: str) -> int:
-        return self._conn().execute(
-            "SELECT COUNT(*) FROM flow_links WHERE flow_run_id = ?", (flow_run_id,),
-        ).fetchone()[0]
+        return (
+            self._conn()
+            .execute(
+                "SELECT COUNT(*) FROM flow_links WHERE flow_run_id = ?",
+                (flow_run_id,),
+            )
+            .fetchone()[0]
+        )
 
     def iter_case_links(
-        self, flow_run_id: str, entity_type: str, role: str | None = None,
+        self,
+        flow_run_id: str,
+        entity_type: str,
+        role: str | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         """Traverse matching links in bounded batches, closing each SQL cursor before yielding."""
         if not flow_run_id:
@@ -7182,14 +7944,19 @@ class MeshDB:
         after_id = 0
         while True:
             rows = self.list_flow_links(
-                flow_run_id, entity_type, role=role, after_id=after_id,
+                flow_run_id,
+                entity_type,
+                role=role,
+                after_id=after_id,
             )
             if not rows:
                 return
             yield from rows
             after_id = rows[-1]["id"]
 
-    def case_roster_session_page(self, flow_run_id: str, after_id: int, limit: int) -> list[dict[str, Any]]:
+    def case_roster_session_page(
+        self, flow_run_id: str, after_id: int, limit: int
+    ) -> list[dict[str, Any]]:
         """Oldest link per session, joined to only the session fields displayed."""
         rows = self._conn().execute(
             """
@@ -7211,7 +7978,10 @@ class MeshDB:
         return [dict(row) for row in rows]
 
     def case_roster_job_page(
-        self, flow_run_id: str, before: tuple[str, str] | None, limit: int,
+        self,
+        flow_run_id: str,
+        before: tuple[str, str] | None,
+        limit: int,
     ) -> list[dict[str, Any]]:
         cursor_filter = "AND (j.created_at, j.id) < (?, ?)" if before is not None else ""
         rows = self._conn().execute(
@@ -7240,7 +8010,8 @@ class MeshDB:
         )
         conn = self._conn()
         counts = conn.execute(
-            members + """
+            members
+            + """
             SELECT (SELECT COUNT(*) FROM members) AS sessions,
                    COUNT(*) AS jobs,
                    COUNT(*) FILTER (WHERE LOWER(TRIM(j.status)) = 'running') AS running_jobs
@@ -7248,8 +8019,10 @@ class MeshDB:
             """,
             (flow_run_id,),
         ).fetchone()
-        tokens = dict(conn.execute(
-            members + f"""
+        tokens = dict(
+            conn.execute(
+                members
+                + f"""
             SELECT COALESCE(SUM({_COST_INPUT_EXPR}), 0) AS input,
                    COALESCE(SUM(r.output_tokens), 0) AS output,
                    COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read,
@@ -7259,15 +8032,16 @@ class MeshDB:
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
             WHERE r.is_duplicate = 0
             """,
-            (flow_run_id,),
-        ).fetchone())
+                (flow_run_id,),
+            ).fetchone()
+        )
         tokens["total"] = sum(tokens.values())
         return dict(counts), tokens
 
     def list_session_case_links(
         self,
-        limit: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Reverse index: EVERY session→case link joined to its case summary.
 
         This is the authoritative, whole-substrate session affiliation source.
@@ -7298,7 +8072,7 @@ class MeshDB:
             "WHERE fl.entity_type = 'session' "
             "ORDER BY fl.id DESC"
         )
-        params: List[Any] = []
+        params: list[Any] = []
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
@@ -7306,7 +8080,9 @@ class MeshDB:
         return [dict(r) for r in rows]
 
     @contextmanager
-    def compact_session_case_data(self) -> Generator[tuple[list[dict], Generator[dict, None, None]], None, None]:
+    def compact_session_case_data(
+        self,
+    ) -> Generator[tuple[list[dict], Generator[dict, None, None]], None, None]:
         """Newest links and streamed cases from ONE read snapshot, including orphans.
 
         Only titles need survive each case row. Do not fetchall objectives: a large
@@ -7322,10 +8098,13 @@ class MeshDB:
         with self.read_snapshot():
             cursor = None
             try:
-                links = [dict(row) for row in conn.execute(
-                    newest + "SELECT fl.flow_run_id, fl.entity_id AS session_id, fl.role "
-                    "FROM flow_links fl JOIN newest n ON n.id = fl.id ORDER BY fl.id DESC"
-                )]
+                links = [
+                    dict(row)
+                    for row in conn.execute(
+                        newest + "SELECT fl.flow_run_id, fl.entity_id AS session_id, fl.role "
+                        "FROM flow_links fl JOIN newest n ON n.id = fl.id ORDER BY fl.id DESC"
+                    )
+                ]
                 cursor = conn.execute(
                     newest + "SELECT fr.flow_run_id, fr.objective_lock, fr.status "
                     "FROM flow_runs fr WHERE fr.flow_run_id IN "
@@ -7336,7 +8115,7 @@ class MeshDB:
                 if cursor is not None:
                     cursor.close()
 
-    def find_open_case_for_session(self, session_id: str) -> Optional[str]:
+    def find_open_case_for_session(self, session_id: str) -> str | None:
         """[A36] The session's newest still-OPEN Case, or None.
 
         Returns the ``flow_run_id`` of the most recent Case (flow_run) linked to
@@ -7354,8 +8133,10 @@ class MeshDB:
             return None
         placeholders = ", ".join("?" for _ in self._CLOSED_STATUSES)
         try:
-            row = self._conn().execute(
-                f"""
+            row = (
+                self._conn()
+                .execute(
+                    f"""
                 SELECT fl.flow_run_id AS flow_run_id
                 FROM flow_links fl
                 JOIN flow_runs fr ON fr.flow_run_id = fl.flow_run_id
@@ -7364,12 +8145,16 @@ class MeshDB:
                 ORDER BY fl.id DESC
                 LIMIT 1
                 """,
-                (sid, *self._CLOSED_STATUSES),
-            ).fetchone()
+                    (sid, *self._CLOSED_STATUSES),
+                )
+                .fetchone()
+            )
             return str(row["flow_run_id"]) if row is not None else None
         except Exception as e:
             logger.warning(
-                "event=find_open_case_failed session_id=%s err=%s", sid, e,
+                "event=find_open_case_failed session_id=%s err=%s",
+                sid,
+                e,
             )
             return None
 
@@ -7378,8 +8163,8 @@ class MeshDB:
         objective: str,
         session_id: str,
         role: str = "manager",
-        completion_criteria: Optional[str] = None,
-        round_cap: Optional[int] = None,
+        completion_criteria: str | None = None,
+        round_cap: int | None = None,
     ) -> str:
         """[A36] The ONLY sanctioned Case-birth path.
 
@@ -7411,12 +8196,19 @@ class MeshDB:
             completion_criteria=stored_criteria,
         )
         self.create_flow_link(
-            flow_run_id, "session", session_id, role, created_by="manager",
+            flow_run_id,
+            "session",
+            session_id,
+            role,
+            created_by="manager",
         )
         self.append_flow_event(
-            flow_run_id, "flow.created", "manager",
+            flow_run_id,
+            "flow.created",
+            "manager",
             to_state="objective_lock",
-            entity_type="session", entity_id=session_id,
+            entity_type="session",
+            entity_id=session_id,
             payload={"role": role, "objective": objective},
         )
         return flow_run_id
@@ -7430,12 +8222,16 @@ class MeshDB:
         completion_criteria: str | None = None,
     ) -> str:
         """Birth a protected Case from the active, claim-bound owner turn."""
-        row = self._conn().execute(
-            "SELECT b.source_task_id, b.actor_identity, t.prompt "
-            "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
-            "WHERE b.capability_id=? AND b.session_id=? AND b.revoked_at IS NULL",
-            (capability_id, session_id),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT b.source_task_id, b.actor_identity, t.prompt "
+                "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
+                "WHERE b.capability_id=? AND b.session_id=? AND b.revoked_at IS NULL",
+                (capability_id, session_id),
+            )
+            .fetchone()
+        )
         if row is None:
             raise ScopeForbiddenError("current owner-turn Case birth capability required")
         actor: str = str(row["actor_identity"])
@@ -7450,11 +8246,13 @@ class MeshDB:
             source_ref=task_id,
             actor_identity=actor,
             invocation_id=f"case-birth:{task_id}",
-            obligations=[{
-                "obligation_id": "owner-objective",
-                "requirement": objective,
-                "required": True,
-            }],
+            obligations=[
+                {
+                    "obligation_id": "owner-objective",
+                    "requirement": objective,
+                    "required": True,
+                }
+            ],
             completion_criteria=criteria,
             birth_capability_id=capability_id,
             source_task_id=task_id,
@@ -7495,12 +8293,18 @@ class MeshDB:
             raise ValueError("owner input must be nonempty and at most 64 KiB")
         if not session or len(session) > 256:
             raise ValueError("invalid manager session id")
-        if source not in {"web", "telegram", "api"} or not source_reference or len(source_reference) > 256:
+        if (
+            source not in {"web", "telegram", "api"}
+            or not source_reference
+            or len(source_reference) > 256
+        ):
             raise ValueError("invalid owner input source")
         if not actor or len(actor) > 256 or not invocation or len(invocation) > 256:
             raise ValueError("invalid owner identity or invocation id")
         parsed_obligations: list[CaseObligationInput] = [
-            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            item
+            if isinstance(item, CaseObligationInput)
+            else CaseObligationInput.model_validate(item)
             for item in obligations
         ]
         if not parsed_obligations or len(parsed_obligations) > 32:
@@ -7519,8 +8323,11 @@ class MeshDB:
             raise ValueError("duplicate Case obligation id")
         criteria: list[str] = [str(x) for x in (completion_criteria or [])]
         serialized_contract: str = json.dumps(
-            {"objective": objective_text, "criteria": criteria,
-             "obligations": [item.model_dump() for item in parsed_obligations]},
+            {
+                "objective": objective_text,
+                "criteria": criteria,
+                "obligations": [item.model_dump() for item in parsed_obligations],
+            },
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -7537,9 +8344,16 @@ class MeshDB:
             sort_keys=True,
         )
         request_payload: str = json.dumps(
-            {"objective": objective_text, "owner_digest": owner_digest, "source_kind": source,
-             "source_ref": source_reference, "actor_identity": actor, "invocation_id": invocation,
-             "criteria": criteria, "obligations": json.loads(obligations_json)},
+            {
+                "objective": objective_text,
+                "owner_digest": owner_digest,
+                "source_kind": source,
+                "source_ref": source_reference,
+                "actor_identity": actor,
+                "invocation_id": invocation,
+                "criteria": criteria,
+                "obligations": json.loads(obligations_json),
+            },
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
@@ -7571,13 +8385,18 @@ class MeshDB:
                     or birth_authority["revoked_at"] is not None
                     or str(birth_authority["expires_at"]) <= now
                 ):
-                    raise ScopeForbiddenError("Case birth capability no longer matches the active owner turn")
+                    raise ScopeForbiddenError(
+                        "Case birth capability no longer matches the active owner turn"
+                    )
                 expected_source: str = "telegram" if actor.startswith("telegram:") else "web"
                 if (
-                    source != expected_source or source_reference != str(source_task_id)
+                    source != expected_source
+                    or source_reference != str(source_task_id)
                     or invocation != f"case-birth:{source_task_id}"
                 ):
-                    raise ScopeForbiddenError("Case birth request does not match the trusted owner turn")
+                    raise ScopeForbiddenError(
+                        "Case birth request does not match the trusted owner turn"
+                    )
                 if birth_authority["case_id"] is None:
                     active_case = conn.execute(
                         "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
@@ -7588,15 +8407,18 @@ class MeshDB:
                     if active_case is not None:
                         raise ScopeForbiddenError("Manager already owns an open Case")
             prior = conn.execute(
-                "SELECT i.case_id, i.request_digest FROM case_intakes i "
-                "WHERE i.invocation_id=?",
+                "SELECT i.case_id, i.request_digest FROM case_intakes i WHERE i.invocation_id=?",
                 (invocation,),
             ).fetchone()
             if prior is not None:
                 if prior["request_digest"] != request_digest:
-                    raise OwnershipConflictError("protected Case invocation was replayed with different input")
+                    raise OwnershipConflictError(
+                        "protected Case invocation was replayed with different input"
+                    )
                 if birth_authority is not None and birth_authority["case_id"] != prior["case_id"]:
-                    raise ScopeForbiddenError("Case birth capability is not bound to the existing invocation")
+                    raise ScopeForbiddenError(
+                        "Case birth capability is not bound to the existing invocation"
+                    )
                 return str(prior["case_id"])
 
             case_id: str = uuid.uuid4().hex
@@ -7619,15 +8441,32 @@ class MeshDB:
                 "INSERT INTO case_intakes (case_id, source_kind, source_ref, owner_input, owner_digest, "
                 "request_digest, actor_identity, invocation_id, source_task_id, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (case_id, source, source_reference, original_input, owner_digest, request_digest,
-                 actor, invocation, source_task_id, now),
+                (
+                    case_id,
+                    source,
+                    source_reference,
+                    original_input,
+                    owner_digest,
+                    request_digest,
+                    actor,
+                    invocation,
+                    source_task_id,
+                    now,
+                ),
             )
             conn.execute(
                 "INSERT INTO case_contract_revisions (case_id, revision, interpretation, criteria_json, obligations_json, "
                 "creator_identity, authorization_ref, base_revision, created_at) "
                 "VALUES (?, 1, ?, ?, ?, ?, ?, NULL, ?)",
-                (case_id, objective_text, json.dumps(criteria, ensure_ascii=False), obligations_json,
-                 actor, invocation, now),
+                (
+                    case_id,
+                    objective_text,
+                    json.dumps(criteria, ensure_ascii=False),
+                    obligations_json,
+                    actor,
+                    invocation,
+                    now,
+                ),
             )
             conn.executemany(
                 "INSERT INTO case_obligations (case_id, obligation_id, current_revision, requirement, required) "
@@ -7640,20 +8479,41 @@ class MeshDB:
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, entity_type, entity_id, "
                 "payload_json, created_at) VALUES (?, 'flow.created', ?, 'objective_lock', 'session', ?, ?, ?)",
-                (case_id, actor, session, json.dumps({"protected": True, "owner_digest": owner_digest}), now),
+                (
+                    case_id,
+                    actor,
+                    session,
+                    json.dumps({"protected": True, "owner_digest": owner_digest}),
+                    now,
+                ),
             )
             if birth_authority is not None:
                 manager_actions: list[str] = [
-                    "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
-                    "resume_assignment", "publish_artifact", "plan",
+                    "read",
+                    "record_review",
+                    "revise",
+                    "close",
+                    "dispatch",
+                    "wait",
+                    "watch",
+                    "resume_assignment",
+                    "publish_artifact",
+                    "plan",
                 ]
                 conn.execute(
                     "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
                     "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, "
                     "created_at) VALUES (?, ?, ?, ?, ?, 'manager', ?, NULL, NULL, 1, ?, ?)",
-                    (birth_capability_id, birth_authority["token_hash"], case_id, session,
-                     f"manager:{session}", json.dumps(manager_actions, separators=(",", ":")),
-                     birth_authority["expires_at"], now),
+                    (
+                        birth_capability_id,
+                        birth_authority["token_hash"],
+                        case_id,
+                        session,
+                        f"manager:{session}",
+                        json.dumps(manager_actions, separators=(",", ":")),
+                        birth_authority["expires_at"],
+                        now,
+                    ),
                 )
                 conn.execute(
                     "UPDATE case_birth_authorities SET case_id=? WHERE capability_id=? AND case_id IS NULL",
@@ -7675,7 +8535,9 @@ class MeshDB:
     ) -> dict[str, str | None] | None:
         """Find an exact protected invocation replay before a caller creates a session."""
         parsed: list[CaseObligationInput] = [
-            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            item
+            if isinstance(item, CaseObligationInput)
+            else CaseObligationInput.model_validate(item)
             for item in obligations
         ]
         criteria: list[str] = [str(item) for item in (completion_criteria or [])]
@@ -7683,26 +8545,38 @@ class MeshDB:
             raise ValueError("protected contract exceeds its configured item bounds")
         owner_digest: str = hashlib.sha256(owner_input.encode("utf-8")).hexdigest()
         payload: str = json.dumps(
-            {"objective": objective, "owner_digest": owner_digest, "source_kind": source_kind,
-             "source_ref": source_ref, "actor_identity": actor_identity,
-             "invocation_id": invocation_id, "criteria": criteria,
-             "obligations": [item.model_dump() for item in parsed]},
+            {
+                "objective": objective,
+                "owner_digest": owner_digest,
+                "source_kind": source_kind,
+                "source_ref": source_ref,
+                "actor_identity": actor_identity,
+                "invocation_id": invocation_id,
+                "criteria": criteria,
+                "obligations": [item.model_dump() for item in parsed],
+            },
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
         )
         request_digest: str = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        row = self._conn().execute(
-            "SELECT i.case_id, i.request_digest, i.source_task_id, "
-            "(SELECT entity_id FROM flow_links WHERE flow_run_id=i.case_id AND entity_type='session' "
-            "AND role='manager' ORDER BY id LIMIT 1) AS manager_session_id "
-            "FROM case_intakes i WHERE i.invocation_id=?",
-            (invocation_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT i.case_id, i.request_digest, i.source_task_id, "
+                "(SELECT entity_id FROM flow_links WHERE flow_run_id=i.case_id AND entity_type='session' "
+                "AND role='manager' ORDER BY id LIMIT 1) AS manager_session_id "
+                "FROM case_intakes i WHERE i.invocation_id=?",
+                (invocation_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         if row["request_digest"] != request_digest:
-            raise OwnershipConflictError("protected Case invocation was replayed with different input")
+            raise OwnershipConflictError(
+                "protected Case invocation was replayed with different input"
+            )
         return {
             "case_id": str(row["case_id"]),
             "manager_session_id": str(row["manager_session_id"] or "") or None,
@@ -7710,11 +8584,15 @@ class MeshDB:
         }
 
     def get_case_intake(self, case_id: str) -> CaseIntakeRecord | None:
-        row = self._conn().execute(
-            "SELECT case_id, source_kind, source_ref, source_task_id, owner_input, owner_digest, request_digest, "
-            "actor_identity, invocation_id FROM case_intakes WHERE case_id=?",
-            (case_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT case_id, source_kind, source_ref, source_task_id, owner_input, owner_digest, request_digest, "
+                "actor_identity, invocation_id FROM case_intakes WHERE case_id=?",
+                (case_id,),
+            )
+            .fetchone()
+        )
         return CaseIntakeRecord(**dict(row)) if row is not None else None
 
     def attach_case_source_task(self, case_id: str, task_id: str) -> None:
@@ -7724,7 +8602,8 @@ class MeshDB:
             raise ValueError("invalid source task id")
         with self._managed_write("attach_case_source_task") as conn:
             row = conn.execute(
-                "SELECT source_task_id FROM case_intakes WHERE case_id=?", (case_id,),
+                "SELECT source_task_id FROM case_intakes WHERE case_id=?",
+                (case_id,),
             ).fetchone()
             if row is None:
                 raise ValueError("protected Case intake not found")
@@ -7826,19 +8705,27 @@ class MeshDB:
                 or assignment["active_turn_id"] != normalized["task_id"]
                 or assignment["state"] != "completed"
             ):
-                raise ScopeForbiddenError("submission requires the current completed worker assignment")
+                raise ScopeForbiddenError(
+                    "submission requires the current completed worker assignment"
+                )
             disposition = conn.execute(
                 "SELECT payload FROM assignment_dispositions WHERE turn_id=?",
                 (normalized["task_id"],),
             ).fetchone()
             if disposition is None:
-                raise ScopeForbiddenError("submission requires the worker's final assignment disposition")
+                raise ScopeForbiddenError(
+                    "submission requires the worker's final assignment disposition"
+                )
             try:
-                disposition_evidence = set(json.loads(str(disposition["payload"])).get("evidence") or [])
+                disposition_evidence = set(
+                    json.loads(str(disposition["payload"])).get("evidence") or []
+                )
             except (TypeError, ValueError, json.JSONDecodeError):
                 raise ScopeForbiddenError("assignment disposition is malformed") from None
             if not set(refs) <= disposition_evidence:
-                raise ScopeForbiddenError("submission evidence must be declared in the assignment disposition")
+                raise ScopeForbiddenError(
+                    "submission evidence must be declared in the assignment disposition"
+                )
             if current["state"] not in ("pending", "rework_requested"):
                 raise OwnershipConflictError("obligation is not accepting a new submission")
             submission_count = conn.execute(
@@ -7848,7 +8735,8 @@ class MeshDB:
             if int(submission_count) >= _PROTECTED_CASE_MAX_SUBMISSIONS:
                 raise ValueError("protected Case submission limit reached")
             sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(
-                normalized["case_id"], refs,
+                normalized["case_id"],
+                refs,
             )
             if any(source.digest == "" for source in sources):
                 raise ValueError("evidence source has no durable digest")
@@ -7856,21 +8744,48 @@ class MeshDB:
                 "INSERT INTO case_submissions (submission_id, case_id, obligation_id, revision, "
                 "assignment_id, task_id, submitter_id, claims_json, evidence_refs_json, request_hash, "
                 "idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (normalized["submission_id"], normalized["case_id"], normalized["obligation_id"],
-                 revision, normalized["assignment_id"], normalized["task_id"], normalized["submitter_id"],
-                 claims_json, refs_json, request_hash, normalized["submission_id"], now),
+                (
+                    normalized["submission_id"],
+                    normalized["case_id"],
+                    normalized["obligation_id"],
+                    revision,
+                    normalized["assignment_id"],
+                    normalized["task_id"],
+                    normalized["submitter_id"],
+                    claims_json,
+                    refs_json,
+                    request_hash,
+                    normalized["submission_id"],
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE case_obligations SET state='awaiting_review', current_submission_id=?, "
                 "current_receipt_id=NULL WHERE case_id=? AND obligation_id=? AND current_revision=?",
-                (normalized["submission_id"], normalized["case_id"], normalized["obligation_id"], revision),
+                (
+                    normalized["submission_id"],
+                    normalized["case_id"],
+                    normalized["obligation_id"],
+                    revision,
+                ),
             )
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
                 "payload_json, created_at) VALUES (?, 'case.submitted', ?, 'submission', ?, ?, ?)",
-                (normalized["case_id"], normalized["submitter_id"], normalized["submission_id"],
-                 json.dumps({"obligation_id": normalized["obligation_id"], "revision": revision,
-                             "evidence_count": len(refs)}, separators=(",", ":")), now),
+                (
+                    normalized["case_id"],
+                    normalized["submitter_id"],
+                    normalized["submission_id"],
+                    json.dumps(
+                        {
+                            "obligation_id": normalized["obligation_id"],
+                            "revision": revision,
+                            "evidence_count": len(refs),
+                        },
+                        separators=(",", ":"),
+                    ),
+                    now,
+                ),
             )
             return normalized["submission_id"]
 
@@ -7910,34 +8825,43 @@ class MeshDB:
                 (task_id,),
             ).fetchone()
             if (
-                row is None or row["status"] not in ("claimed", "running")
+                row is None
+                or row["status"] not in ("claimed", "running")
                 or not secrets.compare_digest(str(row["claim_token"] or ""), str(claim_token or ""))
-                or row["claimed_by"] != node_id or not incarnation_id
+                or row["claimed_by"] != node_id
+                or not incarnation_id
                 or row["claim_incarnation"] != incarnation_id
                 or row["node_incarnation"] != incarnation_id
             ):
                 raise InvalidCredentialError("current carrier ownership required", task_id=task_id)
             case_id: str = str(row["current_case_id"] or "")
             case_is_active_protected: bool = bool(
-                case_id and row["protected_case"] and row["case_status"] not in self._CLOSED_STATUSES
+                case_id
+                and row["protected_case"]
+                and row["case_status"] not in self._CLOSED_STATUSES
             )
             if not case_is_active_protected:
                 return self._issue_case_birth_capability_for_claim(
-                    conn, row, task_id=task_id, session_id=str(row["session_id"]),
-                    presented_capability_id=presented_id, now=now,
+                    conn,
+                    row,
+                    task_id=task_id,
+                    session_id=str(row["session_id"]),
+                    presented_capability_id=presented_id,
+                    now=now,
                 )
-            if (
-                row["session_status"] in ("closed", "cancelled")
-                or not row["turn_queue_enrolled"]
-            ):
-                raise ScopeForbiddenError("protected managed turn is outside its active Case membership")
+            if row["session_status"] in ("closed", "cancelled") or not row["turn_queue_enrolled"]:
+                raise ScopeForbiddenError(
+                    "protected managed turn is outside its active Case membership"
+                )
             if row["flow_run_id"] != case_id:
                 birth_source = conn.execute(
                     "SELECT 1 FROM case_intakes WHERE case_id=? AND source_task_id=?",
                     (case_id, task_id),
                 ).fetchone()
                 if birth_source is None:
-                    raise ScopeForbiddenError("protected managed turn is outside its active Case membership")
+                    raise ScopeForbiddenError(
+                        "protected managed turn is outside its active Case membership"
+                    )
 
             session_id: str = str(row["session_id"])
             role: str = str(row["case_role"] or "")
@@ -7945,23 +8869,39 @@ class MeshDB:
             assignment_id: str | None = None
             if role == "manager":
                 if _case_latest_manager(conn, case_id) != session_id:
-                    raise ScopeForbiddenError("only the current Case Manager can execute protected work")
+                    raise ScopeForbiddenError(
+                        "only the current Case Manager can execute protected work"
+                    )
                 actions: list[str] = [
-                    "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
-                    "resume_assignment", "publish_artifact", "plan",
+                    "read",
+                    "record_review",
+                    "revise",
+                    "close",
+                    "dispatch",
+                    "wait",
+                    "watch",
+                    "resume_assignment",
+                    "publish_artifact",
+                    "plan",
                 ]
                 principal_id: str = f"manager:{session_id}"
             elif role == "worker":
                 assignment_id = str(row["assignment_id"] or "")
-                assignment = conn.execute(
-                    "SELECT case_id, worker_session_id, active_turn_id, state FROM delegated_assignments "
-                    "WHERE assignment_id=?",
-                    (assignment_id,),
-                ).fetchone() if assignment_id else None
+                assignment = (
+                    conn.execute(
+                        "SELECT case_id, worker_session_id, active_turn_id, state FROM delegated_assignments "
+                        "WHERE assignment_id=?",
+                        (assignment_id,),
+                    ).fetchone()
+                    if assignment_id
+                    else None
+                )
                 if (
-                    assignment is None or assignment["case_id"] != case_id
+                    assignment is None
+                    or assignment["case_id"] != case_id
                     or assignment["worker_session_id"] != session_id
-                    or assignment["active_turn_id"] != task_id or assignment["state"] != "active"
+                    or assignment["active_turn_id"] != task_id
+                    or assignment["state"] != "active"
                 ):
                     raise ScopeForbiddenError("protected worker turn lacks its active assignment")
                 actions = ["submit"]
@@ -7977,12 +8917,13 @@ class MeshDB:
                     (presented_id, session_id, case_id),
                 ).fetchone()
                 if (
-                    live is not None and live["role"] == role
+                    live is not None
+                    and live["role"] == role
                     and json.loads(str(live["actions_json"])) == actions
                     and live["assignment_id"] == assignment_id
                     and live["revision"] == revision
                 ):
-                    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+                    expires_at = (datetime.now(UTC) + timedelta(seconds=3600)).isoformat()
                     conn.execute(
                         "UPDATE case_capabilities SET expires_at=? WHERE capability_id=?",
                         (expires_at, presented_id),
@@ -7998,14 +8939,24 @@ class MeshDB:
             _prune_case_capabilities(conn, now)
             token: str = secrets.token_urlsafe(32)
             capability_id: str = uuid.uuid4().hex
-            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+            expires_at = (datetime.now(UTC) + timedelta(seconds=3600)).isoformat()
             conn.execute(
                 "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
                 "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
-                (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), case_id, session_id,
-                 principal_id, role, json.dumps(actions, separators=(",", ":")), assignment_id,
-                 revision, expires_at, now),
+                (
+                    capability_id,
+                    hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                    case_id,
+                    session_id,
+                    principal_id,
+                    role,
+                    json.dumps(actions, separators=(",", ":")),
+                    assignment_id,
+                    revision,
+                    expires_at,
+                    now,
+                ),
             )
             return CaseCapabilityGrant(capability_id=capability_id, token=token)
 
@@ -8053,10 +9004,11 @@ class MeshDB:
                 (presented_capability_id, session_id),
             ).fetchone()
             if (
-                prior is not None and prior["source_task_id"] == task_id
+                prior is not None
+                and prior["source_task_id"] == task_id
                 and prior["actor_identity"] == actor
             ):
-                expires_at = (datetime.now(timezone.utc) + timedelta(seconds=900)).isoformat()
+                expires_at = (datetime.now(UTC) + timedelta(seconds=900)).isoformat()
                 conn.execute(
                     "UPDATE case_birth_authorities SET expires_at=? WHERE capability_id=?",
                     (expires_at, presented_capability_id),
@@ -8074,26 +9026,37 @@ class MeshDB:
         )
         token: str = secrets.token_urlsafe(32)
         capability_id: str = uuid.uuid4().hex
-        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=900)).isoformat()
+        expires_at = (datetime.now(UTC) + timedelta(seconds=900)).isoformat()
         conn.execute(
             "INSERT INTO case_birth_authorities (capability_id, token_hash, session_id, source_task_id, "
             "actor_identity, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), session_id,
-             task_id, actor, expires_at, now),
+            (
+                capability_id,
+                hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                session_id,
+                task_id,
+                actor,
+                expires_at,
+                now,
+            ),
         )
         return CaseCapabilityGrant(capability_id=capability_id, token=token, birth=True)
 
     def get_case_submission(self, case_id: str, submission_id: str) -> dict[str, Any] | None:
         """Return a bounded claim/reference packet without resolving artifact bytes."""
-        row = self._conn().execute(
-            "SELECT s.submission_id, s.case_id, s.obligation_id, s.revision, s.assignment_id, "
-            "s.task_id, s.submitter_id, s.claims_json, s.evidence_refs_json, f.active_revision, "
-            "o.current_submission_id, o.requirement, o.required, o.state "
-            "FROM case_submissions s JOIN flow_runs f ON f.flow_run_id=s.case_id "
-            "JOIN case_obligations o ON o.case_id=s.case_id AND o.obligation_id=s.obligation_id "
-            "WHERE s.case_id=? AND s.submission_id=?",
-            (case_id, submission_id),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT s.submission_id, s.case_id, s.obligation_id, s.revision, s.assignment_id, "
+                "s.task_id, s.submitter_id, s.claims_json, s.evidence_refs_json, f.active_revision, "
+                "o.current_submission_id, o.requirement, o.required, o.state "
+                "FROM case_submissions s JOIN flow_runs f ON f.flow_run_id=s.case_id "
+                "JOIN case_obligations o ON o.case_id=s.case_id AND o.obligation_id=s.obligation_id "
+                "WHERE s.case_id=? AND s.submission_id=?",
+                (case_id, submission_id),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         return {
@@ -8161,7 +9124,9 @@ class MeshDB:
             ):
                 raise ValueError("submission is stale")
             if str(submission["submitter_id"]) == str(session_id):
-                raise ScopeForbiddenError("submission author cannot produce independent review evidence")
+                raise ScopeForbiddenError(
+                    "submission author cannot produce independent review evidence"
+                )
             refs: list[str] = json.loads(str(submission["evidence_refs_json"]))
             if ref_id not in refs:
                 raise ScopeForbiddenError("evidence reference is not part of this submission")
@@ -8177,7 +9142,9 @@ class MeshDB:
             ).fetchone()[0]
             if prior_reader is None and int(reader_count) >= _PROTECTED_CASE_MAX_EVIDENCE_READERS:
                 raise ValueError("protected evidence reader limit reached for this submission")
-            source: CaseEvidenceReference = self._resolve_case_evidence_refs_snapshot(case_id, [ref_id])[0]
+            source: CaseEvidenceReference = self._resolve_case_evidence_refs_snapshot(
+                case_id, [ref_id]
+            )[0]
             conn.execute(
                 "INSERT OR IGNORE INTO case_evidence_reads "
                 "(read_id, case_id, submission_id, revision, session_id, ref_id, digest, read_at) "
@@ -8204,7 +9171,13 @@ class MeshDB:
         challenge: dict[str, Any] | None = None,
     ) -> str:
         """Record one immutable independent review bound to every current source digest."""
-        allowed_verdicts: set[str] = {"accept", "accept_with_qualifications", "rework_requested", "reject", "waived"}
+        allowed_verdicts: set[str] = {
+            "accept",
+            "accept_with_qualifications",
+            "rework_requested",
+            "reject",
+            "waived",
+        }
         if verdict not in allowed_verdicts:
             raise ValueError("invalid protected review verdict")
         if not case_id or not receipt_id or not submission_id or not reviewer_id:
@@ -8231,8 +9204,12 @@ class MeshDB:
             refs: list[str] = json.loads(str(submission["evidence_refs_json"]))
             if set(inspected_digests) != set(refs):
                 raise ValueError("review must inspect every submitted evidence reference")
-            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(case_id, refs)
-            current_digests: dict[str, str] = {source.reference_id: source.digest for source in sources}
+            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(
+                case_id, refs
+            )
+            current_digests: dict[str, str] = {
+                source.reference_id: source.digest for source in sources
+            }
             if inspected_digests != current_digests:
                 raise ValueError("review evidence changed since inspection")
             read_rows = conn.execute(
@@ -8240,10 +9217,16 @@ class MeshDB:
                 "AND revision=? AND session_id=?",
                 (case_id, submission_id, revision, reviewer_id),
             ).fetchall()
-            read_digests: dict[str, str] = {str(row["ref_id"]): str(row["digest"]) for row in read_rows}
+            read_digests: dict[str, str] = {
+                str(row["ref_id"]): str(row["digest"]) for row in read_rows
+            }
             if any(read_digests.get(ref) != digest for ref, digest in current_digests.items()):
-                raise ScopeForbiddenError("reviewer must read every current evidence reference first")
-            inspected_json: str = json.dumps(inspected_digests, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                raise ScopeForbiddenError(
+                    "reviewer must read every current evidence reference first"
+                )
+            inspected_json: str = json.dumps(
+                inspected_digests, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+            )
             if len(inspected_json.encode("utf-8")) + len(challenge_json.encode("utf-8")) > 65536:
                 raise ValueError("review receipt exceeds 64 KiB")
             prior_receipt = conn.execute(
@@ -8267,14 +9250,34 @@ class MeshDB:
                 "INSERT INTO case_review_receipts (receipt_id, case_id, submission_id, revision, "
                 "reviewer_id, verdict, inspected_digests_json, challenge_json, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (receipt_id, case_id, submission_id, revision, reviewer_id, verdict,
-                 inspected_json, challenge_json, now),
+                (
+                    receipt_id,
+                    case_id,
+                    submission_id,
+                    revision,
+                    reviewer_id,
+                    verdict,
+                    inspected_json,
+                    challenge_json,
+                    now,
+                ),
             )
-            next_state: str = "accepted" if verdict in {"accept", "accept_with_qualifications"} else "rework_requested"
+            next_state: str = (
+                "accepted"
+                if verdict in {"accept", "accept_with_qualifications"}
+                else "rework_requested"
+            )
             conn.execute(
                 "UPDATE case_obligations SET state=?, current_receipt_id=? "
                 "WHERE case_id=? AND obligation_id=? AND current_submission_id=? AND current_revision=?",
-                (next_state, receipt_id, case_id, submission["obligation_id"], submission_id, revision),
+                (
+                    next_state,
+                    receipt_id,
+                    case_id,
+                    submission["obligation_id"],
+                    submission_id,
+                    revision,
+                ),
             )
             if next_state == "rework_requested" and submission["assignment_id"]:
                 conn.execute(
@@ -8285,14 +9288,30 @@ class MeshDB:
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
                 "payload_json, created_at) VALUES (?, ?, ?, 'submission', ?, ?, ?)",
-                (case_id, "case.reviewed", reviewer_id, submission_id,
-                 json.dumps({"receipt_id": receipt_id, "verdict": verdict, "revision": revision,
-                             "evidence_digests": current_digests}, separators=(",", ":")), now),
+                (
+                    case_id,
+                    "case.reviewed",
+                    reviewer_id,
+                    submission_id,
+                    json.dumps(
+                        {
+                            "receipt_id": receipt_id,
+                            "verdict": verdict,
+                            "revision": revision,
+                            "evidence_digests": current_digests,
+                        },
+                        separators=(",", ":"),
+                    ),
+                    now,
+                ),
             )
             return receipt_id
 
     def _case_acceptance_snapshot(
-        self, conn: sqlite3.Connection, case_id: str, revision: int,
+        self,
+        conn: sqlite3.Connection,
+        case_id: str,
+        revision: int,
     ) -> tuple[str, list[dict[str, Any]], set[str]]:
         """Return the canonical digest and refs for a ready, current Case outcome."""
         case = conn.execute(
@@ -8322,8 +9341,10 @@ class MeshDB:
         authors: set[str] = set()
         for row in rows:
             if (
-                row["state"] != "accepted" or not row["current_submission_id"]
-                or not row["current_receipt_id"] or row["submission_revision"] != revision
+                row["state"] != "accepted"
+                or not row["current_submission_id"]
+                or not row["current_receipt_id"]
+                or row["submission_revision"] != revision
                 or row["receipt_revision"] != revision
                 or row["verdict"] not in ("accept", "accept_with_qualifications")
                 or row["reviewer_id"] == row["submitter_id"]
@@ -8332,35 +9353,45 @@ class MeshDB:
                     f"obligation {row['obligation_id']} lacks a current independent acceptance"
                 )
             refs: list[str] = json.loads(str(row["evidence_refs_json"]))
-            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(case_id, refs)
-            current_digests: dict[str, str] = {source.reference_id: source.digest for source in sources}
+            sources: list[CaseEvidenceReference] = self._resolve_case_evidence_refs_snapshot(
+                case_id, refs
+            )
+            current_digests: dict[str, str] = {
+                source.reference_id: source.digest for source in sources
+            }
             try:
                 receipt_digests: dict[str, str] = json.loads(str(row["inspected_digests_json"]))
             except (TypeError, ValueError):
                 receipt_digests = {}
             if receipt_digests != current_digests:
-                raise CaseCloseBlocked(f"obligation {row['obligation_id']} evidence changed after review")
+                raise CaseCloseBlocked(
+                    f"obligation {row['obligation_id']} evidence changed after review"
+                )
             read_rows = conn.execute(
                 "SELECT ref_id, digest FROM case_evidence_reads WHERE case_id=? AND submission_id=? "
                 "AND revision=? AND session_id=?",
                 (case_id, row["current_submission_id"], revision, row["reviewer_id"]),
             ).fetchall()
-            read_digests: dict[str, str] = {str(item["ref_id"]): str(item["digest"]) for item in read_rows}
+            read_digests: dict[str, str] = {
+                str(item["ref_id"]): str(item["digest"]) for item in read_rows
+            }
             if any(read_digests.get(ref) != digest for ref, digest in current_digests.items()):
                 raise CaseCloseBlocked(
                     f"obligation {row['obligation_id']} reviewer did not inspect current evidence"
                 )
             authors.add(str(row["submitter_id"]))
             all_refs.update(refs)
-            obligations.append({
-                "obligation_id": str(row["obligation_id"]),
-                "requirement": str(row["requirement"]),
-                "submission_id": str(row["current_submission_id"]),
-                "submission_author": str(row["submitter_id"]),
-                "claims": json.loads(str(row["claims_json"])),
-                "review_receipt_id": str(row["current_receipt_id"]),
-                "evidence_digests": current_digests,
-            })
+            obligations.append(
+                {
+                    "obligation_id": str(row["obligation_id"]),
+                    "requirement": str(row["requirement"]),
+                    "submission_id": str(row["current_submission_id"]),
+                    "submission_author": str(row["submitter_id"]),
+                    "claims": json.loads(str(row["claims_json"])),
+                    "review_receipt_id": str(row["current_receipt_id"]),
+                    "evidence_digests": current_digests,
+                }
+            )
         payload: dict[str, Any] = {
             "case_id": case_id,
             "revision": revision,
@@ -8371,7 +9402,9 @@ class MeshDB:
             "obligations": obligations,
         }
         digest: str = hashlib.sha256(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode(
+                "utf-8"
+            ),
         ).hexdigest()
         return digest, obligations, authors
 
@@ -8386,16 +9419,27 @@ class MeshDB:
         challenge: dict[str, Any],
     ) -> str:
         """Bind independent whole-Case review to the assembled current outcome."""
-        if verdict not in {"accept", "accept_with_qualifications", "rework_requested", "insufficient"}:
+        if verdict not in {
+            "accept",
+            "accept_with_qualifications",
+            "rework_requested",
+            "insufficient",
+        }:
             raise ValueError("invalid Case closure verdict")
         required_challenge_fields: set[str] = {
-            "expected_outcome", "strongest_mismatch", "check_ref", "check_operation", "check_result",
+            "expected_outcome",
+            "strongest_mismatch",
+            "check_ref",
+            "check_operation",
+            "check_result",
         }
         if not required_challenge_fields <= set(challenge):
             raise ValueError("Case closure review requires an explicit discriminating check")
         if any(not str(challenge.get(field) or "").strip() for field in required_challenge_fields):
             raise ValueError("Case closure review challenge fields must be nonempty")
-        challenge_json: str = json.dumps(challenge, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        challenge_json: str = json.dumps(
+            challenge, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        )
         if len(challenge_json.encode("utf-8")) > 65536:
             raise ValueError("Case closure review exceeds 64 KiB")
         now: str = _now()
@@ -8413,13 +9457,21 @@ class MeshDB:
             if case["status"] in self._CLOSED_STATUSES:
                 raise ValueError("terminal Case cannot be reviewed")
             if reviewer_id in {str(case["actor_identity"]), str(case["manager_session"])}:
-                raise ScopeForbiddenError("Case owner or Manager cannot independently review closure")
-            acceptance_digest, obligations, authors = self._case_acceptance_snapshot(conn, case_id, revision)
+                raise ScopeForbiddenError(
+                    "Case owner or Manager cannot independently review closure"
+                )
+            acceptance_digest, obligations, authors = self._case_acceptance_snapshot(
+                conn, case_id, revision
+            )
             if reviewer_id in authors:
-                raise ScopeForbiddenError("submission author cannot independently review Case closure")
+                raise ScopeForbiddenError(
+                    "submission author cannot independently review Case closure"
+                )
             check_ref: str = str(challenge["check_ref"])
             if not any(check_ref in obligation["evidence_digests"] for obligation in obligations):
-                raise ValueError("discriminating check must reference inspected current Case evidence")
+                raise ValueError(
+                    "discriminating check must reference inspected current Case evidence"
+                )
             read_rows = conn.execute(
                 "SELECT submission_id, ref_id, digest FROM case_evidence_reads "
                 "WHERE case_id=? AND revision=? AND session_id=?",
@@ -8458,14 +9510,34 @@ class MeshDB:
             conn.execute(
                 "INSERT INTO case_closure_receipts (receipt_id, case_id, revision, reviewer_id, verdict, "
                 "acceptance_digest, challenge_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (receipt_id, case_id, revision, reviewer_id, verdict, acceptance_digest, challenge_json, now),
+                (
+                    receipt_id,
+                    case_id,
+                    revision,
+                    reviewer_id,
+                    verdict,
+                    acceptance_digest,
+                    challenge_json,
+                    now,
+                ),
             )
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
                 "payload_json, created_at) VALUES (?, 'case.closure_reviewed', ?, 'closure_receipt', ?, ?, ?)",
-                (case_id, reviewer_id, receipt_id,
-                 json.dumps({"verdict": verdict, "revision": revision, "acceptance_digest": acceptance_digest},
-                            separators=(",", ":")), now),
+                (
+                    case_id,
+                    reviewer_id,
+                    receipt_id,
+                    json.dumps(
+                        {
+                            "verdict": verdict,
+                            "revision": revision,
+                            "acceptance_digest": acceptance_digest,
+                        },
+                        separators=(",", ":"),
+                    ),
+                    now,
+                ),
             )
             return receipt_id
 
@@ -8485,9 +9557,22 @@ class MeshDB:
         """Mint a short-lived, hashed controller capability for one canonical principal."""
         allowed_roles: set[str] = {"operator", "manager", "worker", "reviewer"}
         allowed_actions: set[str] = {
-            "open", "read", "read_evidence", "submit", "review", "review_closure",
-            "record_review", "revise", "close", "cancel", "dispatch", "wait",
-            "watch", "resume_assignment", "publish_artifact", "plan",
+            "open",
+            "read",
+            "read_evidence",
+            "submit",
+            "review",
+            "review_closure",
+            "record_review",
+            "revise",
+            "close",
+            "cancel",
+            "dispatch",
+            "wait",
+            "watch",
+            "resume_assignment",
+            "publish_artifact",
+            "plan",
         }
         action_set: list[str] = sorted(set(actions))
         if role not in allowed_roles or not action_set or not set(action_set) <= allowed_actions:
@@ -8508,51 +9593,86 @@ class MeshDB:
         if role == "worker":
             if not assignment_id or not {"submit"} <= set(action_set):
                 raise ValueError("worker capability must bind a submission assignment")
-            membership = self._conn().execute(
-                "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
-                "AND worker_session_id=?",
-                (assignment_id, case_id, session_id),
-            ).fetchone()
+            membership = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
+                    "AND worker_session_id=?",
+                    (assignment_id, case_id, session_id),
+                )
+                .fetchone()
+            )
             if membership is None:
                 raise ScopeForbiddenError("worker session is not assigned to this Case")
         elif role == "manager":
             if not set(action_set) <= {
-                "read", "record_review", "revise", "close", "dispatch", "wait", "watch",
-                "resume_assignment", "publish_artifact", "plan",
+                "read",
+                "record_review",
+                "revise",
+                "close",
+                "dispatch",
+                "wait",
+                "watch",
+                "resume_assignment",
+                "publish_artifact",
+                "plan",
             }:
                 raise ValueError("Manager capability action is outside the Manager scope")
-            membership = self._conn().execute(
-                "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
-                "AND entity_id=? AND role='manager' LIMIT 1",
-                (case_id, session_id),
-            ).fetchone()
+            membership = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
+                    "AND entity_id=? AND role='manager' LIMIT 1",
+                    (case_id, session_id),
+                )
+                .fetchone()
+            )
             if membership is None:
                 raise ScopeForbiddenError("manager session is not linked to this Case")
         elif role == "reviewer":
             if revision is None:
                 raise ValueError("reviewer capability must bind a contract revision")
-            membership = self._conn().execute(
-                "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
-                "AND entity_id=? AND role='reviewer' LIMIT 1",
-                (case_id, session_id),
-            ).fetchone()
+            membership = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
+                    "AND entity_id=? AND role='reviewer' LIMIT 1",
+                    (case_id, session_id),
+                )
+                .fetchone()
+            )
             if membership is None:
                 raise ScopeForbiddenError("reviewer session is not linked to this Case")
             if "review_closure" in action_set:
-                if not {"read", "read_evidence", "review_closure"} <= set(action_set) or submission_id is not None:
-                    raise ValueError("Case reviewer capability must bind closure and evidence-read actions")
+                if (
+                    not {"read", "read_evidence", "review_closure"} <= set(action_set)
+                    or submission_id is not None
+                ):
+                    raise ValueError(
+                        "Case reviewer capability must bind closure and evidence-read actions"
+                    )
             else:
                 if not submission_id or not {"read_evidence", "review"} <= set(action_set):
                     raise ValueError("submission reviewer capability must bind a submission")
-                author = self._conn().execute(
-                    "SELECT submitter_id, revision FROM case_submissions WHERE case_id=? AND submission_id=?",
-                    (case_id, submission_id),
-                ).fetchone()
-                if author is None or int(author["revision"]) != revision or author["submitter_id"] == session_id:
-                    raise ScopeForbiddenError("reviewer must be independent from the current submission author")
+                author = (
+                    self._conn()
+                    .execute(
+                        "SELECT submitter_id, revision FROM case_submissions WHERE case_id=? AND submission_id=?",
+                        (case_id, submission_id),
+                    )
+                    .fetchone()
+                )
+                if (
+                    author is None
+                    or int(author["revision"]) != revision
+                    or author["submitter_id"] == session_id
+                ):
+                    raise ScopeForbiddenError(
+                        "reviewer must be independent from the current submission author"
+                    )
         token: str = secrets.token_urlsafe(32)
         capability_id: str = uuid.uuid4().hex
-        expires_at: str = (datetime.now(timezone.utc) + timedelta(seconds=ttl_sec)).isoformat()
+        expires_at: str = (datetime.now(UTC) + timedelta(seconds=ttl_sec)).isoformat()
         now: str = _now()
         with self._managed_write("issue_case_capability") as conn:
             _prune_case_capabilities(conn, now)
@@ -8560,9 +9680,20 @@ class MeshDB:
                 "INSERT INTO case_capabilities (capability_id, token_hash, case_id, session_id, "
                 "principal_id, role, actions_json, assignment_id, submission_id, revision, expires_at, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (capability_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), case_id, session_id,
-                 principal, role, json.dumps(action_set, separators=(",", ":")), assignment_id,
-                 submission_id, revision, expires_at, now),
+                (
+                    capability_id,
+                    hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                    case_id,
+                    session_id,
+                    principal,
+                    role,
+                    json.dumps(action_set, separators=(",", ":")),
+                    assignment_id,
+                    submission_id,
+                    revision,
+                    expires_at,
+                    now,
+                ),
             )
         return token
 
@@ -8582,11 +9713,15 @@ class MeshDB:
         if not token or len(token) > 256:
             raise ScopeForbiddenError("invalid protected capability")
         token_hash: str = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        row = self._conn().execute(
-            "SELECT capability_id, case_id, session_id, principal_id, role, actions_json, assignment_id, "
-            "submission_id, revision, expires_at, revoked_at FROM case_capabilities WHERE token_hash=?",
-            (token_hash,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT capability_id, case_id, session_id, principal_id, role, actions_json, assignment_id, "
+                "submission_id, revision, expires_at, revoked_at FROM case_capabilities WHERE token_hash=?",
+                (token_hash,),
+            )
+            .fetchone()
+        )
         if row is None or row["revoked_at"] is not None or str(row["expires_at"]) <= _now():
             raise ScopeForbiddenError("protected capability is invalid or expired")
         actions: list[str] = json.loads(str(row["actions_json"]))
@@ -8601,50 +9736,81 @@ class MeshDB:
         ]
         if not all(checks):
             raise ScopeForbiddenError("protected capability scope does not match request")
-        case = self._conn().execute(
-            "SELECT protected_case, active_revision, status FROM flow_runs WHERE flow_run_id=?",
-            (case_id,),
-        ).fetchone()
+        case = (
+            self._conn()
+            .execute(
+                "SELECT protected_case, active_revision, status FROM flow_runs WHERE flow_run_id=?",
+                (case_id,),
+            )
+            .fetchone()
+        )
         if (
-            case is None or not case["protected_case"]
+            case is None
+            or not case["protected_case"]
             or case["status"] in self._CLOSED_STATUSES
-            or (row["revision"] is not None and int(row["revision"]) != int(case["active_revision"] or 0))
+            or (
+                row["revision"] is not None
+                and int(row["revision"]) != int(case["active_revision"] or 0)
+            )
         ):
             raise ScopeForbiddenError("protected capability is stale for the current Case state")
         if role == "manager" and _case_latest_manager(self._conn(), case_id) != session_id:
-            raise ScopeForbiddenError("protected capability no longer belongs to the current Manager")
+            raise ScopeForbiddenError(
+                "protected capability no longer belongs to the current Manager"
+            )
         if role == "worker":
-            membership = self._conn().execute(
-                "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
-                "AND worker_session_id=?",
-                (row["assignment_id"], case_id, session_id),
-            ).fetchone()
+            membership = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM delegated_assignments WHERE assignment_id=? AND case_id=? "
+                    "AND worker_session_id=?",
+                    (row["assignment_id"], case_id, session_id),
+                )
+                .fetchone()
+            )
             if membership is None:
-                raise ScopeForbiddenError("protected capability assignment membership is no longer active")
+                raise ScopeForbiddenError(
+                    "protected capability assignment membership is no longer active"
+                )
         return CaseCapabilityRecord(
-            capability_id=str(row["capability_id"]), case_id=row["case_id"],
-            session_id=row["session_id"], principal_id=str(row["principal_id"]),
-            role=str(row["role"]), actions=actions, assignment_id=row["assignment_id"],
-            submission_id=row["submission_id"], revision=row["revision"], expires_at=str(row["expires_at"]),
+            capability_id=str(row["capability_id"]),
+            case_id=row["case_id"],
+            session_id=row["session_id"],
+            principal_id=str(row["principal_id"]),
+            role=str(row["role"]),
+            actions=actions,
+            assignment_id=row["assignment_id"],
+            submission_id=row["submission_id"],
+            revision=row["revision"],
+            expires_at=str(row["expires_at"]),
         )
 
     def validate_case_birth_capability(
-        self, token: str, *, session_id: str,
+        self,
+        token: str,
+        *,
+        session_id: str,
     ) -> CaseCapabilityRecord:
         """Validate the one-turn authority to open a Case on this Manager session."""
         if not token or len(token) > 256 or not session_id:
             raise ScopeForbiddenError("invalid Case birth capability")
         token_hash: str = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        row = self._conn().execute(
-            "SELECT b.capability_id, b.session_id, b.source_task_id, b.actor_identity, b.case_id, "
-            "b.expires_at, b.revoked_at, t.status AS task_status, t.turn_source, "
-            "t.actor_identity AS task_actor, t.prompt, s.case_role, s.status AS session_status "
-            "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
-            "JOIN sessions s ON s.session_id=b.session_id WHERE b.token_hash=?",
-            (token_hash,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT b.capability_id, b.session_id, b.source_task_id, b.actor_identity, b.case_id, "
+                "b.expires_at, b.revoked_at, t.status AS task_status, t.turn_source, "
+                "t.actor_identity AS task_actor, t.prompt, s.case_role, s.status AS session_status "
+                "FROM case_birth_authorities b JOIN mesh_tasks t ON t.id=b.source_task_id "
+                "JOIN sessions s ON s.session_id=b.session_id WHERE b.token_hash=?",
+                (token_hash,),
+            )
+            .fetchone()
+        )
         if (
-            row is None or row["session_id"] != session_id or row["revoked_at"] is not None
+            row is None
+            or row["session_id"] != session_id
+            or row["revoked_at"] is not None
             or str(row["expires_at"]) <= _now()
             or row["task_status"] not in ("claimed", "running")
             or row["turn_source"] not in ("human", "operator")
@@ -8658,36 +9824,54 @@ class MeshDB:
             )
         ):
             raise ScopeForbiddenError("Case birth authority is invalid for this Manager turn")
-        active_turns = self._conn().execute(
-            "SELECT id FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
-            "AND status IN ('claimed','running') ORDER BY queue_sequence DESC LIMIT 2",
-            (session_id,),
-        ).fetchall()
+        active_turns = (
+            self._conn()
+            .execute(
+                "SELECT id FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
+                "AND status IN ('claimed','running') ORDER BY queue_sequence DESC LIMIT 2",
+                (session_id,),
+            )
+            .fetchall()
+        )
         if len(active_turns) != 1 or str(active_turns[0]["id"]) != str(row["source_task_id"]):
             raise ScopeForbiddenError("Case birth authority is not the active owner turn")
         if row["case_id"] is None:
-            active_case = self._conn().execute(
-                "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
-                "WHERE l.entity_type='session' AND l.entity_id=? AND l.role='manager' "
-                "AND (f.status IS NULL OR f.status NOT IN ('closed','cancelled')) LIMIT 1",
-                (session_id,),
-            ).fetchone()
+            active_case = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM flow_links l JOIN flow_runs f ON f.flow_run_id=l.flow_run_id "
+                    "WHERE l.entity_type='session' AND l.entity_id=? AND l.role='manager' "
+                    "AND (f.status IS NULL OR f.status NOT IN ('closed','cancelled')) LIMIT 1",
+                    (session_id,),
+                )
+                .fetchone()
+            )
             if active_case is not None:
                 raise ScopeForbiddenError("Manager already owns an open Case")
         else:
-            case = self._conn().execute(
-                "SELECT 1 FROM case_intakes i JOIN flow_runs f ON f.flow_run_id=i.case_id "
-                "WHERE i.case_id=? AND i.source_task_id=? AND f.protected_case=1 "
-                "AND f.status IS NULL",
-                (row["case_id"], row["source_task_id"]),
-            ).fetchone()
+            case = (
+                self._conn()
+                .execute(
+                    "SELECT 1 FROM case_intakes i JOIN flow_runs f ON f.flow_run_id=i.case_id "
+                    "WHERE i.case_id=? AND i.source_task_id=? AND f.protected_case=1 "
+                    "AND f.status IS NULL",
+                    (row["case_id"], row["source_task_id"]),
+                )
+                .fetchone()
+            )
             if case is None:
                 raise ScopeForbiddenError("Case birth replay no longer matches an open Case")
         return CaseCapabilityRecord(
-            capability_id=str(row["capability_id"]), case_id=None,
-            session_id=str(row["session_id"]), principal_id=f"manager:{session_id}",
-            role="manager", actions=["open"], assignment_id=None, submission_id=None,
-            revision=None, expires_at=str(row["expires_at"]),
+            capability_id=str(row["capability_id"]),
+            case_id=None,
+            session_id=str(row["session_id"]),
+            principal_id=f"manager:{session_id}",
+            role="manager",
+            actions=["open"],
+            assignment_id=None,
+            submission_id=None,
+            revision=None,
+            expires_at=str(row["expires_at"]),
         )
 
     def revise_case_contract(
@@ -8712,7 +9896,9 @@ class MeshDB:
         if not interpretation_text.strip() or len(interpretation_text.encode("utf-8")) > 65536:
             raise ValueError("interpretation must be nonempty and at most 64 KiB")
         parsed_obligations: list[CaseObligationInput] = [
-            item if isinstance(item, CaseObligationInput) else CaseObligationInput.model_validate(item)
+            item
+            if isinstance(item, CaseObligationInput)
+            else CaseObligationInput.model_validate(item)
             for item in obligations
         ]
         if not parsed_obligations or len(parsed_obligations) > 32:
@@ -8750,7 +9936,8 @@ class MeshDB:
                 ).fetchall()
                 owner_actor: str = str(owner["actor_identity"] or "") if owner is not None else ""
                 if (
-                    owner is None or owner["case_role"] != "manager"
+                    owner is None
+                    or owner["case_role"] != "manager"
                     or owner["session_status"] in ("closed", "cancelled")
                     or not owner["turn_queue_enrolled"]
                     or owner["case_status"] in self._CLOSED_STATUSES
@@ -8768,9 +9955,12 @@ class MeshDB:
                         "contract revision requires the original owner’s active Manager turn",
                     )
                 actor = owner_actor
-                authorization = "owner-turn:" + hashlib.sha256(
-                    f"{active_turns[0]['id']}\0{authorization}".encode("utf-8"),
-                ).hexdigest()
+                authorization = (
+                    "owner-turn:"
+                    + hashlib.sha256(
+                        f"{active_turns[0]['id']}\0{authorization}".encode(),
+                    ).hexdigest()
+                )
             current = conn.execute(
                 "SELECT protected_case, active_revision, status, i.owner_input "
                 "FROM flow_runs f LEFT JOIN case_intakes i ON i.case_id=f.flow_run_id "
@@ -8792,9 +9982,12 @@ class MeshDB:
                     or manager_capability["revoked_at"] is not None
                     or str(manager_capability["expires_at"]) <= now
                     or "revise" not in json.loads(str(manager_capability["actions_json"]))
-                    or int(manager_capability["revision"] or 0) != int(current["active_revision"] or 0)
+                    or int(manager_capability["revision"] or 0)
+                    != int(current["active_revision"] or 0)
                 ):
-                    raise ScopeForbiddenError("Manager revision capability is stale or out of scope")
+                    raise ScopeForbiddenError(
+                        "Manager revision capability is stale or out of scope"
+                    )
             if int(current["active_revision"] or 0) != expected_revision:
                 replay = conn.execute(
                     "SELECT interpretation, criteria_json, obligations_json, creator_identity, "
@@ -8825,9 +10018,15 @@ class MeshDB:
             if pending_assignment is not None:
                 turn_state: str = (
                     f" with a {pending_assignment['turn_status']} worker turn"
-                    if pending_assignment["turn_status"] in (
-                        "queued", "pending", "claimed", "running", "recovery_required",
-                    ) else ""
+                    if pending_assignment["turn_status"]
+                    in (
+                        "queued",
+                        "pending",
+                        "claimed",
+                        "running",
+                        "recovery_required",
+                    )
+                    else ""
                 )
                 raise ValueError(
                     "protected Case revision is blocked while assignment "
@@ -8853,14 +10052,24 @@ class MeshDB:
                 "INSERT INTO case_contract_revisions (case_id, revision, interpretation, criteria_json, obligations_json, "
                 "creator_identity, authorization_ref, base_revision, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (case_id, new_revision, interpretation_text, criteria_json, obligations_json,
-                 actor, authorization,
-                 expected_revision, now),
+                (
+                    case_id,
+                    new_revision,
+                    interpretation_text,
+                    criteria_json,
+                    obligations_json,
+                    actor,
+                    authorization,
+                    expected_revision,
+                    now,
+                ),
             )
             next_ids: set[str] = set(ids)
             prior_ids = {
-                str(row[0]) for row in conn.execute(
-                    "SELECT obligation_id FROM case_obligations WHERE case_id=?", (case_id,),
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT obligation_id FROM case_obligations WHERE case_id=?",
+                    (case_id,),
                 ).fetchall()
             }
             for item in parsed_obligations:
@@ -8869,7 +10078,13 @@ class MeshDB:
                     "VALUES (?, ?, ?, ?, ?) ON CONFLICT(case_id, obligation_id) DO UPDATE SET "
                     "current_revision=excluded.current_revision, requirement=excluded.requirement, "
                     "required=excluded.required, state='pending', current_submission_id=NULL, current_receipt_id=NULL",
-                    (case_id, item.obligation_id, new_revision, item.requirement, int(item.required)),
+                    (
+                        case_id,
+                        item.obligation_id,
+                        new_revision,
+                        item.requirement,
+                        int(item.required),
+                    ),
                 )
             for retired_id in prior_ids - next_ids:
                 conn.execute(
@@ -8890,15 +10105,29 @@ class MeshDB:
                 capability_changed = conn.execute(
                     "UPDATE case_capabilities SET revision=? WHERE capability_id=? AND case_id=? "
                     "AND session_id=? AND role='manager' AND revision=? AND revoked_at IS NULL",
-                    (new_revision, owner_capability_id, case_id, owner_turn_session_id, expected_revision),
+                    (
+                        new_revision,
+                        owner_capability_id,
+                        case_id,
+                        owner_turn_session_id,
+                        expected_revision,
+                    ),
                 ).rowcount
                 if not capability_changed:
-                    raise ScopeForbiddenError("Manager revision capability changed during contract update")
+                    raise ScopeForbiddenError(
+                        "Manager revision capability changed during contract update"
+                    )
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, from_state, to_state, payload_json, created_at) "
                 "VALUES (?, 'case.contract_revised', ?, ?, ?, ?, ?)",
-                (case_id, actor, str(expected_revision), str(new_revision),
-                 json.dumps({"authorization_ref": authorization}), now),
+                (
+                    case_id,
+                    actor,
+                    str(expected_revision),
+                    str(new_revision),
+                    json.dumps({"authorization_ref": authorization}),
+                    now,
+                ),
             )
             return new_revision
 
@@ -8921,8 +10150,10 @@ class MeshDB:
             # existed but nothing enforced it). NULL expiry still blocks (a genuine
             # open-ended gate); expire_stale_approvals() flips past-due rows to
             # 'expired' so the queue is honest, not just silently ignored here.
-            row = self._conn().execute(
-                """
+            row = (
+                self._conn()
+                .execute(
+                    """
                 SELECT 1 FROM flow_links fl
                 JOIN approvals a ON a.id = fl.entity_id
                 WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
@@ -8931,18 +10162,24 @@ class MeshDB:
                   AND (a.expires_at IS NULL OR a.expires_at > ?)
                 LIMIT 1
                 """,
-                (flow_run_id, _now()),
-            ).fetchone()
+                    (flow_run_id, _now()),
+                )
+                .fetchone()
+            )
             return row is not None
         except Exception as e:
             logger.warning(
                 "event=case_approval_guard_failed flow_run_id=%s err=%s",
-                flow_run_id, e,
+                flow_run_id,
+                e,
             )
         return False
 
     def cancel_case_pending_approvals(
-        self, flow_run_id: str, *, resolved_by: str = "case_closed",
+        self,
+        flow_run_id: str,
+        *,
+        resolved_by: str = "case_closed",
     ) -> int:
         """Cancel every still-pending approval linked to a Case. Returns the count.
 
@@ -8954,7 +10191,8 @@ class MeshDB:
         now = _now()
         with self._write() as conn:
             ids = [
-                str(r["entity_id"]) for r in conn.execute(
+                str(r["entity_id"])
+                for r in conn.execute(
                     """
                     SELECT fl.entity_id FROM flow_links fl
                     JOIN approvals a ON a.id = fl.entity_id
@@ -8976,8 +10214,11 @@ class MeshDB:
                 (resolved_by, now, *ids),
             )
         self.append_flow_event(
-            flow_run_id, "approval.cancelled", resolved_by,
-            entity_type="approval", to_state="cancelled",
+            flow_run_id,
+            "approval.cancelled",
+            resolved_by,
+            entity_type="approval",
+            to_state="cancelled",
             payload={"cancelled_ids": ids, "reason": "case_terminal"},
         )
         return len(ids)
@@ -8993,7 +10234,8 @@ class MeshDB:
         capped = max(1, min(int(limit or 500), 1000))
         with self._write() as conn:
             ids = [
-                str(r["id"]) for r in conn.execute(
+                str(r["id"])
+                for r in conn.execute(
                     """
                     SELECT id FROM approvals
                     WHERE status = 'pending'
@@ -9022,7 +10264,7 @@ class MeshDB:
         *,
         outcome: str = "closed",
         actor: str = "operator",
-        criteria_reconciliation: Optional[List[Dict[str, Any]]] = None,
+        criteria_reconciliation: list[dict[str, Any]] | None = None,
         resolve_pending_approvals: bool = False,
         force: bool = False,
     ) -> bool:
@@ -9061,13 +10303,12 @@ class MeshDB:
             )
 
         open_children = [
-            c for c in self.list_child_flow_runs(flow_run_id)
+            c
+            for c in self.list_child_flow_runs(flow_run_id)
             if (c.get("status") or "") not in self._CLOSED_STATUSES
         ]
         if open_children:
-            raise CaseCloseBlocked(
-                f"case has {len(open_children)} open child flow(s)"
-            )
+            raise CaseCloseBlocked(f"case has {len(open_children)} open child flow(s)")
         # An explicit operator close (or a force/orphan cleanup) supersedes a
         # dangling proposal: cancel the Case's pending approvals so the guard below
         # passes, instead of refusing on a decision nobody is going to make. The
@@ -9083,18 +10324,20 @@ class MeshDB:
         # honours every gate.
         if not force:
             unresolved = _unreconciled_criteria(
-                row.get("completion_criteria"), criteria_reconciliation,
+                row.get("completion_criteria"),
+                criteria_reconciliation,
             )
             if unresolved:
-                raise CaseCloseBlocked(
-                    f"completion_criteria not reconciled: {unresolved}"
-                )
+                raise CaseCloseBlocked(f"completion_criteria not reconciled: {unresolved}")
 
         # [M3.2] Unresolved Case-level rework gate. A task-scoped accept/waive
         # only resolves its own task; it cannot supersede a Case-level request.
         if not force:
             review_events = self.list_flow_events_of_types(
-                flow_run_id, sorted(_REVIEW_EVENT_TYPES), newest_first=True, limit=1,
+                flow_run_id,
+                sorted(_REVIEW_EVENT_TYPES),
+                newest_first=True,
+                limit=1,
                 case_level_only=True,
             )
             if review_events and review_events[0].get("event_type") == "review.rework_requested":
@@ -9107,17 +10350,22 @@ class MeshDB:
         # blocking until a later task-scoped accept/waive resolves that review
         # cycle; a Case-level verdict cannot silently clear it (or vice versa).
         if not force:
-            scoped_review = self._conn().execute(
-                "SELECT event_type FROM flow_events WHERE flow_run_id=? "
-                "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
-                f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
-                "ORDER BY id DESC LIMIT 1",
-                (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
-            ).fetchone()
-            if scoped_review is not None and scoped_review["event_type"] == "review.rework_requested":
-                raise CaseCloseBlocked(
-                    "case has an unresolved task review rework request"
+            scoped_review = (
+                self._conn()
+                .execute(
+                    "SELECT event_type FROM flow_events WHERE flow_run_id=? "
+                    "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
+                    f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
+                    "ORDER BY id DESC LIMIT 1",
+                    (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
                 )
+                .fetchone()
+            )
+            if (
+                scoped_review is not None
+                and scoped_review["event_type"] == "review.rework_requested"
+            ):
+                raise CaseCloseBlocked("case has an unresolved task review rework request")
 
         now = _now()
         with self._managed_write("close_case") as conn:
@@ -9138,20 +10386,29 @@ class MeshDB:
                     )
             changed = conn.execute(
                 "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
-                "AND COALESCE(status,'') NOT IN ('closed','cancelled')", (outcome, now, flow_run_id),
+                "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+                (outcome, now, flow_run_id),
             ).rowcount
             if not changed:
                 return False
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id,event_type,actor,to_state,payload_json,created_at) "
                 "VALUES (?,?,?,?,?,?)",
-                (flow_run_id, "flow.closed" if outcome == "closed" else "flow.status_changed",
-                 actor, outcome, json.dumps({"outcome": outcome,
-                                             "reconciliation": criteria_reconciliation or None}), now),
+                (
+                    flow_run_id,
+                    "flow.closed" if outcome == "closed" else "flow.status_changed",
+                    actor,
+                    outcome,
+                    json.dumps(
+                        {"outcome": outcome, "reconciliation": criteria_reconciliation or None}
+                    ),
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
-                "AND state IN ('active','waiting','continuing','unresolved')", (now, flow_run_id),
+                "AND state IN ('active','waiting','continuing','unresolved')",
+                (now, flow_run_id),
             )
             conn.execute(
                 "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, effects_state='telemetry', "
@@ -9203,7 +10460,8 @@ class MeshDB:
                 raise CaseCloseBlocked("case has open child flow(s)")
             if resolve_pending_approvals or force:
                 pending_ids = [
-                    str(item["entity_id"]) for item in conn.execute(
+                    str(item["entity_id"])
+                    for item in conn.execute(
                         "SELECT fl.entity_id FROM flow_links fl JOIN approvals a ON a.id=fl.entity_id "
                         "WHERE fl.flow_run_id=? AND fl.entity_type='approval' AND a.status='pending'",
                         (case_id,),
@@ -9219,8 +10477,12 @@ class MeshDB:
                     conn.execute(
                         "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, "
                         "payload_json, created_at) VALUES (?, 'approval.cancelled', ?, 'approval', ?, ?)",
-                        (case_id, actor, json.dumps({"cancelled_ids": pending_ids,
-                                                    "reason": "case_terminal"}), now),
+                        (
+                            case_id,
+                            actor,
+                            json.dumps({"cancelled_ids": pending_ids, "reason": "case_terminal"}),
+                            now,
+                        ),
                     )
             unresolved_approval = conn.execute(
                 "SELECT 1 FROM flow_links fl JOIN approvals a ON a.id=fl.entity_id "
@@ -9233,7 +10495,9 @@ class MeshDB:
 
             if outcome == "closed":
                 revision: int = int(case["active_revision"] or 0)
-                acceptance_digest, obligations, authors = self._case_acceptance_snapshot(conn, case_id, revision)
+                acceptance_digest, obligations, authors = self._case_acceptance_snapshot(
+                    conn, case_id, revision
+                )
                 closure_receipt = conn.execute(
                     "SELECT receipt_id, reviewer_id, verdict, acceptance_digest FROM case_closure_receipts "
                     "WHERE case_id=? AND revision=? ORDER BY created_at DESC, receipt_id DESC LIMIT 1",
@@ -9250,8 +10514,10 @@ class MeshDB:
                     or closure_receipt["verdict"] not in ("accept", "accept_with_qualifications")
                     or closure_receipt["acceptance_digest"] != acceptance_digest
                     or closure_receipt["reviewer_id"] in authors
-                    or closure_receipt["reviewer_id"] in {
-                        str(principals["actor_identity"]), str(principals["manager_session"]),
+                    or closure_receipt["reviewer_id"]
+                    in {
+                        str(principals["actor_identity"]),
+                        str(principals["manager_session"]),
                     }
                 ):
                     raise CaseCloseBlocked("Case lacks a fresh independent whole-outcome review")
@@ -9261,27 +10527,48 @@ class MeshDB:
                     (case_id,),
                 ).fetchone()
                 if active_assignment is not None:
-                    raise CaseCloseBlocked(f"assignment {active_assignment['assignment_id']} is still active")
+                    raise CaseCloseBlocked(
+                        f"assignment {active_assignment['assignment_id']} is still active"
+                    )
 
             status_changed = conn.execute(
                 "UPDATE flow_runs SET status=?, disposition=?, updated_at=? WHERE flow_run_id=? "
                 "AND protected_case=1 AND COALESCE(status,'') NOT IN ('closed','cancelled')",
-                (outcome, "objective_satisfied" if outcome == "closed" else "cancelled", now, case_id),
+                (
+                    outcome,
+                    "objective_satisfied" if outcome == "closed" else "cancelled",
+                    now,
+                    case_id,
+                ),
             ).rowcount
             if not status_changed:
                 return False
             conn.execute(
                 "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, payload_json, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (case_id, "flow.closed" if outcome == "closed" else "flow.status_changed", actor, outcome,
-                 json.dumps({"outcome": outcome,
-                             "disposition": "objective_satisfied" if outcome == "closed" else "cancelled",
-                             "protected": True, "revision": int(case["active_revision"] or 0)},
-                            separators=(",", ":")), now),
+                (
+                    case_id,
+                    "flow.closed" if outcome == "closed" else "flow.status_changed",
+                    actor,
+                    outcome,
+                    json.dumps(
+                        {
+                            "outcome": outcome,
+                            "disposition": "objective_satisfied"
+                            if outcome == "closed"
+                            else "cancelled",
+                            "protected": True,
+                            "revision": int(case["active_revision"] or 0),
+                        },
+                        separators=(",", ":"),
+                    ),
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
-                "AND state IN ('active','waiting','continuing','unresolved')", (now, case_id),
+                "AND state IN ('active','waiting','continuing','unresolved')",
+                (now, case_id),
             )
             conn.execute(
                 "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, "
@@ -9322,13 +10609,15 @@ class MeshDB:
             if n:
                 logger.info(
                     "event=case_close_cancelled_dispatch_tokens case=%s count=%d",
-                    flow_run_id, n,
+                    flow_run_id,
+                    n,
                 )
             return n
         except Exception as e:
             logger.warning(
                 "event=db_cancel_case_dispatch_tokens_failed case=%s err=%s",
-                flow_run_id, e,
+                flow_run_id,
+                e,
             )
             return 0
 
@@ -9337,12 +10626,12 @@ class MeshDB:
         flow_run_id: str,
         event_type: str,
         actor: str,
-        from_state: Optional[str] = None,
-        to_state: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[str] = None,
-        payload: Optional[Dict[str, Any]] = None,
-    ) -> Optional[int]:
+        from_state: str | None = None,
+        to_state: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> int | None:
         """Append one case lifecycle event. Append-only (never updated/deleted).
 
         Returns the new event id. `payload` is JSON-encoded verbatim and should
@@ -9360,8 +10649,17 @@ class MeshDB:
                     entity_type, entity_id, payload_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (flow_run_id, event_type, actor, from_state, to_state,
-                 entity_type, entity_id, payload_json, _now()),
+                (
+                    flow_run_id,
+                    event_type,
+                    actor,
+                    from_state,
+                    to_state,
+                    entity_type,
+                    entity_id,
+                    payload_json,
+                    _now(),
+                ),
             )
             if event_type.startswith("review.") and entity_type == "task" and entity_id:
                 # [A104 I4] A tagged review of a task consumes the message about
@@ -9370,14 +10668,17 @@ class MeshDB:
             return int(cur.lastrowid)
 
     def has_flow_event(
-        self, flow_run_id: str, event_type: str, reason: Optional[str] = None,
-        entity_id: Optional[str] = None,
+        self,
+        flow_run_id: str,
+        event_type: str,
+        reason: str | None = None,
+        entity_id: str | None = None,
     ) -> bool:
         """[A104 I7] Existence of one fact in a Case's event log by a TARGETED query
         (type, optional ``payload.reason`` / ``entity_id``) — never inferred from an
         oldest-N window, however long the log."""
         sql = "SELECT 1 FROM flow_events WHERE flow_run_id = ? AND event_type = ?"
-        args: List[Any] = [flow_run_id, event_type]
+        args: list[Any] = [flow_run_id, event_type]
         if reason is not None:
             sql += " AND json_extract(payload_json, '$.reason') = ?"
             args.append(reason)
@@ -9387,14 +10688,17 @@ class MeshDB:
         return self._conn().execute(sql + " LIMIT 1", args).fetchone() is not None
 
     def count_flow_events(
-        self, flow_run_id: str, event_type: Optional[str] = None, *,
-        exclude_reason: Optional[str] = None,
+        self,
+        flow_run_id: str,
+        event_type: str | None = None,
+        *,
+        exclude_reason: str | None = None,
     ) -> int:
         """[A104 I7] Exact count of a Case's events (optionally of one type,
         optionally excluding a ``payload.reason``) — a targeted COUNT, never a
         fold over an oldest-N window."""
         sql = "SELECT COUNT(*) FROM flow_events WHERE flow_run_id = ?"
-        args: List[Any] = [flow_run_id]
+        args: list[Any] = [flow_run_id]
         if event_type is not None:
             sql += " AND event_type = ?"
             args.append(event_type)
@@ -9404,9 +10708,14 @@ class MeshDB:
         return int(self._conn().execute(sql, args).fetchone()[0])
 
     def list_flow_events_of_types(
-        self, flow_run_id: str, event_types: List[str], *, newest_first: bool = False,
-        limit: int = 5000, case_level_only: bool = False,
-    ) -> List[Dict[str, Any]]:
+        self,
+        flow_run_id: str,
+        event_types: list[str],
+        *,
+        newest_first: bool = False,
+        limit: int = 5000,
+        case_level_only: bool = False,
+    ) -> list[dict[str, Any]]:
         """[A104 I7] A Case's events of the given types only (filtered in SQL
         BEFORE the bound, so unrelated history can never push them out).
 
@@ -9414,13 +10723,19 @@ class MeshDB:
         supersede a Case-level review obligation.
         """
         types = [str(t) for t in event_types] or [""]
-        scope_filter: str = " AND entity_type IS NULL AND entity_id IS NULL" if case_level_only else ""
-        rows = self._conn().execute(
-            f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))})"
-            f"{scope_filter} "
-            f"ORDER BY id {'DESC' if newest_first else 'ASC'} LIMIT ?",
-            (flow_run_id, *types, int(limit)),
-        ).fetchall()
+        scope_filter: str = (
+            " AND entity_type IS NULL AND entity_id IS NULL" if case_level_only else ""
+        )
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM flow_events WHERE flow_run_id = ? AND event_type IN ({','.join('?' * len(types))})"
+                f"{scope_filter} "
+                f"ORDER BY id {'DESC' if newest_first else 'ASC'} LIMIT ?",
+                (flow_run_id, *types, int(limit)),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def list_flow_events(
@@ -9429,26 +10744,34 @@ class MeshDB:
         limit: int = 500,
         *,
         newest: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """List a case's events in insertion order (the audit trail). Read-only.
 
         [A104 I7] AUDIT display only — no component derives state from this
         window. ``newest=True`` returns the newest ``limit`` events (still in
         insertion order), which is what a timeline of a long Case must show."""
         if newest:
-            rows = self._conn().execute(
-                "SELECT * FROM (SELECT * FROM flow_events WHERE flow_run_id = ? "
-                "ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-                (flow_run_id, limit),
-            ).fetchall()
+            rows = (
+                self._conn()
+                .execute(
+                    "SELECT * FROM (SELECT * FROM flow_events WHERE flow_run_id = ? "
+                    "ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                    (flow_run_id, limit),
+                )
+                .fetchall()
+            )
             return [dict(r) for r in rows]
-        rows = self._conn().execute(
-            "SELECT * FROM flow_events WHERE flow_run_id = ? ORDER BY id ASC LIMIT ?",
-            (flow_run_id, limit),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM flow_events WHERE flow_run_id = ? ORDER BY id ASC LIMIT ?",
+                (flow_run_id, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def max_flow_event_ids(self, flow_run_ids: List[str]) -> Dict[str, int]:
+    def max_flow_event_ids(self, flow_run_ids: list[str]) -> dict[str, int]:
         """The newest flow_event id per Case, in ONE batched query. Read-only.
 
         The session-reason batch uses it as a cheap gate (a Case with no events
@@ -9459,15 +10782,19 @@ class MeshDB:
         if not ids:
             return {}
         placeholders = ",".join("?" * len(ids))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT flow_run_id, MAX(id) AS max_id
             FROM flow_events
             WHERE flow_run_id IN ({placeholders})
             GROUP BY flow_run_id
             """,
-            (*ids,),
-        ).fetchall()
+                (*ids,),
+            )
+            .fetchall()
+        )
         return {str(r["flow_run_id"]): int(r["max_id"]) for r in rows}
 
     # ------------------------------------------------------------------
@@ -9491,11 +10818,11 @@ class MeshDB:
         artifact_id: str,
         *,
         kind: str = "artifact",
-        title: Optional[str] = None,
-        uri: Optional[str] = None,
+        title: str | None = None,
+        uri: str | None = None,
         actor: str = "manager",
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """[A56/M4] Publish a durable artifact onto a Case: an ``artifact`` flow_link
         + an ``artifact.published`` event (evidence, not a second ledger).
 
@@ -9504,7 +10831,7 @@ class MeshDB:
         ``metadata`` is JSON-encoded verbatim (kind/title/uri are folded in for the
         link record); db.py does not interpret it.
         """
-        link_meta: Dict[str, Any] = {"kind": kind}
+        link_meta: dict[str, Any] = {"kind": kind}
         if title is not None:
             link_meta["title"] = title
         if uri is not None:
@@ -9512,16 +10839,25 @@ class MeshDB:
         if metadata:
             link_meta.update(metadata)
         link_id = self.create_flow_link(
-            flow_run_id, "artifact", artifact_id, kind,
-            created_by=actor, metadata=link_meta,
+            flow_run_id,
+            "artifact",
+            artifact_id,
+            kind,
+            created_by=actor,
+            metadata=link_meta,
         )
         event_id = self.append_flow_event(
-            flow_run_id, "artifact.published", actor,
-            entity_type="artifact", entity_id=artifact_id,
+            flow_run_id,
+            "artifact.published",
+            actor,
+            entity_type="artifact",
+            entity_id=artifact_id,
             payload={"artifact_id": artifact_id, "kind": kind, "title": title, "uri": uri},
         )
         return {
-            "ok": True, "link_id": link_id, "event_id": event_id,
+            "ok": True,
+            "link_id": link_id,
+            "event_id": event_id,
             "artifact_id": artifact_id,
         }
 
@@ -9531,9 +10867,9 @@ class MeshDB:
         spec_id: str,
         spec_body: str,
         *,
-        title: Optional[str] = None,
+        title: str | None = None,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A56/M4] Author a spec ON a Case as durable evidence — a specialised
         :func:`publish_artifact` (kind='spec') plus a distinct ``spec.authored``
         event so the audit trail names the authoring step explicitly.
@@ -9544,14 +10880,21 @@ class MeshDB:
         separate seat) — the author never approves its own spec.
         """
         result = self.publish_artifact(
-            flow_run_id, spec_id, kind="spec", title=title, actor=actor,
+            flow_run_id,
+            spec_id,
+            kind="spec",
+            title=title,
+            actor=actor,
             metadata={"body": spec_body},
         )
         # If publish_artifact wrote, name the authoring step.
         if result.get("ok"):
             result["event_id"] = self.append_flow_event(
-                flow_run_id, "spec.authored", actor,
-                entity_type="artifact", entity_id=spec_id,
+                flow_run_id,
+                "spec.authored",
+                actor,
+                entity_type="artifact",
+                entity_id=spec_id,
                 payload={"spec_id": spec_id, "title": title},
             )
             result["spec_id"] = spec_id
@@ -9562,11 +10905,11 @@ class MeshDB:
         self,
         flow_run_id: str,
         spec_id: str,
-        scores: Dict[str, Any],
+        scores: dict[str, Any],
         *,
         reviewer: str = "reviewer",
-        reason: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        reason: str | None = None,
+    ) -> dict[str, Any]:
         """[A56/M4] Score a spec against R1 by a SEPARATE plan-reviewer seat and
         record the verdict as the canonical ``review.*`` event (reusing M3.2 vocab)
         PLUS a ``spec.review_scored`` event carrying the full score-card.
@@ -9584,8 +10927,11 @@ class MeshDB:
         # The full score-card as durable evidence (its own event so the audit trail
         # carries the numbers, not just the pass/fail verdict).
         self.append_flow_event(
-            flow_run_id, "spec.review_scored", reviewer,
-            entity_type="artifact", entity_id=spec_id,
+            flow_run_id,
+            "spec.review_scored",
+            reviewer,
+            entity_type="artifact",
+            entity_id=spec_id,
             payload={
                 "spec_id": spec_id,
                 "scores": {d: scores.get(d) for d in SPEC_REVIEW_DIMENSIONS},
@@ -9601,8 +10947,11 @@ class MeshDB:
         )
         # The canonical M3.2 verdict event — the ONE the decompose-gate reads.
         review_event_id = self.append_flow_event(
-            flow_run_id, review_event_type, reviewer,
-            entity_type="artifact", entity_id=spec_id,
+            flow_run_id,
+            review_event_type,
+            reviewer,
+            entity_type="artifact",
+            entity_id=spec_id,
             payload={"verdict": graded["verdict"], "spec_id": spec_id, "reason": reason},
         )
         return {
@@ -9623,11 +10972,13 @@ class MeshDB:
     def latest_spec_review(
         self,
         flow_run_id: str,
-        spec_id: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
+        spec_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Return the latest scored verdict for this Case and optional spec."""
-        sql = ("SELECT payload_json FROM flow_events "
-               "WHERE flow_run_id = ? AND event_type = 'spec.review_scored'")
+        sql = (
+            "SELECT payload_json FROM flow_events "
+            "WHERE flow_run_id = ? AND event_type = 'spec.review_scored'"
+        )
         params: list[str] = [flow_run_id]
         if spec_id is not None:
             sql += " AND entity_id = ?"
@@ -9639,10 +10990,10 @@ class MeshDB:
         self,
         flow_run_id: str,
         spec_id: str,
-        tasks: List[Dict[str, Any]],
+        tasks: list[dict[str, Any]],
         *,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A56/M4] Expand an APPROVED objective into a task-DAG ON THIS ONE CASE.
 
         Each entry in ``tasks`` is ``{"task_key": str, "objective": str,
@@ -9675,8 +11026,8 @@ class MeshDB:
             }
 
         # ---- Validate the DAG as pure DATA before any write (all-or-nothing) ----
-        keys: List[str] = []
-        deps: Dict[str, List[str]] = {}
+        keys: list[str] = []
+        deps: dict[str, list[str]] = {}
         for t in tasks:
             key = str((t or {}).get("task_key") or "").strip()
             if not key or key in deps:
@@ -9687,8 +11038,12 @@ class MeshDB:
         for key, edges in deps.items():
             for d in edges:
                 if d not in keyset:
-                    return {"ok": False, "reason": "unknown_dependency",
-                            "task_key": key, "depends_on": d}
+                    return {
+                        "ok": False,
+                        "reason": "unknown_dependency",
+                        "task_key": key,
+                        "depends_on": d,
+                    }
         order = _topological_order(keys, deps)
         if order is None:
             return {"ok": False, "reason": "cyclic_dependencies"}
@@ -9699,7 +11054,7 @@ class MeshDB:
         link_payloads: list[tuple[str, str]] = []
         for key in keys:
             t = by_key[key]
-            meta: Dict[str, Any] = {
+            meta: dict[str, Any] = {
                 "objective": t.get("objective"),
                 "depends_on": deps[key],
                 "spec_id": spec_id,
@@ -9724,7 +11079,7 @@ class MeshDB:
             # Read back IDs in bounded batches, retaining the caller's key order.
             ids_by_key: dict[str, int] = {}
             for start in range(0, len(keys), 200):
-                chunk = keys[start:start + 200]
+                chunk = keys[start : start + 200]
                 marks = ",".join("?" for _ in chunk)
                 rows = conn.execute(
                     f"""SELECT id, entity_id FROM flow_links
@@ -9751,12 +11106,12 @@ class MeshDB:
             "link_ids": link_ids,
         }
 
-    def list_dag_tasks(self, flow_run_id: str) -> List[Dict[str, Any]]:
+    def list_dag_tasks(self, flow_run_id: str) -> list[dict[str, Any]]:
         """[A56/M4] The decomposed task-DAG of a Case: every ``task_attached`` link
         with its parsed dependency edges. Read-only — the Manager's "what do I
         dispatch, and in what order?" read. Returns ``[{task_key, objective,
         depends_on, metadata}, ...]`` in link-id order."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for link in self.iter_case_links(flow_run_id, "task", role="task_attached"):
             meta = {}
             raw = link.get("metadata_json")
@@ -9765,12 +11120,14 @@ class MeshDB:
                     meta = json.loads(raw)
                 except (ValueError, TypeError):
                     meta = {}
-            out.append({
-                "task_key": link.get("entity_id"),
-                "objective": meta.get("objective"),
-                "depends_on": meta.get("depends_on") or [],
-                "metadata": meta,
-            })
+            out.append(
+                {
+                    "task_key": link.get("entity_id"),
+                    "objective": meta.get("objective"),
+                    "depends_on": meta.get("depends_on") or [],
+                    "metadata": meta,
+                }
+            )
         return out
 
     # ------------------------------------------------------------------
@@ -9790,7 +11147,7 @@ class MeshDB:
         flow_run_id: str,
         *,
         actor: str = "manager",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """[A46 → A104 shim over ``pending_for``] What a resuming Manager must act
         on in this Case, in the legacy response shape (D5/D7):
           * ``resolved`` — finished children whose completion is still waiting to
@@ -9802,29 +11159,37 @@ class MeshDB:
         view = _agent_inbox.case_pending(self._conn(), flow_run_id)
         resolved = [
             {"task_id": m.about_task_id, "outcome": m.outcome or "success"}
-            for m in view.messages if m.kind in (_agent_inbox.KIND_COMPLETION, _assignment.REPORT)
+            for m in view.messages
+            if m.kind in (_agent_inbox.KIND_COMPLETION, _assignment.REPORT)
         ]
         pending = [{"task_id": t} for t in view.outstanding_task_ids]
         jobs = view.watched_jobs()
         assignments = _assignment.read_case(self._conn(), flow_run_id)
         known = {entry["task_id"] for entry in pending}
         pending.extend(
-            {"task_id": a["assignment_id"]} for a in assignments
-            if a["state"] not in (*_assignment.FINAL, "cancelled") and a["assignment_id"] not in known
+            {"task_id": a["assignment_id"]}
+            for a in assignments
+            if a["state"] not in (*_assignment.FINAL, "cancelled")
+            and a["assignment_id"] not in known
         )
-        return {"ok": True, "reason": None, "resolved": resolved, "pending": pending,
-                **({"assignments": assignments} if assignments else {}),
-                **({"watched_jobs": jobs} if jobs else {})}
+        return {
+            "ok": True,
+            "reason": None,
+            "resolved": resolved,
+            "pending": pending,
+            **({"assignments": assignments} if assignments else {}),
+            **({"watched_jobs": jobs} if jobs else {}),
+        }
 
     def arm_wait_group(
         self,
         flow_run_id: str,
         wait_group_id: str,
         condition: str,
-        member_task_ids: List[str],
+        member_task_ids: list[str],
         *,
         actor: str = "manager",
-    ) -> Optional[int]:
+    ) -> int | None:
         """[M3.4 → A104 shim, D2/D5] Store a delivery FILTER with the inbox: an
         ``ALL`` (or ``NAMED``) group holds the completions of its members until
         every member is terminal, then they are delivered in ONE wake. ``ANY`` is
@@ -9837,19 +11202,28 @@ class MeshDB:
         members = [str(m) for m in (member_task_ids or []) if m]
         self.inbox_arm_filter(flow_run_id, wait_group_id, cond, members)
         event_id = self.append_flow_event(
-            flow_run_id, "inbox.filter_armed", actor,
-            entity_type="wait_group", entity_id=wait_group_id,
-            payload={"wait_group_id": wait_group_id, "condition": cond,
-                     "member_task_ids": members},
+            flow_run_id,
+            "inbox.filter_armed",
+            actor,
+            entity_type="wait_group",
+            entity_id=wait_group_id,
+            payload={"wait_group_id": wait_group_id, "condition": cond, "member_task_ids": members},
         )
         try:
             # Keep the requester's cache warm while it waits on the group: the
             # owner is the session that requested the members (role-free).
-            row = self._conn().execute(
-                "SELECT sender_session_id FROM mesh_tasks WHERE id IN (%s) "
-                "AND sender_session_id IS NOT NULL LIMIT 1" % ",".join("?" * len(members)),
-                members,
-            ).fetchone() if members else None
+            placeholders = ",".join("?" * len(members))
+            row = (
+                self._conn()
+                .execute(
+                    f"SELECT sender_session_id FROM mesh_tasks WHERE id IN ({placeholders}) "
+                    "AND sender_session_id IS NOT NULL LIMIT 1",
+                    members,
+                )
+                .fetchone()
+                if members
+                else None
+            )
             if row is not None and row["sender_session_id"]:
                 self.ensure_cache_heartbeat_owner(
                     str(row["sender_session_id"]),
@@ -9861,7 +11235,9 @@ class MeshDB:
         except Exception as e:
             logger.debug(
                 "event=cache_heartbeat_wait_group_owner_failed case=%s wait_group=%s err=%s",
-                flow_run_id, wait_group_id, e,
+                flow_run_id,
+                wait_group_id,
+                e,
             )
         return event_id
 
@@ -9873,11 +11249,15 @@ class MeshDB:
         claim rediscovers the same id (SYS03). Read-only."""
         key = (coalesce_key or "").strip()
         sid = (session_id or "").strip()
-        row = self._conn().execute(
-            "SELECT payload, producer_turn_id FROM mesh_tasks WHERE id = ? "
-            "AND COALESCE(queue_protocol, 0) = 0",
-            (key,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT payload, producer_turn_id FROM mesh_tasks WHERE id = ? "
+                "AND COALESCE(queue_protocol, 0) = 0",
+                (key,),
+            )
+            .fetchone()
+        )
         if row is not None and row["producer_turn_id"]:
             return str(row["producer_turn_id"])
         return producer_turn_id(key, sid, _token_attempt(row["payload"] if row else None))
@@ -9891,12 +11271,16 @@ class MeshDB:
         from .turn_queue import TERMINAL_STATUSES
 
         attempt = _token_attempt(payload)
-        rows = self._conn().execute(
-            "SELECT idempotency_key, status FROM mesh_tasks "
-            "WHERE queue_protocol = 1 AND idempotency_scope = ? "
-            "AND idempotency_key >= ? AND idempotency_key < ?",
-            (f"automation:{session_id}:continuation", f"{token_id}#", f"{token_id}$"),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT idempotency_key, status FROM mesh_tasks "
+                "WHERE queue_protocol = 1 AND idempotency_scope = ? "
+                "AND idempotency_key >= ? AND idempotency_key < ?",
+                (f"automation:{session_id}:continuation", f"{token_id}#", f"{token_id}$"),
+            )
+            .fetchall()
+        )
         for r in rows:
             if r["status"] not in TERMINAL_STATUSES:
                 continue
@@ -9906,21 +11290,25 @@ class MeshDB:
                 continue
         return attempt
 
-    def continuation_token_for_turn(self, turn_id: str) -> Optional[Dict[str, Any]]:
+    def continuation_token_for_turn(self, turn_id: str) -> dict[str, Any] | None:
         """The continuation token still LINKED (unfinalized) to ``turn_id``, with
         its payload decoded, or None. Served by the partial link index."""
-        row = self._conn().execute(
-            "SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_producer_link "
-            "WHERE producer_turn_id = ? AND status = 'claimed'",
-            (turn_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_producer_link "
+                "WHERE producer_turn_id = ? AND status = 'claimed'",
+                (turn_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         out = dict(row)
         out["payload"] = _token_payload(out.get("payload"))
         return out
 
-    def reconcile_heartbeat_finalizers(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def reconcile_heartbeat_finalizers(self, limit: int = 25) -> list[dict[str, Any]]:
         """[A82 Stage 4d] Durable finalization of cache-heartbeat leases linked
         to a managed heartbeat turn that reached a terminal outcome — the
         restart-safe completion path (no in-memory finalizer; design §7).
@@ -9938,8 +11326,10 @@ class MeshDB:
         from .turn_queue import TERMINAL_STATUSES
 
         placeholders = ",".join("?" * len(TERMINAL_STATUSES))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT t.id AS token_id, t.payload AS token_payload,
                    t.producer_turn_id AS turn_id, x.status AS turn_status,
                    x.result AS turn_result, x.session_id AS session_id
@@ -9949,20 +11339,27 @@ class MeshDB:
               AND t.action = ? AND x.status IN ({placeholders})
             LIMIT ?
             """,
-            (CACHE_HEARTBEAT_ACTION, *TERMINAL_STATUSES, int(limit)),
-        ).fetchall()
-        done: List[Dict[str, Any]] = []
+                (CACHE_HEARTBEAT_ACTION, *TERMINAL_STATUSES, int(limit)),
+            )
+            .fetchall()
+        )
+        done: list[dict[str, Any]] = []
         for r in rows:
             try:
                 item = self._finalize_heartbeat_lease(
-                    str(r["token_id"]), str(r["turn_id"]), str(r["turn_status"]),
-                    _token_payload(r["token_payload"]), _token_payload(r["turn_result"]),
+                    str(r["token_id"]),
+                    str(r["turn_id"]),
+                    str(r["turn_status"]),
+                    _token_payload(r["token_payload"]),
+                    _token_payload(r["turn_result"]),
                     str(r["session_id"] or ""),
                 )
             except Exception as e:  # noqa: BLE001 — stays linked; next call re-runs
                 logger.warning(
                     "event=heartbeat_finalize_failed lease=%s turn=%s err=%s",
-                    r["token_id"], r["turn_id"], e,
+                    r["token_id"],
+                    r["turn_id"],
+                    e,
                 )
                 continue
             if item is not None:
@@ -9970,9 +11367,14 @@ class MeshDB:
         return done
 
     def _finalize_heartbeat_lease(
-        self, lease_id: str, turn_id: str, turn_status: str,
-        payload: Dict[str, Any], result: Dict[str, Any], session_id: str,
-    ) -> Optional[Dict[str, Any]]:
+        self,
+        lease_id: str,
+        turn_id: str,
+        turn_status: str,
+        payload: dict[str, Any],
+        result: dict[str, Any],
+        session_id: str,
+    ) -> dict[str, Any] | None:
         heartbeat_id = str(payload.get("heartbeat_id") or "")
         beat = turn_status in ("completed", "failed")
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
@@ -9986,12 +11388,18 @@ class MeshDB:
                 cache_read = int(evidence.get("cache_read_tokens") or 0)
                 cache_creation = int(evidence.get("cache_creation_tokens") or 0)
         success = turn_status == "completed" and bool(result.get("success", True))
-        lease_result = json.dumps({
-            "heartbeat_id": heartbeat_id, "wake_task_id": turn_id,
-            "turn_id": turn_id, "turn_status": turn_status, "beat": beat,
-            "success": success, "cache_read_tokens": cache_read,
-            "cache_creation_tokens": cache_creation,
-        })
+        lease_result = json.dumps(
+            {
+                "heartbeat_id": heartbeat_id,
+                "wake_task_id": turn_id,
+                "turn_id": turn_id,
+                "turn_status": turn_status,
+                "beat": beat,
+                "success": success,
+                "cache_read_tokens": cache_read,
+                "cache_creation_tokens": cache_creation,
+            }
+        )
         now = _now()
         with self._managed_write("finalize_heartbeat_lease") as conn:
             conn.execute(
@@ -10005,19 +11413,31 @@ class MeshDB:
             )
             if conn.execute("SELECT changes()").fetchone()[0] == 0:
                 return None
-            hb = conn.execute(
-                "SELECT * FROM session_cache_heartbeats WHERE id = ?", (heartbeat_id,),
-            ).fetchone() if beat and heartbeat_id else None
+            hb = (
+                conn.execute(
+                    "SELECT * FROM session_cache_heartbeats WHERE id = ?",
+                    (heartbeat_id,),
+                ).fetchone()
+                if beat and heartbeat_id
+                else None
+            )
             if hb is not None:
                 self._apply_cache_heartbeat_result(
-                    conn, dict(hb), turn_id, success=success,
+                    conn,
+                    dict(hb),
+                    turn_id,
+                    success=success,
                     output=str(result.get("output") or ""),
-                    cache_read_tokens=cache_read, cache_creation_tokens=cache_creation,
+                    cache_read_tokens=cache_read,
+                    cache_creation_tokens=cache_creation,
                     error_class=str(result.get("error_class") or ""),
                 )
         return {
-            "lease_id": lease_id, "turn_id": turn_id, "turn_status": turn_status,
-            "heartbeat_id": heartbeat_id, "beat": hb is not None,
+            "lease_id": lease_id,
+            "turn_id": turn_id,
+            "turn_status": turn_status,
+            "heartbeat_id": heartbeat_id,
+            "beat": hb is not None,
         }
 
     # ------------------------------------------------------------------ #
@@ -10029,18 +11449,27 @@ class MeshDB:
     # [A84 carry (o)] Case completion-outbox read / drain surface.
     # ------------------------------------------------------------------ #
     def pending_for(
-        self, recipient_session_id: str, *, case_id: Optional[str] = None,
+        self,
+        recipient_session_id: str,
+        *,
+        case_id: str | None = None,
         limit: int = _agent_inbox.PENDING_LIMIT,
     ) -> "_agent_inbox.PendingView":
         """[A104 I3] THE read of "what is waiting for this agent" — see
         :func:`src.control.agent_inbox.pending_for`."""
         return _agent_inbox.pending_for(
-            self._conn(), recipient_session_id, case_id=case_id, limit=limit,
+            self._conn(),
+            recipient_session_id,
+            case_id=case_id,
+            limit=limit,
         )
 
     def explicit_requester_problem(
-        self, requester_session_id: str, target_session_id: str, case_id: Optional[str],
-    ) -> Optional[str]:
+        self,
+        requester_session_id: str,
+        target_session_id: str,
+        case_id: str | None,
+    ) -> str | None:
         """[A104 R1] Why a SELF-ASSERTED requester id cannot be trusted, or None.
 
         The id rides the requesting agent's process env, which can be stale (the
@@ -10052,7 +11481,8 @@ class MeshDB:
             return "self_or_empty"
         conn = self._conn()
         row = conn.execute(
-            "SELECT status FROM sessions WHERE session_id = ?", (requester_session_id,),
+            "SELECT status FROM sessions WHERE session_id = ?",
+            (requester_session_id,),
         ).fetchone()
         if row is None:
             return "unknown_session"
@@ -10072,7 +11502,7 @@ class MeshDB:
         ).fetchone()
         return None if executing is not None else "not_executing"
 
-    def resolve_dispatch_requester(self, case_id: str, target_session_id: str) -> Optional[str]:
+    def resolve_dispatch_requester(self, case_id: str, target_session_id: str) -> str | None:
         """[A104 R1] Requester of a dispatch that carries no explicit requester id
         (an un-redeployed ``mcp_manager``): the member session of ``case_id`` that
         is EXECUTING a turn right now — only an executing agent can call a tool —
@@ -10081,40 +11511,50 @@ class MeshDB:
         never a role read."""
         if not case_id:
             return None
-        rows = self._conn().execute(
-            "SELECT DISTINCT t.session_id FROM flow_links l "
-            "JOIN mesh_tasks t ON t.session_id = l.entity_id "
-            "WHERE l.flow_run_id = ? AND l.entity_type = 'session' "
-            "AND t.queue_protocol = 1 AND t.status IN ('claimed', 'running') "
-            "AND t.session_id != ? AND t.sender_session_id IS NULL "
-            "AND COALESCE(json_extract(t.payload, '$.metadata.source'), '') != 'automation_session' "
-            "LIMIT 2",
-            (case_id, target_session_id or ""),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT DISTINCT t.session_id FROM flow_links l "
+                "JOIN mesh_tasks t ON t.session_id = l.entity_id "
+                "WHERE l.flow_run_id = ? AND l.entity_type = 'session' "
+                "AND t.queue_protocol = 1 AND t.status IN ('claimed', 'running') "
+                "AND t.session_id != ? AND t.sender_session_id IS NULL "
+                "AND COALESCE(json_extract(t.payload, '$.metadata.source'), '') != 'automation_session' "
+                "LIMIT 2",
+                (case_id, target_session_id or ""),
+            )
+            .fetchall()
+        )
         return str(rows[0]["session_id"]) if len(rows) == 1 else None
 
-    def inbox_ready_recipients(self, limit: int = _agent_inbox.PENDING_LIMIT) -> List[Tuple[str, Optional[str]]]:
+    def inbox_ready_recipients(
+        self, limit: int = _agent_inbox.PENDING_LIMIT
+    ) -> list[tuple[str, str | None]]:
         """[A104] (recipient, case) pairs with a deliverable message (backoff elapsed)."""
         return _agent_inbox.ready_recipients(self._conn(), _now(), limit)
 
-    def inbox_waiting_for(self, session_ids: List[str]) -> Dict[str, bool]:
+    def inbox_waiting_for(self, session_ids: list[str]) -> dict[str, bool]:
         """[A104] Batched ``pending_for(sid).waiting()`` for a session list."""
         return _agent_inbox.waiting_for(self._conn(), list(session_ids))
 
     def inbox_rounds_used(self, case_id: str) -> int:
         return _agent_inbox.rounds_used(self._conn(), case_id)
 
-    def inbox_successor(self, session_id: str) -> Optional[str]:
+    def inbox_successor(self, session_id: str) -> str | None:
         return _agent_inbox.successor_of(self._conn(), session_id)
 
     def inbox_readdress(self, from_session_id: str, to_session_id: str) -> int:
         with self._write() as conn:
             return _agent_inbox.readdress(conn, from_session_id, to_session_id, _now())
 
-    def inbox_end_unavailable_assignment_checkpoints(self, session_id: str, case_id: str | None) -> None:
+    def inbox_end_unavailable_assignment_checkpoints(
+        self, session_id: str, case_id: str | None
+    ) -> None:
         with self._managed_write("end_unavailable_assignment_checkpoints") as conn:
             now = _now()
-            ended = _agent_inbox.end_unavailable_assignment_checkpoints(conn, session_id, case_id, now)
+            ended = _agent_inbox.end_unavailable_assignment_checkpoints(
+                conn, session_id, case_id, now
+            )
             for assignment_id in ended:
                 row = conn.execute(
                     "UPDATE delegated_assignments SET state='unresolved', issue='worker_unavailable', updated_at=? "
@@ -10122,8 +11562,14 @@ class MeshDB:
                     (now, assignment_id, session_id),
                 ).fetchone()
                 if row is not None:
-                    _agent_inbox.enqueue_assignment(conn, row, _assignment.PROGRESS, f"{row['active_turn_id']}-unavailable",
-                                                     "worker_unavailable", now)
+                    _agent_inbox.enqueue_assignment(
+                        conn,
+                        row,
+                        _assignment.PROGRESS,
+                        f"{row['active_turn_id']}-unavailable",
+                        "worker_unavailable",
+                        now,
+                    )
 
     def inbox_follow_case_rebind(self, case_id: str) -> int:
         """[A104 D4] Withdraw queued wakes stranded on a replaced Manager seat
@@ -10145,7 +11591,7 @@ class MeshDB:
         with self._write() as conn:
             return _agent_inbox.kill_case(conn, case_id, reason, _now())
 
-    def inbox_kill_recipient(self, session_id: str, reason: str) -> List[str]:
+    def inbox_kill_recipient(self, session_id: str, reason: str) -> list[str]:
         with self._write() as conn:
             return _agent_inbox.kill_recipient(conn, session_id, reason, _now())
 
@@ -10153,28 +11599,36 @@ class MeshDB:
         with self._write() as conn:
             return _agent_inbox.sweep_settled(conn, _now())
 
-    def inbox_unalerted_dead(self, limit: int = 50) -> List["_agent_inbox.InboxMessage"]:
+    def inbox_unalerted_dead(self, limit: int = 50) -> list["_agent_inbox.InboxMessage"]:
         return _agent_inbox.unalerted_dead(self._conn(), limit)
 
-    def inbox_mark_alerted(self, message_ids: List[str]) -> int:
+    def inbox_mark_alerted(self, message_ids: list[str]) -> int:
         with self._write() as conn:
             return _agent_inbox.mark_alerted(conn, list(message_ids), _now())
 
-    def inbox_arm_filter(self, case_id: str, filter_id: str, condition: str, member_task_ids: List[str]) -> None:
+    def inbox_arm_filter(
+        self, case_id: str, filter_id: str, condition: str, member_task_ids: list[str]
+    ) -> None:
         with self._write() as conn:
-            _agent_inbox.arm_filter(conn, case_id, filter_id, condition, list(member_task_ids), _now())
+            _agent_inbox.arm_filter(
+                conn, case_id, filter_id, condition, list(member_task_ids), _now()
+            )
 
-    def inbox_list_filters(self, case_id: str) -> List[Dict[str, Any]]:
+    def inbox_list_filters(self, case_id: str) -> list[dict[str, Any]]:
         return _agent_inbox.list_filters(self._conn(), case_id)
 
-    def pending_retry_pauses(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def pending_retry_pauses(self, limit: int = 25) -> list[dict[str, Any]]:
         """Failed managed Case turns marked (in their completion txn) for the
         Case-pause recorder. Bounded; served by the partial index."""
-        rows = self._conn().execute(
-            "SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_retry_pause "
-            "WHERE retry_pause_state = 'pending' LIMIT ?",
-            (int(limit),),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_retry_pause "
+                "WHERE retry_pause_state = 'pending' LIMIT ?",
+                (int(limit),),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def mark_retry_pause_done(self, task_id: str) -> bool:
@@ -10198,7 +11652,7 @@ class MeshDB:
         "ORDER BY completed_at LIMIT ?"
     )
 
-    def pending_turn_effects(self, limit: int = 25) -> List[str]:
+    def pending_turn_effects(self, limit: int = 25) -> list[str]:
         """Ids of terminal managed turns with effects outstanding, oldest
         completion first. Bounded; served by the partial index (ids only, so a
         batch never loads large result bodies)."""
@@ -10211,10 +11665,10 @@ class MeshDB:
         from_state: str,
         to_state: str,
         *,
-        error: Optional[str] = None,
+        error: str | None = None,
         bump_attempts: bool = False,
-        fence: Optional[str] = None,
-        new_fence: Optional[str] = None,
+        fence: str | None = None,
+        new_fence: str | None = None,
     ) -> bool:
         """CAS ``effects_state`` ``from_state``→``to_state`` (optionally
         recording ``error`` and counting a failed attempt). ``fence`` also
@@ -10228,12 +11682,23 @@ class MeshDB:
                 "effects_attempts = effects_attempts + ?, "
                 "effects_fence = COALESCE(?, effects_fence), updated_at = ? "
                 "WHERE id = ? AND effects_state = ? AND (? IS NULL OR effects_fence = ?)",
-                (to_state, (error or None) and str(error)[:2000], 1 if bump_attempts else 0,
-                 new_fence, _now(), task_id, from_state, fence, fence),
+                (
+                    to_state,
+                    (error or None) and str(error)[:2000],
+                    1 if bump_attempts else 0,
+                    new_fence,
+                    _now(),
+                    task_id,
+                    from_state,
+                    fence,
+                    fence,
+                ),
             )
             return conn.execute("SELECT changes()").fetchone()[0] > 0
 
-    def record_turn_effects_failure(self, task_id: str, error: str, max_attempts: int) -> Optional[str]:
+    def record_turn_effects_failure(
+        self, task_id: str, error: str, max_attempts: int
+    ) -> str | None:
         """[A84 review F4] Count one failed pass of a row whose processing
         raised outside the per-effect containment (garbled row, read error).
         At ``max_attempts`` it ends ``failed`` (visible; it leaves the index,
@@ -10248,7 +11713,8 @@ class MeshDB:
                 (str(error)[:2000], _now(), int(max_attempts), task_id),
             )
             row = conn.execute(
-                "SELECT effects_state FROM mesh_tasks WHERE id = ?", (task_id,),
+                "SELECT effects_state FROM mesh_tasks WHERE id = ?",
+                (task_id,),
             ).fetchone()
             return str(row[0]) if row and row[0] is not None else None
 
@@ -10257,11 +11723,11 @@ class MeshDB:
         session_id: str,
         task_id: str,
         *,
-        entry: Dict[str, Any],
+        entry: dict[str, Any],
         summary: str,
-        files_modified: List[str],
-        artifact_path: Optional[str] = None,
-        session_status: Optional[str] = None,
+        files_modified: list[str],
+        artifact_path: str | None = None,
+        session_status: str | None = None,
     ) -> bool:
         """[A84] Field-scoped, idempotent session projection of a managed turn
         (the legacy ``_task_worker`` session update, without a whole-row save):
@@ -10288,18 +11754,23 @@ class MeshDB:
             if not any(isinstance(h, dict) and h.get("task_id") == task_id for h in history):
                 history = (history + [entry])[-20:]
             sets = ["task_history = ?", "updated_at = ?"]
-            params: List[Any] = [json.dumps(history), _now()]
+            params: list[Any] = [json.dumps(history), _now()]
             if str(row["last_task_id"] or "") == task_id:
-                sets += ["last_result_summary = ?", "last_summary = ?",
-                         "last_files_modified = ?",
-                         "last_artifact_path = COALESCE(?, last_artifact_path)"]
+                sets += [
+                    "last_result_summary = ?",
+                    "last_summary = ?",
+                    "last_files_modified = ?",
+                    "last_artifact_path = COALESCE(?, last_artifact_path)",
+                ]
                 params += [summary, summary, json.dumps(files_modified), artifact_path]
                 if session_status in ("awaiting_input", "error"):
                     # Never BUSY (queued is not busy) and never `cancelled`: on
                     # an enrolled session that status is the operator-stop
                     # gate of activation, owned by the stop/hold path.
-                    sets.append("status = CASE WHEN status IN ('closed', 'cancelled') "
-                                "THEN status ELSE ? END")
+                    sets.append(
+                        "status = CASE WHEN status IN ('closed', 'cancelled') "
+                        "THEN status ELSE ? END"
+                    )
                     params.append(session_status)
             conn.execute(
                 f"UPDATE sessions SET {', '.join(sets)} WHERE session_id = ?",
@@ -10314,7 +11785,11 @@ class MeshDB:
         return decide_retry(**kw)
 
     def retry_decision(
-        self, session_id: str, failed_task_id: str, *, pause_eligible: bool = True,
+        self,
+        session_id: str,
+        failed_task_id: str,
+        *,
+        pause_eligible: bool = True,
         held: bool = False,
     ) -> "Any":
         """A/B/R decision for failed turn A of ``session_id`` from the ledger:
@@ -10332,8 +11807,11 @@ class MeshDB:
         ).fetchone()
         if a is None:
             return decide_retry(
-                failed_task_id=failed_task_id, earlier_waiting=[],
-                pause_eligible=pause_eligible, failed_status="missing", held=held,
+                failed_task_id=failed_task_id,
+                earlier_waiting=[],
+                pause_eligible=pause_eligible,
+                failed_status="missing",
+                held=held,
             )
         if int(a["queue_protocol"] or 0) == 1 and a["queue_sequence"] is not None:
             after, value = "queue_sequence > ?", int(a["queue_sequence"])
@@ -10349,22 +11827,32 @@ class MeshDB:
             ((session_id or "").strip(), failed_task_id, value),
         ).fetchall()
         return decide_retry(
-            failed_task_id=failed_task_id, earlier_waiting=[r["id"] for r in rows],
-            pause_eligible=pause_eligible, failed_status=str(a["status"] or ""), held=held,
+            failed_task_id=failed_task_id,
+            earlier_waiting=[r["id"] for r in rows],
+            pause_eligible=pause_eligible,
+            failed_status=str(a["status"] or ""),
+            held=held,
         )
 
     def _close_retry_pause(
-        self, conn: sqlite3.Connection, case_id: str, pause_type: str,
-        pause_event_id: Optional[int], payload: Dict[str, Any], now: str,
-        *, manual: bool = False,
-    ) -> Optional[int]:
+        self,
+        conn: sqlite3.Connection,
+        case_id: str,
+        pause_type: str,
+        pause_event_id: int | None,
+        payload: dict[str, Any],
+        now: str,
+        *,
+        manual: bool = False,
+    ) -> int | None:
         """Inside the caller's txn: append the pause-closing event iff the Case
         is open and the pause named by ``pause_event_id`` is still the current
         one (``manual``: a quota resume with no pause — the resume accounting
         event is appended while the Case is open). Returns the event id."""
         close_event, family = RETRY_PAUSE_EVENTS[pause_type]
         case = conn.execute(
-            "SELECT status FROM flow_runs WHERE flow_run_id = ?", (case_id,),
+            "SELECT status FROM flow_runs WHERE flow_run_id = ?",
+            (case_id,),
         ).fetchone()
         if case is None or (case["status"] or "") in self._CLOSED_STATUSES:
             return None
@@ -10384,14 +11872,25 @@ class MeshDB:
                 entity_type, entity_id, payload_json, created_at
             ) VALUES (?, ?, 'system', NULL, NULL, 'session', ?, ?, ?)
             """,
-            (case_id, close_event, payload.get("session_id") or payload.get("resumed_session_id"),
-             json.dumps(payload), now),
+            (
+                case_id,
+                close_event,
+                payload.get("session_id") or payload.get("resumed_session_id"),
+                json.dumps(payload),
+                now,
+            ),
         )
         return int(cur.lastrowid)
 
     def supersede_retry_obligation(
-        self, token_id: str, *, case_id: str, pause_type: str,
-        pause_event_id: Optional[int], outcome: str, payload: Dict[str, Any],
+        self,
+        token_id: str,
+        *,
+        case_id: str,
+        pause_type: str,
+        pause_event_id: int | None,
+        outcome: str,
+        payload: dict[str, Any],
     ) -> bool:
         """A/B/R ``supersede`` / ``drop`` in ONE transaction: the (unlinked)
         retry token is consumed with ``outcome`` AND — only if that pause is
@@ -10415,12 +11914,14 @@ class MeshDB:
         return True
 
     _RECOVERY_OUTCOME = {
-        "completed": "retried", "failed": "retry_failed",
-        "failed_node_offline": "retry_failed", "cancelled": "retry_cancelled",
+        "completed": "retried",
+        "failed": "retry_failed",
+        "failed_node_offline": "retry_failed",
+        "cancelled": "retry_cancelled",
         "withdrawn": "retry_withdrawn",
     }
 
-    def reconcile_recovery_finalizers(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def reconcile_recovery_finalizers(self, limit: int = 25) -> list[dict[str, Any]]:
         """Durable finalization of retry (producer 5) and respawn (producer 7)
         tokens linked to a managed turn that reached a terminal outcome — the
         restart-safe completion path (no in-memory finalizer; design §7).
@@ -10436,8 +11937,10 @@ class MeshDB:
 
         placeholders = ",".join("?" * len(TERMINAL_STATUSES))
         actions = (*RETRY_TOKEN_ACTIONS, RESPAWN_ACTION)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT t.id AS token_id, t.action AS action, t.payload AS token_payload,
                    t.producer_turn_id AS turn_id, x.status AS turn_status,
                    x.session_id AS session_id
@@ -10447,20 +11950,27 @@ class MeshDB:
               AND t.action IN (?, ?, ?) AND x.status IN ({placeholders})
             LIMIT ?
             """,
-            (*actions, *TERMINAL_STATUSES, int(limit)),
-        ).fetchall()
-        done: List[Dict[str, Any]] = []
+                (*actions, *TERMINAL_STATUSES, int(limit)),
+            )
+            .fetchall()
+        )
+        done: list[dict[str, Any]] = []
         for r in rows:
             try:
                 item = self._finalize_recovery_token(
-                    str(r["token_id"]), str(r["action"]), str(r["turn_id"]),
-                    str(r["turn_status"]), _token_payload(r["token_payload"]),
+                    str(r["token_id"]),
+                    str(r["action"]),
+                    str(r["turn_id"]),
+                    str(r["turn_status"]),
+                    _token_payload(r["token_payload"]),
                     str(r["session_id"] or ""),
                 )
             except Exception as e:  # noqa: BLE001 — stays linked; next call re-runs
                 logger.warning(
                     "event=recovery_finalize_failed token=%s turn=%s err=%s",
-                    r["token_id"], r["turn_id"], e,
+                    r["token_id"],
+                    r["turn_id"],
+                    e,
                 )
                 continue
             if item is not None:
@@ -10468,17 +11978,24 @@ class MeshDB:
         return done
 
     def _finalize_recovery_token(
-        self, token_id: str, action: str, turn_id: str, turn_status: str,
-        payload: Dict[str, Any], session_id: str,
-    ) -> Optional[Dict[str, Any]]:
+        self,
+        token_id: str,
+        action: str,
+        turn_id: str,
+        turn_status: str,
+        payload: dict[str, Any],
+        session_id: str,
+    ) -> dict[str, Any] | None:
         now = _now()
         outcome = self._RECOVERY_OUTCOME.get(turn_status, turn_status)
         case_id = str(payload.get("case_id") or "")
         body = {
-            "turn_id": turn_id, "turn_status": turn_status, "outcome": outcome,
+            "turn_id": turn_id,
+            "turn_status": turn_status,
+            "outcome": outcome,
             "session_id": session_id,
         }
-        closed: Optional[int] = None
+        closed: int | None = None
         with self._managed_write("finalize_recovery_token") as conn:
             conn.execute(
                 """
@@ -10496,28 +12013,47 @@ class MeshDB:
                 event = {
                     "paused_task_id": payload.get("paused_task_id"),
                     "attempt": payload.get("attempt"),
-                    "outcome": outcome, "turn_id": turn_id, "turn_status": turn_status,
+                    "outcome": outcome,
+                    "turn_id": turn_id,
+                    "turn_status": turn_status,
                     "session_id": session_id,
                 }
                 if pause_type == "quota":
-                    event.update({
-                        "mode": "in_place", "actor": payload.get("actor"),
-                        "resumed_session_id": session_id,
-                    })
+                    event.update(
+                        {
+                            "mode": "in_place",
+                            "actor": payload.get("actor"),
+                            "resumed_session_id": session_id,
+                        }
+                    )
                 closed = self._close_retry_pause(
-                    conn, case_id, pause_type, payload.get("pause_event_id"), event, now,
+                    conn,
+                    case_id,
+                    pause_type,
+                    payload.get("pause_event_id"),
+                    event,
+                    now,
                     manual=pause_type == "quota" and payload.get("pause_event_id") is None,
                 )
         return {
-            "token_id": token_id, "action": action, "turn_id": turn_id,
-            "turn_status": turn_status, "outcome": outcome, "case_id": case_id,
+            "token_id": token_id,
+            "action": action,
+            "turn_id": turn_id,
+            "turn_status": turn_status,
+            "outcome": outcome,
+            "case_id": case_id,
             "pause_closed": closed is not None,
         }
 
     def record_respawn_link(
-        self, token_id: str, *, case_id: str, new_session_id: str,
-        dead_session_id: Optional[str] = None, generation: int = 0,
-        node_id: Optional[str] = None,
+        self,
+        token_id: str,
+        *,
+        case_id: str,
+        new_session_id: str,
+        dead_session_id: str | None = None,
+        generation: int = 0,
+        node_id: str | None = None,
     ) -> str:
         """[Producer 7] The DURABLE new-session link of a Manager respawn, ONE
         convergent transaction (a re-run converges; raises on DB error):
@@ -10546,24 +12082,30 @@ class MeshDB:
             ):
                 raise OwnershipConflictError("respawn token binding changed", task_id=token_id)
             case = conn.execute(
-                "SELECT status FROM flow_runs WHERE flow_run_id = ?", (case_id,),
+                "SELECT status FROM flow_runs WHERE flow_run_id = ?",
+                (case_id,),
             ).fetchone()
             if case is None or (case["status"] or "") in self._CLOSED_STATUSES:
                 raise OwnershipConflictError("respawn target Case is closed", case_id=case_id)
             manager = conn.execute(
                 "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
                 "AND entity_type = 'session' AND role = 'manager' "
-                "ORDER BY id DESC LIMIT 1", (case_id,),
+                "ORDER BY id DESC LIMIT 1",
+                (case_id,),
             ).fetchone()
             if manager is None or str(manager["entity_id"]) not in (dead_session_id, sid):
-                raise OwnershipConflictError("Case Manager was rebound during respawn", case_id=case_id)
+                raise OwnershipConflictError(
+                    "Case Manager was rebound during respawn", case_id=case_id
+                )
             if manager["entity_id"] == dead_session_id:
                 old = conn.execute(
                     "SELECT turn_queue_hold FROM sessions WHERE session_id = ?",
                     (dead_session_id,),
                 ).fetchone()
                 if old is not None and old["turn_queue_hold"] == "operator_stop":
-                    raise OwnershipConflictError("dead Manager was stopped during respawn", case_id=case_id)
+                    raise OwnershipConflictError(
+                        "dead Manager was stopped during respawn", case_id=case_id
+                    )
             conn.execute(
                 "UPDATE sessions SET current_case_id = ?, case_role = 'manager', "
                 "continued_from = COALESCE(continued_from, ?), "
@@ -10572,7 +12114,9 @@ class MeshDB:
             )
             if conn.execute("SELECT changes()").fetchone()[0] == 0:
                 raise TurnNotFoundError("respawned session row missing", session_id=sid)
-            _revoke_sender_caps(conn, now, sid, keep_case=case_id, keep_role="manager")  # [A82 Stage 5]
+            _revoke_sender_caps(
+                conn, now, sid, keep_case=case_id, keep_role="manager"
+            )  # [A82 Stage 5]
             conn.execute(
                 """
                 INSERT OR IGNORE INTO flow_links (
@@ -10600,10 +12144,20 @@ class MeshDB:
                     ) VALUES (?, 'case.manager_respawned', 'system', NULL, NULL,
                               'session', ?, ?, ?)
                     """,
-                    (case_id, sid, json.dumps({
-                        "reason": "manager_session_dead", "dead_session_id": dead_session_id,
-                        "generation": int(generation), "node_id": node_id, "managed": True,
-                    }), now),
+                    (
+                        case_id,
+                        sid,
+                        json.dumps(
+                            {
+                                "reason": "manager_session_dead",
+                                "dead_session_id": dead_session_id,
+                                "generation": int(generation),
+                                "node_id": node_id,
+                                "managed": True,
+                            }
+                        ),
+                        now,
+                    ),
                 )
             payload = _token_payload(tok["payload"])
             if payload.get("new_session_id") != sid:
@@ -10621,16 +12175,24 @@ class MeshDB:
         exists. The SAME predicate head selection exempts automation rows from,
         so activation revalidation withdraws exactly the rows the exemption
         admits (none is re-selected and found ineligible forever)."""
-        row = self._conn().execute(
-            f"SELECT NOT ({_MANAGED_CASE_BINDING_GATE_SQL}) AS held "
-            "FROM mesh_tasks t WHERE t.id = ? AND t.queue_protocol = 1",
-            (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                f"SELECT NOT ({_MANAGED_CASE_BINDING_GATE_SQL}) AS held "
+                "FROM mesh_tasks t WHERE t.id = ? AND t.queue_protocol = 1",
+                (task_id,),
+            )
+            .fetchone()
+        )
         return bool(row is not None and row["held"])
 
     def withdraw_rebound_automation(
-        self, session_id: str, case_id: str, *, actor: str,
-    ) -> List[str]:
+        self,
+        session_id: str,
+        case_id: str,
+        *,
+        actor: str,
+    ) -> list[str]:
         """[Producer 7] Withdraw the QUEUED Case automation turns (every
         automation kind: continuation wakes, retries, watched-job
         notifications, heartbeats) of a replaced Manager session for
@@ -10644,51 +12206,64 @@ class MeshDB:
         obligation consumed)."""
         from .turn_queue import TurnQueueError
 
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT id, revision FROM mesh_tasks
             WHERE session_id = ? AND queue_protocol = 1 AND status = 'queued'
               AND turn_source = 'system' AND idempotency_scope LIKE 'automation:%'
               AND flow_run_id = ?
             """,
-            ((session_id or "").strip(), case_id),
-        ).fetchall()
-        out: List[str] = []
+                ((session_id or "").strip(), case_id),
+            )
+            .fetchall()
+        )
+        out: list[str] = []
         for r in rows:
             try:
-                if self.withdraw_turn(str(r["id"]), int(r["revision"]), actor=actor,
-                                      audit_reason="manager_rebound"):
+                if self.withdraw_turn(
+                    str(r["id"]), int(r["revision"]), actor=actor, audit_reason="manager_rebound"
+                ):
                     out.append(str(r["id"]))
             except TurnQueueError:
                 continue
         return out
 
-    def list_open_cases(self, limit: int = 200) -> List[Dict[str, Any]]:
+    def list_open_cases(self, limit: int = 200) -> list[dict[str, Any]]:
         """[M3.4] Open (non-terminal) Cases — the Wake-Dispatcher's per-tick scan set.
 
         A Case is open while its ``status`` is NULL/'' or any non-terminal value
         (terminal = ``_CLOSED_STATUSES``). Read-only; newest first."""
         placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT * FROM flow_runs
             WHERE COALESCE(status, '') NOT IN ({placeholders})
             ORDER BY created_at DESC LIMIT ?
             """,
-            (*self._CLOSED_STATUSES, limit),
-        ).fetchall()
+                (*self._CLOSED_STATUSES, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def case_manager_session_id(self, flow_run_id: str) -> Optional[str]:
+    def case_manager_session_id(self, flow_run_id: str) -> str | None:
         """[M3.4] The session bound to a Case as its Manager (the wake target), or
         None. Reads the authoritative ``flow_links`` (entity_type='session',
         role='manager'); the most recent such link wins."""
-        row = self._conn().execute(
-            """SELECT entity_id FROM flow_links
+        row = (
+            self._conn()
+            .execute(
+                """SELECT entity_id FROM flow_links
                WHERE flow_run_id = ? AND entity_type = 'session' AND role = 'manager'
                ORDER BY id DESC LIMIT 1""",
-            (flow_run_id,),
-        ).fetchone()
+                (flow_run_id,),
+            )
+            .fetchone()
+        )
         return (str(row["entity_id"] or "") or None) if row is not None else None
 
     def case_reason_evidence(self, flow_run_ids: list[str]) -> dict[str, CaseReasonEvidence]:
@@ -10701,10 +12276,12 @@ class MeshDB:
         ids: list[str] = sorted({cid for cid in flow_run_ids if cid})
         out: dict[str, CaseReasonEvidence] = {}
         for start in range(0, len(ids), 500):
-            chunk: list[str] = ids[start:start + 500]
+            chunk: list[str] = ids[start : start + 500]
             marks: str = ",".join("?" for _ in chunk)
-            rows = self._conn().execute(
-                f"""
+            rows = (
+                self._conn()
+                .execute(
+                    f"""
                 SELECT f.flow_run_id, f.status,
                        (SELECT e.event_type FROM flow_events e
                         WHERE e.flow_run_id=f.flow_run_id AND e.event_type IN
@@ -10718,8 +12295,10 @@ class MeshDB:
                         ORDER BY e.id DESC LIMIT 1) AS retry_event
                 FROM flow_runs f WHERE f.flow_run_id IN ({marks})
                 """,
-                chunk,
-            ).fetchall()
+                    chunk,
+                )
+                .fetchall()
+            )
             for row in rows:
                 out[str(row["flow_run_id"])] = CaseReasonEvidence(
                     status=row["status"],
@@ -10728,7 +12307,7 @@ class MeshDB:
                 )
         return out
 
-    def case_quota_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def case_quota_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         """[quota-resume] The Case's OPEN quota pause, or None.
 
         A pause opens with ``flow.quota_paused`` (written when a Manager turn on
@@ -10747,16 +12326,20 @@ class MeshDB:
         newest still-open pause, enriched with ``paused_at``/``event_id`` so
         callers can build a deterministic resume id.
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM flow_events
             WHERE flow_run_id = ?
               AND event_type IN ('flow.quota_paused', 'flow.quota_resumed',
                                  'flow.quota_pause_declined', 'case.manager_respawned')
             ORDER BY id DESC LIMIT 1
             """,
-            (flow_run_id,),
-        ).fetchall()
+                (flow_run_id,),
+            )
+            .fetchall()
+        )
         if not rows:
             return None
         newest = dict(rows[0])
@@ -10768,7 +12351,7 @@ class MeshDB:
             "event_id": newest.get("id"),
         }
 
-    def transient_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def transient_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         """[transient-resume] The Case's OPEN transient-provider pause, or None.
 
         Mirrors :meth:`case_quota_pause` exactly (same append-only substrate, same
@@ -10780,16 +12363,20 @@ class MeshDB:
         Manager back a different way). Returns the newest still-open pause's
         payload, enriched with ``paused_at``/``event_id``.
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM flow_events
             WHERE flow_run_id = ?
               AND event_type IN ('flow.transient_paused', 'flow.transient_resumed',
                                  'flow.transient_pause_exhausted', 'case.manager_respawned')
             ORDER BY id DESC LIMIT 1
             """,
-            (flow_run_id,),
-        ).fetchall()
+                (flow_run_id,),
+            )
+            .fetchall()
+        )
         if not rows:
             return None
         newest = dict(rows[0])
@@ -10812,15 +12399,19 @@ class MeshDB:
         ISO-8601 UTC strings compare correctly lexicographically, matching how
         ``created_at`` is stored and how ``case_quota_pause`` treats it.
         """
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT COUNT(*) AS n FROM flow_events
             WHERE flow_run_id = ?
               AND event_type = 'flow.transient_paused'
               AND created_at >= ?
             """,
-            (flow_run_id, since_iso),
-        ).fetchone()
+                (flow_run_id, since_iso),
+            )
+            .fetchone()
+        )
         return int((dict(row) if row else {}).get("n") or 0)
 
     def case_round_cap(self, flow_run_id: str) -> int:
@@ -10848,7 +12439,7 @@ class MeshDB:
     # outstanding waits durably by itself) — no new table, no new column.
     # ------------------------------------------------------------------
 
-    def get_case_brief(self, case_id: str) -> Optional[Dict[str, Any]]:
+    def get_case_brief(self, case_id: str) -> dict[str, Any] | None:
         """[A54 → A104] The full working state of a Case, reconstructed from the DB.
 
         Pending/waiting state comes from the agent inbox (``case_pending`` — the
@@ -10873,9 +12464,13 @@ class MeshDB:
             return None
         conn = self._conn()
         view = _agent_inbox.case_pending(conn, case_id)
-        ready = sorted({
-            str(m.about_task_id) for m in view.messages if m.kind in (_agent_inbox.KIND_COMPLETION, _assignment.REPORT)
-        })
+        ready = sorted(
+            {
+                str(m.about_task_id)
+                for m in view.messages
+                if m.kind in (_agent_inbox.KIND_COMPLETION, _assignment.REPORT)
+            }
+        )
         children = conn.execute(
             "SELECT id, status FROM mesh_tasks WHERE flow_run_id = ? AND "
             "(assignment_id IS NULL OR id=assignment_id) AND ("
@@ -10884,9 +12479,9 @@ class MeshDB:
             "AND created_by = 'manager')) ORDER BY created_at DESC LIMIT 256",
             (case_id, case_id),
         ).fetchall()
-        review_by_task: Dict[str, Dict[str, Any]] = {}
-        latest_case_review: Optional[Dict[str, Any]] = None
-        review_types: List[str] = sorted(_REVIEW_EVENT_TYPES)
+        review_by_task: dict[str, dict[str, Any]] = {}
+        latest_case_review: dict[str, Any] | None = None
+        review_types: list[str] = sorted(_REVIEW_EVENT_TYPES)
         review_placeholders: str = ",".join("?" * len(review_types))
         case_review = conn.execute(
             "SELECT event_type, payload_json FROM flow_events "
@@ -10908,12 +12503,15 @@ class MeshDB:
             (case_id, *review_types),
         ).fetchall():
             pl = _event_payload(dict(e)) or {}
-            rec = {"verdict": pl.get("verdict"), "reason": pl.get("reason"),
-                   "event_type": e["event_type"]}
+            rec = {
+                "verdict": pl.get("verdict"),
+                "reason": pl.get("reason"),
+                "event_type": e["event_type"],
+            }
             if e["entity_id"] not in review_by_task:
                 review_by_task[str(e["entity_id"])] = rec
         live = ("queued", "pending", "claimed", "running", "recovery_required")
-        workers: List[Dict[str, Any]] = []
+        workers: list[dict[str, Any]] = []
         assignments = _assignment.read_case(conn, case_id)
         assignment_by_id = {a["assignment_id"]: a for a in assignments}
         for c in reversed(children):
@@ -10923,14 +12521,19 @@ class MeshDB:
             if assignment:
                 st = assignment["state"]
                 done = st in (*_assignment.FINAL, "cancelled")
-            workers.append({
-                "task_id": tid,
-                "finished": done,
-                "outcome": st if assignment else (("success" if st == "completed" else st) if done else None),
-                "latest_review": review_by_task.get(tid),
-            })
+            workers.append(
+                {
+                    "task_id": tid,
+                    "finished": done,
+                    "outcome": st
+                    if assignment
+                    else (("success" if st == "completed" else st) if done else None),
+                    "latest_review": review_by_task.get(tid),
+                }
+            )
         worker_session_ids = [
-            str(r["entity_id"]) for r in conn.execute(
+            str(r["entity_id"])
+            for r in conn.execute(
                 "SELECT entity_id FROM flow_links WHERE flow_run_id = ? AND entity_type = 'session' "
                 "AND role = 'worker' ORDER BY id",
                 (case_id,),
@@ -10944,7 +12547,7 @@ class MeshDB:
             g.pop("created_at", None)
         round_cap = self.case_round_cap(case_id)
         rounds_used = _agent_inbox.rounds_used(conn, case_id)
-        case_brief: Dict[str, Any] = {
+        case_brief: dict[str, Any] = {
             "case_id": case_id,
             "objective": row.get("objective_lock") or row.get("objective"),
             "status": row.get("status"),
@@ -10956,9 +12559,14 @@ class MeshDB:
             "workers": workers,
             "worker_session_ids": worker_session_ids,
             "latest_review": latest_case_review,
-            "open_waits": sorted(set(view.outstanding_task_ids) | {
-                a["assignment_id"] for a in assignments if a["state"] not in (*_assignment.FINAL, "cancelled")
-            }),
+            "open_waits": sorted(
+                set(view.outstanding_task_ids)
+                | {
+                    a["assignment_id"]
+                    for a in assignments
+                    if a["state"] not in (*_assignment.FINAL, "cancelled")
+                }
+            ),
             "assignments": assignments,
             "ready_waits": ready,
             "wait_groups": wait_groups,
@@ -11028,20 +12636,28 @@ class MeshDB:
         return self.resolve_case_evidence_refs(case_id, [ref_id])[0]
 
     def resolve_case_evidence_refs(
-        self, case_id: str, ref_ids: list[str],
+        self,
+        case_id: str,
+        ref_ids: list[str],
     ) -> list[CaseEvidenceReference]:
         """Resolve a bounded evidence bundle with batched ownership and size checks."""
         with self.read_snapshot():
             return self._resolve_case_evidence_refs_snapshot(case_id, ref_ids)
 
     def _resolve_case_evidence_refs_snapshot(
-        self, case_id: str, ref_ids: list[str],
+        self,
+        case_id: str,
+        ref_ids: list[str],
     ) -> list[CaseEvidenceReference]:
         normalized_case_id: str = str(case_id or "").strip()
         if not normalized_case_id or len(normalized_case_id) > 256:
             raise ValueError("invalid case id")
         normalized_refs: list[str] = [str(ref or "").strip() for ref in ref_ids]
-        if not normalized_refs or len(normalized_refs) > 64 or len(set(normalized_refs)) != len(normalized_refs):
+        if (
+            not normalized_refs
+            or len(normalized_refs) > 64
+            or len(set(normalized_refs)) != len(normalized_refs)
+        ):
             raise ValueError("evidence bundle requires 1 to 64 unique references")
         parsed: dict[str, tuple[str, str]] = {}
         for ref in normalized_refs:
@@ -11050,7 +12666,9 @@ class MeshDB:
             kind, source_id = ref.split(":", 1)
             if kind not in {"job", "task"} or not source_id or len(source_id) > 256:
                 raise ValueError("unsupported evidence reference")
-            if not source_id.isascii() or not all(char.isalnum() or char in "._-" for char in source_id):
+            if not source_id.isascii() or not all(
+                char.isalnum() or char in "._-" for char in source_id
+            ):
                 raise ValueError("invalid evidence reference")
             parsed[ref] = (kind, source_id)
         if self.get_flow_run(normalized_case_id) is None:
@@ -11163,27 +12781,29 @@ class MeshDB:
             content: str = job_contents[source_id] if kind == "job" else task_contents[source_id]
             if len(content.encode("utf-8")) > _CASE_EVIDENCE_MAX_BYTES:
                 raise ValueError("evidence reference exceeds 256 KiB")
-            references.append(CaseEvidenceReference(
-                case_id=normalized_case_id,
-                reference_id=ref,
-                kind=kind,
-                source_id=source_id,
-                content=content,
-                digest=hashlib.sha256(content.encode("utf-8")).hexdigest(),
-            ))
+            references.append(
+                CaseEvidenceReference(
+                    case_id=normalized_case_id,
+                    reference_id=ref,
+                    kind=kind,
+                    source_id=source_id,
+                    content=content,
+                    digest=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                )
+            )
         return references
 
     def create_approval(
         self,
         approval_id: str,
         action: str,
-        session_id: Optional[str] = None,
-        task_id: Optional[str] = None,
+        session_id: str | None = None,
+        task_id: str | None = None,
         risk: str = "medium",
         reversible: bool = True,
         requested_by: str = "",
-        payload: Optional[Dict[str, Any]] = None,
-        expires_at: Optional[str] = None,
+        payload: dict[str, Any] | None = None,
+        expires_at: str | None = None,
     ) -> None:
         """Insert a new pending approval."""
         now = _now()
@@ -11197,32 +12817,40 @@ class MeshDB:
                     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                     """,
                     (
-                        approval_id, session_id, task_id, action, risk,
-                        1 if reversible else 0, requested_by,
+                        approval_id,
+                        session_id,
+                        task_id,
+                        action,
+                        risk,
+                        1 if reversible else 0,
+                        requested_by,
                         json.dumps(payload) if payload is not None else None,
-                        now, expires_at,
+                        now,
+                        expires_at,
                     ),
                 )
         except sqlite3.IntegrityError as e:
             if "UNIQUE constraint failed: approvals.id" in str(e):
                 logger.debug("event=db_create_approval_duplicate id=%s", approval_id)
             else:
-                logger.warning("event=db_create_approval_integrity_failed id=%s err=%s", approval_id, e)
+                logger.warning(
+                    "event=db_create_approval_integrity_failed id=%s err=%s", approval_id, e
+                )
         except Exception as e:
             logger.warning("event=db_create_approval_failed id=%s err=%s", approval_id, e)
 
-    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM approvals WHERE id = ?", (approval_id,)
-        ).fetchone()
+    def get_approval(self, approval_id: str) -> dict[str, Any] | None:
+        row = (
+            self._conn().execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+        )
         return dict(row) if row else None
 
     def list_approvals(
         self,
-        status: Optional[str] = None,
-        session_id: Optional[str] = None,
+        status: str | None = None,
+        session_id: str | None = None,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         clauses, params = [], []
         if status:
             clauses.append("status = ?")
@@ -11232,15 +12860,17 @@ class MeshDB:
             params.append(session_id)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
-        rows = self._conn().execute(
-            f"SELECT * FROM approvals {where} ORDER BY created_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM approvals {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def resolve_approval(
-        self, approval_id: str, status: str, resolved_by: str = ""
-    ) -> bool:
+    def resolve_approval(self, approval_id: str, status: str, resolved_by: str = "") -> bool:
         """Guarded transition: only a PENDING approval moves to a terminal status.
 
         Returns True iff exactly this call performed the transition. The
@@ -11276,7 +12906,7 @@ class MeshDB:
         session_id: str,
         task_id: str,
         success: bool,
-        execution_time: Optional[float] = None,
+        execution_time: float | None = None,
         error: str = "",
     ) -> None:
         try:
@@ -11296,11 +12926,15 @@ class MeshDB:
         self,
         session_id: str,
         limit: int = 100,
-    ) -> List[Dict[str, Any]]:
-        rows = self._conn().execute(
-            "SELECT * FROM task_events WHERE session_id = ? ORDER BY id DESC LIMIT ?",
-            (session_id, limit),
-        ).fetchall()
+    ) -> list[dict[str, Any]]:
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM task_events WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                (session_id, limit),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
@@ -11312,14 +12946,14 @@ class MeshDB:
         node_id: str,
         tailscale_ip: str,
         api_port: int,
-        backends: List[str],
+        backends: list[str],
         max_concurrent: int,
         status: str = "online",
         projects_root: str = "",
-        repos: Optional[List[dict]] = None,
-        models: Optional[Dict[str, List[dict]]] = None,
-        incarnation_id: Optional[str] = None,
-        managed_backends: Optional[List[str]] = None,
+        repos: list[dict] | None = None,
+        models: dict[str, list[dict]] | None = None,
+        incarnation_id: str | None = None,
+        managed_backends: list[str] | None = None,
     ) -> str:
         """Upsert a node record and return the new incarnation_id.
 
@@ -11386,8 +13020,8 @@ class MeshDB:
     def heartbeat_node(
         self,
         node_id: str,
-        live_state: Optional[str] = None,
-        model_capabilities: Optional[str] = None,
+        live_state: str | None = None,
+        model_capabilities: str | None = None,
     ) -> None:
         now = _now()
         try:
@@ -11417,21 +13051,19 @@ class MeshDB:
         except Exception as e:
             logger.warning("event=db_mark_node_offline_failed node_id=%s err=%s", node_id, e)
 
-    def list_nodes(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_nodes(self, status: str | None = None) -> list[dict[str, Any]]:
         if status:
-            rows = self._conn().execute(
-                "SELECT * FROM nodes WHERE status = ? ORDER BY node_id", (status,)
-            ).fetchall()
+            rows = (
+                self._conn()
+                .execute("SELECT * FROM nodes WHERE status = ? ORDER BY node_id", (status,))
+                .fetchall()
+            )
         else:
-            rows = self._conn().execute(
-                "SELECT * FROM nodes ORDER BY node_id"
-            ).fetchall()
+            rows = self._conn().execute("SELECT * FROM nodes ORDER BY node_id").fetchall()
         return [dict(r) for r in rows]
 
-    def get_node(self, node_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM nodes WHERE node_id = ?", (node_id,)
-        ).fetchone()
+    def get_node(self, node_id: str) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
         return dict(row) if row else None
 
     # ------------------------------------------------------------------
@@ -11439,15 +13071,20 @@ class MeshDB:
     # ------------------------------------------------------------------
 
     def _assignment_for_turn(
-        self, conn: sqlite3.Connection, kind: str, session_id: str,
-        operation_id: str | None, inbox_ids: list[str] | None,
+        self,
+        conn: sqlite3.Connection,
+        kind: str,
+        session_id: str,
+        operation_id: str | None,
+        inbox_ids: list[str] | None,
     ) -> sqlite3.Row | None:
         """Resolve continuation provenance from the ledger, never the session's Case."""
         if kind == "watched_job" and operation_id and operation_id.startswith("watched:"):
             job_id = operation_id.removeprefix("watched:")
             assignment = self._watched_assignment(conn, job_id)
             if assignment is not None and (
-                assignment["state"] != "waiting" or assignment["job_id"] != job_id
+                assignment["state"] != "waiting"
+                or assignment["job_id"] != job_id
                 or assignment["turn_status"] != "completed"
             ):
                 raise OwnershipConflictError("assignment checkpoint not ready", job_id=job_id)
@@ -11462,11 +13099,17 @@ class MeshDB:
             return None
         if assignment is not None:
             case = conn.execute(
-                "SELECT status FROM flow_runs WHERE flow_run_id=?", (assignment["case_id"],),
+                "SELECT status FROM flow_runs WHERE flow_run_id=?",
+                (assignment["case_id"],),
             ).fetchone()
-            if (session_id != assignment["worker_session_id"] or case is None
-                    or case["status"] in self._CLOSED_STATUSES):
-                raise ScopeForbiddenError("assignment continuation outside its open Case or owning worker")
+            if (
+                session_id != assignment["worker_session_id"]
+                or case is None
+                or case["status"] in self._CLOSED_STATUSES
+            ):
+                raise ScopeForbiddenError(
+                    "assignment continuation outside its open Case or owning worker"
+                )
         return assignment
 
     def _watched_assignment(self, conn: sqlite3.Connection, job_id: str) -> sqlite3.Row | None:
@@ -11474,7 +13117,8 @@ class MeshDB:
             "SELECT a.*, t.status AS turn_status, f.status AS case_status FROM jobs j "
             "JOIN delegated_assignments a USING(assignment_id) "
             "JOIN mesh_tasks t ON t.id=a.active_turn_id JOIN flow_runs f ON f.flow_run_id=a.case_id "
-            "WHERE j.id=?", (job_id,),
+            "WHERE j.id=?",
+            (job_id,),
         ).fetchone()
 
     def watched_assignment(self, job_id: str) -> dict[str, Any] | None:
@@ -11483,28 +13127,37 @@ class MeshDB:
 
     def assignment_reports(self, assignment_ids: list[str]) -> list[dict[str, Any]]:
         placeholders = ",".join("?" for _ in assignment_ids)
-        return [dict(row) for row in self._conn().execute(
-            f"SELECT assignment_id,state,expected_deliverable,report FROM delegated_assignments "
-            f"WHERE assignment_id IN ({placeholders}) AND report IS NOT NULL ORDER BY updated_at",
-            assignment_ids,
-        )]
+        return [
+            dict(row)
+            for row in self._conn().execute(
+                f"SELECT assignment_id,state,expected_deliverable,report FROM delegated_assignments "
+                f"WHERE assignment_id IN ({placeholders}) AND report IS NOT NULL ORDER BY updated_at",
+                assignment_ids,
+            )
+        ]
 
     def assignment_for_turn(self, task_id: str) -> dict[str, Any] | None:
-        row = self._conn().execute(
-            "SELECT a.*, origin.prompt AS objective, f.protected_case, f.active_revision, "
-            "i.owner_input, i.owner_digest, r.interpretation, r.criteria_json, r.obligations_json "
-            "FROM mesh_tasks t "
-            "JOIN delegated_assignments a USING(assignment_id) "
-            "JOIN mesh_tasks origin ON origin.id=a.assignment_id "
-            "JOIN flow_runs f ON f.flow_run_id=a.case_id "
-            "LEFT JOIN case_intakes i ON i.case_id=a.case_id "
-            "LEFT JOIN case_contract_revisions r ON r.case_id=a.case_id AND r.revision=f.active_revision "
-            "WHERE t.id=?",
-            (task_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT a.*, origin.prompt AS objective, f.protected_case, f.active_revision, "
+                "i.owner_input, i.owner_digest, r.interpretation, r.criteria_json, r.obligations_json "
+                "FROM mesh_tasks t "
+                "JOIN delegated_assignments a USING(assignment_id) "
+                "JOIN mesh_tasks origin ON origin.id=a.assignment_id "
+                "JOIN flow_runs f ON f.flow_run_id=a.case_id "
+                "LEFT JOIN case_intakes i ON i.case_id=a.case_id "
+                "LEFT JOIN case_contract_revisions r ON r.case_id=a.case_id AND r.revision=f.active_revision "
+                "WHERE t.id=?",
+                (task_id,),
+            )
+            .fetchone()
+        )
         return dict(row) if row is not None else None
 
-    def resume_assignment(self, case_id: str, assignment_id: str, manager_id: str) -> dict[str, str]:
+    def resume_assignment(
+        self, case_id: str, assignment_id: str, manager_id: str
+    ) -> dict[str, str]:
         """Put the unresolved checkpoint back in the same worker's inbox."""
         now = _now()
         with self._managed_write("resume_assignment") as conn:
@@ -11512,17 +13165,29 @@ class MeshDB:
                 "SELECT a.*, f.status AS case_status, s.status AS worker_status "
                 "FROM delegated_assignments a JOIN flow_runs f ON f.flow_run_id=a.case_id "
                 "JOIN sessions s ON s.session_id=a.worker_session_id "
-                "WHERE a.case_id=? AND a.assignment_id=?", (case_id, assignment_id),
+                "WHERE a.case_id=? AND a.assignment_id=?",
+                (case_id, assignment_id),
             ).fetchone()
             if row is None:
                 raise TurnNotFoundError("assignment not found in this Case")
             if _case_latest_manager(conn, case_id) != manager_id:
                 raise ScopeForbiddenError("only the current Case Manager can resume an assignment")
-            if (row["case_status"] in self._CLOSED_STATUSES or row["state"] != "unresolved"
-                    or row["worker_status"] in ("closed", "cancelled")):
-                raise OwnershipConflictError("resume requires an unresolved assignment and available worker")
+            if (
+                row["case_status"] in self._CLOSED_STATUSES
+                or row["state"] != "unresolved"
+                or row["worker_status"] in ("closed", "cancelled")
+            ):
+                raise OwnershipConflictError(
+                    "resume requires an unresolved assignment and available worker"
+                )
             _agent_inbox.enqueue_assignment(
-                conn, row, _assignment.CONTINUE, row["active_turn_id"], "manager_resume", now, worker=True,
+                conn,
+                row,
+                _assignment.CONTINUE,
+                row["active_turn_id"],
+                "manager_resume",
+                now,
+                worker=True,
             )
             _agent_inbox.rearm_assignment_checkpoint(conn, row["active_turn_id"], now)
             return {"status": "pending", "assignment_id": assignment_id}
@@ -11533,7 +13198,8 @@ class MeshDB:
         with self._managed_write("assignment_disposition") as conn:
             prior = conn.execute(
                 "SELECT d.payload, t.claim_token FROM assignment_dispositions d "
-                "JOIN mesh_tasks t ON t.id=d.turn_id WHERE d.turn_id=?", (report.turn_id,),
+                "JOIN mesh_tasks t ON t.id=d.turn_id WHERE d.turn_id=?",
+                (report.turn_id,),
             ).fetchone()
             if prior is not None:
                 _assignment.require_proof(prior["claim_token"], report.turn_proof)
@@ -11541,7 +13207,11 @@ class MeshDB:
                     raise OwnershipConflictError("turn already recorded a different disposition")
                 return {"status": "accepted", "disposition": report.disposition}
             assignment = _assignment.active_owner(
-                conn, report.session_id, report.node_id, report.turn_id, report.turn_proof,
+                conn,
+                report.session_id,
+                report.node_id,
+                report.turn_id,
+                report.turn_proof,
             )
             if assignment["state"] != "active":
                 raise OwnershipConflictError("assignment is not awaiting this turn's disposition")
@@ -11557,15 +13227,20 @@ class MeshDB:
                     (report.job_id, assignment["assignment_id"]),
                 ).fetchone()
                 if job is None or any(row["id"] != report.job_id for row in outstanding):
-                    raise OwnershipConflictError("yield must identify this assignment's outstanding job")
+                    raise OwnershipConflictError(
+                        "yield must identify this assignment's outstanding job"
+                    )
                 state = "waiting"
                 conn.execute(
                     "UPDATE job_completion_effects SET action_state='pending', action_attempts=0, "
                     "action_error=NULL, updated_at=? WHERE job_id=? AND action_state='dead' "
-                    "AND consumed_at IS NULL", (now, report.job_id),
+                    "AND consumed_at IS NULL",
+                    (now, report.job_id),
                 )
             elif outstanding:
-                raise OwnershipConflictError("record a yield for the outstanding job before reporting")
+                raise OwnershipConflictError(
+                    "record a yield for the outstanding job before reporting"
+                )
             else:
                 state = "continuing" if report.disposition == "continue" else report.disposition
             conn.execute(
@@ -11575,12 +13250,23 @@ class MeshDB:
             conn.execute(
                 "UPDATE delegated_assignments SET state=?, job_id=COALESCE(?,job_id), checkpoint=?, "
                 "report=?, issue=NULL, recovery_used=0, updated_at=? WHERE assignment_id=?",
-                (state, report.job_id, report.summary,
-                 content if state in _assignment.FINAL else None, now, assignment["assignment_id"]),
+                (
+                    state,
+                    report.job_id,
+                    report.summary,
+                    content if state in _assignment.FINAL else None,
+                    now,
+                    assignment["assignment_id"],
+                ),
             )
             if state in _assignment.FINAL:
                 _agent_inbox.enqueue_assignment(
-                    conn, assignment, _assignment.REPORT, assignment["assignment_id"], state, now,
+                    conn,
+                    assignment,
+                    _assignment.REPORT,
+                    assignment["assignment_id"],
+                    state,
+                    now,
                 )
             return {"status": "accepted", "disposition": report.disposition}
 
@@ -11589,10 +13275,10 @@ class MeshDB:
         job_id: str,
         node_id: str,
         label: str,
-        session_id: Optional[str] = None,
-        command: Optional[str] = None,
-        cwd: Optional[str] = None,
-        log_path: Optional[str] = None,
+        session_id: str | None = None,
+        command: str | None = None,
+        cwd: str | None = None,
+        log_path: str | None = None,
         notify: bool = True,
         notify_agent: bool = False,
         *,
@@ -11609,30 +13295,62 @@ class MeshDB:
                 assignment = None
                 request_hash = None
                 if turn_id:
-                    assignment = _assignment.active_owner(conn, session_id or "", node_id, turn_id, turn_proof or "")
-                    if not operation_id or not notify_agent or not (command or "").strip() or attach_pid is not None:
-                        raise OwnershipConflictError("assignment jobs require operation_id and worker continuation")
-                    job_id = producer_turn_id(operation_id, assignment["assignment_id"], 1, prefix="job")
-                    request_hash = _canonical_admission_hash({
-                        "command": command, "label": label, "cwd": cwd, "log_path": log_path,
-                    })
+                    assignment = _assignment.active_owner(
+                        conn, session_id or "", node_id, turn_id, turn_proof or ""
+                    )
+                    if (
+                        not operation_id
+                        or not notify_agent
+                        or not (command or "").strip()
+                        or attach_pid is not None
+                    ):
+                        raise OwnershipConflictError(
+                            "assignment jobs require operation_id and worker continuation"
+                        )
+                    job_id = producer_turn_id(
+                        operation_id, assignment["assignment_id"], 1, prefix="job"
+                    )
+                    request_hash = _canonical_admission_hash(
+                        {
+                            "command": command,
+                            "label": label,
+                            "cwd": cwd,
+                            "log_path": log_path,
+                        }
+                    )
                     prior = conn.execute(
-                        "SELECT assignment_request_hash FROM jobs WHERE id=?", (job_id,),
+                        "SELECT assignment_request_hash FROM jobs WHERE id=?",
+                        (job_id,),
                     ).fetchone()
                     if prior is not None:
                         if prior["assignment_request_hash"] != request_hash:
-                            raise OwnershipConflictError("job operation_id reused for different work")
+                            raise OwnershipConflictError(
+                                "job operation_id reused for different work"
+                            )
                         return job_id
-                    if assignment["state"] != "active" or conn.execute(
-                        "SELECT 1 FROM jobs WHERE assignment_id=? AND assignment_result_turn_id IS NULL LIMIT 1",
-                        (assignment["assignment_id"],),
-                    ).fetchone() is not None:
-                        raise OwnershipConflictError("assignment already has outstanding work for this turn")
-                elif session_id and conn.execute(
-                    "SELECT 1 FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
-                    "AND status='running' AND assignment_id IS NOT NULL", (session_id,),
-                ).fetchone() is not None:
-                    raise ScopeForbiddenError("assignment job requires the current controller turn_id")
+                    if (
+                        assignment["state"] != "active"
+                        or conn.execute(
+                            "SELECT 1 FROM jobs WHERE assignment_id=? AND assignment_result_turn_id IS NULL LIMIT 1",
+                            (assignment["assignment_id"],),
+                        ).fetchone()
+                        is not None
+                    ):
+                        raise OwnershipConflictError(
+                            "assignment already has outstanding work for this turn"
+                        )
+                elif (
+                    session_id
+                    and conn.execute(
+                        "SELECT 1 FROM mesh_tasks WHERE session_id=? AND queue_protocol=1 "
+                        "AND status='running' AND assignment_id IS NOT NULL",
+                        (session_id,),
+                    ).fetchone()
+                    is not None
+                ):
+                    raise ScopeForbiddenError(
+                        "assignment job requires the current controller turn_id"
+                    )
                 conn.execute(
                     """
                     INSERT INTO jobs
@@ -11643,19 +13361,38 @@ class MeshDB:
                     VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        job_id, session_id, node_id, label, command, cwd, now, time.time(), log_path,
-                        int(notify and assignment is None), int(notify_agent), now, now,
-                        assignment["assignment_id"] if assignment else None, turn_id, request_hash,
-                        attach_pid, 0 if attach_pid is not None else None,
+                        job_id,
+                        session_id,
+                        node_id,
+                        label,
+                        command,
+                        cwd,
+                        now,
+                        time.time(),
+                        log_path,
+                        int(notify and assignment is None),
+                        int(notify_agent),
+                        now,
+                        now,
+                        assignment["assignment_id"] if assignment else None,
+                        turn_id,
+                        request_hash,
+                        attach_pid,
+                        0 if attach_pid is not None else None,
                     ),
                 )
                 if assignment is not None:
-                    conn.execute("UPDATE jobs SET launch_case_id=? WHERE id=?", (assignment["case_id"], job_id))
+                    conn.execute(
+                        "UPDATE jobs SET launch_case_id=? WHERE id=?",
+                        (assignment["case_id"], job_id),
+                    )
                     conn.execute(
                         "UPDATE delegated_assignments SET job_id=?, updated_at=? WHERE assignment_id=?",
                         (job_id, now, assignment["assignment_id"]),
                     )
-                    _agent_inbox.enqueue_assignment(conn, assignment, _assignment.PROGRESS, job_id, "launched", now)
+                    _agent_inbox.enqueue_assignment(
+                        conn, assignment, _assignment.PROGRESS, job_id, "launched", now
+                    )
                 return job_id
         except (ScopeForbiddenError, OwnershipConflictError):
             raise
@@ -11691,17 +13428,18 @@ class MeshDB:
             ).fetchone()
             if job is None or not job["session_id"] or job["session_id"] == manager_id:
                 return {"ok": False, "reason": "not_a_worker_job_launched_in_this_case"}
-            return _agent_inbox.watch_job(conn, case_id, job_id, manager_id,
-                                          job["session_id"], job["status"], _now())
+            return _agent_inbox.watch_job(
+                conn, case_id, job_id, manager_id, job["session_id"], job["status"], _now()
+            )
 
     def start_job(
         self,
         job_id: str,
         pid: int,
         pgid: int,
-        log_path: Optional[str] = None,
-        started_epoch: Optional[float] = None,
-        observed_command: Optional[str] = None,
+        log_path: str | None = None,
+        started_epoch: float | None = None,
+        observed_command: str | None = None,
     ) -> None:
         """Record PID/PGID for a spawned job."""
         now = _now()
@@ -11720,10 +13458,15 @@ class MeshDB:
                     WHERE id = ?
                     """,
                     (
-                        pid, pgid, log_path,
-                        started_epoch, now,
-                        observed_command, started_epoch,
-                        now, job_id,
+                        pid,
+                        pgid,
+                        log_path,
+                        started_epoch,
+                        now,
+                        observed_command,
+                        started_epoch,
+                        now,
+                        job_id,
                     ),
                 )
         except Exception as e:
@@ -11733,9 +13476,9 @@ class MeshDB:
         self,
         job_id: str,
         *,
-        checked_at: Optional[str] = None,
-        observed_command: Optional[str] = None,
-        observed_started_epoch: Optional[float] = None,
+        checked_at: str | None = None,
+        observed_command: str | None = None,
+        observed_started_epoch: float | None = None,
         probe_error: str = "",
     ) -> None:
         """Persist the worker's latest process-identity probe for a running job."""
@@ -11804,27 +13547,30 @@ class MeshDB:
             )
 
     def job_node_matches(self, job_id: str, node_id: str) -> bool | None:
-        row = self._conn().execute(
-            "SELECT node_id = ? FROM jobs WHERE id = ?", (node_id, job_id),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT node_id = ? FROM jobs WHERE id = ?",
+                (node_id, job_id),
+            )
+            .fetchone()
+        )
         return bool(row[0]) if row is not None else None
 
-    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM jobs WHERE id = ?", (job_id,)
-        ).fetchone()
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
 
     def list_jobs(
         self,
-        node_id: Optional[str] = None,
-        status: Optional[str] = None,
-        session_id: Optional[str] = None,
-        ownership: Optional[str] = None,
+        node_id: str | None = None,
+        status: str | None = None,
+        session_id: str | None = None,
+        ownership: str | None = None,
         limit: int = 20,
-    ) -> List[Dict[str, Any]]:
-        clauses: List[str] = []
-        params: List[Any] = []
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
         if node_id:
             clauses.append("node_id = ?")
             params.append(node_id)
@@ -11851,8 +13597,10 @@ class MeshDB:
         # so the UI can render them honestly — with an "orphaned" marker instead of a
         # dead session link — no matter which view surfaces them. Correlated subquery,
         # no extra round-trip; the flag is additive so other callers ignore it.
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT jobs.*, completion.consumed_at,
                    CASE
                      WHEN jobs.session_id IS NOT NULL
@@ -11865,8 +13613,10 @@ class MeshDB:
             FROM jobs LEFT JOIN job_completion_effects completion ON completion.job_id=jobs.id
             {where} ORDER BY created_at DESC LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [{k: v for k, v in dict(r).items() if k != "completion_enrolled"} for r in rows]
 
     def running_job_sessions(self, session_ids: list[str]) -> set[str]:
@@ -11874,18 +13624,23 @@ class MeshDB:
         ids: list[str] = sorted({sid for sid in session_ids if sid})
         out: set[str] = set()
         for start in range(0, len(ids), 500):
-            chunk: list[str] = ids[start:start + 500]
+            chunk: list[str] = ids[start : start + 500]
             marks: str = ",".join("?" for _ in chunk)
-            rows = self._conn().execute(
-                f"SELECT DISTINCT session_id FROM jobs "
-                f"WHERE status='running' AND session_id IN ({marks})", chunk,
-            ).fetchall()
+            rows = (
+                self._conn()
+                .execute(
+                    f"SELECT DISTINCT session_id FROM jobs "
+                    f"WHERE status='running' AND session_id IN ({marks})",
+                    chunk,
+                )
+                .fetchall()
+            )
             out.update(str(row["session_id"]) for row in rows)
         return out
 
     def list_jobs_for_sessions(
-        self, session_ids: List[str], limit: int = 200
-    ) -> List[Dict[str, Any]]:
+        self, session_ids: list[str], limit: int = 200
+    ) -> list[dict[str, Any]]:
         """[Cockpit] All jobs owned by ANY of `session_ids` in one query (no N+1).
 
         Used by the Case roster: a Case's sessions (manager + workers) are the join
@@ -11895,8 +13650,10 @@ class MeshDB:
         if not session_ids:
             return []
         placeholders = ",".join("?" for _ in session_ids)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT jobs.*,
                    CASE
                      WHEN jobs.session_id IS NOT NULL
@@ -11910,13 +13667,13 @@ class MeshDB:
             WHERE jobs.session_id IN ({placeholders})
             ORDER BY created_at DESC LIMIT ?
             """,
-            [*session_ids, limit],
-        ).fetchall()
+                [*session_ids, limit],
+            )
+            .fetchall()
+        )
         return [{k: v for k, v in dict(r).items() if k != "completion_enrolled"} for r in rows]
 
-    def get_session_token_totals(
-        self, session_ids: List[str]
-    ) -> Dict[str, Dict[str, int]]:
+    def get_session_token_totals(self, session_ids: list[str]) -> dict[str, dict[str, int]]:
         """[Cockpit] Batched per-session token totals (no N+1, no double-count).
 
         Authoritative per-request token columns live in llm_model_requests (one
@@ -11941,8 +13698,10 @@ class MeshDB:
         if not session_ids:
             return {}
         placeholders = ",".join("?" for _ in session_ids)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT t.session_id AS session_id,
                    COALESCE(SUM({_COST_INPUT_EXPR}), 0)              AS input,
                    COALESCE(SUM(r.output_tokens), 0)                 AS output,
@@ -11955,9 +13714,11 @@ class MeshDB:
             HAVING COUNT(r.input_tokens) + COUNT(r.output_tokens)
                  + COUNT(r.cache_read_tokens) + COUNT(r.cache_creation_tokens) > 0
             """,
-            list(session_ids),
-        ).fetchall()
-        out: Dict[str, Dict[str, int]] = {}
+                list(session_ids),
+            )
+            .fetchall()
+        )
+        out: dict[str, dict[str, int]] = {}
         for r in rows:
             d = dict(r)
             d["total"] = (
@@ -11971,8 +13732,10 @@ class MeshDB:
 
     def session_usage_incomplete(self, session_id: str) -> bool:
         """Detect missing counters for this session with indexed, bounded-output reads."""
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT EXISTS (
                 SELECT 1
                 FROM llm_turns t
@@ -11999,26 +13762,40 @@ class MeshDB:
                   AND NOT EXISTS (SELECT 1 FROM llm_turns t WHERE t.turn_id = m.id)
             )
             """,
-            (session_id, session_id, session_id),
-        ).fetchone()
+                (session_id, session_id, session_id),
+            )
+            .fetchone()
+        )
         return bool(row[0])
 
-    def session_provider_cost(self, session_id: str) -> Dict[str, Any]:
+    def session_provider_cost(self, session_id: str) -> dict[str, Any]:
         """Sum normalized per-turn SDK estimates with honest partial coverage."""
-        row = self._conn().execute(
-            """SELECT COUNT(*) AS turns,
+        row = (
+            self._conn()
+            .execute(
+                """SELECT COUNT(*) AS turns,
                       COUNT(json_extract(metrics_json, '$.provider_reported_cost_usd')) AS priced_turns,
                       SUM(json_extract(metrics_json, '$.provider_reported_cost_usd')) AS usd
                FROM llm_turns WHERE session_id = ? AND COALESCE(final_status, '') != 'withdrawn'""",
-            (session_id,),
-        ).fetchone()
-        return {"usd": row["usd"], "priced_turns": row["priced_turns"], "turns": row["turns"],
-                "coverage": "complete" if row["turns"] and row["turns"] == row["priced_turns"] else "partial"}
+                (session_id,),
+            )
+            .fetchone()
+        )
+        return {
+            "usd": row["usd"],
+            "priced_turns": row["priced_turns"],
+            "turns": row["turns"],
+            "coverage": "complete"
+            if row["turns"] and row["turns"] == row["priced_turns"]
+            else "partial",
+        }
 
-    def session_recovery_evidence(self, session_id: str) -> List[Dict[str, Any]]:
+    def session_recovery_evidence(self, session_id: str) -> list[dict[str, Any]]:
         """One bounded join links old/new sessions, durable estimates and actual turns."""
-        rows = self._conn().execute(
-            """WITH related(session_id) AS MATERIALIZED (
+        rows = (
+            self._conn()
+            .execute(
+                """WITH related(session_id) AS MATERIALIZED (
                    SELECT ? UNION SELECT session_id FROM (
                        SELECT session_id FROM sessions INDEXED BY idx_sessions_continued_from
                        WHERE continued_from = ? AND continued_from IS NOT NULL LIMIT 100
@@ -12040,32 +13817,44 @@ class MeshDB:
                LEFT JOIN llm_turns t ON t.turn_id = turn.id
                WHERE token.action IN (?, ?)
                ORDER BY turn.created_at DESC LIMIT 20""",
-            (session_id, session_id, RESPAWN_ACTION, QUOTA_RESUME_ACTION),
-        ).fetchall()
+                (session_id, session_id, RESPAWN_ACTION, QUOTA_RESUME_ACTION),
+            )
+            .fetchall()
+        )
         return [dict(row) for row in rows]
 
-    def latest_context_observation(self, session_id: str) -> Optional[Dict[str, Any]]:
+    def latest_context_observation(self, session_id: str) -> dict[str, Any] | None:
         """Latest turn only: a missing measurement must not revive pre-compact context."""
-        row = self._conn().execute(
-            """SELECT metrics_json, requested_model, observed_models, backend, projection_version,
+        row = (
+            self._conn()
+            .execute(
+                """SELECT metrics_json, requested_model, observed_models, backend, projection_version,
                       COALESCE(ended_at, started_at, created_at) AS observed_at
                FROM llm_turns WHERE session_id = ? AND COALESCE(final_status, '') != 'withdrawn'
                ORDER BY COALESCE(started_at, created_at) DESC, turn_id DESC LIMIT 1""",
-            (session_id,),
-        ).fetchone()
+                (session_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         from src.services.context_economics import context_metrics
+
         metrics = context_metrics({**dict(row), "metrics": json.loads(row["metrics_json"] or "{}")})
         models = json.loads(row["observed_models"] or "[]")
         model = models[0] if len(models) == 1 else None if models else row["requested_model"]
-        return {"context_tokens": metrics.get("turn_exit_context_tokens"),
-                "context_window_tokens": metrics.get("context_window_tokens"),
-                "model": model, "observed_at": row["observed_at"]}
+        return {
+            "context_tokens": metrics.get("turn_exit_context_tokens"),
+            "context_window_tokens": metrics.get("context_window_tokens"),
+            "model": model,
+            "observed_at": row["observed_at"],
+        }
 
     def recent_cache_write(
-        self, session_id: str, turns: Optional[int] = None,
-    ) -> Optional[Dict[str, Any]]:
+        self,
+        session_id: str,
+        turns: int | None = None,
+    ) -> dict[str, Any] | None:
         """[quota-resume] The LARGEST prompt-cache write this session ever
         performed — the only observed quantity that answers "what does resuming
         this conversation cost?".
@@ -12091,8 +13880,10 @@ class MeshDB:
         session. ``is_duplicate=0`` so a retried invocation cannot double-count.
         Returns ``{cache_creation, model, observed_at}`` or None."""
         if turns is not None:
-            rows = self._conn().execute(
-                """
+            rows = (
+                self._conn()
+                .execute(
+                    """
                 SELECT r.cache_creation_tokens AS cache_creation,
                        r.model                 AS model,
                        COALESCE(t.ended_at, t.created_at) AS observed_at
@@ -12105,8 +13896,10 @@ class MeshDB:
                 JOIN llm_model_requests r ON r.turn_id = t.turn_id
                 WHERE r.is_duplicate = 0
                 """,
-                (session_id, max(1, int(turns))),
-            ).fetchall()
+                    (session_id, max(1, int(turns))),
+                )
+                .fetchall()
+            )
             if not rows:
                 return None
             best = max(rows, key=lambda r: int(r["cache_creation"] or 0))
@@ -12119,8 +13912,10 @@ class MeshDB:
         # index or reorder these joins — without the session_id index SQLite
         # falls back to a full scan of llm_model_requests, and this runs on the
         # UI-polled resume-state path.
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT r.cache_creation_tokens AS cache_creation,
                    r.model                 AS model,
                    COALESCE(t.ended_at, t.created_at) AS observed_at
@@ -12130,8 +13925,10 @@ class MeshDB:
             ORDER BY r.cache_creation_tokens DESC
             LIMIT 1
             """,
-            (session_id,),
-        ).fetchone()
+                (session_id,),
+            )
+            .fetchone()
+        )
         return dict(row) if row is not None else None
 
     # ------------------------------------------------------------------
@@ -12146,11 +13943,11 @@ class MeshDB:
         *,
         dimension: str,
         granularity: str = "day",
-        from_ts: Optional[str] = None,
-        to_ts: Optional[str] = None,
-        repo_path: Optional[str] = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+        repo_path: str | None = None,
         limit: int = 1000,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Per (time-bucket, dimension, model) token rows — the explorer fuel.
 
         One bounded GROUP BY over llm_model_requests joined to their turn/session
@@ -12169,7 +13966,7 @@ class MeshDB:
             else "''"
         )
         where = ["r.is_duplicate = 0", "t.session_id IS NOT NULL"]
-        params: List[Any] = []
+        params: list[Any] = []
         if from_ts:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) >= ?")
             params.append(from_ts)
@@ -12180,8 +13977,10 @@ class MeshDB:
             where.append("s.repo_path = ?")
             params.append(repo_path)
         params.append(max(1, min(int(limit), 100_000)))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT {bucket_expr} AS bucket,
                    {dim_expr} AS dim,
                    COALESCE(NULLIF(r.model, ''), '') AS model,
@@ -12194,13 +13993,15 @@ class MeshDB:
             FROM llm_turns t
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
             LEFT JOIN sessions s ON s.session_id = t.session_id
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             GROUP BY bucket, dim, r.model
             ORDER BY bucket, dim, model
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def cost_case_rows(self, flow_run_id: str) -> Generator[dict[str, Any], None, None]:
@@ -12241,16 +14042,16 @@ class MeshDB:
     def cost_session_model_rows(
         self,
         *,
-        from_ts: Optional[str] = None,
-        to_ts: Optional[str] = None,
-        repo_path: Optional[str] = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+        repo_path: str | None = None,
         limit: int = 5000,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Per (session, model) token rows within a window — the top-spenders
         fuel. The assembler prices per model, rolls each session up, and sorts by
         USD. Bounded (LIMIT) so the read stays cheap on a grown DB."""
         where = ["r.is_duplicate = 0", "t.session_id IS NOT NULL"]
-        params: List[Any] = []
+        params: list[Any] = []
         if from_ts:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) >= ?")
             params.append(from_ts)
@@ -12261,8 +14062,10 @@ class MeshDB:
             where.append("s.repo_path = ?")
             params.append(repo_path)
         params.append(max(1, min(int(limit), 100_000)))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT t.session_id AS session_id,
                    COALESCE(NULLIF(r.model, ''), '') AS model,
                    SUM({_COST_INPUT_EXPR})                            AS input,
@@ -12275,35 +14078,39 @@ class MeshDB:
             FROM llm_turns t
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
             LEFT JOIN sessions s ON s.session_id = t.session_id
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             GROUP BY t.session_id, r.model
             ORDER BY (SUM({_COST_INPUT_EXPR}) + COALESCE(SUM(r.output_tokens), 0)) DESC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def cost_unattributed(
         self,
         *,
-        from_ts: Optional[str] = None,
-        to_ts: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Per-model tokens on turns with NO session_id (not attributable to any
         session/project). Surfaced honestly as an ``unattributed`` bucket rather
         than silently dropped (the audit found 26 orphan-session + 14 no-session
         turns ≈ 11M tokens, ~0.2%)."""
         where = ["r.is_duplicate = 0", "t.session_id IS NULL"]
-        params: List[Any] = []
+        params: list[Any] = []
         if from_ts:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) >= ?")
             params.append(from_ts)
         if to_ts:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) <= ?")
             params.append(to_ts)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT COALESCE(NULLIF(r.model, ''), '') AS model,
                    SUM({_COST_INPUT_EXPR})                            AS input,
                    SUM(COALESCE(r.output_tokens, 0))                  AS output,
@@ -12311,25 +14118,27 @@ class MeshDB:
                    SUM(COALESCE(r.cache_creation_tokens, 0))          AS cache_creation
             FROM llm_turns t
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             GROUP BY r.model
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def list_cost_projects(
         self,
         *,
-        from_ts: Optional[str] = None,
-        to_ts: Optional[str] = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
         limit: int = 200,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Distinct repo_paths with usage — the project-filter dropdown fuel,
         ordered by total tokens so the spenders float to the top. Rows also carry
         the per-project token rollup for the dashboard's spend-by-project card."""
         where = ["r.is_duplicate = 0", "t.session_id IS NOT NULL"]
-        params: List[Any] = []
+        params: list[Any] = []
         if from_ts:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) >= ?")
             params.append(from_ts)
@@ -12337,8 +14146,10 @@ class MeshDB:
             where.append("COALESCE(r.started_at, t.started_at, t.created_at) <= ?")
             params.append(to_ts)
         params.append(max(1, min(int(limit), 1000)))
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT COALESCE(NULLIF(s.repo_path, ''), '<no repo path>') AS repo_path,
                    SUM({_COST_INPUT_EXPR})                            AS input,
                    SUM(COALESCE(r.output_tokens, 0))                  AS output,
@@ -12347,19 +14158,19 @@ class MeshDB:
             FROM llm_turns t
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
             LEFT JOIN sessions s ON s.session_id = t.session_id
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             GROUP BY s.repo_path
             ORDER BY (SUM({_COST_INPUT_EXPR}) + COALESCE(SUM(r.output_tokens), 0)
                       + COALESCE(SUM(r.cache_read_tokens), 0)) DESC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
-    def get_session_turn_counts(
-        self, session_ids: List[str]
-    ) -> Dict[str, int]:
+    def get_session_turn_counts(self, session_ids: list[str]) -> dict[str, int]:
         """[Cockpit] Batched turn count per session (no N+1). Counts ALL turns
         (including ones with no model-request row yet, e.g. an in-flight turn), so
         it is an honest activity depth — the operator's "was the manager shallow?"
@@ -12367,23 +14178,31 @@ class MeshDB:
         if not session_ids:
             return {}
         placeholders = ",".join("?" for _ in session_ids)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT session_id, COUNT(*) AS turn_count
             FROM llm_turns WHERE session_id IN ({placeholders})
               AND COALESCE(final_status, '') != 'withdrawn'
             GROUP BY session_id
             """,
-            list(session_ids),
-        ).fetchall()
+                list(session_ids),
+            )
+            .fetchall()
+        )
         return {r["session_id"]: r["turn_count"] for r in rows}
 
-    def get_terminal_jobs_since(self, since: str) -> List[Dict[str, Any]]:
+    def get_terminal_jobs_since(self, since: str) -> list[dict[str, Any]]:
         """Return jobs that reached a terminal state after `since`."""
-        rows = self._conn().execute(
-            "SELECT * FROM jobs WHERE updated_at > ? AND status IN ('done', 'failed', 'lost')",
-            (since,),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM jobs WHERE updated_at > ? AND status IN ('done', 'failed', 'lost')",
+                (since,),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def job_completion_page(self, after_id: str = "", limit: int = 25) -> dict[str, JsonValue]:
@@ -12396,22 +14215,30 @@ class MeshDB:
         from .job_completion import JOB_COMPLETION_BATCH, compact_job
 
         limit = max(1, min(int(limit), JOB_COMPLETION_BATCH))
-        rows = self._conn().execute(
-            "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
-            "substr(label,1,512) AS label, status, exit_code, "
-            "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
-            "FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
-            "AND (notify=1 OR notify_agent=1) AND id > ? ORDER BY id LIMIT ?",
-            (after_id, limit),
-        ).fetchall()
-        return {"jobs": [compact_job(dict(r)).model_dump(mode="json") for r in rows],
-                "next_cursor": str(rows[-1]["id"]) if len(rows) == limit else None}
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
+                "substr(label,1,512) AS label, status, exit_code, "
+                "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
+                "FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
+                "AND (notify=1 OR notify_agent=1) AND id > ? ORDER BY id LIMIT ?",
+                (after_id, limit),
+            )
+            .fetchall()
+        )
+        return {
+            "jobs": [compact_job(dict(r)).model_dump(mode="json") for r in rows],
+            "next_cursor": str(rows[-1]["id"]) if len(rows) == limit else None,
+        }
 
     def stage_job_completion(self, job: dict[str, JsonValue], source: str = "local") -> None:
         """Immutable delivery intent, separate from either effect's acknowledgement."""
         self.stage_job_completions([job], source)
 
-    def stage_job_completions(self, jobs: list[dict[str, JsonValue]], source: str = "local") -> None:
+    def stage_job_completions(
+        self, jobs: list[dict[str, JsonValue]], source: str = "local"
+    ) -> None:
         from .job_completion import JOB_COMPLETION_BATCH, compact_job
 
         if source not in ("local", "remote") or len(jobs) > JOB_COMPLETION_BATCH:
@@ -12424,56 +14251,80 @@ class MeshDB:
                 "INSERT OR IGNORE INTO job_completion_effects "
                 "(job_id, source, payload, notification_state, action_state, updated_at) "
                 "VALUES (?, ?, ?, ?, 'pending', ?)",
-                [(j.id, source, j.model_dump_json(), "pending" if j.notify else "done", _now())
-                 for j in snapshots if j.notify or j.notify_agent],
+                [
+                    (j.id, source, j.model_dump_json(), "pending" if j.notify else "done", _now())
+                    for j in snapshots
+                    if j.notify or j.notify_agent
+                ],
             )
 
     def stage_local_job_completions(self, limit: int = 25) -> int:
         """One bounded discovery SELECT plus batched inserts; no timestamp cursor."""
         from .job_completion import JOB_COMPLETION_BATCH
 
-        rows = self._conn().execute(
-            "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
-            "substr(label,1,512) AS label, status, exit_code, "
-            "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
-            "FROM jobs j WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
-            "AND (notify=1 OR notify_agent=1) AND NOT EXISTS "
-            "(SELECT 1 FROM job_completion_effects e WHERE e.job_id=j.id) "
-            "ORDER BY id LIMIT ?", (max(1, min(int(limit), JOB_COMPLETION_BATCH)),),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
+                "substr(label,1,512) AS label, status, exit_code, "
+                "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
+                "FROM jobs j WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
+                "AND (notify=1 OR notify_agent=1) AND NOT EXISTS "
+                "(SELECT 1 FROM job_completion_effects e WHERE e.job_id=j.id) "
+                "ORDER BY id LIMIT ?",
+                (max(1, min(int(limit), JOB_COMPLETION_BATCH)),),
+            )
+            .fetchall()
+        )
         if not rows:
             return 0
         self.stage_job_completions([dict(r) for r in rows])
         return len(rows)
 
-    def pending_job_completions(self, *, include_remote: bool = False, limit: int = 25) -> list[str]:
+    def pending_job_completions(
+        self, *, include_remote: bool = False, limit: int = 25
+    ) -> list[str]:
         from .job_completion import JOB_COMPLETION_BATCH
 
-        rows = self._conn().execute(
-            "SELECT e.job_id FROM job_completion_effects e "
-            "LEFT JOIN jobs j ON j.id=e.job_id "
-            "LEFT JOIN delegated_assignments a ON a.assignment_id=j.assignment_id "
-            "LEFT JOIN mesh_tasks t ON t.id=a.active_turn_id "
-            "LEFT JOIN flow_runs f ON f.flow_run_id=a.case_id "
-            "WHERE (e.notification_state='pending' OR e.action_state='pending') "
-            "AND (e.lease_until IS NULL OR e.lease_until <= ?) AND (e.source='local' OR ?) "
-            "AND (a.assignment_id IS NULL OR j.assignment_result_turn_id IS NOT NULL "
-            "OR f.status IN ('closed','cancelled') "
-            "OR (a.state='waiting' AND a.job_id=j.id AND t.status='completed')) "
-            "ORDER BY e.updated_at, e.job_id LIMIT ?",
-            (time.time(), int(include_remote), max(1, min(int(limit), JOB_COMPLETION_BATCH))),
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT e.job_id FROM job_completion_effects e "
+                "LEFT JOIN jobs j ON j.id=e.job_id "
+                "LEFT JOIN delegated_assignments a ON a.assignment_id=j.assignment_id "
+                "LEFT JOIN mesh_tasks t ON t.id=a.active_turn_id "
+                "LEFT JOIN flow_runs f ON f.flow_run_id=a.case_id "
+                "WHERE (e.notification_state='pending' OR e.action_state='pending') "
+                "AND (e.lease_until IS NULL OR e.lease_until <= ?) AND (e.source='local' OR ?) "
+                "AND (a.assignment_id IS NULL OR j.assignment_result_turn_id IS NOT NULL "
+                "OR f.status IN ('closed','cancelled') "
+                "OR (a.state='waiting' AND a.job_id=j.id AND t.status='completed')) "
+                "ORDER BY e.updated_at, e.job_id LIMIT ?",
+                (time.time(), int(include_remote), max(1, min(int(limit), JOB_COMPLETION_BATCH))),
+            )
+            .fetchall()
+        )
         return [str(r[0]) for r in rows]
 
     def get_job_completion(self, job_id: str) -> dict[str, JsonValue] | None:
-        row = self._conn().execute(
-            "SELECT * FROM job_completion_effects WHERE job_id=?", (job_id,),
-        ).fetchone()
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM job_completion_effects WHERE job_id=?",
+                (job_id,),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def consume_job_result(
-        self, job_id: str, session_id: str, node_id: str, *,
-        turn_id: str | None = None, turn_proof: str | None = None,
+        self,
+        job_id: str,
+        session_id: str,
+        node_id: str,
+        *,
+        turn_id: str | None = None,
+        turn_proof: str | None = None,
     ) -> dict[str, JsonValue]:
         """Read bounded evidence and consume a terminal result in one transaction.
 
@@ -12489,7 +14340,8 @@ class MeshDB:
                 "SELECT id, session_id, node_id, substr(label,1,512) AS label, "
                 "status, exit_code, substr(COALESCE(tail,''),-1500) AS tail, "
                 "substr(COALESCE(log_path,''),1,1000) AS log_path, notify, notify_agent, assignment_id "
-                "FROM jobs WHERE id=?", (job_id,),
+                "FROM jobs WHERE id=?",
+                (job_id,),
             ).fetchone()
             if row is None:
                 raise TurnNotFoundError("job not found", job_id=job_id)
@@ -12498,7 +14350,9 @@ class MeshDB:
             result: dict[str, JsonValue] = dict(row)
             result["consumed"] = False
             if row["assignment_id"] is not None:
-                owner = _assignment.active_owner(conn, session_id, node_id, turn_id or "", turn_proof or "")
+                owner = _assignment.active_owner(
+                    conn, session_id, node_id, turn_id or "", turn_proof or ""
+                )
                 if owner["assignment_id"] != row["assignment_id"]:
                     raise ScopeForbiddenError("job result belongs to a different assignment")
                 # Observing an assigned result cannot retire its continuation.
@@ -12508,11 +14362,15 @@ class MeshDB:
             snapshot = compact_job(result)
             wake_id = producer_turn_id(f"watched:{job_id}", session_id, 1, prefix="jturn")
             wake = conn.execute(
-                "SELECT status, revision, started_at FROM mesh_tasks WHERE id=?", (wake_id,),
+                "SELECT status, revision, started_at FROM mesh_tasks WHERE id=?",
+                (wake_id,),
             ).fetchone()
             if wake is not None and (
                 wake["status"] in ("running", "recovery_required")
-                or (wake["status"] in ("queued", "pending", "claimed") and wake["started_at"] is not None)
+                or (
+                    wake["status"] in ("queued", "pending", "claimed")
+                    and wake["started_at"] is not None
+                )
             ):
                 raise OwnershipConflictError(
                     "job result is already being delivered by a running continuation",
@@ -12560,20 +14418,33 @@ class MeshDB:
             )
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
                 return None
-            return dict(conn.execute("SELECT * FROM job_completion_effects WHERE job_id=?", (job_id,)).fetchone())
+            return dict(
+                conn.execute(
+                    "SELECT * FROM job_completion_effects WHERE job_id=?", (job_id,)
+                ).fetchone()
+            )
 
     def _assignment_job_unavailable(self, conn: sqlite3.Connection, job_id: str, now: str) -> None:
         assignment = self._watched_assignment(conn, job_id)
-        if (assignment is None or assignment["state"] != "waiting" or assignment["job_id"] != job_id
-                or assignment["case_status"] in self._CLOSED_STATUSES):
+        if (
+            assignment is None
+            or assignment["state"] != "waiting"
+            or assignment["job_id"] != job_id
+            or assignment["case_status"] in self._CLOSED_STATUSES
+        ):
             return
         conn.execute(
             "UPDATE delegated_assignments SET state='unresolved', issue='job_continuation_unavailable', "
-            "updated_at=? WHERE assignment_id=?", (now, assignment["assignment_id"]),
+            "updated_at=? WHERE assignment_id=?",
+            (now, assignment["assignment_id"]),
         )
         _agent_inbox.enqueue_assignment(
-            conn, assignment, _assignment.PROGRESS, f"{job_id}-unavailable",
-            "job_continuation_unavailable", now,
+            conn,
+            assignment,
+            _assignment.PROGRESS,
+            f"{job_id}-unavailable",
+            "job_continuation_unavailable",
+            now,
         )
 
     def begin_job_effect(self, job_id: str, token: str, effect: str) -> bool:
@@ -12602,19 +14473,30 @@ class MeshDB:
             )
             return conn.execute("SELECT changes()").fetchone()[0] == 1
 
-    def finish_job_effect(self, job_id: str, token: str, effect: str, state: str, error: str = "") -> bool:
+    def finish_job_effect(
+        self, job_id: str, token: str, effect: str, state: str, error: str = ""
+    ) -> bool:
         if effect not in ("notification", "action") or state not in ("pending", "done", "dead"):
             raise ValueError("invalid job effect transition")
-        state_expr: str = "CASE WHEN consumed_at IS NOT NULL THEN 'done' ELSE ? END" if effect == "action" else "?"
-        error_expr: str = "CASE WHEN consumed_at IS NOT NULL THEN NULL ELSE ? END" if effect == "action" else "?"
+        state_expr: str = (
+            "CASE WHEN consumed_at IS NOT NULL THEN 'done' ELSE ? END"
+            if effect == "action"
+            else "?"
+        )
+        error_expr: str = (
+            "CASE WHEN consumed_at IS NOT NULL THEN NULL ELSE ? END" if effect == "action" else "?"
+        )
         with self._managed_write("finish_job_effect") as conn:
             now = _now()
-            changed = conn.execute(
-                f"UPDATE job_completion_effects SET {effect}_state={state_expr}, "
-                f"{effect}_error={error_expr}, updated_at=? "
-                "WHERE job_id=? AND lease_token=? AND lease_until > ?",
-                (state, error[:500] or None, now, job_id, token, time.time()),
-            ).rowcount == 1
+            changed = (
+                conn.execute(
+                    f"UPDATE job_completion_effects SET {effect}_state={state_expr}, "
+                    f"{effect}_error={error_expr}, updated_at=? "
+                    "WHERE job_id=? AND lease_token=? AND lease_until > ?",
+                    (state, error[:500] or None, now, job_id, token, time.time()),
+                ).rowcount
+                == 1
+            )
             if changed and effect == "action" and state == "dead":
                 self._assignment_job_unavailable(conn, job_id, now)
             return changed
@@ -12631,26 +14513,33 @@ class MeshDB:
 
     def release_job_completion(self, job_id: str, token: str) -> None:
         with self._managed_write("release_job_completion") as conn:
-            conn.execute("UPDATE job_completion_effects SET lease_until=NULL, lease_token=NULL "
-                         "WHERE job_id=? AND lease_token=?", (job_id, token))
+            conn.execute(
+                "UPDATE job_completion_effects SET lease_until=NULL, lease_token=NULL "
+                "WHERE job_id=? AND lease_token=?",
+                (job_id, token),
+            )
 
-    def get_running_jobs_for_node(self, node_id: str) -> List[Dict[str, Any]]:
-        rows = self._conn().execute(
-            "SELECT * FROM jobs WHERE node_id = ? AND status = 'running'",
-            (node_id,),
-        ).fetchall()
+    def get_running_jobs_for_node(self, node_id: str) -> list[dict[str, Any]]:
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM jobs WHERE node_id = ? AND status = 'running'",
+                (node_id,),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Mesh health samples (M5)
     # ------------------------------------------------------------------
 
-    def record_mesh_health_sample(self, source: str = "manual") -> Dict[str, Any]:
+    def record_mesh_health_sample(self, source: str = "manual") -> dict[str, Any]:
         """Append one aggregate mesh health sample and enforce retention."""
         snapshot = self.stats()
         mesh_load = snapshot.get("mesh_load") or {}
         sampled_at: str = _now()
-        row: Dict[str, Any] = {
+        row: dict[str, Any] = {
             "sampled_at": sampled_at,
             "source": source,
             "sessions_busy": int(snapshot.get("sessions_busy") or 0),
@@ -12665,7 +14554,9 @@ class MeshDB:
             "stale_busy_sessions": int(mesh_load.get("stale_busy_sessions") or 0),
             "nodes_with_live_state": int(mesh_load.get("nodes_with_live_state") or 0),
             "nodes_without_live_state": int(mesh_load.get("nodes_without_live_state") or 0),
-            "stale_live_state_nodes_json": json.dumps(mesh_load.get("stale_live_state_nodes") or []),
+            "stale_live_state_nodes_json": json.dumps(
+                mesh_load.get("stale_live_state_nodes") or []
+            ),
         }
         try:
             with self._write() as conn:
@@ -12708,7 +14599,7 @@ class MeshDB:
         source: str = "manual",
         *,
         min_interval_seconds: float = 30.0,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Append a sample at most once per source interval."""
         now = time.monotonic()
         with _mesh_health_sample_lock:
@@ -12721,25 +14612,29 @@ class MeshDB:
     def list_mesh_health_samples(
         self,
         *,
-        since: Optional[str] = None,
+        since: str | None = None,
         limit: int = 100,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         bounded_limit = max(1, min(int(limit), 1000))
-        params: List[Any] = []
+        params: list[Any] = []
         where = ""
         if since:
             where = "WHERE sampled_at >= ?"
             params.append(since)
         params.append(bounded_limit)
-        rows = self._conn().execute(
-            f"""
+        rows = (
+            self._conn()
+            .execute(
+                f"""
             SELECT * FROM mesh_health_samples
             {where}
             ORDER BY sampled_at DESC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
         return [self._decode_mesh_health_sample(dict(r)) for r in rows]
 
     def prune_mesh_health_samples(
@@ -12748,7 +14643,7 @@ class MeshDB:
         retention_hours: int = 48,
         max_rows: int = 10000,
     ) -> None:
-        cutoff = (datetime.now(tz=timezone.utc) - timedelta(hours=max(1, retention_hours))).isoformat()
+        cutoff = (datetime.now(tz=UTC) - timedelta(hours=max(1, retention_hours))).isoformat()
         try:
             with self._write() as conn:
                 conn.execute("DELETE FROM mesh_health_samples WHERE sampled_at < ?", (cutoff,))
@@ -12766,7 +14661,7 @@ class MeshDB:
         except Exception as e:
             logger.debug("event=db_prune_mesh_health_samples_failed err=%s", e)
 
-    def _decode_mesh_health_sample(self, row: Dict[str, Any]) -> Dict[str, Any]:
+    def _decode_mesh_health_sample(self, row: dict[str, Any]) -> dict[str, Any]:
         raw_nodes = row.pop("stale_live_state_nodes_json", "[]")
         try:
             stale_nodes = json.loads(raw_nodes) if isinstance(raw_nodes, str) else raw_nodes
@@ -12784,7 +14679,7 @@ class MeshDB:
         endpoint: str,
         p256dh_key: str,
         auth_key: str,
-        label: Optional[str] = None,
+        label: str | None = None,
     ) -> None:
         """Insert or refresh a browser push subscription (idempotent by endpoint).
 
@@ -12812,16 +14707,22 @@ class MeshDB:
         except Exception as e:
             logger.warning("event=db_upsert_push_subscription_failed err=%s", e)
 
-    def list_push_subscriptions(self, enabled_only: bool = True) -> List[Dict[str, Any]]:
+    def list_push_subscriptions(self, enabled_only: bool = True) -> list[dict[str, Any]]:
         try:
             if enabled_only:
-                rows = self._conn().execute(
-                    "SELECT * FROM push_subscriptions WHERE enabled = 1 ORDER BY created_at"
-                ).fetchall()
+                rows = (
+                    self._conn()
+                    .execute(
+                        "SELECT * FROM push_subscriptions WHERE enabled = 1 ORDER BY created_at"
+                    )
+                    .fetchall()
+                )
             else:
-                rows = self._conn().execute(
-                    "SELECT * FROM push_subscriptions ORDER BY created_at"
-                ).fetchall()
+                rows = (
+                    self._conn()
+                    .execute("SELECT * FROM push_subscriptions ORDER BY created_at")
+                    .fetchall()
+                )
             return [dict(r) for r in rows]
         except Exception as e:
             logger.debug("event=db_list_push_subscriptions_failed err=%s", e)
@@ -12849,17 +14750,21 @@ class MeshDB:
         except Exception as e:
             logger.debug("event=db_mark_push_error_failed err=%s", e)
 
-    def list_recent_system_alerts(self, limit: int = 20) -> List[Dict[str, Any]]:
+    def list_recent_system_alerts(self, limit: int = 20) -> list[dict[str, Any]]:
         """Read-only surface for ``system_alerts`` — written by the external
         ``aiteam-healthcheck.sh`` liveness probe, which runs OUTSIDE this
         process on purpose (it must still work when the gateway itself is
         unresponsive). This process never writes the table, only reads it."""
         try:
-            rows = self._conn().execute(
-                "SELECT id, source, kind, message, detail, opened_at, resolved_at "
-                "FROM system_alerts ORDER BY opened_at DESC LIMIT ?",
-                (max(1, int(limit)),),
-            ).fetchall()
+            rows = (
+                self._conn()
+                .execute(
+                    "SELECT id, source, kind, message, detail, opened_at, resolved_at "
+                    "FROM system_alerts ORDER BY opened_at DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                )
+                .fetchall()
+            )
             return [dict(r) for r in rows]
         except Exception as e:
             logger.debug("event=db_list_system_alerts_failed err=%s", e)
@@ -12869,7 +14774,7 @@ class MeshDB:
     # Session cache heartbeats (A80)
     # ------------------------------------------------------------------
 
-    def recent_cache_evidence(self, session_id: str, turns: int = 5) -> Optional[Dict[str, Any]]:
+    def recent_cache_evidence(self, session_id: str, turns: int = 5) -> dict[str, Any] | None:
         """Newest bounded cache-token evidence for one session.
 
         Returns the strongest cache-bearing request from the last ``turns`` turns:
@@ -12877,8 +14782,10 @@ class MeshDB:
         Read-only and bounded by a small turn subquery so scheduler ticks do not
         scan the telemetry table.
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT r.cache_read_tokens, r.cache_creation_tokens, r.model,
                    COALESCE(t.ended_at, t.created_at) AS observed_at,
                    t.task_id
@@ -12891,8 +14798,10 @@ class MeshDB:
             JOIN llm_model_requests r ON r.turn_id = t.turn_id
             WHERE r.is_duplicate = 0
             """,
-            (session_id, max(1, int(turns))),
-        ).fetchall()
+                (session_id, max(1, int(turns))),
+            )
+            .fetchall()
+        )
         if not rows:
             return None
         best = max(
@@ -12901,7 +14810,7 @@ class MeshDB:
         )
         return dict(best)
 
-    def latest_cache_evidence(self, session_id: str, turns: int = 5) -> Optional[Dict[str, Any]]:
+    def latest_cache_evidence(self, session_id: str, turns: int = 5) -> dict[str, Any] | None:
         """Latest successful cache-token evidence for one session.
 
         ``recent_cache_evidence`` intentionally returns the strongest request in
@@ -12911,8 +14820,10 @@ class MeshDB:
         exhausted, heartbeat delivery must be blocked by quota state instead of
         pretending the refusal refreshed the session.
         """
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT t.task_id, t.observed_at, MAX(r.model) AS model,
                    COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read_tokens,
                    COALESCE(SUM(r.cache_creation_tokens), 0) AS cache_creation_tokens
@@ -12930,22 +14841,26 @@ class MeshDB:
             GROUP BY t.turn_id, t.task_id, t.observed_at
             ORDER BY observed_at DESC
             """,
-            (session_id, max(1, int(turns))),
-        ).fetchall()
+                (session_id, max(1, int(turns))),
+            )
+            .fetchall()
+        )
         for row in rows:
             token_sum = int(row["cache_read_tokens"] or 0) + int(row["cache_creation_tokens"] or 0)
             if token_sum > 0:
                 return dict(row)
         return None
 
-    def cache_evidence_for_task(self, session_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+    def cache_evidence_for_task(self, session_id: str, task_id: str) -> dict[str, Any] | None:
         """Cache-token evidence for one task in one session, if telemetry landed."""
         sid = str(session_id or "").strip()
         tid = str(task_id or "").strip()
         if not sid or not tid:
             return None
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT t.task_id, COALESCE(t.ended_at, t.created_at) AS observed_at,
                    MAX(r.model) AS model,
                    COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read_tokens,
@@ -12959,16 +14874,20 @@ class MeshDB:
             ORDER BY observed_at DESC
             LIMIT 1
             """,
-            (sid, tid),
-        ).fetchone()
+                (sid, tid),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         out = dict(row)
-        token_sum = int(out.get("cache_read_tokens") or 0) + int(out.get("cache_creation_tokens") or 0)
+        token_sum = int(out.get("cache_read_tokens") or 0) + int(
+            out.get("cache_creation_tokens") or 0
+        )
         return out if token_sum > 0 else None
 
-    def _cache_heartbeat_next_due(self, last_touch: Optional[str], interval_sec: int) -> str:
-        base = _parse_datetime_utc(last_touch) or datetime.now(timezone.utc)
+    def _cache_heartbeat_next_due(self, last_touch: str | None, interval_sec: int) -> str:
+        base = _parse_datetime_utc(last_touch) or datetime.now(UTC)
         return (base + timedelta(seconds=max(60, int(interval_sec)))).isoformat()
 
     def refresh_cache_heartbeat_from_recent_evidence(self, session_id: str) -> bool:
@@ -13017,8 +14936,10 @@ class MeshDB:
 
     def refresh_cache_heartbeats_from_recent_evidence(self, limit: int = 100) -> int:
         """Refresh active heartbeat clocks before evaluating due work."""
-        rows = self._conn().execute(
-            """
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT session_id FROM session_cache_heartbeats
             WHERE status IN ('observe_only', 'active')
             ORDER BY
@@ -13030,8 +14951,10 @@ class MeshDB:
                 updated_at DESC
             LIMIT ?
             """,
-            (_now(), max(1, min(int(limit), 500))),
-        ).fetchall()
+                (_now(), max(1, min(int(limit), 500))),
+            )
+            .fetchall()
+        )
         changed = 0
         seen: set[str] = set()
         for row in rows:
@@ -13049,10 +14972,10 @@ class MeshDB:
         reason: str,
         owner_type: str,
         owner_id: str,
-        expected_runtime_sec: Optional[int] = None,
-        expires_at: Optional[str] = None,
-        max_beats: Optional[int] = None,
-    ) -> Optional[Dict[str, Any]]:
+        expected_runtime_sec: int | None = None,
+        expires_at: str | None = None,
+        max_beats: int | None = None,
+    ) -> dict[str, Any] | None:
         """Create/update a heartbeat controller owner.
 
         Observe-only is default-on; paid active mode requires
@@ -13074,9 +14997,7 @@ class MeshDB:
         interval = cache_heartbeat_interval_sec()
         hard = cache_heartbeat_hard_max_beats()
         maxb = min(max(1, int(max_beats or cache_heartbeat_max_beats_default())), hard)
-        default_exp = (
-            datetime.now(timezone.utc) + timedelta(seconds=(interval * maxb) + ttl)
-        ).isoformat()
+        default_exp = (datetime.now(UTC) + timedelta(seconds=(interval * maxb) + ttl)).isoformat()
         exp = expires_at or default_exp
         evidence = self.latest_cache_evidence(sid)
         last_touch = (evidence or {}).get("observed_at") or now
@@ -13105,18 +15026,28 @@ class MeshDB:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            heartbeat_id, sid, status, ttl, interval,
+                            heartbeat_id,
+                            sid,
+                            status,
+                            ttl,
+                            interval,
                             self._cache_heartbeat_next_due(str(last_touch), interval),
-                            exp, maxb, hard, str(last_touch),
+                            exp,
+                            maxb,
+                            hard,
+                            str(last_touch),
                             int((evidence or {}).get("cache_read_tokens") or 0),
                             int((evidence or {}).get("cache_creation_tokens") or 0),
-                            now, now,
+                            now,
+                            now,
                         ),
                     )
                 else:
                     current = dict(row)
                     heartbeat_id = str(current["id"])
-                    next_status = "active" if cache_heartbeat_active_enabled() else current["status"]
+                    next_status = (
+                        "active" if cache_heartbeat_active_enabled() else current["status"]
+                    )
                     current_touch = _parse_datetime_utc(current.get("last_cache_touch_at"))
                     evidence_touch = _parse_datetime_utc(str(last_touch))
                     should_refresh_touch = evidence_touch is not None and (
@@ -13141,14 +15072,21 @@ class MeshDB:
                         WHERE id = ?
                         """,
                         (
-                            next_status, ttl, interval, exp, maxb, hard,
+                            next_status,
+                            ttl,
+                            interval,
+                            exp,
+                            maxb,
+                            hard,
                             1 if should_refresh_touch else 0,
                             str(last_touch),
                             1 if should_refresh_touch else 0,
                             int((evidence or {}).get("cache_read_tokens") or 0),
                             1 if should_refresh_touch else 0,
                             int((evidence or {}).get("cache_creation_tokens") or 0),
-                            next_due, now, heartbeat_id,
+                            next_due,
+                            now,
+                            heartbeat_id,
                         ),
                     )
                 owner_row = conn.execute(
@@ -13171,9 +15109,16 @@ class MeshDB:
                         """,
                         (
                             f"schbo_{uuid.uuid4().hex[:12]}",
-                            heartbeat_id, sid, reason_s, owner_type_s, oid,
+                            heartbeat_id,
+                            sid,
+                            reason_s,
+                            owner_type_s,
+                            oid,
                             int(expected_runtime_sec) if expected_runtime_sec is not None else None,
-                            now, expires_at, now, now,
+                            now,
+                            expires_at,
+                            now,
+                            now,
                         ),
                     )
                 else:
@@ -13187,7 +15132,9 @@ class MeshDB:
                         (
                             heartbeat_id,
                             int(expected_runtime_sec) if expected_runtime_sec is not None else None,
-                            expires_at, now, owner_row["id"],
+                            expires_at,
+                            now,
+                            owner_row["id"],
                         ),
                     )
             return self.get_cache_heartbeat(heartbeat_id)
@@ -13195,11 +15142,15 @@ class MeshDB:
             logger.warning("event=db_cache_heartbeat_owner_failed session_id=%s err=%s", sid, e)
             return None
 
-    def get_cache_heartbeat(self, heartbeat_id: str) -> Optional[Dict[str, Any]]:
-        row = self._conn().execute(
-            "SELECT * FROM session_cache_heartbeats WHERE id = ?",
-            (heartbeat_id,),
-        ).fetchone()
+    def get_cache_heartbeat(self, heartbeat_id: str) -> dict[str, Any] | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM session_cache_heartbeats WHERE id = ?",
+                (heartbeat_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return None
         out = dict(row)
@@ -13207,27 +15158,34 @@ class MeshDB:
         return out
 
     def list_cache_heartbeat_owners(
-        self, heartbeat_id: str, *, active_only: bool = False,
-    ) -> List[Dict[str, Any]]:
+        self,
+        heartbeat_id: str,
+        *,
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
         where = "WHERE heartbeat_id = ?"
-        params: List[Any] = [heartbeat_id]
+        params: list[Any] = [heartbeat_id]
         if active_only:
             where += " AND status = 'active'"
-        rows = self._conn().execute(
-            f"SELECT * FROM session_cache_heartbeat_owners {where} ORDER BY created_at ASC",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM session_cache_heartbeat_owners {where} ORDER BY created_at ASC",
+                params,
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def list_cache_heartbeats(
         self,
         *,
-        session_id: Optional[str] = None,
-        status: Optional[str] = None,
+        session_id: str | None = None,
+        status: str | None = None,
         limit: int = 100,
-    ) -> List[Dict[str, Any]]:
-        clauses: List[str] = []
-        params: List[Any] = []
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
         if session_id:
             clauses.append("session_id = ?")
             params.append(session_id)
@@ -13236,36 +15194,48 @@ class MeshDB:
             params.append(status)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(max(1, min(int(limit), 500)))
-        rows = self._conn().execute(
-            f"SELECT * FROM session_cache_heartbeats {where} ORDER BY updated_at DESC LIMIT ?",
-            params,
-        ).fetchall()
+        rows = (
+            self._conn()
+            .execute(
+                f"SELECT * FROM session_cache_heartbeats {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            )
+            .fetchall()
+        )
         out = [dict(r) for r in rows]
         if out and len(out) <= 50:
             ids = [str(hb["id"]) for hb in out]
             placeholders = ",".join("?" for _ in ids)
-            owner_rows = self._conn().execute(
-                f"SELECT * FROM session_cache_heartbeat_owners WHERE heartbeat_id IN ({placeholders}) ORDER BY created_at ASC",
-                ids,
-            ).fetchall()
-            owners_by_hb: Dict[str, List[Dict[str, Any]]] = {hb_id: [] for hb_id in ids}
+            owner_rows = (
+                self._conn()
+                .execute(
+                    f"SELECT * FROM session_cache_heartbeat_owners WHERE heartbeat_id IN ({placeholders}) ORDER BY created_at ASC",
+                    ids,
+                )
+                .fetchall()
+            )
+            owners_by_hb: dict[str, list[dict[str, Any]]] = {hb_id: [] for hb_id in ids}
             for r in owner_rows:
                 owners_by_hb.setdefault(str(r["heartbeat_id"]), []).append(dict(r))
             for hb in out:
                 hb["owners"] = owners_by_hb.get(str(hb["id"]), [])
         return out
 
-    def due_cache_heartbeats(self, limit: int = 20) -> List[Dict[str, Any]]:
-        rows = self._conn().execute(
-            """
+    def due_cache_heartbeats(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM session_cache_heartbeats
             WHERE status = 'active'
               AND next_due_at IS NOT NULL
               AND next_due_at <= ?
             ORDER BY next_due_at ASC LIMIT ?
             """,
-            (_now(), max(1, min(int(limit), 100))),
-        ).fetchall()
+                (_now(), max(1, min(int(limit), 100))),
+            )
+            .fetchall()
+        )
         return [dict(r) for r in rows]
 
     def stop_cache_heartbeat_owner(
@@ -13370,15 +15340,20 @@ class MeshDB:
             return
         with self._write() as conn:
             self._apply_cache_heartbeat_result(
-                conn, row, task_id, success=success, output=output,
+                conn,
+                row,
+                task_id,
+                success=success,
+                output=output,
                 cache_read_tokens=cache_read_tokens,
-                cache_creation_tokens=cache_creation_tokens, error_class=error_class,
+                cache_creation_tokens=cache_creation_tokens,
+                error_class=error_class,
             )
 
     def _apply_cache_heartbeat_result(
         self,
         conn: sqlite3.Connection,
-        row: Dict[str, Any],
+        row: dict[str, Any],
         task_id: str,
         *,
         success: bool,
@@ -13397,25 +15372,26 @@ class MeshDB:
         out_s = str(output or "")
         beat_count = int(row.get("beat_count") or 0) + 1
         status = str(row.get("status") or "active")
-        circuit: Optional[str] = None
+        circuit: str | None = None
         max_cap = min(int(row.get("max_beats") or 0), int(row.get("hard_max_beats") or 0))
-        renew_expires: Optional[str] = None
+        renew_expires: str | None = None
         if "STOP_CACHE_HEARTBEAT" in out_s or "CONCLUDE_SUPERVISION" in out_s:
             status = "stopped"
-            circuit = "agent_concluded" if "CONCLUDE_SUPERVISION" in out_s else "agent_requested_stop"
+            circuit = (
+                "agent_concluded" if "CONCLUDE_SUPERVISION" in out_s else "agent_requested_stop"
+            )
         elif error_class in ("usage_limit", "rate_limit", "upstream_error"):
             status = "stopped"
             circuit = f"heartbeat_{error_class}"
         elif not success:
             status = "stopped"
             circuit = "heartbeat_failed"
-        elif creation_tokens >= cache_heartbeat_min_cache_tokens() and read_tokens < creation_tokens:
+        elif (
+            creation_tokens >= cache_heartbeat_min_cache_tokens() and read_tokens < creation_tokens
+        ):
             status = "circuit_open"
             circuit = "cache_miss_rewrite"
-        elif (
-            "CONTINUE_SUPERVISION" in out_s
-            and beat_count >= max(1, max_cap - 1)
-        ):
+        elif "CONTINUE_SUPERVISION" in out_s and beat_count >= max(1, max_cap - 1):
             # Deliberate renewal — the ONLY path that extends the budget. At the
             # decision checkpoint the Manager chose to keep supervising the work,
             # so reset the idle-beat budget and push the controller expiry out by
@@ -13424,8 +15400,7 @@ class MeshDB:
             ttl = cache_heartbeat_ttl_sec()
             interval_sec = int(row.get("interval_sec") or cache_heartbeat_interval_sec())
             renew_expires = (
-                datetime.now(timezone.utc)
-                + timedelta(seconds=(interval_sec * max(1, max_cap)) + ttl)
+                datetime.now(UTC) + timedelta(seconds=(interval_sec * max(1, max_cap)) + ttl)
             ).isoformat()
         elif beat_count >= max_cap:
             status = "stopped"
@@ -13446,10 +15421,19 @@ class MeshDB:
             WHERE id = ?
             """,
             (
-                beat_count, task_id, read_tokens, now, read_tokens, creation_tokens,
-                next_due, status,
-                1 if renew_expires else 0, circuit,
-                renew_expires, now, heartbeat_id,
+                beat_count,
+                task_id,
+                read_tokens,
+                now,
+                read_tokens,
+                creation_tokens,
+                next_due,
+                status,
+                1 if renew_expires else 0,
+                circuit,
+                renew_expires,
+                now,
+                heartbeat_id,
             ),
         )
         if renew_expires is not None:
@@ -13515,7 +15499,7 @@ class MeshDB:
                 pass
             self._local.conn = None
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self) -> dict[str, Any]:
         """Quick health snapshot — useful for /status Telegram command."""
         conn = self._conn()
         # Exclude the gateway's own liveness-only self-node (empty backends, no
@@ -13525,25 +15509,36 @@ class MeshDB:
         nodes = [n for n in self.list_nodes() if not _is_gateway_self_node(n)]
         mesh_load = _mesh_load_stats(nodes, self.list_stale_busy_sessions(limit=10000))
         return {
-            "sessions_total":   conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
-            "sessions_busy":    conn.execute("SELECT COUNT(*) FROM sessions WHERE status='busy'").fetchone()[0],
-            "tasks_pending":    conn.execute("SELECT COUNT(*) FROM mesh_tasks WHERE status='pending'").fetchone()[0],
+            "sessions_total": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+            "sessions_busy": conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE status='busy'"
+            ).fetchone()[0],
+            "tasks_pending": conn.execute(
+                "SELECT COUNT(*) FROM mesh_tasks WHERE status='pending'"
+            ).fetchone()[0],
             # [#177] Of the pending rows above, how many can never be claimed
             # (closed session / unknown-or-offline pinned node / past the age
             # ceiling). Surfaces orphans that would otherwise silently inflate
             # ``tasks_pending`` — mirrors the "stale busy" honesty figure.
             "tasks_stale_pending": len(self.list_stale_pending_tasks(limit=10000)),
-            "tasks_claimed":    conn.execute("SELECT COUNT(*) FROM mesh_tasks WHERE status='claimed'").fetchone()[0],
-            "tasks_completed":  conn.execute("SELECT COUNT(*) FROM mesh_tasks WHERE status='completed'").fetchone()[0],
-            "tasks_failed":     conn.execute("SELECT COUNT(*) FROM mesh_tasks WHERE status IN ('failed','failed_node_offline')").fetchone()[0],
+            "tasks_claimed": conn.execute(
+                "SELECT COUNT(*) FROM mesh_tasks WHERE status='claimed'"
+            ).fetchone()[0],
+            "tasks_completed": conn.execute(
+                "SELECT COUNT(*) FROM mesh_tasks WHERE status='completed'"
+            ).fetchone()[0],
+            "tasks_failed": conn.execute(
+                "SELECT COUNT(*) FROM mesh_tasks WHERE status IN ('failed','failed_node_offline')"
+            ).fetchone()[0],
             # Derived from the same `nodes` snapshot as mesh_load (consistent view).
             # nodes_total is the current fleet, not every row ever registered, so
             # long-dead test/canary inventory no longer inflates "N/M online".
-            "nodes_online":     sum(1 for n in nodes if n.get("status") == "online"),
-            "nodes_total":      _count_fleet_nodes(nodes),
-            "schema_version":   conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0,
-            "db_path":          str(self._path),
-            "mesh_load":        mesh_load,
+            "nodes_online": sum(1 for n in nodes if n.get("status") == "online"),
+            "nodes_total": _count_fleet_nodes(nodes),
+            "schema_version": conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            or 0,
+            "db_path": str(self._path),
+            "mesh_load": mesh_load,
         }
 
 
@@ -13551,7 +15546,8 @@ class MeshDB:
 # Migrations — add future ALTER TABLE statements here
 # ---------------------------------------------------------------------------
 
-def _get_migrations() -> List[tuple]:
+
+def _get_migrations() -> list[tuple]:
     """Return list of (version, sql) tuples in ascending version order.
 
     Version 1 is the baseline — it's recorded after the initial _DDL runs
@@ -13568,23 +15564,46 @@ def _get_migrations() -> List[tuple]:
         (3, "ALTER TABLE nodes ADD COLUMN repos TEXT NOT NULL DEFAULT '[]'"),
         (4, ""),  # jobs table added to _DDL; marker for clean version tracking
         (5, "ALTER TABLE jobs ADD COLUMN cwd TEXT"),  # working directory for spawn mode
-        (6, "ALTER TABLE nodes ADD COLUMN incarnation_id TEXT"),  # per-restart UUID for orphan detection
-        (7, "ALTER TABLE mesh_tasks ADD COLUMN claimer_incarnation TEXT"),  # matched against nodes.incarnation_id by reaper
-        (8, "ALTER TABLE nodes ADD COLUMN live_state TEXT"),  # JSON snapshot sent with each heartbeat (slots, active tasks)
-        (9, "ALTER TABLE nodes ADD COLUMN live_state_updated_at TEXT"),  # timestamp of last live_state update; NULL = never received
-        (10, """
+        (
+            6,
+            "ALTER TABLE nodes ADD COLUMN incarnation_id TEXT",
+        ),  # per-restart UUID for orphan detection
+        (
+            7,
+            "ALTER TABLE mesh_tasks ADD COLUMN claimer_incarnation TEXT",
+        ),  # matched against nodes.incarnation_id by reaper
+        (
+            8,
+            "ALTER TABLE nodes ADD COLUMN live_state TEXT",
+        ),  # JSON snapshot sent with each heartbeat (slots, active tasks)
+        (
+            9,
+            "ALTER TABLE nodes ADD COLUMN live_state_updated_at TEXT",
+        ),  # timestamp of last live_state update; NULL = never received
+        (
+            10,
+            """
             ALTER TABLE jobs ADD COLUMN last_checked_at TEXT;
             ALTER TABLE jobs ADD COLUMN last_probe_error TEXT;
             ALTER TABLE jobs ADD COLUMN last_seen_command TEXT;
             ALTER TABLE jobs ADD COLUMN last_seen_started_epoch REAL
-        """),  # durable watched-job process identity probes
-        (11, "ALTER TABLE sessions ADD COLUMN model TEXT"),  # per-session picked model; NULL = backend default
-        (12, "ALTER TABLE sessions ADD COLUMN origin TEXT NOT NULL DEFAULT '{\"channel\":\"telegram\",\"kind\":\"user\"}'"),  # transport-neutral origin tag {channel, kind}; old rows default to telegram/user
+        """,
+        ),  # durable watched-job process identity probes
+        (
+            11,
+            "ALTER TABLE sessions ADD COLUMN model TEXT",
+        ),  # per-session picked model; NULL = backend default
+        (
+            12,
+            'ALTER TABLE sessions ADD COLUMN origin TEXT NOT NULL DEFAULT \'{"channel":"telegram","kind":"user"}\'',
+        ),  # transport-neutral origin tag {channel, kind}; old rows default to telegram/user
         (13, _APPROVALS_SCHEMA_SQL),  # Web UI lineage: durable approval gate
         (14, _LLM_TELEMETRY_SCHEMA_SQL),  # main lineage: durable LLM telemetry
         (15, ""),  # marker retained for main telemetry history compatibility
         (16, ""),  # merged-lineage marker; _ensure_merged_schema repairs both paths
-        (17, """
+        (
+            17,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN prompt TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN reply_text TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN parsed_output_json TEXT;
@@ -13593,20 +15612,26 @@ def _get_migrations() -> List[tuple]:
             ALTER TABLE mesh_tasks ADD COLUMN usage_json TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN error_class TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN return_code INTEGER
-        """),  # artifact-complete task rows: full reply + structured fields so
-               # the DB is self-sufficient and results/task_*.json can be dropped.
-               # reply_text holds the FULL untruncated assistant reply (the chat
-               # source); the legacy `result` JSON keeps output[:2000] for back-compat.
-        (18, """
+        """,
+        ),  # artifact-complete task rows: full reply + structured fields so
+        # the DB is self-sufficient and results/task_*.json can be dropped.
+        # reply_text holds the FULL untruncated assistant reply (the chat
+        # source); the legacy `result` JSON keeps output[:2000] for back-compat.
+        (
+            18,
+            """
             ALTER TABLE sessions ADD COLUMN driver_type TEXT NOT NULL DEFAULT '';
             ALTER TABLE sessions ADD COLUMN driver_status TEXT NOT NULL DEFAULT '';
             ALTER TABLE sessions ADD COLUMN cache_health TEXT NOT NULL DEFAULT 'unknown';
             ALTER TABLE sessions ADD COLUMN cache_unhealthy_count INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sessions ADD COLUMN previous_backend_session_ids TEXT NOT NULL DEFAULT '[]'
-        """),  # P0 replacement-engine driver state: persisted so the
-               # cache_unhealthy_count>=2 guard and driver_status=lost guard
-               # survive across turns and gateway restarts.
-        (19, """
+        """,
+        ),  # P0 replacement-engine driver state: persisted so the
+        # cache_unhealthy_count>=2 guard and driver_status=lost guard
+        # survive across turns and gateway restarts.
+        (
+            19,
+            """
             CREATE TABLE IF NOT EXISTS mesh_health_samples (
                 id                          INTEGER PRIMARY KEY AUTOINCREMENT,
                 sampled_at                  TEXT NOT NULL,
@@ -13627,8 +15652,11 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX IF NOT EXISTS idx_mesh_health_samples_sampled_at
                 ON mesh_health_samples(sampled_at)
-        """),  # M5 operational mesh health trend ledger.
-        (20, """
+        """,
+        ),  # M5 operational mesh health trend ledger.
+        (
+            20,
+            """
             CREATE TABLE IF NOT EXISTS push_subscriptions (
                 endpoint    TEXT PRIMARY KEY,
                 p256dh_key  TEXT NOT NULL,
@@ -13639,9 +15667,12 @@ def _get_migrations() -> List[tuple]:
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             )
-        """),  # #21 Web Push: durable browser push subscriptions. endpoint is the
-               # natural key (unique per browser/device); re-subscribe is an upsert.
-        (21, """
+        """,
+        ),  # #21 Web Push: durable browser push subscriptions. endpoint is the
+        # natural key (unique per browser/device); re-subscribe is an upsert.
+        (
+            21,
+            """
             CREATE TABLE IF NOT EXISTS flow_runs (
                 flow_run_id     TEXT PRIMARY KEY,
                 task_id         TEXT,
@@ -13651,9 +15682,12 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX IF NOT EXISTS idx_flow_runs_task
                 ON flow_runs(task_id)
-        """),  # A19 v0.4 §13 item 1: FlowRun RECORD (not a stage machine). One row
-               # per dispatch flow; nothing reads current_stage to drive behavior.
-        (22, """
+        """,
+        ),  # A19 v0.4 §13 item 1: FlowRun RECORD (not a stage machine). One row
+        # per dispatch flow; nothing reads current_stage to drive behavior.
+        (
+            22,
+            """
             ALTER TABLE flow_runs ADD COLUMN approved_plan TEXT;
             ALTER TABLE flow_runs ADD COLUMN plan_review TEXT;
             ALTER TABLE flow_runs ADD COLUMN burn_down_items TEXT;
@@ -13668,16 +15702,19 @@ def _get_migrations() -> List[tuple]:
             ALTER TABLE flow_runs ADD COLUMN parent_flow_run_id TEXT;
             ALTER TABLE flow_runs ADD COLUMN dispatched_by TEXT;
             ALTER TABLE flow_runs ADD COLUMN dispatch_file TEXT
-        """),  # A21 v0.4 §11: promote the 5-column FlowRun RECORD to the full
-               # state model + dispatch lineage. All ADDITIVE + NULLable so A19's
-               # byte-identical write stays valid and existing rows are untouched.
-               # Still a RECORD: nothing reads these to drive execution. Structured
-               # fields (plan_review, burn_down_items, execution_result,
-               # implementation_review, waived_findings, role_assignments,
-               # artifact_links) are JSON-encoded TEXT. parent_flow_run_id is the
-               # lineage back-reference (child→parent recovered by reverse-lookup;
-               # no redundant worker_task_ids column).
-        (23, """
+        """,
+        ),  # A21 v0.4 §11: promote the 5-column FlowRun RECORD to the full
+        # state model + dispatch lineage. All ADDITIVE + NULLable so A19's
+        # byte-identical write stays valid and existing rows are untouched.
+        # Still a RECORD: nothing reads these to drive execution. Structured
+        # fields (plan_review, burn_down_items, execution_result,
+        # implementation_review, waived_findings, role_assignments,
+        # artifact_links) are JSON-encoded TEXT. parent_flow_run_id is the
+        # lineage back-reference (child→parent recovered by reverse-lookup;
+        # no redundant worker_task_ids column).
+        (
+            23,
+            """
             CREATE TABLE IF NOT EXISTS flow_links (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 flow_run_id   TEXT NOT NULL,
@@ -13708,29 +15745,44 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX IF NOT EXISTS idx_flow_events_flow
                 ON flow_events(flow_run_id, id)
-        """),  # A25 Work Control Substrate: authoritative case↔entity relationship
-               # ledger (flow_links) + append-only case audit trail (flow_events).
-               # ADDITIVE + NULLable; a RECORD/relationship layer — nothing here is
-               # read to DRIVE execution. flow_links relate EXISTING entities only
-               # (not a second task ledger); flow_events store compact references,
-               # not bulk evidence. The unique index makes link writes idempotent.
-               # The optional convenience columns (mesh_tasks/approvals.flow_run_id)
-               # are added defensively in _ensure_substrate_columns (below) so a
-               # DB missing an optional table can never abort this migration.
-        (24, """
+        """,
+        ),  # A25 Work Control Substrate: authoritative case↔entity relationship
+        # ledger (flow_links) + append-only case audit trail (flow_events).
+        # ADDITIVE + NULLable; a RECORD/relationship layer — nothing here is
+        # read to DRIVE execution. flow_links relate EXISTING entities only
+        # (not a second task ledger); flow_events store compact references,
+        # not bulk evidence. The unique index makes link writes idempotent.
+        # The optional convenience columns (mesh_tasks/approvals.flow_run_id)
+        # are added defensively in _ensure_substrate_columns (below) so a
+        # DB missing an optional table can never abort this migration.
+        (
+            24,
+            """
             ALTER TABLE flow_runs ADD COLUMN completion_criteria TEXT;
             ALTER TABLE sessions ADD COLUMN current_case_id TEXT;
             ALTER TABLE sessions ADD COLUMN case_role TEXT
-        """),  # A36 M2.5 Case admission: `completion_criteria` is the checkable
-               # "done" condition a Case is opened with (demanded by close_case in
-               # A37). `current_case_id`/`case_role` give a Session a DURABLE Case
-               # affiliation that survives across turns (set on attach/open, cleared
-               # on close in A37) — replacing the per-read most-recent-link derive.
-               # All ADDITIVE + NULLable ⇒ existing rows/writers untouched.
-        (25, "ALTER TABLE sessions ADD COLUMN effort TEXT"),  # per-session thinking effort; NULL = backend default
-        (26, "ALTER TABLE sessions ADD COLUMN role_boot TEXT"),  # [Worker role] explicit opt-in role-boot signal; NULL = tier-0 default
-        (27, "ALTER TABLE sessions ADD COLUMN continued_from TEXT"),  # [Session-fork] session→session lineage; NULL = not a continuation
-        (28, """
+        """,
+        ),  # A36 M2.5 Case admission: `completion_criteria` is the checkable
+        # "done" condition a Case is opened with (demanded by close_case in
+        # A37). `current_case_id`/`case_role` give a Session a DURABLE Case
+        # affiliation that survives across turns (set on attach/open, cleared
+        # on close in A37) — replacing the per-read most-recent-link derive.
+        # All ADDITIVE + NULLable ⇒ existing rows/writers untouched.
+        (
+            25,
+            "ALTER TABLE sessions ADD COLUMN effort TEXT",
+        ),  # per-session thinking effort; NULL = backend default
+        (
+            26,
+            "ALTER TABLE sessions ADD COLUMN role_boot TEXT",
+        ),  # [Worker role] explicit opt-in role-boot signal; NULL = tier-0 default
+        (
+            27,
+            "ALTER TABLE sessions ADD COLUMN continued_from TEXT",
+        ),  # [Session-fork] session→session lineage; NULL = not a continuation
+        (
+            28,
+            """
             CREATE TABLE IF NOT EXISTS runtime_flags (
                 flag_name TEXT PRIMARY KEY,
                 value     TEXT NOT NULL,
@@ -13738,12 +15790,18 @@ def _get_migrations() -> List[tuple]:
                 set_at    TEXT NOT NULL,
                 set_by    TEXT NOT NULL DEFAULT ''
             )
-        """),  # Agent-operable feature flag overrides. Missing row => env/default fallback.
-        (29, """
+        """,
+        ),  # Agent-operable feature flag overrides. Missing row => env/default fallback.
+        (
+            29,
+            """
             ALTER TABLE sessions ADD COLUMN keep_pinned INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sessions ADD COLUMN keep_note TEXT NOT NULL DEFAULT ''
-        """),  # Operator keep marker + note. Distinct from machine_id affinity pinning.
-        (30, """
+        """,
+        ),  # Operator keep marker + note. Distinct from machine_id affinity pinning.
+        (
+            30,
+            """
             CREATE TABLE IF NOT EXISTS system_alerts (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 source      TEXT NOT NULL DEFAULT 'healthcheck',
@@ -13755,14 +15813,17 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX IF NOT EXISTS idx_system_alerts_opened_at
                 ON system_alerts(opened_at DESC)
-        """),  # Durable liveness-outage log. Written by ~/scripts/aiteam-healthcheck.sh
-               # (a process OUTSIDE the gateway, deliberately — it must record an
-               # outage even when the gateway itself is unresponsive), not by this
-               # process. The gateway only ever reads it, for the Web UI banner and
-               # Telegram alert history. Schema is duplicated defensively in the
-               # healthcheck script's own CREATE TABLE IF NOT EXISTS so a fresh host
-               # can alert before its first post-migration gateway boot.
-        (31, """
+        """,
+        ),  # Durable liveness-outage log. Written by ~/scripts/aiteam-healthcheck.sh
+        # (a process OUTSIDE the gateway, deliberately — it must record an
+        # outage even when the gateway itself is unresponsive), not by this
+        # process. The gateway only ever reads it, for the Web UI banner and
+        # Telegram alert history. Schema is duplicated defensively in the
+        # healthcheck script's own CREATE TABLE IF NOT EXISTS so a fresh host
+        # can alert before its first post-migration gateway boot.
+        (
+            31,
+            """
             CREATE TABLE IF NOT EXISTS session_cache_heartbeats (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -13807,14 +15868,20 @@ def _get_migrations() -> List[tuple]:
                 WHERE status = 'active';
             CREATE INDEX IF NOT EXISTS idx_session_cache_heartbeat_owners_hb
                 ON session_cache_heartbeat_owners(heartbeat_id, status)
-        """),  # A80 session-cache heartbeat controllers and owner records.
+        """,
+        ),  # A80 session-cache heartbeat controllers and owner records.
         (32, "ALTER TABLE nodes ADD COLUMN model_capabilities TEXT NOT NULL DEFAULT '{}'"),
-        (33, """
+        (
+            33,
+            """
             CREATE INDEX IF NOT EXISTS idx_mesh_tasks_session_created
                 ON mesh_tasks(session_id, created_at)
-        """),  # A81: composite index for the transcript read
-               # (WHERE session_id=? ORDER BY created_at ASC) — covered range scan.
-        (34, """
+        """,
+        ),  # A81: composite index for the transcript read
+        # (WHERE session_id=? ORDER BY created_at ASC) — covered range scan.
+        (
+            34,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN queue_protocol INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE mesh_tasks ADD COLUMN queue_sequence INTEGER;
             ALTER TABLE mesh_tasks ADD COLUMN turn_source TEXT;
@@ -13871,19 +15938,22 @@ def _get_migrations() -> List[tuple]:
                 ON mesh_tasks(coalesce_key)
                 WHERE queue_protocol = 1 AND coalesce_key IS NOT NULL
                   AND status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required')
-        """),  # A82 Stage 2: managed session turn queue (design §§3-4). All
-               # mesh_tasks columns are ADDITIVE + NULLable/DEFAULT-safe so legacy
-               # protocol-0 writers (queue_protocol defaults 0) are byte-identical
-               # and existing rows are untouched. The unique indexes are ALL
-               # partial on `queue_protocol = 1`, so they can NEVER fire on legacy
-               # data — a fixture with duplicate legacy active rows, cancellation
-               # rows and NULL-session sentinel/scheduling tokens installs cleanly
-               # (design §2 P0, §12). The one-active-session /
-               # idempotency / coalesce / sequence indexes match design §3 exactly.
-               # `mesh_turn_revisions` is the append-only edit audit (design §3);
-               # sessions.turn_queue_enrolled/paused/config_revision are the
-               # per-session enrollment + queue-pause + activation-config markers.
-        (35, """
+        """,
+        ),  # A82 Stage 2: managed session turn queue (design §§3-4). All
+        # mesh_tasks columns are ADDITIVE + NULLable/DEFAULT-safe so legacy
+        # protocol-0 writers (queue_protocol defaults 0) are byte-identical
+        # and existing rows are untouched. The unique indexes are ALL
+        # partial on `queue_protocol = 1`, so they can NEVER fire on legacy
+        # data — a fixture with duplicate legacy active rows, cancellation
+        # rows and NULL-session sentinel/scheduling tokens installs cleanly
+        # (design §2 P0, §12). The one-active-session /
+        # idempotency / coalesce / sequence indexes match design §3 exactly.
+        # `mesh_turn_revisions` is the append-only edit audit (design §3);
+        # sessions.turn_queue_enrolled/paused/config_revision are the
+        # per-session enrollment + queue-pause + activation-config markers.
+        (
+            35,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN intent_bytes INTEGER;
             ALTER TABLE mesh_tasks ADD COLUMN blocked_until TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN blocked_attempts INTEGER NOT NULL DEFAULT 0;
@@ -13891,42 +15961,57 @@ def _get_migrations() -> List[tuple]:
             ALTER TABLE mesh_tasks ADD COLUMN lineage_state TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN lineage_token TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN lineage_lease_until TEXT
-        """),  # A82 Stage 4a: persisted stored-intent byte accounting for the
-               # managed waiting budget (design §8) + blocked-head retry backoff
-               # (design §5.2). NULL/0 on every legacy row. Unreleased (branch-only).
-        (36, """
+        """,
+        ),  # A82 Stage 4a: persisted stored-intent byte accounting for the
+        # managed waiting budget (design §8) + blocked-head retry backoff
+        # (design §5.2). NULL/0 on every legacy row. Unreleased (branch-only).
+        (
+            36,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN cancel_token TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN cancel_requested_at TEXT;
             CREATE INDEX IF NOT EXISTS idx_mesh_turns_lineage_void
                 ON mesh_tasks(created_at, id)
                 WHERE queue_protocol = 1 AND lineage_state = 'void'
-        """),  # A82 Stage 4b: operator cancel recorded against the attempt token
-               # (cancel_token) + a small partial index over withdrawn rows whose
-               # Case lineage still needs voiding. NULL on every legacy row.
-        (37, """
+        """,
+        ),  # A82 Stage 4b: operator cancel recorded against the attempt token
+        # (cancel_token) + a small partial index over withdrawn rows whose
+        # Case lineage still needs voiding. NULL on every legacy row.
+        (
+            37,
+            """
             ALTER TABLE sessions ADD COLUMN turn_queue_hold TEXT
-        """),  # A82 Stage 4b rework 2: durable operator-stop hold record
-               # ('operator_stop' | NULL) — distinguishes "stopped by the operator"
-               # from dead/crashed, for activation and Case automation.
-        (38, """
+        """,
+        ),  # A82 Stage 4b rework 2: durable operator-stop hold record
+        # ('operator_stop' | NULL) — distinguishes "stopped by the operator"
+        # from dead/crashed, for activation and Case automation.
+        (
+            38,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN producer_turn_id TEXT;
             CREATE INDEX IF NOT EXISTS idx_mesh_tasks_producer_link
                 ON mesh_tasks(producer_turn_id)
                 WHERE producer_turn_id IS NOT NULL AND status = 'claimed'
-        """),  # A82 Stage 4c: durable producer-token → managed-turn link (a Case
-               # continuation token names the deterministic protocol-1 turn it
-               # admitted, in the admission txn). NULL on every legacy row; the
-               # partial index holds only linked tokens awaiting finalization.
-        (39, """
+        """,
+        ),  # A82 Stage 4c: durable producer-token → managed-turn link (a Case
+        # continuation token names the deterministic protocol-1 turn it
+        # admitted, in the admission txn). NULL on every legacy row; the
+        # partial index holds only linked tokens awaiting finalization.
+        (
+            39,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN retry_pause_state TEXT;
             CREATE INDEX IF NOT EXISTS idx_mesh_tasks_retry_pause
                 ON mesh_tasks(id) WHERE retry_pause_state = 'pending'
-        """),  # A82 Stage 4e: a FAILED managed Case turn whose error class can
-               # pause its Case (quota / transient 5xx) is marked 'pending' in
-               # its completion txn; the gateway records the pause from it and
-               # marks it 'done'. NULL on every legacy row; the partial index
-               # holds only the marks awaiting the pause recorder.
-        (40, """
+        """,
+        ),  # A82 Stage 4e: a FAILED managed Case turn whose error class can
+        # pause its Case (quota / transient 5xx) is marked 'pending' in
+        # its completion txn; the gateway records the pause from it and
+        # marks it 'done'. NULL on every legacy row; the partial index
+        # holds only the marks awaiting the pause recorder.
+        (
+            40,
+            """
             CREATE TABLE IF NOT EXISTS mesh_sender_capabilities (
                 token_hash TEXT PRIMARY KEY,
                 sender_session_id TEXT NOT NULL,
@@ -13940,19 +16025,25 @@ def _get_migrations() -> List[tuple]:
             CREATE INDEX IF NOT EXISTS idx_mesh_sender_caps_session
                 ON mesh_sender_capabilities(sender_session_id, case_id)
                 WHERE revoked_at IS NULL;
-        """),  # A82 Stage 5: hashed sender-only credentials and bounded fanout.
-        (41, """
+        """,
+        ),  # A82 Stage 5: hashed sender-only credentials and bounded fanout.
+        (
+            41,
+            """
             ALTER TABLE mesh_sender_capabilities ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE mesh_sender_capabilities ADD COLUMN issued_task_id TEXT;
             CREATE INDEX IF NOT EXISTS idx_mesh_sender_caps_node
                 ON mesh_sender_capabilities(node_id, incarnation_id)
                 WHERE revoked_at IS NULL
-        """),  # A82 Stage 5: per-session credential generation (the carrier's
-               # held-generation handshake at claim; monotonic per session) +
-               # the managed claim that minted it (audit), and a partial index
-               # so carrier replacement revokes by node without a table scan.
-               # Additive; 40 stays unchanged (it may already be applied).
-        (42, """
+        """,
+        ),  # A82 Stage 5: per-session credential generation (the carrier's
+        # held-generation handshake at claim; monotonic per session) +
+        # the managed claim that minted it (audit), and a partial index
+        # so carrier replacement revokes by node without a table scan.
+        # Additive; 40 stays unchanged (it may already be applied).
+        (
+            42,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN effects_state TEXT;
             ALTER TABLE mesh_tasks ADD COLUMN effects_attempts INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE mesh_tasks ADD COLUMN effects_error TEXT;
@@ -13960,14 +16051,17 @@ def _get_migrations() -> List[tuple]:
             CREATE INDEX IF NOT EXISTS idx_mesh_tasks_turn_effects
                 ON mesh_tasks(completed_at)
                 WHERE effects_state IN ('pending', 'notifying', 'notified', 'telemetry')
-        """),  # A84: post-commit effects outbox of a terminal managed turn —
-               # 'pending' (it ran: notification, telemetry reconcile, session
-               # summary/history, Case task.finished) or 'telemetry' (it never
-               # ran: telemetry close only), marked in its terminal txn and
-               # drained by the gateway consumer; ``effects_fence`` is the
-               # notify fence ("<epoch>:<nonce>"). NULL on every legacy row;
-               # the partial index holds only rows with effects outstanding.
-        (43, """
+        """,
+        ),  # A84: post-commit effects outbox of a terminal managed turn —
+        # 'pending' (it ran: notification, telemetry reconcile, session
+        # summary/history, Case task.finished) or 'telemetry' (it never
+        # ran: telemetry close only), marked in its terminal txn and
+        # drained by the gateway consumer; ``effects_fence`` is the
+        # notify fence ("<epoch>:<nonce>"). NULL on every legacy row;
+        # the partial index holds only rows with effects outstanding.
+        (
+            43,
+            """
             UPDATE sessions SET turn_queue_enrolled = 1 WHERE turn_queue_enrolled = 0;
             UPDATE mesh_tasks
                SET status = 'failed',
@@ -13983,18 +16077,21 @@ def _get_migrations() -> List[tuple]:
                   AND action IN ('create_session', 'resume_session', 'compact_session');
             CREATE INDEX IF NOT EXISTS idx_mesh_tasks_effects_failed
                 ON mesh_tasks(session_id) WHERE effects_state = 'failed'
-        """),  # A82 Stage 8a cutover, ONE txn (the runner's BEGIN IMMEDIATE):
-               # every session enrolled (closed ones too: restore_session reopens
-               # a closed session, and every new row is born enrolled); every
-               # PENDING protocol-0 session EXECUTION row failed — its gateway
-               # waiter died with the restart that applied this, and protocol-0
-               # session execution is refused at insert/claim from now on.
-               # CLAIMED/RUNNING legacy rows are left to finish: the partial
-               # index serves the activation drain predicate (no managed head
-               # activates while its session still has one). Control rows and
-               # one-offs are untouched. The second index serves the operator
-               # surface for managed turns whose post-commit effects failed.
-        (44, """
+        """,
+        ),  # A82 Stage 8a cutover, ONE txn (the runner's BEGIN IMMEDIATE):
+        # every session enrolled (closed ones too: restore_session reopens
+        # a closed session, and every new row is born enrolled); every
+        # PENDING protocol-0 session EXECUTION row failed — its gateway
+        # waiter died with the restart that applied this, and protocol-0
+        # session execution is refused at insert/claim from now on.
+        # CLAIMED/RUNNING legacy rows are left to finish: the partial
+        # index serves the activation drain predicate (no managed head
+        # activates while its session still has one). Control rows and
+        # one-offs are untouched. The second index serves the operator
+        # surface for managed turns whose post-commit effects failed.
+        (
+            44,
+            """
             CREATE TABLE IF NOT EXISTS completion_outbox (
                 child_task_id   TEXT PRIMARY KEY,
                 case_id         TEXT NOT NULL,
@@ -14007,27 +16104,30 @@ def _get_migrations() -> List[tuple]:
                 ON completion_outbox(case_id)
                 WHERE delivered_at IS NULL;
             ALTER TABLE flow_runs ADD COLUMN continuation_mode TEXT
-        """),  # A84 carry (o): the durable, Case-scoped worker-completion outbox.
-               # ``completion_outbox`` holds EXACTLY ONE row per terminal managed
-               # Case worker child (``child_task_id`` PK ⇒ a duplicate terminal
-               # report can never create a second row), written in the SAME
-               # terminal txn as the task's status flip (complete_turn /
-               # resolve_recovery) so the invariant holds atomically: a managed
-               # outbox-mode Case child recorded terminal has one outbox row, or
-               # neither write commits. ``delivered_at`` NULL = pending; it is set
-               # only at the crash-safe continuation-ACK point (the Wake-Dispatcher
-               # finalizer), so a crash before the wake returns redelivers rather
-               # than strands. The partial index serves the per-Case pending drain
-               # without a table scan. ``flow_runs.continuation_mode`` is the
-               # IMMUTABLE per-Case cutover marker (R3): 'outbox' (born under the
-               # CASE_COMPLETION_OUTBOX_ENABLED flag) routes the Case's
-               # continuation through the outbox drain; NULL (every pre-existing
-               # row + every Case born with the flag OFF) keeps the legacy
-               # wait-group path. It is write-once at open_case and never updated,
-               # so the old-vs-new ownership predicate is a persisted fact, not a
-               # live-flag read. Additive + NULLable ⇒ legacy/control tasks and
-               # pre-A84 Cases are byte-identical.
-        (45, """
+        """,
+        ),  # A84 carry (o): the durable, Case-scoped worker-completion outbox.
+        # ``completion_outbox`` holds EXACTLY ONE row per terminal managed
+        # Case worker child (``child_task_id`` PK ⇒ a duplicate terminal
+        # report can never create a second row), written in the SAME
+        # terminal txn as the task's status flip (complete_turn /
+        # resolve_recovery) so the invariant holds atomically: a managed
+        # outbox-mode Case child recorded terminal has one outbox row, or
+        # neither write commits. ``delivered_at`` NULL = pending; it is set
+        # only at the crash-safe continuation-ACK point (the Wake-Dispatcher
+        # finalizer), so a crash before the wake returns redelivers rather
+        # than strands. The partial index serves the per-Case pending drain
+        # without a table scan. ``flow_runs.continuation_mode`` is the
+        # IMMUTABLE per-Case cutover marker (R3): 'outbox' (born under the
+        # CASE_COMPLETION_OUTBOX_ENABLED flag) routes the Case's
+        # continuation through the outbox drain; NULL (every pre-existing
+        # row + every Case born with the flag OFF) keeps the legacy
+        # wait-group path. It is write-once at open_case and never updated,
+        # so the old-vs-new ownership predicate is a persisted fact, not a
+        # live-flag read. Additive + NULLable ⇒ legacy/control tasks and
+        # pre-A84 Cases are byte-identical.
+        (
+            45,
+            """
             CREATE TABLE IF NOT EXISTS agent_inbox (
                 message_id           TEXT PRIMARY KEY,
                 recipient_session_id TEXT NOT NULL,
@@ -14078,32 +16178,38 @@ def _get_migrations() -> List[tuple]:
                    o.delivery_reason, o.created_at, COALESCE(o.delivered_at, o.created_at),
                    o.delivered_at, o.delivered_at
               FROM completion_outbox o LEFT JOIN mesh_tasks t ON t.id = o.child_task_id
-        """),  # A104: the agent inbox — ONE store answering "what is waiting for
-               # this agent". Addressed to the REQUESTER session (the child's
-               # ``mesh_tasks.sender_session_id``), Case id = provenance only.
-               # ``state`` pending → delivered (a wake carrying it was admitted,
-               # attempts+1) → acked (that wake completed, or a tagged review) |
-               # dead (reason in ``last_error``). The partial pending index serves
-               # ``pending_for``; the turn index serves settlement. Every
-               # ``completion_outbox`` row is carried over: delivered ⇒ acked;
-               # undelivered ⇒ dead('unaddressed_pre_inbox') because A84 rows were
-               # addressed to a Case, not an agent — the A104 Phase 4 migration
-               # re-seeds the genuine ones from the ledger. ``inbox_wait_filters``
-               # holds the D2 ALL conditions; ``idx_mesh_tasks_requester_open``
-               # serves outstanding requests; ``idx_sessions_continued_from``
-               # serves the D4 successor lookup. ``completion_outbox`` itself is
-               # left in place until A104 Phase 5.
-        (46, """
+        """,
+        ),  # A104: the agent inbox — ONE store answering "what is waiting for
+        # this agent". Addressed to the REQUESTER session (the child's
+        # ``mesh_tasks.sender_session_id``), Case id = provenance only.
+        # ``state`` pending → delivered (a wake carrying it was admitted,
+        # attempts+1) → acked (that wake completed, or a tagged review) |
+        # dead (reason in ``last_error``). The partial pending index serves
+        # ``pending_for``; the turn index serves settlement. Every
+        # ``completion_outbox`` row is carried over: delivered ⇒ acked;
+        # undelivered ⇒ dead('unaddressed_pre_inbox') because A84 rows were
+        # addressed to a Case, not an agent — the A104 Phase 4 migration
+        # re-seeds the genuine ones from the ledger. ``inbox_wait_filters``
+        # holds the D2 ALL conditions; ``idx_mesh_tasks_requester_open``
+        # serves outstanding requests; ``idx_sessions_continued_from``
+        # serves the D4 successor lookup. ``completion_outbox`` itself is
+        # left in place until A104 Phase 5.
+        (
+            46,
+            """
             ALTER TABLE agent_inbox ADD COLUMN alerted_at TEXT;
             UPDATE agent_inbox SET alerted_at = updated_at WHERE state = 'dead';
             CREATE INDEX IF NOT EXISTS idx_agent_inbox_dead_unalerted
                 ON agent_inbox(updated_at) WHERE state = 'dead' AND alerted_at IS NULL
-        """),  # A104 I5: a message that goes dead (attempts exhausted, recipient
-               # gone) raises ONE operator-visible alert; ``alerted_at`` records it
-               # (rows already dead at this migration — carried-over A84 rows — are
-               # not alertable). The partial index keeps the per-tick scan empty
-               # in the steady state.
-        (47, """
+        """,
+        ),  # A104 I5: a message that goes dead (attempts exhausted, recipient
+        # gone) raises ONE operator-visible alert; ``alerted_at`` records it
+        # (rows already dead at this migration — carried-over A84 rows — are
+        # not alertable). The partial index keeps the per-tick scan empty
+        # in the steady state.
+        (
+            47,
+            """
             ALTER TABLE jobs ADD COLUMN completion_enrolled INTEGER NOT NULL DEFAULT 1;
             UPDATE jobs SET completion_enrolled=0 WHERE status IN ('done','failed','lost');
             CREATE INDEX idx_jobs_completions ON jobs(id)
@@ -14125,18 +16231,27 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX idx_job_completion_pending ON job_completion_effects(updated_at)
                 WHERE notification_state='pending' OR action_state='pending';
-        """),  # J2: terminal eligibility survives delayed commits; independent
-               # durable side-effect receipts, no replay of historical terminals.
-        (48, """
+        """,
+        ),  # J2: terminal eligibility survives delayed commits; independent
+        # durable side-effect receipts, no replay of historical terminals.
+        (
+            48,
+            """
             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
                 ON sessions(updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_sessions_pinned_updated_at
                 ON sessions(COALESCE(keep_pinned,0), updated_at DESC);
-        """),  # J4: measured list/pinned shapes avoid a temporary ordering sort.
-        (49, """
+        """,
+        ),  # J4: measured list/pinned shapes avoid a temporary ordering sort.
+        (
+            49,
+            """
             ALTER TABLE job_completion_effects ADD COLUMN consumed_at TEXT;
-        """),  # A109: consumption fences admission and retires unstarted job wakes.
-        (50, """
+        """,
+        ),  # A109: consumption fences admission and retires unstarted job wakes.
+        (
+            50,
+            """
             ALTER TABLE jobs ADD COLUMN launch_case_id TEXT;
             ALTER TABLE agent_inbox ADD COLUMN about_job_id TEXT;
             CREATE INDEX idx_agent_inbox_watching ON agent_inbox(recipient_session_id, created_at)
@@ -14161,8 +16276,11 @@ def _get_migrations() -> List[tuple]:
                        created_at = NEW.updated_at, updated_at = NEW.updated_at
                  WHERE message_id = 'watched_job:' || NEW.id AND state = 'watching';
             END;
-        """),  # #228: publish job exit to the same inbox in the terminal transaction.
-        (51, """
+        """,
+        ),  # #228: publish job exit to the same inbox in the terminal transaction.
+        (
+            51,
+            """
             ALTER TABLE mesh_tasks ADD COLUMN assignment_id TEXT;
             ALTER TABLE jobs ADD COLUMN assignment_id TEXT;
             ALTER TABLE jobs ADD COLUMN launch_turn_id TEXT;
@@ -14197,8 +16315,11 @@ def _get_migrations() -> List[tuple]:
                 turn_id TEXT PRIMARY KEY,
                 payload TEXT NOT NULL
             );
-        """),
-        (52, """
+        """,
+        ),
+        (
+            52,
+            """
             ALTER TABLE flow_runs ADD COLUMN protected_case INTEGER NOT NULL DEFAULT 0
                 CHECK(protected_case IN (0, 1));
             ALTER TABLE flow_runs ADD COLUMN active_revision INTEGER;
@@ -14358,8 +16479,11 @@ def _get_migrations() -> List[tuple]:
                 BEGIN SELECT RAISE(ABORT, 'case closure receipt is immutable'); END;
             CREATE TRIGGER case_closure_receipts_no_delete BEFORE DELETE ON case_closure_receipts
                 BEGIN SELECT RAISE(ABORT, 'case closure receipt is immutable'); END;
-        """),  # A111 P1: additive protected intent/evidence/authority substrate.
-        (53, """
+        """,
+        ),  # A111 P1: additive protected intent/evidence/authority substrate.
+        (
+            53,
+            """
             CREATE TABLE case_birth_authorities (
                 capability_id TEXT PRIMARY KEY,
                 token_hash TEXT NOT NULL UNIQUE,
@@ -14374,8 +16498,11 @@ def _get_migrations() -> List[tuple]:
             );
             CREATE INDEX idx_case_birth_authorities_session
                 ON case_birth_authorities(session_id, expires_at);
-        """),  # A111 P1: claim-bound authority to birth a Case from a trusted owner turn.
-        (54, """
+        """,
+        ),  # A111 P1: claim-bound authority to birth a Case from a trusted owner turn.
+        (
+            54,
+            """
             CREATE TABLE native_turn_recoveries (
                 task_id TEXT PRIMARY KEY REFERENCES mesh_tasks(id),
                 native_id TEXT NOT NULL,
@@ -14404,8 +16531,11 @@ def _get_migrations() -> List[tuple]:
                 WHERE resolved_at IS NOT NULL;
             CREATE INDEX idx_mesh_tasks_recovery_attention ON mesh_tasks(id)
                 WHERE queue_protocol=1 AND status='recovery_required';
-        """),
-        (55, """
+        """,
+        ),
+        (
+            55,
+            """
             CREATE TABLE session_metadata (
                 session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
                 session_created TEXT NOT NULL,
@@ -14440,12 +16570,16 @@ def _get_migrations() -> List[tuple]:
                 ON session_metadata(historical, due_at, queued_at, session_id)
                 WHERE state IN ('pending', 'running');
             CREATE INDEX idx_sessions_metadata_created ON sessions(created_at, session_id);
-        """),
-        (56, """
+        """,
+        ),
+        (
+            56,
+            """
             UPDATE session_metadata SET state = 'pending', due_at = 0
             WHERE historical = 0 AND (state = failure OR state = 'pending')
               AND failure IN ('timeout', 'provider_unavailable', 'provider_loading');
-        """),
+        """,
+        ),
     ]
 
 
@@ -14457,9 +16591,11 @@ _CURRENT_VERSION = max(v for v, _ in _get_migrations())
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _compose_completion_criteria(
-    raw: Optional[str], round_cap: Optional[int],
-) -> Optional[str]:
+    raw: str | None,
+    round_cap: int | None,
+) -> str | None:
     """[M3.4/A52] The value to PERSIST in ``completion_criteria`` given an optional
     human criteria string and an optional continuation ``round_cap``.
 
@@ -14473,7 +16609,7 @@ def _compose_completion_criteria(
     round-trip. Pure; never raises."""
     if not isinstance(round_cap, int) or round_cap <= 0:
         return raw
-    obj: Dict[str, Any] = {"round_cap": round_cap}
+    obj: dict[str, Any] = {"round_cap": round_cap}
     if raw is not None and str(raw).strip():
         criteria_val: Any = str(raw)
         try:
@@ -14486,7 +16622,7 @@ def _compose_completion_criteria(
     return json.dumps(obj)
 
 
-def _parse_completion_criteria(raw: Optional[str]) -> List[str]:
+def _parse_completion_criteria(raw: str | None) -> list[str]:
     """[A37] A Case's ``completion_criteria`` → a list of criterion strings.
 
     A JSON array yields its (non-blank) items; a JSON object (the [A52] dual-shape
@@ -14538,8 +16674,9 @@ def _criterion_resolved(entry: Any) -> bool:
 
 
 def _unreconciled_criteria(
-    raw: Optional[str], reconciliation: Optional[List[Dict[str, Any]]],
-) -> List[str]:
+    raw: str | None,
+    reconciliation: list[dict[str, Any]] | None,
+) -> list[str]:
     """[A37] The criterion strings NOT resolved by ``reconciliation``.
 
     Each reconciliation entry claims a criterion by its ``criterion`` text and is
@@ -14556,7 +16693,7 @@ def _unreconciled_criteria(
     return [c for c in criteria if c not in resolved]
 
 
-def _event_payload(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _event_payload(event: dict[str, Any]) -> dict[str, Any] | None:
     """[A46] Decode a flow_event's ``payload_json`` to a dict (or None). Pure; the
     row stores JSON as text, so a str is parsed and anything unparseable ⇒ None."""
     payload = event.get("payload_json")
@@ -14571,7 +16708,7 @@ def _event_payload(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _event_outcome(event: Dict[str, Any]) -> Optional[str]:
+def _event_outcome(event: dict[str, Any]) -> str | None:
     """[A46] The ``outcome`` recorded in a flow_event's payload, or None."""
     pl = _event_payload(event)
     return str(pl["outcome"]) if isinstance(pl, dict) and pl.get("outcome") else None
@@ -14582,7 +16719,10 @@ _TURN_BLOCK_BACKOFF_CAP_SEC = 300.0
 
 
 def _apply_turn_block(
-    conn: sqlite3.Connection, task_id: str, reason: str, cap_sec: Optional[float] = None,
+    conn: sqlite3.Connection,
+    task_id: str,
+    reason: str,
+    cap_sec: float | None = None,
 ) -> bool:
     """[A82 Stage 4a rework] Inside an open write txn: record a bounded
     `blocked_reason`, bump `blocked_attempts` and set `blocked_until` =
@@ -14597,9 +16737,11 @@ def _apply_turn_block(
         return False
     bounded = (reason or "blocked")[:500]
     attempts = int(row["blocked_attempts"] or 0) + 1
-    delay = min(_TURN_BLOCK_BACKOFF_BASE_SEC * (2 ** min(attempts - 1, 16)),
-                _TURN_BLOCK_BACKOFF_CAP_SEC if cap_sec is None else cap_sec)
-    until = (datetime.now(tz=timezone.utc) + timedelta(seconds=delay)).isoformat()
+    delay = min(
+        _TURN_BLOCK_BACKOFF_BASE_SEC * (2 ** min(attempts - 1, 16)),
+        _TURN_BLOCK_BACKOFF_CAP_SEC if cap_sec is None else cap_sec,
+    )
+    until = (datetime.now(tz=UTC) + timedelta(seconds=delay)).isoformat()
     conn.execute(
         "UPDATE mesh_tasks SET blocked_reason = ?, blocked_attempts = ?, blocked_until = ?, "
         "updated_at = ? WHERE id = ? AND queue_protocol = 1 AND status = 'queued'",
@@ -14613,8 +16755,9 @@ def _apply_turn_block(
 _BACKEND_CONFLICT_BACKOFF_AFTER = 3
 
 
-def _apply_backend_conflict(conn: sqlite3.Connection, task_id: str, reason: str,
-                            previous: Optional[sqlite3.Row] = None) -> None:
+def _apply_backend_conflict(
+    conn: sqlite3.Connection, task_id: str, reason: str, previous: sqlite3.Row | None = None
+) -> None:
     """[A82 step 4 rework, m2] Inside the not-invoked release txn (row already
     back to `pending`): a backend that refused BEFORE submit (native busy, an
     identity-less legacy owner, a held turn) must never be requeued silently
@@ -14634,7 +16777,9 @@ def _apply_backend_conflict(conn: sqlite3.Connection, task_id: str, reason: str,
     that flaps (``native_status:active``/``unknown``) still backs off; the
     visible ``blocked_reason`` is always the latest full reason."""
     bounded = f"backend_conflict: {reason}"[:500]
-    same = previous is not None and _conflict_class(previous["blocked_reason"]) == _conflict_class(bounded)
+    same = previous is not None and _conflict_class(previous["blocked_reason"]) == _conflict_class(
+        bounded
+    )
     attempts = (int(previous["blocked_attempts"] or 0) if same else 0) + 1
     if attempts < _BACKEND_CONFLICT_BACKOFF_AFTER:
         conn.execute(
@@ -14651,7 +16796,7 @@ def _apply_backend_conflict(conn: sqlite3.Connection, task_id: str, reason: str,
     _apply_turn_block(conn, task_id, bounded)
 
 
-def _conflict_class(blocked_reason: Optional[str]) -> str:
+def _conflict_class(blocked_reason: str | None) -> str:
     """``backend_conflict: <class>[: detail]`` → ``backend_conflict: <class>``."""
     return ":".join((blocked_reason or "").split(":", 2)[:2])
 
@@ -14660,17 +16805,18 @@ def _carrier_fresh_cutoff() -> str:
     """Oldest heartbeat that still counts as a live carrier."""
     try:
         from config import config as _cfg
+
         timeout = float(_cfg.mesh.node_heartbeat_timeout_sec)
     except Exception:
         timeout = 90.0
-    return (datetime.now(tz=timezone.utc) - timedelta(seconds=timeout)).isoformat()
+    return (datetime.now(tz=UTC) - timedelta(seconds=timeout)).isoformat()
 
 
 def _iso_in(seconds: float) -> str:
-    return (datetime.now(tz=timezone.utc) + timedelta(seconds=float(seconds))).isoformat()
+    return (datetime.now(tz=UTC) + timedelta(seconds=float(seconds))).isoformat()
 
 
-def _canonical_admission_hash(request: Dict[str, Any]) -> str:
+def _canonical_admission_hash(request: dict[str, Any]) -> str:
     """[A82 Stage 4a] Stable hash of the ORIGINAL admission request (design §4:
     target, body, attachments, relevant options). Canonical JSON (sorted keys,
     no whitespace variance) so a byte-identical retry hashes identically."""
@@ -14686,16 +16832,17 @@ def _sender_cap_hash(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _sender_pair_allowed(sender_role: Optional[str], target_role: Optional[str]) -> bool:
+def _sender_pair_allowed(sender_role: str | None, target_role: str | None) -> bool:
     """[A82 Stage 5] Same-Case sender→recipient roles: worker→Manager,
     worker→worker and Manager→worker; never Manager→Manager or a non-member."""
     return (
-        sender_role in _SENDER_ROLES and target_role in _SENDER_ROLES
+        sender_role in _SENDER_ROLES
+        and target_role in _SENDER_ROLES
         and not (sender_role == "manager" and target_role == "manager")
     )
 
 
-def _case_latest_manager(conn: sqlite3.Connection, case_id: Optional[str]) -> Optional[str]:
+def _case_latest_manager(conn: sqlite3.Connection, case_id: str | None) -> str | None:
     """[A82 Stage 5 rework] The Case's CURRENT Manager: the newest
     ``flow_links`` session link with role manager (``case_manager_session_id``
     semantics), or None."""
@@ -14704,7 +16851,8 @@ def _case_latest_manager(conn: sqlite3.Connection, case_id: Optional[str]) -> Op
     row = conn.execute(
         "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
         "AND entity_type = 'session' AND role = 'manager' "
-        "ORDER BY id DESC LIMIT 1", (case_id,),
+        "ORDER BY id DESC LIMIT 1",
+        (case_id,),
     ).fetchone()
     return str(row["entity_id"]) if row is not None else None
 
@@ -14723,8 +16871,12 @@ def _revoke_superseded_manager_caps(conn: sqlite3.Connection, now: str, case_id:
 
 
 def _revoke_sender_caps(
-    conn: sqlite3.Connection, now: str, session_id: str,
-    *, keep_case: Optional[str] = None, keep_role: Optional[str] = None,
+    conn: sqlite3.Connection,
+    now: str,
+    session_id: str,
+    *,
+    keep_case: str | None = None,
+    keep_role: str | None = None,
 ) -> None:
     """[A82 Stage 5] Revoke a session's live sender capabilities inside the
     caller's write txn — all of them, or (``keep_case`` given) only those whose
@@ -14776,14 +16928,10 @@ def _is_quiescence_evidence(evidence: Any) -> bool:
     # observation — not just `{"quiescent": true}` (which is a bare boolean in
     # disguise). Node offline/registration status alone is explicitly rejected.
     has_attempt = bool(
-        evidence.get("claim_token")
-        or evidence.get("native_session_id")
-        or evidence.get("task_id")
+        evidence.get("claim_token") or evidence.get("native_session_id") or evidence.get("task_id")
     )
     has_terminal = bool(
-        evidence.get("terminal")
-        or evidence.get("stopped")
-        or evidence.get("terminal_status")
+        evidence.get("terminal") or evidence.get("stopped") or evidence.get("terminal_status")
     )
     return has_attempt and has_terminal
 
@@ -14802,7 +16950,10 @@ def _release_stop_hold(conn: sqlite3.Connection, session_id: str, now: str) -> N
 
 
 def _require_registered_incarnation(
-    conn: sqlite3.Connection, node_id: Optional[str], presented: Optional[str], task_id: str,
+    conn: sqlite3.Connection,
+    node_id: str | None,
+    presented: str | None,
+    task_id: str,
 ) -> None:
     """[A82 Stage 4e review F3] Inside the caller's claim/start transaction:
     refuse (409) a managed claim or start whose presented incarnation is not
@@ -14815,18 +16966,24 @@ def _require_registered_incarnation(
     if not node_id:
         return
     reg = conn.execute(
-        "SELECT incarnation_id FROM nodes WHERE node_id = ?", (node_id,),
+        "SELECT incarnation_id FROM nodes WHERE node_id = ?",
+        (node_id,),
     ).fetchone()
     current = (reg["incarnation_id"] if reg is not None else None) or None
     if current is not None and presented != current:
         raise OwnershipConflictError(
             "carrier incarnation is not the node's registered incarnation",
-            task_id=task_id, node_id=node_id, reason="incarnation_superseded",
+            task_id=task_id,
+            node_id=node_id,
+            reason="incarnation_superseded",
         )
 
 
 def _insert_watched_job_withdrawal_audit(
-    conn: sqlite3.Connection, task_id: str, reason: str, now: str,
+    conn: sqlite3.Connection,
+    task_id: str,
+    reason: str,
+    now: str,
 ) -> None:
     """[A82 Stage 4d] Inside the caller's WITHDRAWAL transaction: a withdrawn
     ``watched_job`` notification turn leaves its terminal audit record (the
@@ -14853,16 +17010,35 @@ def _insert_watched_job_withdrawal_audit(
         ) VALUES (?, ?, ?, ?, 'watched_job', ?, ?, 'completed', ?, ?, ?, ?, ?, ?)
         """,
         (
-            job_id, row["session_id"], row["machine_id"], row["backend"] or "unknown",
-            json.dumps({"task": {"id": job_id, "title": "Watched job finished", "prompt": text},
-                        "job": {"id": job_id}, "withdrawn_turn_id": task_id,
-                        "withdrawn_reason": reason}),
+            job_id,
+            row["session_id"],
+            row["machine_id"],
+            row["backend"] or "unknown",
+            json.dumps(
+                {
+                    "task": {"id": job_id, "title": "Watched job finished", "prompt": text},
+                    "job": {"id": job_id},
+                    "withdrawn_turn_id": task_id,
+                    "withdrawn_reason": reason,
+                }
+            ),
             text,
-            json.dumps({"success": True, "output": reply, "errors": [], "files_modified": [],
-                        "execution_time": 0.0, "timestamp": now, "withdrawn_reason": reason}),
+            json.dumps(
+                {
+                    "success": True,
+                    "output": reply,
+                    "errors": [],
+                    "files_modified": [],
+                    "execution_time": 0.0,
+                    "timestamp": now,
+                    "withdrawn_reason": reason,
+                }
+            ),
             reply,
             json.dumps({"type": "watched_job", "withdrawn_reason": reason}),
-            now, now, now,
+            now,
+            now,
+            now,
         ),
     )
 
@@ -14873,7 +17049,9 @@ _NOT_IDLE_SESSION_STATUSES = ("closed", "cancelled", "error")
 
 
 def _session_idle_for_optional_turn(
-    conn: sqlite3.Connection, session_id: str, exclude_turn_id: Optional[str] = None,
+    conn: sqlite3.Connection,
+    session_id: str,
+    exclude_turn_id: str | None = None,
 ) -> bool:
     """[A82 Stage 4d] Idle-only eligibility of OPTIONAL automation (cache
     heartbeat, design §7) read from the ledger, never from BUSY/IDLE display
@@ -14884,8 +17062,7 @@ def _session_idle_for_optional_turn(
     Bounded: one PK read + two ``LIMIT 1`` probes (the managed one on the
     partial open-subset index)."""
     srow = conn.execute(
-        "SELECT status, turn_queue_hold, turn_queue_paused FROM sessions "
-        "WHERE session_id = ?",
+        "SELECT status, turn_queue_hold, turn_queue_paused FROM sessions WHERE session_id = ?",
         (session_id,),
     ).fetchone()
     if srow is None or (srow["status"] or "") in _NOT_IDLE_SESSION_STATUSES:
@@ -14908,7 +17085,7 @@ def _session_idle_for_optional_turn(
     return legacy is None
 
 
-def _token_payload(raw: Any) -> Dict[str, Any]:
+def _token_payload(raw: Any) -> dict[str, Any]:
     """[A82 Stage 4c] Decoded producer-token payload ({} when absent/garbled)."""
     if isinstance(raw, dict):
         return dict(raw)
@@ -14932,7 +17109,7 @@ def _link_producer_token(
     token_id: str,
     turn_id: str,
     turn_status: str,
-    meta: Optional[Dict[str, Any]],
+    meta: dict[str, Any] | None,
     now: str,
 ) -> None:
     """[A82 Stage 4c] Link a Case continuation token to its managed turn INSIDE
@@ -14951,7 +17128,8 @@ def _link_producer_token(
         (token_id,),
     ).fetchone()
     if (
-        row is None or int(row["queue_protocol"] or 0) != 0
+        row is None
+        or int(row["queue_protocol"] or 0) != 0
         or row["action"] not in PRODUCER_TOKEN_SENTINELS
     ):
         raise TurnNotFoundError("no producer token to link", task_id=token_id)
@@ -14959,12 +17137,15 @@ def _link_producer_token(
         return
     if row["producer_turn_id"] is not None or row["status"] != "pending":
         raise OwnershipConflictError(
-            "producer token already linked or finalized", task_id=token_id,
-            linked=row["producer_turn_id"], status=row["status"],
+            "producer token already linked or finalized",
+            task_id=token_id,
+            linked=row["producer_turn_id"],
+            status=row["status"],
         )
     if turn_status not in OPEN_STATUSES:
         raise OwnershipConflictError(
-            "producer token cannot link a terminal turn", task_id=turn_id,
+            "producer token cannot link a terminal turn",
+            task_id=turn_id,
             status=turn_status,
         )
     try:
@@ -14989,7 +17170,9 @@ def _link_producer_token(
 
 
 def _turn_case_binding_current(
-    conn: sqlite3.Connection, case_id: Optional[str], session_id: Optional[str],
+    conn: sqlite3.Connection,
+    case_id: str | None,
+    session_id: str | None,
 ) -> bool:
     """False only when this turn's former Manager seat was rebound to another.
 
@@ -15008,7 +17191,8 @@ def _turn_case_binding_current(
     latest = conn.execute(
         "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
         "AND entity_type = 'session' AND role = 'manager' "
-        "ORDER BY id DESC LIMIT 1", (case_id,),
+        "ORDER BY id DESC LIMIT 1",
+        (case_id,),
     ).fetchone()
     return latest is not None and latest["entity_id"] == session_id
 
@@ -15025,15 +17209,21 @@ def _cancel_requested_for(row: Any, claim_token: str) -> bool:
 
 #: [A84] Session columns a managed completion may set from the carrier's
 #: driver state (the same fields legacy ``_dispatch_to_node`` applied).
-_COMPLETION_DRIVER_COLUMNS = frozenset({
-    "driver_type", "driver_status", "cache_health", "cache_unhealthy_count",
-    "previous_backend_session_ids",
-})
+_COMPLETION_DRIVER_COLUMNS = frozenset(
+    {
+        "driver_type",
+        "driver_status",
+        "cache_health",
+        "cache_unhealthy_count",
+        "previous_backend_session_ids",
+    }
+)
 
 
 def _reported_driver_state(
-    action: Optional[str], driver_state: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
+    action: str | None,
+    driver_state: dict[str, Any] | None,
+) -> dict[str, Any] | None:
     """[A84 review F1] The carrier reports real driver state only for a
     conversational action (``create_session`` / ``resume_session``); every
     other action (compaction, ...) — and a carrier that sent none
@@ -15047,7 +17237,10 @@ def _reported_driver_state(
 
 
 def _apply_turn_enrichment(
-    conn: sqlite3.Connection, task_id: str, enrichment: Dict[str, Any], now: str,
+    conn: sqlite3.Connection,
+    task_id: str,
+    enrichment: dict[str, Any],
+    now: str,
 ) -> None:
     """[A84] The transcript enrichment of a managed completion, inside its
     transaction (``enrich_task`` semantics: COALESCE keeps existing values)."""
@@ -15079,7 +17272,7 @@ def _now() -> str:
     # convert to local time. datetime.utcnow() produced naive strings that JS
     # treated as local time, causing a 3-hour clock skew vs telemetry timestamps
     # (which are always UTC-aware).
-    return datetime.now(tz=timezone.utc).isoformat()
+    return datetime.now(tz=UTC).isoformat()
 
 
 def _prune_case_capabilities(conn: sqlite3.Connection, now: str) -> None:
@@ -15110,7 +17303,7 @@ def _origin_json(origin: Any) -> str:
 _NODE_FLEET_RETENTION_SEC = 2 * 86400
 
 
-def _is_gateway_self_node(row: Dict[str, Any]) -> bool:
+def _is_gateway_self_node(row: dict[str, Any]) -> bool:
     """True for the gateway's OWN hostname self-registration.
 
     ``task_server._register_local_node()`` registers the gateway host under
@@ -15144,10 +17337,10 @@ def _is_gateway_self_node(row: Dict[str, Any]) -> bool:
     return backends_empty and ip_empty
 
 
-def _count_fleet_nodes(nodes: List[Dict[str, Any]]) -> int:
+def _count_fleet_nodes(nodes: list[dict[str, Any]]) -> int:
     """Count nodes that belong to the *current* fleet: online, or offline but
     heartbeated within the retention window. Long-dead inventory is excluded."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     count = 0
     for row in nodes:
         if row.get("status") == "online":
@@ -15159,7 +17352,7 @@ def _count_fleet_nodes(nodes: List[Dict[str, Any]]) -> int:
         try:
             ts = datetime.fromisoformat(str(hb))
             if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.replace(tzinfo=UTC)
         except Exception:
             continue
         if (now - ts).total_seconds() <= _NODE_FLEET_RETENTION_SEC:
@@ -15167,7 +17360,9 @@ def _count_fleet_nodes(nodes: List[Dict[str, Any]]) -> int:
     return count
 
 
-def _mesh_load_stats(nodes: List[Dict[str, Any]], stale_busy: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def _mesh_load_stats(
+    nodes: list[dict[str, Any]], stale_busy: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Aggregate node live_state blobs into network-wide slot/task counters.
 
     Only ``online`` nodes contribute. An offline node holds no live capacity and
@@ -15182,13 +17377,13 @@ def _mesh_load_stats(nodes: List[Dict[str, Any]], stale_busy: Optional[List[Dict
     active_tasks = 0
     nodes_with_state = 0
     nodes_without_state = 0
-    stale_state_nodes: List[str] = []
+    stale_state_nodes: list[str] = []
 
     # tz-aware "now": live_state_updated_at is written tz-aware (+00:00) by the
     # registry heartbeat, so subtracting it from a naive utcnow() raised
     # TypeError — caught below — which silently marked EVERY fresh online node
     # stale (zeroing slots and dropping active tasks). Compare aware-to-aware.
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     _live_state_max_age_s = 120
     for row in nodes:
         # Offline nodes are inventory, not live mesh — skip them entirely.
@@ -15196,7 +17391,7 @@ def _mesh_load_stats(nodes: List[Dict[str, Any]], stale_busy: Optional[List[Dict
             continue
 
         live_raw = row.get("live_state")
-        live: Dict[str, Any] = {}
+        live: dict[str, Any] = {}
         if isinstance(live_raw, dict):
             live = live_raw
         elif isinstance(live_raw, str) and live_raw.strip():
@@ -15217,7 +17412,7 @@ def _mesh_load_stats(nodes: List[Dict[str, Any]], stale_busy: Optional[List[Dict
                 if parsed_ts.tzinfo is None:
                     # Legacy naive timestamps are assumed UTC (that's how they
                     # were written before the registry moved to tz-aware).
-                    parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+                    parsed_ts = parsed_ts.replace(tzinfo=UTC)
                 age_s = (now - parsed_ts).total_seconds()
                 live_is_fresh = age_s <= _live_state_max_age_s
             except Exception:
@@ -15266,11 +17461,11 @@ def _mesh_load_stats(nodes: List[Dict[str, Any]], stale_busy: Optional[List[Dict
 # Module-level singleton factory
 # ---------------------------------------------------------------------------
 
-_db_instance: Optional[MeshDB] = None
+_db_instance: MeshDB | None = None
 _db_lock = threading.Lock()
 
 
-def get_db() -> Optional[MeshDB]:
+def get_db() -> MeshDB | None:
     """Return the singleton MeshDB if shadow_write is enabled, else None.
 
     The first call initialises the DB.  Subsequent calls return the cached
@@ -15279,6 +17474,7 @@ def get_db() -> Optional[MeshDB]:
     """
     global _db_instance
     from src.control import controller_state
+
     if controller_state.active() is not None:
         # [A88] Controller state lives only in the controller's database; a
         # process with an installed controller-state client never opens one.
@@ -15290,6 +17486,7 @@ def get_db() -> Optional[MeshDB]:
             return _db_instance
         try:
             from config import config as _cfg
+
             if not _cfg.mesh.shadow_write:
                 return None
             project_root = Path(__file__).resolve().parent.parent.parent

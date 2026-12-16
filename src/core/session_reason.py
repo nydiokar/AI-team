@@ -23,11 +23,12 @@ Hard invariants (do not weaken):
   add a new full-log scan. Reads are batched across the page in deduplicated 500-ID chunks;
   only the latest relevant pause facts are read, never complete event logs.
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, asdict
-from typing import Any, Dict, Optional
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from src.core.interfaces import Session, SessionStatus
 from src.core.session_projection import SessionListProjection
@@ -50,11 +51,12 @@ class SessionReason:
         inferences (``open_case_idle``) that can race a just-written ledger event.
     ``detail`` — bounded, presentational (e.g. a node id); ``None`` otherwise.
     """
+
     kind: str
     confidence: str
-    detail: Optional[str] = None
+    detail: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -91,10 +93,11 @@ class _ReasonBatch:
     live-task and Case evidence queries. Each
     per-session ``derive_session_reason`` then reads only from this in-memory
     snapshot — it issues NO further DB calls."""
+
     # session_id -> True if a `jobs` row for it is currently `running`.
     running_job_sessions: frozenset
     # manager case_id -> True if it has an unresolved wait-group.
-    case_waiting_workers: Dict[str, bool]
+    case_waiting_workers: dict[str, bool]
     # case_id -> quota-pause payload present (non-None ⇒ paused).
     case_quota_paused: frozenset
     # case_id -> transient-retry-pause payload present.
@@ -112,7 +115,9 @@ class _ReasonBatch:
     unavailable_sessions: frozenset[str] = frozenset()
 
 
-def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjection]) -> _ReasonBatch:
+def build_reason_batch(
+    db: Any, sessions: Sequence[Session | SessionListProjection]
+) -> _ReasonBatch:
     """Load read-only evidence in deduplicated chunks of at most 500 IDs.
 
     Each full chunk needs five data SELECTs: running-job owners, two inbox
@@ -146,9 +151,11 @@ def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjecti
     waiting_sessions: set[str] = set()
     live_task_sessions: set[str] = set()
     for start in range(0, len(waiting_ids), 500):
-        chunk: list[str] = waiting_ids[start:start + 500]
+        chunk: list[str] = waiting_ids[start : start + 500]
         try:
-            waiting_sessions.update(sid for sid, waiting in db.inbox_waiting_for(chunk).items() if waiting)
+            waiting_sessions.update(
+                sid for sid, waiting in db.inbox_waiting_for(chunk).items() if waiting
+            )
         except Exception:
             unavailable_sessions.update(chunk)
         try:
@@ -159,13 +166,15 @@ def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjecti
     open_cases: set[str] = set()
     case_quota_paused: set[str] = set()
     case_retry_paused: set[str] = set()
-    case_waiting_workers: Dict[str, bool] = {}  # kept for the batch shape; unused
+    case_waiting_workers: dict[str, bool] = {}  # kept for the batch shape; unused
     if case_ids:
         try:
             evidence = db.case_reason_evidence(list(case_ids))
         except Exception:
             evidence = {}
-            unavailable_sessions.update(s.session_id for s in sessions if s.current_case_id in case_ids)
+            unavailable_sessions.update(
+                s.session_id for s in sessions if s.current_case_id in case_ids
+            )
         for cid, case in evidence.items():
             if str(case.status or "").strip().lower() in _CLOSED_CASE_STATUSES:
                 continue
@@ -187,7 +196,9 @@ def build_reason_batch(db: Any, sessions: Sequence[Session | SessionListProjecti
     )
 
 
-def derive_session_reason(session: Session | SessionListProjection, batch: _ReasonBatch) -> Optional[SessionReason]:
+def derive_session_reason(
+    session: Session | SessionListProjection, batch: _ReasonBatch
+) -> SessionReason | None:
     """Derive the secondary reason for ONE session from a pre-loaded ``batch``.
 
     Issues NO DB calls — all evidence is read from ``batch`` (built once per
@@ -247,7 +258,9 @@ def derive_session_reason(session: Session | SessionListProjection, batch: _Reas
     return SessionReason(kind="idle", confidence="high")
 
 
-def derive_session_reasons(db: Any, sessions: Sequence[Session | SessionListProjection]) -> Dict[str, Optional[SessionReason]]:
+def derive_session_reasons(
+    db: Any, sessions: Sequence[Session | SessionListProjection]
+) -> dict[str, SessionReason | None]:
     """Batched, N+1-free reason map for a page of sessions: {session_id: reason}.
 
     One ``build_reason_batch`` (five data SELECTs per 500-ID chunk) followed

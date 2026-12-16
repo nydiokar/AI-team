@@ -8,8 +8,8 @@ DB — no paid CLI, no gateway.
 """
 
 from src.control.db import (
-    MeshDB,
     DEFAULT_CONTINUATION_ROUND_CAP,
+    MeshDB,
     _compose_completion_criteria,
     _parse_completion_criteria,
     _unreconciled_criteria,
@@ -28,6 +28,7 @@ def _stored_criteria(db: MeshDB, case_id: str):
 # db.open_case(round_cap=…) round-trip                                         #
 # --------------------------------------------------------------------------- #
 
+
 def test_open_case_round_cap_round_trips(tmp_path):
     db = _db(tmp_path)
     case_id = db.open_case("obj", "mgr-sess", round_cap=2)
@@ -38,7 +39,8 @@ def test_open_case_round_cap_folds_human_criteria(tmp_path):
     """round_cap AND human criteria ride the same field; both survive."""
     db = _db(tmp_path)
     case_id = db.open_case(
-        "obj", "mgr-sess",
+        "obj",
+        "mgr-sess",
         completion_criteria="tests green; diff reviewed; PR opened",
         round_cap=3,
     )
@@ -53,13 +55,13 @@ def test_open_case_no_round_cap_is_byte_identical(tmp_path):
     """Omitting round_cap stores the criteria verbatim (pre-A52 behaviour)."""
     db = _db(tmp_path)
     case_id = db.open_case(
-        "obj", "mgr-sess", completion_criteria="plain text criterion",
+        "obj",
+        "mgr-sess",
+        completion_criteria="plain text criterion",
     )
     assert _stored_criteria(db, case_id) == "plain text criterion"
     assert db.case_round_cap(case_id) == DEFAULT_CONTINUATION_ROUND_CAP
-    assert _parse_completion_criteria(_stored_criteria(db, case_id)) == [
-        "plain text criterion"
-    ]
+    assert _parse_completion_criteria(_stored_criteria(db, case_id)) == ["plain text criterion"]
 
 
 def test_open_case_round_cap_without_criteria(tmp_path):
@@ -73,6 +75,7 @@ def test_open_case_round_cap_without_criteria(tmp_path):
 # --------------------------------------------------------------------------- #
 # Pure helpers — compose + parse dual shapes                                   #
 # --------------------------------------------------------------------------- #
+
 
 def test_compose_none_cap_returns_raw_unchanged():
     assert _compose_completion_criteria("abc", None) == "abc"
@@ -90,26 +93,26 @@ def test_parse_object_shape_ignores_round_cap_only():
 
 
 def test_parse_object_shape_extracts_string_criteria():
-    assert _parse_completion_criteria(
-        '{"round_cap": 9, "criteria": "ship it"}'
-    ) == ["ship it"]
+    assert _parse_completion_criteria('{"round_cap": 9, "criteria": "ship it"}') == ["ship it"]
 
 
 # --------------------------------------------------------------------------- #
 # A37 close-gate no-regression over the folded object                         #
 # --------------------------------------------------------------------------- #
 
+
 def test_close_gate_reconciles_folded_criteria(tmp_path):
     """The dual-shape field does not make a Case perpetually unclosable: the
     human criterion can be reconciled met/waived exactly as before."""
     db = _db(tmp_path)
     case_id = db.open_case(
-        "obj", "mgr-sess", completion_criteria="tests green", round_cap=2,
+        "obj",
+        "mgr-sess",
+        completion_criteria="tests green",
+        round_cap=2,
     )
     raw = _stored_criteria(db, case_id)
     # unmet before reconciliation
     assert _unreconciled_criteria(raw, []) == ["tests green"]
     # met after reconciliation ⇒ closable
-    assert _unreconciled_criteria(
-        raw, [{"criterion": "tests green", "status": "met"}]
-    ) == []
+    assert _unreconciled_criteria(raw, [{"criterion": "tests green", "status": "met"}]) == []

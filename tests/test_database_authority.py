@@ -3,6 +3,7 @@
 The worker must never open a mesh.db of its own; controller-owned flags and the
 Manager boot reconcile reach the controller over the task-server API.
 """
+
 from __future__ import annotations
 
 import logging
@@ -65,7 +66,9 @@ class _FakeHTTP:
 def _snapshot(rev: str, **flags: str) -> dict[str, JsonValue]:
     return {
         "revision": rev,
-        "flags": [{"flag_name": k, "value": v, "set_at": "2026-10-02T00:00:00Z"} for k, v in flags.items()],
+        "flags": [
+            {"flag_name": k, "value": v, "set_at": "2026-10-02T00:00:00Z"} for k, v in flags.items()
+        ],
     }
 
 
@@ -112,7 +115,10 @@ def test_controller_process_keeps_local_db_without_client() -> None:
 
 def test_runtime_flags_route_requires_auth(client: TestClient) -> None:
     assert client.get("/control/runtime-flags").status_code in (401, 403)
-    assert client.get("/control/runtime-flags", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert (
+        client.get("/control/runtime-flags", headers={"Authorization": "Bearer nope"}).status_code
+        == 401
+    )
 
 
 def test_runtime_flags_route_serves_registry_and_revision(client: TestClient) -> None:
@@ -124,14 +130,18 @@ def test_runtime_flags_route_serves_registry_and_revision(client: TestClient) ->
 
     db.set_runtime_flag("QUOTA_PREWARM_ENABLED", True)
     second = client.get("/control/runtime-flags", headers=AUTH).json()
-    assert [(f["flag_name"], f["value"]) for f in second["flags"]] == [("QUOTA_PREWARM_ENABLED", "1")]
+    assert [(f["flag_name"], f["value"]) for f in second["flags"]] == [
+        ("QUOTA_PREWARM_ENABLED", "1")
+    ]
     assert second["revision"] != first.json()["revision"]
 
     again = client.get("/control/runtime-flags", headers=AUTH).json()
     assert again["revision"] == second["revision"]
 
 
-def test_runtime_flags_route_503_without_db(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runtime_flags_route_503_without_db(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(ts, "get_db", lambda: None)
     assert client.get("/control/runtime-flags", headers=AUTH).status_code == 503
 
@@ -159,7 +169,9 @@ def test_client_keeps_last_known_good_on_failure_and_malformed() -> None:
 
 def test_client_rejects_oversized_snapshot() -> None:
     http = _FakeHTTP()
-    http.get_responses.append({"revision": "r", "flags": [{"flag_name": f"F{i}", "value": "1"} for i in range(1000)]})
+    http.get_responses.append(
+        {"revision": "r", "flags": [{"flag_name": f"F{i}", "value": "1"} for i in range(1000)]}
+    )
     remote = RemoteControllerState(http)
     assert remote.refresh() is False
     assert remote.revision is None
@@ -184,7 +196,9 @@ def test_client_logs_flag_changes_and_staleness(caplog: pytest.LogCaptureFixture
     caplog.set_level(logging.INFO, logger="src.worker.controller_state_client")
     remote.refresh()
     remote.refresh()
-    assert "event=controller_flags_changed" in caplog.text and "QUOTA_PREWARM_ENABLED" in caplog.text
+    assert (
+        "event=controller_flags_changed" in caplog.text and "QUOTA_PREWARM_ENABLED" in caplog.text
+    )
     assert remote.next_delay() == 30
 
     now[0] += 30 * 5 + 1
@@ -197,9 +211,13 @@ def test_client_logs_flag_changes_and_staleness(caplog: pytest.LogCaptureFixture
 
 def test_client_logs_missing_route_loudly(caplog: pytest.LogCaptureFixture) -> None:
     http = _FakeHTTP()
-    http.get_responses.append(HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None))  # type: ignore[arg-type]
+    http.get_responses.append(
+        HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None)
+    )  # type: ignore[arg-type]
     remote = RemoteControllerState(http)
-    http.get_responses.append(HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None))  # type: ignore[arg-type]
+    http.get_responses.append(
+        HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None)
+    )  # type: ignore[arg-type]
     caplog.set_level(logging.ERROR, logger="src.worker.controller_state_client")
     assert remote.refresh() is False
     assert remote.refresh() is False
@@ -218,8 +236,11 @@ def test_telemetry_sink_has_no_local_mirror_with_client(tmp_path: Path) -> None:
     db_mod._db_instance = None
     controller_state.install(RemoteControllerState(_FakeHTTP()))
     sink = build_runtime_telemetry_sink(
-        node_id="w1", base_url="http://controller.example:9002", token=TOKEN,
-        logs_dir=str(tmp_path / "logs"), is_gateway=False,
+        node_id="w1",
+        base_url="http://controller.example:9002",
+        token=TOKEN,
+        logs_dir=str(tmp_path / "logs"),
+        is_gateway=False,
     )
     assert not isinstance(sink, (DatabaseTelemetrySink, FanOutTelemetrySink))
     assert not (tmp_path / "worker").exists()
@@ -303,10 +324,10 @@ def test_worker_claims_no_work_before_flags_are_known() -> None:
     controller_state.install(remote)
     agent = WorkerAgent.__new__(WorkerAgent)
 
-    assert remote.refresh() is False                              # outage at startup
+    assert remote.refresh() is False  # outage at startup
     assert asyncio.run(agent._controller_state_ready()) is False  # claim nothing
-    assert len(http.get_responses) == 1                           # gate never fetches itself
-    assert remote.refresh() is True                               # refresh loop recovers
+    assert len(http.get_responses) == 1  # gate never fetches itself
+    assert remote.refresh() is True  # refresh loop recovers
     assert asyncio.run(agent._controller_state_ready()) is True
 
 
@@ -316,7 +337,9 @@ def test_worker_degrades_instead_of_stalling_on_old_controller() -> None:
     from src.worker.agent import WorkerAgent
 
     http = _FakeHTTP()
-    http.get_responses.append(HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None))  # type: ignore[arg-type]
+    http.get_responses.append(
+        HTTPError("http://c/control/runtime-flags", 404, "Not Found", None, None)
+    )  # type: ignore[arg-type]
     remote = RemoteControllerState(http)
     controller_state.install(remote)
     assert remote.refresh() is False
@@ -347,14 +370,18 @@ def test_authority_report_never_claims_clean_for_uncompared_tables(tmp_path: Pat
         conn.execute("CREATE TABLE worker_only_tbl (x TEXT)")
     report = build_report(ctl_path, wrk_path)
     assert report.exit_code == 4
-    assert [(s.table, s.reason) for s in report.skipped] == [("worker_only_tbl", "absent from controller")]
+    assert [(s.table, s.reason) for s in report.skipped] == [
+        ("worker_only_tbl", "absent from controller")
+    ]
 
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
     assert main(["--controller-db", str(garbage), "--worker-db", str(wrk_path)]) == 6
 
 
-def test_deploy_preflight_installs_client_before_building_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deploy_preflight_installs_client_before_building_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The canary preflight builds a WorkerAgent in a child process; it must install the
     controller-state client first, or it recreates the retired worker mesh.db."""
     import scripts.safe_worker_deploy as deploy

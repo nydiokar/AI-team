@@ -5,6 +5,7 @@ Drives the genuine orchestrator method against a real MeshDB with a duck-typed
 tasks, records ONE flow.interrupted, marks the Case blocked (resumable, NOT
 closed), escalates once, and is idempotent. No paid CLI, no gateway.
 """
+
 import asyncio
 
 import pytest
@@ -69,6 +70,7 @@ def _interrupted_events(db, case_id):
 # Happy path                                                                   #
 # --------------------------------------------------------------------------- #
 
+
 def test_interrupt_cancels_blocks_records_escalates(db):
     case_id = _open_with_workers(db, "t1", "t2")
     orch = _KillOrch()
@@ -109,6 +111,7 @@ def test_interrupt_idempotent(db):
 # --------------------------------------------------------------------------- #
 # Refusals                                                                     #
 # --------------------------------------------------------------------------- #
+
 
 def test_interrupt_unknown_case(db):
     res = _interrupt(_KillOrch(), "no-such-case")

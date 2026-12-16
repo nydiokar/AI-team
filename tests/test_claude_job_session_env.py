@@ -6,6 +6,7 @@ Exporting the Claude backend UUID (or a random uuid4 on the first turn) made
 every Claude-registered job unresolvable -> `job_notify_skipped reason=no_session`
 and an "unlinked session" job in the UI.
 """
+
 from src.backends.claude_code import ClaudeCodeBackend
 from src.core import test_guard
 from src.core.interfaces import ExecutionResult, Session, SessionStatus
@@ -25,10 +26,30 @@ class _CapturingDriver:
         self.sinks.append(telemetry_sink)
         return ExecutionResult(success=True, output="ok", errors=[])
 
-    def start_session(self, session, message, *, turn=None, model=None, telemetry_context=None, telemetry_sink=None, proc_env=None) -> ExecutionResult:
+    def start_session(
+        self,
+        session,
+        message,
+        *,
+        turn=None,
+        model=None,
+        telemetry_context=None,
+        telemetry_sink=None,
+        proc_env=None,
+    ) -> ExecutionResult:
         return self._capture(proc_env or {}, telemetry_sink)
 
-    def send_turn(self, session, message, *, turn=None, model=None, telemetry_context=None, telemetry_sink=None, proc_env=None) -> ExecutionResult:
+    def send_turn(
+        self,
+        session,
+        message,
+        *,
+        turn=None,
+        model=None,
+        telemetry_context=None,
+        telemetry_sink=None,
+        proc_env=None,
+    ) -> ExecutionResult:
         return self._capture(proc_env or {}, telemetry_sink)
 
 
@@ -42,8 +63,12 @@ def _backend(monkeypatch) -> tuple[ClaudeCodeBackend, _CapturingDriver]:
 
 def _session(backend_session_id: str | None) -> Session:
     session = Session(
-        session_id="5725a4bf260c", backend="claude", repo_path="",
-        status=SessionStatus.IDLE, created_at="2026-09-19T00:00:00Z", updated_at="2026-09-19T00:00:00Z",
+        session_id="5725a4bf260c",
+        backend="claude",
+        repo_path="",
+        status=SessionStatus.IDLE,
+        created_at="2026-09-19T00:00:00Z",
+        updated_at="2026-09-19T00:00:00Z",
     )
     session.backend_session_id = backend_session_id
     session.last_user_message = "hi"
@@ -60,6 +85,7 @@ def test_create_session_exports_gateway_session_id(monkeypatch) -> None:
 
 def test_resume_session_exports_gateway_not_backend_session_id(monkeypatch) -> None:
     backend, driver = _backend(monkeypatch)
-    backend.resume_session(_session("c392358c-a4a0-47ed-9b12-f11b6b53a852"), "next",
-                           turn=turn_control("env-resume"))
+    backend.resume_session(
+        _session("c392358c-a4a0-47ed-9b12-f11b6b53a852"), "next", turn=turn_control("env-resume")
+    )
     assert driver.envs[0]["SESSION_ID"] == "5725a4bf260c"

@@ -5,6 +5,7 @@ per session, output/usage projection, and the public ``CodingBackend`` methods.
 It does not parse stdio frames or implement SQLite claims; those are delegated
 to ``codex_app_server`` and ``codex_ownership`` respectively.
 """
+
 from __future__ import annotations
 
 import json
@@ -24,17 +25,24 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from src.backends.codex_app_server import (
-    CodexAppServerClient, CodexProtocolError, CodexRPCError, CodexRPCTimeout,
+    CodexAppServerClient,
+    CodexProtocolError,
+    CodexRPCError,
+    CodexRPCTimeout,
 )
 from src.backends.codex_failures import MISSING_TURN_REASON, codex_failure
 from src.backends.codex_ownership import CodexOwnership
 from src.control.telemetry_sink import NullTelemetrySink
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
-from src.core.process_utils import (ensure_node_on_path, process_gone_proof, process_identity,
-                                     resolve_codex_executable)
+from src.core.process_utils import (
+    ensure_node_on_path,
+    process_gone_proof,
+    process_identity,
+    resolve_codex_executable,
+)
 from src.core.telemetry import EMITTER_PROCESS_INSTANCE_ID, TelemetryContext
-from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
 from src.core.telemetry_adapters.codex import CodexTelemetryAdapter
+from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
 
 logger = logging.getLogger(__name__)
 MAX_OUTPUT = 8 * 1024 * 1024
@@ -82,14 +90,23 @@ def _managed_protocol_supported(executable: str, env: dict[str, str]) -> bool:
     supported, definitive = False, False
     with tempfile.TemporaryDirectory(prefix="codex-schema-") as out:
         try:
-            subprocess.run([executable, "app-server", "generate-json-schema", "--out", out], env=env,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=30, check=True)
+            subprocess.run(
+                [executable, "app-server", "generate-json-schema", "--out", out],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=True,
+            )
             requests = (Path(out) / "ClientRequest.json").read_text()
             turn_start = json.loads((Path(out) / "v2" / "TurnStartParams.json").read_text())
             properties = turn_start.get("properties") if isinstance(turn_start, dict) else None
-            supported = '"thread/read"' in requests and isinstance(properties, dict) \
+            supported = (
+                '"thread/read"' in requests
+                and isinstance(properties, dict)
                 and "clientUserMessageId" in properties
+            )
             definitive = True
         except subprocess.CalledProcessError:
             definitive = True  # the CLI has no schema generator: an older app-server
@@ -165,6 +182,7 @@ class _ManagedCall(BaseModel):
     prevents submission or knows it happened. ``turn_uuid`` / ``on_process`` /
     ``progress`` read straight off ``turn`` so the clock the ``_run`` reader
     ``touch()``es is the SAME one the carrier's ``turn.expired()`` waits on."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     turn: TurnControl
     session_key: str = ""
@@ -191,6 +209,7 @@ class _Hold(BaseModel):
     """A submitted managed turn whose outcome was unattributable on a still
     healthy app-server: ownership is retained until native status (or proof
     that app-server is gone) shows the turn is no longer running."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     ownership: CodexOwnership
     client: CodexAppServerClient | None
@@ -208,6 +227,7 @@ class _Forgotten(BaseModel):
     still be live: its ownership rows stay the cross-process fence until its
     submission is answered AND the thread is natively quiet on that
     app-server, or that app-server is provably gone."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     client: CodexAppServerClient
     request_id: int = 0  # the still-unanswered submission's JSON-RPC id (0: none)
@@ -218,6 +238,7 @@ class _Forgotten(BaseModel):
 class LateManagedOutcome(BaseModel):
     """The real reply of a managed turn that outlived its deadline, delivered to
     the carrier's proactive sink and bound by ``managed_turn_uuid`` only."""
+
     late_managed: bool = True
     managed_turn_uuid: str
     output: str
@@ -229,22 +250,36 @@ class LateManagedOutcome(BaseModel):
 
 
 def _managed_conflict(native_id: str, reason: str) -> ExecutionResult:
-    return ExecutionResult(False, "", native_id, errors=[f"not_submitted: OwnershipConflictError: {reason}"],
-                           error_class="managed_conflict", return_code=1)
+    return ExecutionResult(
+        False,
+        "",
+        native_id,
+        errors=[f"not_submitted: OwnershipConflictError: {reason}"],
+        error_class="managed_conflict",
+        return_code=1,
+    )
 
 
 def _recovery_required(native_id: str, reason: str) -> ExecutionResult:
-    return ExecutionResult(False, "", native_id, errors=[f"RecoveryRequiredError: {reason}"],
-                           error_class="recovery_required", return_code=1)
+    return ExecutionResult(
+        False,
+        "",
+        native_id,
+        errors=[f"RecoveryRequiredError: {reason}"],
+        error_class="recovery_required",
+        return_code=1,
+    )
 
 
 def _resolve_model(session: Session) -> str | None:
     from config.models import resolve_model
+
     return resolve_model(session)
 
 
 def _resolve_effort(session: Session) -> str | None:
     from config.models import validate_effort
+
     return validate_effort("codex", session.effort or os.getenv("CODEX_DEFAULT_EFFORT", "medium"))
 
 
@@ -296,7 +331,11 @@ class CodexBackend(CodingBackend):
         return True
 
     def provision_case_capability(
-        self, session_id: str, token: str | None, *, birth: bool = False,
+        self,
+        session_id: str,
+        token: str | None,
+        *,
+        birth: bool = False,
     ) -> bool:
         """Store a Manager capability for the per-thread Manager MCP environment."""
         if not session_id:
@@ -339,12 +378,19 @@ class CodexBackend(CodingBackend):
                     self._client.close()
                     self._loaded.clear()
             env = ensure_node_on_path()
-            for key in ("SESSION_ID", "AI_TEAM_SESSION_ID", "AI_TEAM_TURN_ID", "AI_TEAM_INVOCATION_ID"):
+            for key in (
+                "SESSION_ID",
+                "AI_TEAM_SESSION_ID",
+                "AI_TEAM_TURN_ID",
+                "AI_TEAM_INVOCATION_ID",
+            ):
                 env.pop(key, None)
             executable = resolve_codex_executable(env)
             if executable is None:
-                raise FileNotFoundError("codex_executable_not_found: not on the carrier PATH nor at the "
-                                        "standalone install location")
+                raise FileNotFoundError(
+                    "codex_executable_not_found: not on the carrier PATH nor at the "
+                    "standalone install location"
+                )
             for attempt in range(2):
                 client = CodexAppServerClient(executable, env)
                 try:
@@ -370,47 +416,97 @@ class CodexBackend(CodingBackend):
         """
         return self._runtime().read_rate_limits(timeout=timeout)
 
-    def create_session(self, session: Session, *, turn: TurnControl,
-                        telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def create_session(
+        self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None
+    ) -> ExecutionResult:
         """Start the native session if needed and run the first prompt
         (``session.last_user_message``) tagged with ``turn.turn_uuid``."""
-        return self._run_turn(session, session.last_user_message, turn,
-                              telemetry_context, telemetry_sink, compact=False)
+        return self._run_turn(
+            session,
+            session.last_user_message,
+            turn,
+            telemetry_context,
+            telemetry_sink,
+            compact=False,
+        )
 
-    def resume_session(self, session: Session, message: str, *, turn: TurnControl,
-                       telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def resume_session(
+        self,
+        session: Session,
+        message: str,
+        *,
+        turn: TurnControl,
+        telemetry_context=None,
+        telemetry_sink=None,
+    ) -> ExecutionResult:
         """Submit ``message`` on the native session tagged with ``turn.turn_uuid``
         (busy ⇒ typed conflict before submit; never interrupts)."""
-        return self._run_turn(session, message, turn,
-                              telemetry_context, telemetry_sink, compact=False)
+        return self._run_turn(
+            session, message, turn, telemetry_context, telemetry_sink, compact=False
+        )
 
-    def run_oneoff(self, cwd: str, message: str, *, turn: TurnControl | None = None, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def run_oneoff(
+        self,
+        cwd: str,
+        message: str,
+        *,
+        turn: TurnControl | None = None,
+        telemetry_context=None,
+        telemetry_sink=None,
+    ) -> ExecutionResult:
         """[A102 R1] A thin wrapper: a throwaway ``Session`` + ``create_session``
         with its own ``turn_control`` (production refuses gateway-local one-offs,
         so this is consolidation only — one body per operation)."""
         turn = turn or turn_control(uuid.uuid4().hex)
-        session = Session(session_id=f"oneoff-{turn.turn_uuid}", backend="codex", repo_path=cwd,
-                          status=SessionStatus.IDLE, created_at="", updated_at="",
-                          last_user_message=message)
-        return self.create_session(session, turn=turn,
-                                   telemetry_context=telemetry_context, telemetry_sink=telemetry_sink)
+        session = Session(
+            session_id=f"oneoff-{turn.turn_uuid}",
+            backend="codex",
+            repo_path=cwd,
+            status=SessionStatus.IDLE,
+            created_at="",
+            updated_at="",
+            last_user_message=message,
+        )
+        return self.create_session(
+            session, turn=turn, telemetry_context=telemetry_context, telemetry_sink=telemetry_sink
+        )
 
     def prewarm_quota(self, run_id: str, message: str, timeout: float = 90) -> dict[str, object]:
         """Run an ephemeral, read-only turn on the already owned app-server."""
         with tempfile.TemporaryDirectory(prefix="ai-team-codex-quota-") as cwd:
-            session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path=cwd,
-                              status=SessionStatus.IDLE, created_at="", updated_at="",
-                              model="gpt-6-luna", effort="low")
-            turn = TurnControl(turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout))
-            result = self._run_turn(session, message, turn, None, None, compact=False, isolated=True)
+            session = Session(
+                session_id=f"quota-{run_id}",
+                backend="codex",
+                repo_path=cwd,
+                status=SessionStatus.IDLE,
+                created_at="",
+                updated_at="",
+                model="gpt-6-luna",
+                effort="low",
+            )
+            turn = TurnControl(
+                turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout)
+            )
+            result = self._run_turn(
+                session, message, turn, None, None, compact=False, isolated=True
+            )
             uncertain = result.error_class == "recovery_required"
-            return {"ok": result.success, "uncertain": uncertain,
-                    "quiet": not uncertain and self.quota_prewarm_quiet(run_id),
-                    "error": result.error_class or ("" if result.success else "codex_prewarm_failed")}
+            return {
+                "ok": result.success,
+                "uncertain": uncertain,
+                "quiet": not uncertain and self.quota_prewarm_quiet(run_id),
+                "error": result.error_class or ("" if result.success else "codex_prewarm_failed"),
+            }
 
     def quota_prewarm_quiet(self, run_id: str) -> bool:
-        session = Session(session_id=f"quota-{run_id}", backend="codex", repo_path="",
-                          status=SessionStatus.IDLE, created_at="", updated_at="")
+        session = Session(
+            session_id=f"quota-{run_id}",
+            backend="codex",
+            repo_path="",
+            status=SessionStatus.IDLE,
+            created_at="",
+            updated_at="",
+        )
         if self._busy_reason(session):
             return False
         with self._lock:
@@ -530,8 +626,9 @@ class CodexBackend(CodingBackend):
             self._sender_attached.clear()
             self._case_attached.clear()
 
-    def compact_session(self, session: Session, *, turn: TurnControl,
-                        telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def compact_session(
+        self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None
+    ) -> ExecutionResult:
         """Native compaction run as ONE turn under ``turn.turn_uuid`` (same
         ownership/liveness contract as :meth:`resume_session`)."""
         return self._run_turn(session, "", turn, telemetry_context, telemetry_sink, compact=True)
@@ -553,10 +650,17 @@ class CodexBackend(CodingBackend):
         """Carrier sink for late managed replies (bound by turn uuid there)."""
         self._proactive_sink = sink
 
-
-
-    def _run_turn(self, session: Session, message: str, turn: TurnControl, telemetry_context,
-                  telemetry_sink, *, compact: bool, isolated: bool = False) -> ExecutionResult:
+    def _run_turn(
+        self,
+        session: Session,
+        message: str,
+        turn: TurnControl,
+        telemetry_context,
+        telemetry_sink,
+        *,
+        compact: bool,
+        isolated: bool = False,
+    ) -> ExecutionResult:
         """Run ONE turn: submit ``message`` (or a compaction) tagged with the
         turn uuid on a worker thread, and await progress under ``turn``'s clock.
         Gives up only when ``turn.expired()`` (typed recovery, never an
@@ -566,25 +670,38 @@ class CodexBackend(CodingBackend):
         from src.control.turn_queue import ManagedUnsupportedError, OwnershipConflictError
 
         if not runtime_available():
-            raise ManagedUnsupportedError("codex app-server is not available on this carrier",
-                                          backend=type(self).__name__)
+            raise ManagedUnsupportedError(
+                "codex app-server is not available on this carrier", backend=type(self).__name__
+            )
         ownership = turn.ownership
         if ownership is not None and (ownership.session_id or "") != (session.session_id or ""):
-            raise OwnershipConflictError("managed ownership does not match the session",
-                                         task_id=ownership.task_id)
+            raise OwnershipConflictError(
+                "managed ownership does not match the session", task_id=ownership.task_id
+            )
         turn_uuid: str = turn.turn_uuid
         if not turn_uuid:
-            raise OwnershipConflictError("managed Codex turn needs the carrier turn uuid",
-                                         task_id=getattr(ownership, "task_id", None))
+            raise OwnershipConflictError(
+                "managed Codex turn needs the carrier turn uuid",
+                task_id=getattr(ownership, "task_id", None),
+            )
         call = _ManagedCall(turn=turn, session_key=session.session_id or "", isolated=isolated)
         box: dict[str, Any] = {}
 
         def target() -> None:
             try:
                 try:
-                    result = self._run(session.repo_path, message, session.backend_session_id or None,
-                                       session.session_id, _resolve_model(session), _resolve_effort(session),
-                                       telemetry_context, telemetry_sink, compact=compact, call=call)
+                    result = self._run(
+                        session.repo_path,
+                        message,
+                        session.backend_session_id or None,
+                        session.session_id,
+                        _resolve_model(session),
+                        _resolve_effort(session),
+                        telemetry_context,
+                        telemetry_sink,
+                        compact=compact,
+                        call=call,
+                    )
                 except BaseException as exc:  # surfaced to the caller if it still waits
                     with call.lock:
                         box["error"] = exc
@@ -620,9 +737,13 @@ class CodexBackend(CodingBackend):
             return _managed_conflict(native_id, "managed turn deadline expired before submission")
         if isolated:
             self.cancel(session, turn_uuid)
-        logger.warning("event=codex_managed_turn_deadline turn_uuid=%s — not interrupted; held", turn_uuid)
-        return _recovery_required(native_id, "managed turn exceeded its deadline without a terminal "
-                                             "result; backend not interrupted")
+        logger.warning(
+            "event=codex_managed_turn_deadline turn_uuid=%s — not interrupted; held", turn_uuid
+        )
+        return _recovery_required(
+            native_id,
+            "managed turn exceeded its deadline without a terminal result; backend not interrupted",
+        )
 
     def _deliver_late(self, session_id: str, turn_uuid: str, result: ExecutionResult) -> None:
         sink = self._proactive_sink
@@ -630,9 +751,14 @@ class CodexBackend(CodingBackend):
             logger.warning("event=codex_managed_late_result_dropped turn_uuid=%s", turn_uuid)
             return
         outcome = LateManagedOutcome(
-            managed_turn_uuid=turn_uuid, output=result.output or "", is_error=not result.success,
-            error_text="; ".join(result.errors or []), error_class=result.error_class or "",
-            backend_session_id=result.backend_session_id or "", raw_ndjson=result.raw_stdout or "")
+            managed_turn_uuid=turn_uuid,
+            output=result.output or "",
+            is_error=not result.success,
+            error_text="; ".join(result.errors or []),
+            error_class=result.error_class or "",
+            backend_session_id=result.backend_session_id or "",
+            raw_ndjson=result.raw_stdout or "",
+        )
         try:
             sink(session_id, outcome)
         except Exception:
@@ -640,7 +766,6 @@ class CodexBackend(CodingBackend):
 
     # [A102 S1] Deprecated managed-twin shims (S2 deletes them; the carrier
     # still calls them in S1).
-
 
     def forget_turn(self, session: Session, turn_uuid: str) -> bool:
         """Drop the wait for ``turn_uuid`` (its row is terminal server-side): no
@@ -656,7 +781,9 @@ class CodexBackend(CodingBackend):
                 with call.lock:
                     call.forgotten = True
                 removed = True
-            key = next((k for k, h in self._held.items() if turn_uuid and h.turn_uuid == turn_uuid), None)
+            key = next(
+                (k for k, h in self._held.items() if turn_uuid and h.turn_uuid == turn_uuid), None
+            )
             hold = self._held.pop(key) if key is not None else None
         if turn_uuid and CodexOwnership().finish_managed(turn_uuid, "forgotten"):
             removed = True
@@ -667,14 +794,28 @@ class CodexBackend(CodingBackend):
             # lives they are kept until the submission is answered and the thread
             # is natively quiet (or that app-server is gone/recycled).
             removed = True
-            request_id = hold.late_id if hold.late_reply is not None and hold.client is not None \
-                and hold.late_id and hold.client.forget_late(hold.late_id) else 0
+            request_id = (
+                hold.late_id
+                if hold.late_reply is not None
+                and hold.client is not None
+                and hold.late_id
+                and hold.client.forget_late(hold.late_id)
+                else 0
+            )
             process = hold.client.process if hold.client is not None else None
-            if hold.client is not None and process is not None and process.poll() is None \
-                    and (request_id or hold.native_turn_id or hold.late_reply is not None):
+            if (
+                hold.client is not None
+                and process is not None
+                and process.poll() is None
+                and (request_id or hold.native_turn_id or hold.late_reply is not None)
+            ):
                 with self._lock:
-                    self._unanswered[key] = _Forgotten(client=hold.client, request_id=request_id,
-                                                       ownership=hold.ownership, thread_id=hold.thread_id)
+                    self._unanswered[key] = _Forgotten(
+                        client=hold.client,
+                        request_id=request_id,
+                        ownership=hold.ownership,
+                        thread_id=hold.thread_id,
+                    )
             else:
                 hold.ownership.release()
         return removed
@@ -685,25 +826,36 @@ class CodexBackend(CodingBackend):
         — but never one with a live run (``_active``) on it. Its process-group
         death is then the proof that settles every turn it held."""
         with self._lock:
-            candidates = [self._client, *(h.client for h in self._held.values()),
-                          *(f.client for f in self._unanswered.values())]
+            candidates = [
+                self._client,
+                *(h.client for h in self._held.values()),
+                *(f.client for f in self._unanswered.values()),
+            ]
         seen: set[int] = set()
         for client in candidates:
-            if client is None or id(client) in seen or not client.unresponsive(UNRESPONSIVE_AFTER_SEC):
+            if (
+                client is None
+                or id(client) in seen
+                or not client.unresponsive(UNRESPONSIVE_AFTER_SEC)
+            ):
                 continue
             seen.add(id(client))
             with self._runtime_lock, self._lock:
                 if client is self._client:
                     if self._active:
-                        logger.warning("event=codex_app_server_unresponsive_not_recycled reason=live_turn")
+                        logger.warning(
+                            "event=codex_app_server_unresponsive_not_recycled reason=live_turn"
+                        )
                         continue
                     self._client = None
                     self._loaded.clear()
                     self._sender_attached.clear()
                     self._case_attached.clear()
             process = client.process
-            logger.warning("event=codex_app_server_unresponsive_recycled pid=%s",
-                           process.pid if process is not None else None)
+            logger.warning(
+                "event=codex_app_server_unresponsive_recycled pid=%s",
+                process.pid if process is not None else None,
+            )
             try:
                 client.close()
             except CodexProtocolError:
@@ -734,7 +886,7 @@ class CodexBackend(CodingBackend):
             return self._busy_reasons.get(session.session_id or "")
 
     def _busy_reason(self, session: Session) -> str:
-        """"" iff quiescent, else the short reason it is not."""
+        """ "" iff quiescent, else the short reason it is not."""
         key = session.session_id
         if not key:
             return "no_session_key"
@@ -749,9 +901,17 @@ class CodexBackend(CodingBackend):
         if unanswered is not None:
             process = unanswered.client.process
             alive = process is not None and process.poll() is None
-            if alive and unanswered.request_id and unanswered.client.outstanding(unanswered.request_id):
+            if (
+                alive
+                and unanswered.request_id
+                and unanswered.client.outstanding(unanswered.request_id)
+            ):
                 return "forgotten_submission_unanswered"  # [N1] it may still be accepted
-            if alive and self._native_status(unanswered.client, unanswered.thread_id) not in _QUIET_STATES:
+            if (
+                alive
+                and self._native_status(unanswered.client, unanswered.thread_id)
+                not in _QUIET_STATES
+            ):
                 return "forgotten_turn_running"  # [rework F1] the fence stays until it ends
             with self._lock:
                 if self._unanswered.get(key) is unanswered:
@@ -820,7 +980,10 @@ class CodexBackend(CodingBackend):
                     hold.native_turn_id = turn["id"]
                     if hold.turn_uuid:
                         hold.ownership.bind_native_turn(hold.turn_uuid, turn["id"])
-        if state == "stopped" and self._native_status(hold.client, hold.thread_id) not in _QUIET_STATES:
+        if (
+            state == "stopped"
+            and self._native_status(hold.client, hold.thread_id) not in _QUIET_STATES
+        ):
             return False
         hold.ownership.finish_managed(hold.turn_uuid, state)
         hold.ownership.release()
@@ -829,15 +992,24 @@ class CodexBackend(CodingBackend):
                 self._held.pop(key, None)
         return True
 
-    def _managed_submit_gate(self, call: _ManagedCall, ownership: CodexOwnership, active: ActiveTurn,
-                             thread_id: str, identity: dict, compact: bool) -> None:
+    def _managed_submit_gate(
+        self,
+        call: _ManagedCall,
+        ownership: CodexOwnership,
+        active: ActiveTurn,
+        thread_id: str,
+        identity: dict,
+        compact: bool,
+    ) -> None:
         """Last step before the prompt reaches the app-server: report the
         app-server identity, write the turn uuid ahead durably, then decide
         submit-vs-refuse atomically with the caller's deadline and any cancel."""
         if call.on_process is not None:
             call.on_process(dict(identity))
         try:
-            ownership.begin_managed(call.turn_uuid, thread_id, "compaction" if compact else "turn", identity)
+            ownership.begin_managed(
+                call.turn_uuid, thread_id, "compaction" if compact else "turn", identity
+            )
         except RuntimeError as exc:
             # An earlier life may already have submitted this exact attempt.
             raise _Unattributable(f"{exc}: never re-submitted") from exc
@@ -850,13 +1022,23 @@ class CodexBackend(CodingBackend):
             ownership.finish_managed(call.turn_uuid, "not_submitted")
             raise _NotSubmitted("cancelled or abandoned before submission")
 
-    def _managed_failure(self, exc: Exception, call: _ManagedCall, ownership: CodexOwnership | None,
-                         client: CodexAppServerClient | None, active: ActiveTurn | None, native_id: str,
-                         submitted: bool, terminal: bool) -> tuple[ExecutionResult | None, bool]:
+    def _managed_failure(
+        self,
+        exc: Exception,
+        call: _ManagedCall,
+        ownership: CodexOwnership | None,
+        client: CodexAppServerClient | None,
+        active: ActiveTurn | None,
+        native_id: str,
+        submitted: bool,
+        terminal: bool,
+    ) -> tuple[ExecutionResult | None, bool]:
         """Classify a managed failure → (typed result, or None for the generic
         failure projection; whether ownership is HELD for recovery)."""
-        if isinstance(exc, _NotSubmitted) or (not submitted and (
-                str(exc) in _PRE_SUBMIT_CONFLICTS or isinstance(exc, CodexRPCTimeout))):
+        if isinstance(exc, _NotSubmitted) or (
+            not submitted
+            and (str(exc) in _PRE_SUBMIT_CONFLICTS or isinstance(exc, CodexRPCTimeout))
+        ):
             # [A82 pre-cutover, N2] A pre-submit deadline (thread/start|resume,
             # status read) proves nothing of ours ran: requeue, never a failure.
             return _managed_conflict(native_id, str(exc)), False
@@ -878,30 +1060,57 @@ class CodexBackend(CodingBackend):
             if active is not None and active.turn_id:
                 return None, False  # our known turn died with its process
             return _recovery_required(native_id, f"{exc}: prompt acceptance unknown"), False
-        return _recovery_required(native_id, f"{exc}: outcome not attributable; not interrupted"), True
+        return _recovery_required(
+            native_id, f"{exc}: outcome not attributable; not interrupted"
+        ), True
 
     def _quota_thread_config(self, client: CodexAppServerClient, cwd: str) -> dict[str, JsonValue]:
         return {
             # Native config merges tables recursively. An empty table does not
             # remove the user layer, so disable each effective server by name.
             "mcp_servers": {name: {"enabled": False} for name in client.effective_mcp_servers(cwd)},
-            "web_search": "disabled", "project_doc_max_bytes": 0,
-            "orchestrator.skills.enabled": False, "orchestrator.mcp.enabled": False,
-            "skills.include_instructions": False, "skills.bundled.enabled": False,
-            "service_tier": "default", "thread_unload_delay_secs": 0,
+            "web_search": "disabled",
+            "project_doc_max_bytes": 0,
+            "orchestrator.skills.enabled": False,
+            "orchestrator.mcp.enabled": False,
+            "skills.include_instructions": False,
+            "skills.bundled.enabled": False,
+            "service_tier": "default",
+            "thread_unload_delay_secs": 0,
             "tools.experimental_request_user_input.enabled": False,
             "tools.update_plan.enabled": False,
-            **{f"features.{name}": False for name in (
-                "shell_tool", "apply_patch_freeform", "view_image", "apps", "plugins",
-                "hooks", "codex_hooks", "plugin_hooks", "multi_agent", "multi_agent_v2",
-                "memory_tool", "image_generation", "computer_use", "browser_use",
-                "tool_search", "code_mode", "request_permissions_tool", "goals",
-                "deferred_executor", "default_mode_request_user_input",
-            )},
+            **{
+                f"features.{name}": False
+                for name in (
+                    "shell_tool",
+                    "apply_patch_freeform",
+                    "view_image",
+                    "apps",
+                    "plugins",
+                    "hooks",
+                    "codex_hooks",
+                    "plugin_hooks",
+                    "multi_agent",
+                    "multi_agent_v2",
+                    "memory_tool",
+                    "image_generation",
+                    "computer_use",
+                    "browser_use",
+                    "tool_search",
+                    "code_mode",
+                    "request_permissions_tool",
+                    "goals",
+                    "deferred_executor",
+                    "default_mode_request_user_input",
+                )
+            },
         }
 
     def _thread_config(self, session_id: str) -> dict[str, JsonValue]:
-        identity: dict[str, JsonValue] = {"SESSION_ID": session_id, "AI_TEAM_SESSION_ID": session_id}
+        identity: dict[str, JsonValue] = {
+            "SESSION_ID": session_id,
+            "AI_TEAM_SESSION_ID": session_id,
+        }
         config: dict[str, JsonValue] = {"shell_environment_policy.set": identity}
         root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         path = root / "config.toml"
@@ -913,13 +1122,19 @@ class CodexBackend(CodingBackend):
                     if name == "manager" and session_id in self._case_capabilities:
                         server_env["AI_TEAM_CASE_CAPABILITY"] = self._case_capabilities[session_id]
                         if session_id in self._case_capability_births:
-                            server_env["AI_TEAM_CASE_BIRTH_CAPABILITY"] = self._case_capabilities[session_id]
+                            server_env["AI_TEAM_CASE_BIRTH_CAPABILITY"] = self._case_capabilities[
+                                session_id
+                            ]
                         else:
                             server_env.pop("AI_TEAM_CASE_BIRTH_CAPABILITY", None)
                     config[f"mcp_servers.{name}.env"] = server_env
         token = self._sender_tokens.get(session_id)
         if token:
-            from src.control.agent_sender import SENDER_SERVER_NAME, codex_sender_server, sender_base_url
+            from src.control.agent_sender import (
+                SENDER_SERVER_NAME,
+                codex_sender_server,
+                sender_base_url,
+            )
 
             server_def = codex_sender_server(token, sender_base_url(os.environ))
             for field in ("command", "args", "env"):
@@ -936,11 +1151,22 @@ class CodexBackend(CodingBackend):
             or self._case_attached.get(native_id) != current_case
         )
 
-    def _run(self, cwd: str, message: str, resume_id: str | None, session_key: str | None,
-             model: str | None = None, effort: str | None = None,
-             telemetry_context: TelemetryContext | None = None, telemetry_sink=None,
-             *, compact: bool = False, call: _ManagedCall) -> ExecutionResult:
+    def _run(
+        self,
+        cwd: str,
+        message: str,
+        resume_id: str | None,
+        session_key: str | None,
+        model: str | None = None,
+        effort: str | None = None,
+        telemetry_context: TelemetryContext | None = None,
+        telemetry_sink=None,
+        *,
+        compact: bool = False,
+        call: _ManagedCall,
+    ) -> ExecutionResult:
         from src.core.test_guard import assert_live_calls_allowed
+
         assert_live_calls_allowed("codex")
         started = time.monotonic()
         native_id: str = resume_id or ""
@@ -951,8 +1177,13 @@ class CodexBackend(CodingBackend):
         task_id = telemetry_context.turn_id if telemetry_context else uuid.uuid4().hex
         key = session_key or f"oneoff-{task_id}"
         sink = telemetry_sink or NullTelemetrySink()
-        adapter = CodexTelemetryAdapter(telemetry_context,
-                    emitter_process_instance_id=EMITTER_PROCESS_INSTANCE_ID) if telemetry_context else None
+        adapter = (
+            CodexTelemetryAdapter(
+                telemetry_context, emitter_process_instance_id=EMITTER_PROCESS_INSTANCE_ID
+            )
+            if telemetry_context
+            else None
+        )
         ownership: CodexOwnership | None = None
         client: CodexAppServerClient | None = None
         active: ActiveTurn | None = None
@@ -974,8 +1205,7 @@ class CodexBackend(CodingBackend):
             with self._lock:
                 if key in self._active:
                     raise CodexProtocolError("codex_thread_busy")
-                active = ActiveTurn(session_id=key, task_id=task_id,
-                                    turn_uuid=call.turn_uuid)
+                active = ActiveTurn(session_id=key, task_id=task_id, turn_uuid=call.turn_uuid)
                 self._active[key] = active
             ownership = CodexOwnership()
             workspace = str(Path(cwd or os.getcwd()).resolve(strict=True))
@@ -992,11 +1222,16 @@ class CodexBackend(CodingBackend):
                 raise _NotSubmitted("codex_managed_turn_held")
             try:
                 try:
-                    native_id = ownership.acquire(key, native_id, workspace, process=identity or None)
+                    native_id = ownership.acquire(
+                        key, native_id, workspace, process=identity or None
+                    )
                 except RuntimeError as exc:
-                    if not (str(exc).startswith("codex_thread_busy")
-                            and ownership.clear_dead_owners(key, ownership.thread_id or native_id,
-                                                            process_gone_proof)):
+                    if not (
+                        str(exc).startswith("codex_thread_busy")
+                        and ownership.clear_dead_owners(
+                            key, ownership.thread_id or native_id, process_gone_proof
+                        )
+                    ):
                         raise
                     native_id = ownership.acquire(key, native_id, workspace, process=identity)
             except RuntimeError as exc:
@@ -1024,18 +1259,26 @@ class CodexBackend(CodingBackend):
             if native_id not in self._loaded:
                 if call.isolated:
                     settings = self._quota_thread_config(client, workspace)
-                    response = client.attach_thread(native_id, workspace, model, settings, isolated=True)
+                    response = client.attach_thread(
+                        native_id, workspace, model, settings, isolated=True
+                    )
                 else:
-                    response = client.attach_thread(native_id, workspace, model, self._thread_config(key))
+                    response = client.attach_thread(
+                        native_id, workspace, model, self._thread_config(key)
+                    )
                 thread = response["thread"]
                 returned_id = thread["id"]
                 if native_id and returned_id != native_id:
                     raise CodexProtocolError("codex_thread_identity_mismatch")
                 native_id = returned_id
                 ownership.record_thread(native_id)
-                if call.isolated and (thread.get("ephemeral") is not True or thread.get("environments") != []):
+                if call.isolated and (
+                    thread.get("ephemeral") is not True or thread.get("environments") != []
+                ):
                     raise _NotSubmitted("codex_quota_isolation_unavailable")
-                if call.isolated and (response.get("model") != model or response.get("serviceTier") != "default"):
+                if call.isolated and (
+                    response.get("model") != model or response.get("serviceTier") != "default"
+                ):
                     raise _NotSubmitted("codex_quota_model_or_speed_mismatch")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
@@ -1043,7 +1286,8 @@ class CodexBackend(CodingBackend):
                     raise _NotSubmitted("codex_thread_not_idle")
                 self._loaded[native_id] = workspace
                 self._case_attached[native_id] = (
-                    self._case_capabilities.get(key), key in self._case_capability_births,
+                    self._case_capabilities.get(key),
+                    key in self._case_capability_births,
                 )
                 self._sender_attached[native_id] = self._sender_tokens.get(key)
             elif self._loaded[native_id] != workspace:
@@ -1056,11 +1300,13 @@ class CodexBackend(CodingBackend):
                     raise _NotSubmitted(f"codex_thread_not_idle:{status}")
             active.thread_id = native_id
             channel = client.subscribe(native_id)
+
             def emit(events: list) -> None:
                 try:
                     sink.emit_many(events)
                 except Exception:
                     logger.warning("event=codex_telemetry_emit_failed")
+
             if adapter:
                 emit(adapter.coverage_events())
             if active.cancel.is_set() or ownership.cancelled(task_id):
@@ -1073,10 +1319,16 @@ class CodexBackend(CodingBackend):
                 if compact:
                     client.compact(native_id, on_late=start_reply.put_nowait)
                 else:
-                    response = client.start_turn(native_id, message, workspace, model, effort,
-                                                 call.turn_uuid,
-                                                 on_late=start_reply.put_nowait,
-                                                 **({"isolated": True} if call.isolated else {}))
+                    response = client.start_turn(
+                        native_id,
+                        message,
+                        workspace,
+                        model,
+                        effort,
+                        call.turn_uuid,
+                        on_late=start_reply.put_nowait,
+                        **({"isolated": True} if call.isolated else {}),
+                    )
             except CodexRPCTimeout as exc:
                 awaiting_reply = start_reply  # [M1] the prompt may still be accepted, late
                 awaiting_id = exc.request_id
@@ -1116,7 +1368,11 @@ class CodexBackend(CodingBackend):
                 if method == "error":
                     # A refusal is evidence only for the turn bound by the native
                     # start response (or the compaction start notification).
-                    if active.turn_id and turn_id == active.turn_id and params.get("willRetry") is False:
+                    if (
+                        active.turn_id
+                        and turn_id == active.turn_id
+                        and params.get("willRetry") is False
+                    ):
                         notified_failure = codex_failure(params.get("error")) or notified_failure
                     continue
                 call.progress.touch()
@@ -1127,30 +1383,52 @@ class CodexBackend(CodingBackend):
                         ownership.bind_native_turn(call.turn_uuid, turn_id)
                 if turn_id and turn_id != active.turn_id:
                     raise CodexProtocolError("codex_turn_identity_mismatch")
-                if (method == "item/started"
-                        and params["item"].get("type") == "userMessage"
-                        and params["item"].get("clientId") not in (None, call.turn_uuid)):
+                if (
+                    method == "item/started"
+                    and params["item"].get("type") == "userMessage"
+                    and params["item"].get("clientId") not in (None, call.turn_uuid)
+                ):
                     raise CodexProtocolError("codex_turn_identity_mismatch")  # not our prompt
                 if method == "thread/tokenUsage/updated":
                     native_usage = params["tokenUsage"]
                     fingerprint = json.dumps(native_usage["total"], sort_keys=True)
                     if fingerprint not in seen_usage:
                         seen_usage.add(fingerprint)
-                        mapping = {"inputTokens": "input_tokens", "outputTokens": "output_tokens",
-                                   "cachedInputTokens": "cached_input_tokens",
-                                   "reasoningOutputTokens": "reasoning_output_tokens",
-                                   "totalTokens": "total_tokens"}
+                        mapping = {
+                            "inputTokens": "input_tokens",
+                            "outputTokens": "output_tokens",
+                            "cachedInputTokens": "cached_input_tokens",
+                            "reasoningOutputTokens": "reasoning_output_tokens",
+                            "totalTokens": "total_tokens",
+                        }
                         last = {v: native_usage["last"][k] for k, v in mapping.items()}
                         for name, count in last.items():
                             usage[name] = usage.get(name, 0) + count
                         if adapter:
-                            emit(adapter.consume_token_count({"rate_limits": getattr(client, "rate_limits", {}), "info": {
-                                "last_token_usage": last,
-                                "total_token_usage": {v: native_usage["total"][k] for k, v in mapping.items()},
-                                "model_context_window": native_usage.get("modelContextWindow")}}))
+                            emit(
+                                adapter.consume_token_count(
+                                    {
+                                        "rate_limits": getattr(client, "rate_limits", {}),
+                                        "info": {
+                                            "last_token_usage": last,
+                                            "total_token_usage": {
+                                                v: native_usage["total"][k]
+                                                for k, v in mapping.items()
+                                            },
+                                            "model_context_window": native_usage.get(
+                                                "modelContextWindow"
+                                            ),
+                                        },
+                                    }
+                                )
+                            )
                 if method in ("item/started", "item/completed"):
                     item = params["item"]
-                    if call.isolated and item["type"] not in ("userMessage", "agentMessage", "reasoning"):
+                    if call.isolated and item["type"] not in (
+                        "userMessage",
+                        "agentMessage",
+                        "reasoning",
+                    ):
                         isolation_violation = True
                         active.cancel.set()
                     _publish_codex_activity(telemetry_context, method, item)
@@ -1166,13 +1444,21 @@ class CodexBackend(CodingBackend):
                         output[item["id"]] = text
                     if item["type"] == "fileChange" and method == "item/completed":
                         for change in item["changes"]:
-                            file_changes[change["path"]] = {"path": change["path"], "kind": change["kind"]}
+                            path, kind = change["path"], change["kind"]
+                            file_changes[path] = {"path": path, "kind": kind}
                     if adapter:
-                        mapping = {"commandExecution": "command_execution", "fileChange": "file_change",
-                                   "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
+                        mapping = {
+                            "commandExecution": "command_execution",
+                            "fileChange": "file_change",
+                            "mcpToolCall": "mcp_tool_call",
+                            "webSearch": "web_search",
+                        }
                         translated = {**item, "type": mapping.get(item["type"], item["type"])}
-                        emit(adapter.consume_line(json.dumps({
-                            "type": method.replace("/", "."), "item": translated})))
+                        emit(
+                            adapter.consume_line(
+                                json.dumps({"type": method.replace("/", "."), "item": translated})
+                            )
+                        )
                 if method == "turn/completed":
                     turn = params["turn"]
                     if turn["status"] not in ("completed", "interrupted", "failed"):
@@ -1181,30 +1467,49 @@ class CodexBackend(CodingBackend):
                     release_safe = True
                     active.status = turn["status"]
                     ownership.finish_managed(call.turn_uuid, active.status)
-                    diagnostic = {"status": active.status, "error": turn.get("error"), "usage": usage}
+                    diagnostic = {
+                        "status": active.status,
+                        "error": turn.get("error"),
+                        "usage": usage,
+                    }
                     error_class, errors = "", []
                     if active.status == "failed":
                         error_class, reason = (
-                            codex_failure(turn.get("error")) or notified_failure
+                            codex_failure(turn.get("error"))
+                            or notified_failure
                             or ("backend_error", MISSING_TURN_REASON)
                         )
                         errors = [reason]
                     elif active.status == "interrupted":
                         error_class, errors = "cancelled", ["cancelled"]
-                    projection = {"type": "turn.completed", "usage": usage,
-                                  "output": "\n".join(output.values()), **diagnostic}
+                    projection = {
+                        "type": "turn.completed",
+                        "usage": usage,
+                        "output": "\n".join(output.values()),
+                        **diagnostic,
+                    }
                     # Raw stdout is sent to the carrier and may become a stored
                     # diagnostic tail. Expose only the normalized provider reason.
                     stream = {**projection, "error": {"message": errors[0]} if errors else None}
                     if isolation_violation:
-                        error_class, errors = "codex_quota_isolation_violation", ["quota turn exceeded its isolation bound"]
+                        error_class, errors = (
+                            "codex_quota_isolation_violation",
+                            ["quota turn exceeded its isolation bound"],
+                        )
                     success = active.status == "completed" and not isolation_violation
-                    result = ExecutionResult(success, projection["output"], native_id,
-                        files_modified=list(file_changes), errors=errors, error_class=error_class,
+                    result = ExecutionResult(
+                        success,
+                        projection["output"],
+                        native_id,
+                        files_modified=list(file_changes),
+                        errors=errors,
+                        error_class=error_class,
                         execution_time=time.monotonic() - started,
-                        parsed_output=projection, raw_stdout=json.dumps(stream),
+                        parsed_output=projection,
+                        raw_stdout=json.dumps(stream),
                         return_code=0 if success else 1,
-                        file_changes=list(file_changes.values()))
+                        file_changes=list(file_changes.values()),
+                    )
                     return result
         except Exception as exc:
             failure: tuple[str, str] | None = None
@@ -1213,14 +1518,21 @@ class CodexBackend(CodingBackend):
                 failure = codex_failure(exc.error)
             else:
                 diagnostic = {"error": str(exc)}
-            outcome, hold = self._managed_failure(exc, call, ownership, client, active, native_id,
-                                                  mutation_submitted, terminal)
+            outcome, hold = self._managed_failure(
+                exc, call, ownership, client, active, native_id, mutation_submitted, terminal
+            )
             if hold and ownership is not None and active is not None:
                 release_safe = False
                 with self._lock:
-                    self._held[key] = _Hold(ownership=ownership, client=client, thread_id=native_id,
-                                            turn_uuid=call.turn_uuid, native_turn_id=active.turn_id,
-                                            late_reply=awaiting_reply, late_id=awaiting_id)
+                    self._held[key] = _Hold(
+                        ownership=ownership,
+                        client=client,
+                        thread_id=native_id,
+                        turn_uuid=call.turn_uuid,
+                        native_turn_id=active.turn_id,
+                        late_reply=awaiting_reply,
+                        late_id=awaiting_id,
+                    )
                 return outcome
             if outcome is not None:
                 release_safe = True  # nothing of ours runs (never submitted / provably stopped)
@@ -1229,24 +1541,44 @@ class CodexBackend(CodingBackend):
             if client and not terminal and getattr(client, "failure", ""):
                 client.close()  # transport already lost: closing makes the stop provable
                 release_safe = True
-            elif (client and not terminal and mutation_submitted and not isinstance(exc, CodexRPCError)
-                    and ownership is not None and active is not None):
+            elif (
+                client
+                and not terminal
+                and mutation_submitted
+                and not isinstance(exc, CodexRPCError)
+                and ownership is not None
+                and active is not None
+            ):
                 # [A82 step 4 rework, M1] Healthy SHARED app-server, ambiguous
                 # outcome: never kill it (that stops every other thread's turn).
                 # Ownership is held until native status shows this thread quiet.
                 release_safe = False
                 with self._lock:
-                    self._held[key] = _Hold(ownership=ownership, client=client, thread_id=native_id,
-                                            turn_uuid="", native_turn_id=active.turn_id,
-                                            late_reply=awaiting_reply, late_id=awaiting_id)
+                    self._held[key] = _Hold(
+                        ownership=ownership,
+                        client=client,
+                        thread_id=native_id,
+                        turn_uuid="",
+                        native_turn_id=active.turn_id,
+                        late_reply=awaiting_reply,
+                        late_id=awaiting_id,
+                    )
             elif isinstance(exc, CodexRPCError):
                 release_safe = True
             error_class, reason = failure or (
-                "", str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed",
+                "",
+                str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed",
             )
-            return ExecutionResult(False, "\n".join(output.values()), native_id,
-                errors=[reason], error_class=error_class,
-                parsed_output=diagnostic, execution_time=time.monotonic() - started, return_code=1)
+            return ExecutionResult(
+                False,
+                "\n".join(output.values()),
+                native_id,
+                errors=[reason],
+                error_class=error_class,
+                parsed_output=diagnostic,
+                execution_time=time.monotonic() - started,
+                return_code=1,
+            )
         finally:
             if client and native_id:
                 client.unsubscribe(native_id)

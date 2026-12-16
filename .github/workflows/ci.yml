@@ -12,6 +12,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Python and uv
         uses: astral-sh/setup-uv@v6
@@ -25,6 +27,28 @@ jobs:
         run: |
           uv sync --locked --extra telegram
           uv pip check
+
+      - name: Check Python lint
+        run: uv run --locked ruff check .
+
+      - name: Check deferred Ruff regressions
+        env:
+          RUFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: >-
+          uv run --locked python scripts/quality/check_ruff_debt.py
+          --base "$RUFF_BASE"
+          --bootstrap 408fefeba4e15328ce646d9eb26391f12c79be43
+
+      - name: Check Python formatting
+        run: uv run --locked ruff format --check .
+
+      - name: Check Python types
+        run: uv run --locked python scripts/quality/check_types.py
+
+      - name: Check controller database ownership
+        run: >-
+          uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
+          --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
 
       - name: Install backup integration tools
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y sqlite3 zstd

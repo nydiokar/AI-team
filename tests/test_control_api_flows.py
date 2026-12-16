@@ -9,14 +9,14 @@ and drive it with the FastAPI TestClient. No live gateway is touched.
 Proves: list returns rows (summary shape); detail returns the full §11 record;
 unknown id ⇒ 404; NULL §11 columns serialize as JSON null (never fabricated).
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
 from src.control.db import MeshDB
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
-
+from src.services.session_store import SessionStore
 
 TOKEN = "test-control-token"
 
@@ -44,12 +44,14 @@ def _auth(token=TOKEN):
 
 # --- auth (parity with the rest of /api/*) ---------------------------------
 
+
 def test_flows_requires_token(client):
     assert client.get("/api/flows").status_code in (401, 403)
     assert client.get("/api/flows/anything").status_code in (401, 403)
 
 
 # --- list ------------------------------------------------------------------
+
 
 def test_flows_list_returns_rows(client, db):
     fid_a = db.create_flow_run(task_id="task-a", current_stage="dispatched")
@@ -64,7 +66,12 @@ def test_flows_list_returns_rows(client, db):
     # Summary shape only — exactly the six packet §11 columns, nothing more.
     row = next(f for f in flows if f["flow_run_id"] == fid_a)
     assert set(row) == {
-        "flow_run_id", "task_id", "current_stage", "status", "created_at", "updated_at",
+        "flow_run_id",
+        "task_id",
+        "current_stage",
+        "status",
+        "created_at",
+        "updated_at",
     }
     assert row["task_id"] == "task-a"
     assert row["current_stage"] == "dispatched"
@@ -92,6 +99,7 @@ def test_flows_list_limit_validation(client):
 
 # --- detail ----------------------------------------------------------------
 
+
 def test_flow_detail_returns_full_record(client, db):
     fid = db.create_flow_run(
         task_id="task-a",
@@ -107,11 +115,25 @@ def test_flow_detail_returns_full_record(client, db):
 
     # Full §11 record — every ADD-COLUMN migration column is present as a key.
     for col in (
-        "flow_run_id", "task_id", "current_stage", "objective_lock", "created_at",
-        "approved_plan", "plan_review", "burn_down_items", "execution_result",
-        "implementation_review", "waived_findings", "closure_summary",
-        "role_assignments", "artifact_links", "status", "updated_at",
-        "parent_flow_run_id", "dispatched_by", "dispatch_file",
+        "flow_run_id",
+        "task_id",
+        "current_stage",
+        "objective_lock",
+        "created_at",
+        "approved_plan",
+        "plan_review",
+        "burn_down_items",
+        "execution_result",
+        "implementation_review",
+        "waived_findings",
+        "closure_summary",
+        "role_assignments",
+        "artifact_links",
+        "status",
+        "updated_at",
+        "parent_flow_run_id",
+        "dispatched_by",
+        "dispatch_file",
     ):
         assert col in flow, f"missing column {col!r} in detail record"
 
@@ -130,6 +152,7 @@ def test_flow_detail_unknown_id_is_404(client):
 
 # --- honest nulls ----------------------------------------------------------
 
+
 def test_null_fields_serialize_as_null(client, db):
     # A freshly created flow leaves the §11 columns (and updated_at) NULL — the
     # API must echo them as JSON null, never a fabricated default.
@@ -137,9 +160,17 @@ def test_null_fields_serialize_as_null(client, db):
 
     detail = client.get(f"/api/flows/{fid}", headers=_auth()).json()["flow"]
     for col in (
-        "status", "updated_at", "approved_plan", "plan_review", "execution_result",
-        "closure_summary", "role_assignments", "artifact_links",
-        "parent_flow_run_id", "dispatched_by", "dispatch_file",
+        "status",
+        "updated_at",
+        "approved_plan",
+        "plan_review",
+        "execution_result",
+        "closure_summary",
+        "role_assignments",
+        "artifact_links",
+        "parent_flow_run_id",
+        "dispatched_by",
+        "dispatch_file",
     ):
         assert detail[col] is None, f"{col} should be null, got {detail[col]!r}"
 

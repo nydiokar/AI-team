@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from src.control import db as db_mod
 from src.control.db import (
@@ -7,15 +7,14 @@ from src.control.db import (
     CACHE_HEARTBEAT_MACHINE_SENTINEL,
     MeshDB,
 )
-from src.core.interfaces import Session, SessionStatus
-from src.core.interfaces import Task, TaskPriority, TaskStatus, TaskType
+from src.core.interfaces import Session, SessionStatus, Task, TaskPriority, TaskStatus, TaskType
 from src.orchestrator import TaskOrchestrator
 from tests.inbox_seed import seed_child
 from tests.stage8a_legacy import enqueue_pre_cutover, unenrolled
 
 
 def _iso(offset_sec: int = 0) -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=offset_sec)).isoformat()
+    return (datetime.now(UTC) + timedelta(seconds=offset_sec)).isoformat()
 
 
 def _session(status: SessionStatus = SessionStatus.AWAITING_INPUT) -> Session:
@@ -79,16 +78,24 @@ def _cache_evidence(
     return now
 
 
-def test_observe_default_creates_one_controller_for_overlapping_owners(tmp_path, monkeypatch) -> None:
+def test_observe_default_creates_one_controller_for_overlapping_owners(
+    tmp_path, monkeypatch
+) -> None:
     monkeypatch.delenv("CACHE_HEARTBEAT_ACTIVE", raising=False)
     db = MeshDB(str(tmp_path / "mesh.db"))
     _cache_evidence(db)
 
     first = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="one",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="one",
     )
     second = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="watched_job", owner_type="job", owner_id="job_1",
+        "sess_hb",
+        reason="watched_job",
+        owner_type="job",
+        owner_id="job_1",
     )
 
     assert first is not None
@@ -112,7 +119,10 @@ def test_watched_job_registers_owner_when_notify_agent(tmp_path, monkeypatch) ->
         notify_agent=True,
     )
     db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="watched_job", owner_type="job", owner_id="job_1",
+        "sess_hb",
+        reason="watched_job",
+        owner_type="job",
+        owner_id="job_1",
     )
     hb = db.list_cache_heartbeats(session_id="sess_hb")[0]
     assert hb["owners"][0]["reason"] == "watched_job"
@@ -126,22 +136,40 @@ def test_auto_policy_skips_arming_for_jobs_shorter_than_interval(tmp_path, monke
     _cache_evidence(db)
     monkeypatch.setattr(task_server, "get_db", lambda: db)
 
-    task_server.register_job(task_server.RegisterJobPayload(
-        node_id="node", label="quick", session_id="sess_hb",
-        notify_agent=True, cache_heartbeat="auto", expected_runtime_sec=10,
-    ))
+    task_server.register_job(
+        task_server.RegisterJobPayload(
+            node_id="node",
+            label="quick",
+            session_id="sess_hb",
+            notify_agent=True,
+            cache_heartbeat="auto",
+            expected_runtime_sec=10,
+        )
+    )
     assert db.list_cache_heartbeats(session_id="sess_hb") == []
 
-    task_server.register_job(task_server.RegisterJobPayload(
-        node_id="node", label="long", session_id="sess_hb",
-        notify_agent=True, cache_heartbeat="auto", expected_runtime_sec=5000,
-    ))
+    task_server.register_job(
+        task_server.RegisterJobPayload(
+            node_id="node",
+            label="long",
+            session_id="sess_hb",
+            notify_agent=True,
+            cache_heartbeat="auto",
+            expected_runtime_sec=5000,
+        )
+    )
     assert len(db.list_cache_heartbeats(session_id="sess_hb")) == 1
 
-    task_server.register_job(task_server.RegisterJobPayload(
-        node_id="node", label="quick-explicit", session_id="sess_hb",
-        notify_agent=True, cache_heartbeat="on", expected_runtime_sec=10,
-    ))
+    task_server.register_job(
+        task_server.RegisterJobPayload(
+            node_id="node",
+            label="quick-explicit",
+            session_id="sess_hb",
+            notify_agent=True,
+            cache_heartbeat="on",
+            expected_runtime_sec=10,
+        )
+    )
     hb = db.list_cache_heartbeats(session_id="sess_hb")[0]
     assert len(hb["owners"]) == 2
 
@@ -162,7 +190,9 @@ class _Orch:
     _sync_cache_heartbeat_state = TaskOrchestrator._sync_cache_heartbeat_state
     _cache_heartbeat_owner_live = TaskOrchestrator._cache_heartbeat_owner_live
     _cache_heartbeat_session_eligible = TaskOrchestrator._cache_heartbeat_session_eligible
-    _cache_heartbeat_session_has_inflight_work = TaskOrchestrator._cache_heartbeat_session_has_inflight_work
+    _cache_heartbeat_session_has_inflight_work = (
+        TaskOrchestrator._cache_heartbeat_session_has_inflight_work
+    )
     _cache_heartbeat_blocked_by_case_pause = TaskOrchestrator._cache_heartbeat_blocked_by_case_pause
     _cache_heartbeat_quota_available = TaskOrchestrator._cache_heartbeat_quota_available
     quota_window_state = TaskOrchestrator.quota_window_state
@@ -171,7 +201,9 @@ class _Orch:
     def __init__(self, session: Session, quota_snapshots: list[dict] | None = None) -> None:
         self.session_store = _Store(session)
         self.submitted = []
-        self.quota_coordinator = _QuotaCoordinator(quota_snapshots) if quota_snapshots is not None else None
+        self.quota_coordinator = (
+            _QuotaCoordinator(quota_snapshots) if quota_snapshots is not None else None
+        )
 
     async def submit_instruction(self, description, **kwargs):
         self.submitted.append((description, kwargs))
@@ -211,15 +243,17 @@ class _QuotaCoordinator:
 
 
 def _spent_quota_snapshot() -> list[dict]:
-    now = datetime.now(timezone.utc)
-    return [{
-        "provider": "claude",
-        "bucket_id": "five_hour",
-        "used_percent": 100.0,
-        "limit_reached": 1,
-        "observed_at": now.isoformat(),
-        "reset_at": (now + timedelta(minutes=50)).isoformat(),
-    }]
+    now = datetime.now(UTC)
+    return [
+        {
+            "provider": "claude",
+            "bucket_id": "five_hour",
+            "used_percent": 100.0,
+            "limit_reached": 1,
+            "observed_at": now.isoformat(),
+            "reset_at": (now + timedelta(minutes=50)).isoformat(),
+        }
+    ]
 
 
 def test_due_heartbeat_claims_one_lease_and_submits_turn(tmp_path, monkeypatch) -> None:
@@ -231,7 +265,10 @@ def test_due_heartbeat_claims_one_lease_and_submits_turn(tmp_path, monkeypatch) 
     db.upsert_session(session)
     unenrolled(db, "sess_hb")  # [A82 Stage 8a] the legacy heartbeat branch: an unenrolled session
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     with db._write() as conn:
@@ -245,10 +282,14 @@ def test_due_heartbeat_claims_one_lease_and_submits_turn(tmp_path, monkeypatch) 
 
     assert delivered == 1
     assert len(orch.submitted) == 1
-    rows = db._conn().execute(
-        "SELECT action, machine_id, status FROM mesh_tasks WHERE action = ?",
-        (CACHE_HEARTBEAT_ACTION,),
-    ).fetchall()
+    rows = (
+        db._conn()
+        .execute(
+            "SELECT action, machine_id, status FROM mesh_tasks WHERE action = ?",
+            (CACHE_HEARTBEAT_ACTION,),
+        )
+        .fetchall()
+    )
     assert len(rows) == 1
     assert rows[0]["machine_id"] == CACHE_HEARTBEAT_MACHINE_SENTINEL
     assert rows[0]["status"] == "claimed"
@@ -310,7 +351,10 @@ def test_inflight_session_work_skips_due_heartbeat(tmp_path, monkeypatch) -> Non
     session.last_task_id = "task_real_work"
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     with db._write() as conn:
@@ -336,7 +380,10 @@ def test_lost_driver_stops_due_heartbeat(tmp_path, monkeypatch) -> None:
     session.driver_status = "lost"
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     with db._write() as conn:
@@ -356,13 +403,17 @@ def test_lost_driver_stops_due_heartbeat(tmp_path, monkeypatch) -> None:
 
 
 def test_quota_failed_turn_with_cache_evidence_does_not_refresh_heartbeat_clock(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     monkeypatch.setenv("CACHE_HEARTBEAT_ACTIVE", "1")
     db = MeshDB(str(tmp_path / "mesh.db"))
     old_touch = _cache_evidence(db, cache_read=1000, turn_id="turn_old", offset_sec=-3600)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     assert hb["last_cache_touch_at"] == old_touch
@@ -391,7 +442,10 @@ def test_exhausted_quota_skips_due_heartbeat(tmp_path, monkeypatch) -> None:
     session = _session()
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     with db._write() as conn:
@@ -417,21 +471,32 @@ def test_finalize_uses_db_cache_evidence_when_result_usage_is_sparse(tmp_path, m
     session = _session()
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     heartbeat_id = str(hb["id"])
     lease_id = "cache_heartbeat_lease_sparse_usage"
     wake_task_id = "task_wake_sparse"
     db.enqueue_task(
-        lease_id, session_id=None, machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
-        backend="claude", action=CACHE_HEARTBEAT_ACTION, payload={},
+        lease_id,
+        session_id=None,
+        machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
+        backend="claude",
+        action=CACHE_HEARTBEAT_ACTION,
+        payload={},
     )
     db.claim_task(lease_id, "host")
     enqueue_pre_cutover(
         db,
-        wake_task_id, session_id="sess_hb", machine_id="",
-        backend="claude", action="resume_session", payload={},
+        wake_task_id,
+        session_id="sess_hb",
+        machine_id="",
+        backend="claude",
+        action="resume_session",
+        payload={},
     )
     db.complete_task(wake_task_id, {"success": True, "output": "CACHE_HEARTBEAT_OK", "usage": {}})
     observed_at = _cache_evidence(
@@ -444,9 +509,15 @@ def test_finalize_uses_db_cache_evidence_when_result_usage_is_sparse(tmp_path, m
     orch = _Orch(session)
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
-    asyncio.run(TaskOrchestrator._finalize_cache_heartbeat(
-        orch, heartbeat_id, lease_id, wake_task_id, "sess_hb",
-    ))
+    asyncio.run(
+        TaskOrchestrator._finalize_cache_heartbeat(
+            orch,
+            heartbeat_id,
+            lease_id,
+            wake_task_id,
+            "sess_hb",
+        )
+    )
 
     row = db.get_cache_heartbeat(heartbeat_id)
     assert row["beat_count"] == 1
@@ -465,7 +536,10 @@ def test_busy_session_is_skipped_not_interrupted(tmp_path, monkeypatch) -> None:
     session = _session(status=SessionStatus.BUSY)
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     with db._write() as conn:
@@ -489,12 +563,19 @@ def test_due_heartbeat_uses_real_turn_cache_touch_before_delivering(tmp_path, mo
     session = _session()
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     assert hb["last_cache_touch_at"] == old_touch
     fresh_touch = _cache_evidence(
-        db, cache_read=1000, task_id="task_fresh", turn_id="turn_fresh", offset_sec=-10,
+        db,
+        cache_read=1000,
+        task_id="task_fresh",
+        turn_id="turn_fresh",
+        offset_sec=-10,
     )
     with db._write() as conn:
         conn.execute(
@@ -509,7 +590,7 @@ def test_due_heartbeat_uses_real_turn_cache_touch_before_delivering(tmp_path, mo
     assert delivered == 0
     assert orch.submitted == []
     assert row["last_cache_touch_at"] == fresh_touch
-    assert datetime.fromisoformat(row["next_due_at"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(row["next_due_at"]) > datetime.now(UTC)
 
 
 def test_rearming_owner_refreshes_stale_cache_touch_from_real_turn(tmp_path, monkeypatch) -> None:
@@ -517,36 +598,53 @@ def test_rearming_owner_refreshes_stale_cache_touch_from_real_turn(tmp_path, mon
     db = MeshDB(str(tmp_path / "mesh.db"))
     old_touch = _cache_evidence(db, turn_id="turn_old", offset_sec=-3600)
     first = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert first is not None
     assert first["last_cache_touch_at"] == old_touch
     fresh_touch = _cache_evidence(
-        db, task_id="task_fresh", turn_id="turn_fresh", offset_sec=-30,
+        db,
+        task_id="task_fresh",
+        turn_id="turn_fresh",
+        offset_sec=-30,
     )
 
     second = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="watched_job", owner_type="job", owner_id="job_1",
+        "sess_hb",
+        reason="watched_job",
+        owner_type="job",
+        owner_id="job_1",
     )
 
     assert second is not None
     assert second["id"] == first["id"]
     assert second["last_cache_touch_at"] == fresh_touch
-    assert datetime.fromisoformat(second["next_due_at"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(second["next_due_at"]) > datetime.now(UTC)
 
 
 def test_controller_creation_uses_latest_cache_touch_not_largest_recent_hit(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     monkeypatch.setenv("CACHE_HEARTBEAT_ACTIVE", "1")
     db = MeshDB(str(tmp_path / "mesh.db"))
     _cache_evidence(db, cache_read=5000, turn_id="turn_old", offset_sec=-3600)
     fresh_touch = _cache_evidence(
-        db, cache_read=1000, task_id="task_fresh", turn_id="turn_fresh", offset_sec=-20,
+        db,
+        cache_read=1000,
+        task_id="task_fresh",
+        turn_id="turn_fresh",
+        offset_sec=-20,
     )
 
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
 
     assert hb is not None
@@ -558,10 +656,16 @@ def test_bulk_refresh_prioritizes_due_stale_controllers(tmp_path, monkeypatch) -
     monkeypatch.setenv("CACHE_HEARTBEAT_ACTIVE", "1")
     db = MeshDB(str(tmp_path / "mesh.db"))
     due_old_touch = _cache_evidence(
-        db, session_id="sess_due", turn_id="turn_due_old", offset_sec=-3600,
+        db,
+        session_id="sess_due",
+        turn_id="turn_due_old",
+        offset_sec=-3600,
     )
     due_hb = db.ensure_cache_heartbeat_owner(
-        "sess_due", reason="manual", owner_type="operator", owner_id="manual_due",
+        "sess_due",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual_due",
     )
     assert due_hb is not None
     assert due_hb["last_cache_touch_at"] == due_old_touch
@@ -574,7 +678,10 @@ def test_bulk_refresh_prioritizes_due_stale_controllers(tmp_path, monkeypatch) -
     )
     _cache_evidence(db, session_id="sess_not_due", turn_id="turn_not_due", offset_sec=-20)
     not_due_hb = db.ensure_cache_heartbeat_owner(
-        "sess_not_due", reason="manual", owner_type="operator", owner_id="manual_not_due",
+        "sess_not_due",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual_not_due",
     )
     assert not_due_hb is not None
     with db._write() as conn:
@@ -600,7 +707,10 @@ def test_eligibility_rechecks_refreshed_due_time_from_real_turn(tmp_path, monkey
     session = _session()
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None
     stale_hb = dict(hb)
@@ -612,7 +722,9 @@ def test_eligibility_rechecks_refreshed_due_time_from_real_turn(tmp_path, monkey
     _cache_evidence(db, cache_read=1000, task_id="task_fresh", turn_id="turn_fresh", offset_sec=-5)
     orch = _Orch(session)
 
-    ok, reason, eligible_session = TaskOrchestrator._cache_heartbeat_session_eligible(orch, db, stale_hb)
+    ok, reason, eligible_session = TaskOrchestrator._cache_heartbeat_session_eligible(
+        orch, db, stale_hb
+    )
 
     assert ok is False
     assert reason == "cache_fresh"
@@ -627,13 +739,20 @@ def test_finalize_timeout_does_not_stop_the_controller(tmp_path, monkeypatch) ->
     session = _session()
     db.upsert_session(session)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="manual",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     heartbeat_id = str(hb["id"])
     lease_id = "cache_heartbeat_lease_test"
     db.enqueue_task(
-        lease_id, session_id=None, machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
-        backend="claude", action=CACHE_HEARTBEAT_ACTION, payload={},
+        lease_id,
+        session_id=None,
+        machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
+        backend="claude",
+        action=CACHE_HEARTBEAT_ACTION,
+        payload={},
     )
     db.claim_task(lease_id, "host")
     orch = _Orch(session)
@@ -647,9 +766,15 @@ def test_finalize_timeout_does_not_stop_the_controller(tmp_path, monkeypatch) ->
     times = iter([0.0, 500.0])
     monkeypatch.setattr(orch_mod.time, "time", lambda: next(times, 500.0))
 
-    asyncio.run(TaskOrchestrator._finalize_cache_heartbeat(
-        orch, heartbeat_id, lease_id, "task_never_lands", "sess_hb",
-    ))
+    asyncio.run(
+        TaskOrchestrator._finalize_cache_heartbeat(
+            orch,
+            heartbeat_id,
+            lease_id,
+            "task_never_lands",
+            "sess_hb",
+        )
+    )
 
     row = db.get_cache_heartbeat(heartbeat_id)
     assert row["status"] in ("active", "observe_only")

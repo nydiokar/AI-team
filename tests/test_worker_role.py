@@ -15,19 +15,21 @@ Invariants proved:
 
 Run: `pytest tests/test_worker_role.py -q`.
 """
+
 from __future__ import annotations
 
 import types
 
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
+
 def _driver():
     from src.backends import claude_driver as d
+
     return d.ClaudeSDKClientDriver.__new__(d.ClaudeSDKClientDriver)
 
 
@@ -35,8 +37,10 @@ def _driver():
 # Layer 1 — provider-neutral role seam
 # ---------------------------------------------------------------------------
 
+
 def test_load_worker_role_is_neutral_and_stable():
-    from src.core.roles import load_worker_role, WORKER_TOOL_PROFILE
+    from src.core.roles import WORKER_TOOL_PROFILE, load_worker_role
+
     role = load_worker_role()
     assert role.role_id == "worker"
     assert role.tool_profile == WORKER_TOOL_PROFILE == "worker_v1"
@@ -48,6 +52,7 @@ def test_load_worker_role_is_neutral_and_stable():
 
 def test_load_worker_role_raises_on_missing_doc(tmp_path, monkeypatch):
     import src.core.roles as roles
+
     missing = tmp_path / "nope" / "worker.md"
     monkeypatch.setattr(roles, "_WORKER_ROLE_DOC", missing)
     with pytest.raises(FileNotFoundError, match="not found"):
@@ -56,6 +61,7 @@ def test_load_worker_role_raises_on_missing_doc(tmp_path, monkeypatch):
 
 def test_load_worker_role_raises_on_empty_doc(tmp_path, monkeypatch):
     import src.core.roles as roles
+
     empty = tmp_path / "worker.md"
     empty.write_text("   \n\t\n", encoding="utf-8")  # whitespace-only ⇒ empty after strip
     monkeypatch.setattr(roles, "_WORKER_ROLE_DOC", empty)
@@ -67,9 +73,11 @@ def test_load_worker_role_raises_on_empty_doc(tmp_path, monkeypatch):
 # Layer 6 — Claude adapter (append to preset) + honest empty tool grant
 # ---------------------------------------------------------------------------
 
+
 def test_claude_adapter_worker_appends_to_preset():
-    from src.core.roles import load_worker_role
     from src.backends.claude_role_adapter import claude_system_prompt
+    from src.core.roles import load_worker_role
+
     role = load_worker_role()
     sp = claude_system_prompt(role)
     assert sp == {"type": "preset", "preset": "claude_code", "append": role.system_instructions}
@@ -78,6 +86,7 @@ def test_claude_adapter_worker_appends_to_preset():
 
 def test_worker_tool_names_is_honestly_empty():
     from src.backends.claude_role_adapter import worker_tool_names
+
     # A worker gets NO extra MCP grant — no manager surface, no dispatch/close/etc.
     assert worker_tool_names() == []
 
@@ -86,8 +95,10 @@ def test_worker_tool_names_is_honestly_empty():
 # Layer 6 — _session_allowed_tools: a worker never gains manager tools
 # ---------------------------------------------------------------------------
 
+
 def test_worker_tool_scoping_byte_identical_when_flag_off(monkeypatch):
     from src.backends import claude_driver as d
+
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
     # Flag OFF: role arg ignored ⇒ identical to the default list.
     assert d._session_allowed_tools(role="worker") == d._session_allowed_tools()
@@ -96,6 +107,7 @@ def test_worker_tool_scoping_byte_identical_when_flag_off(monkeypatch):
 
 def test_worker_tool_scoping_grants_no_manager_tools_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
+
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
     monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     worker = d._session_allowed_tools(role="worker")
@@ -109,6 +121,7 @@ def test_worker_tool_scoping_grants_no_manager_tools_when_flag_on(monkeypatch):
 # CRITICAL — _role_boot tier selector: byte-identity of the default path
 # ---------------------------------------------------------------------------
 
+
 def _worker_session(role_boot=None):
     # A Case-JOINED worker ALWAYS carries case_role='worker' today. `role_boot` is
     # the separate explicit opt-in; None ⇒ the legacy tier-0 default.
@@ -120,6 +133,7 @@ def test_role_boot_joined_worker_stays_tier0_without_opt_in(monkeypatch):
     was NOT opted-in (role_boot is None) must return the SAME role-less result as
     today — proving we do NOT auto-promote every joined worker."""
     from src.backends import claude_driver as d
+
     monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = _driver()
 
@@ -136,17 +150,19 @@ def test_role_boot_worker_roleful_only_with_explicit_opt_in(monkeypatch):
     session shape becomes role-ful — a preset system_prompt + a (manager-free)
     tool list. This is the only difference from the default path above."""
     from src.backends import claude_driver as d
+
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
     inst = _driver()
 
     sp, tools = inst._role_boot(_worker_session(role_boot="worker"))
     assert sp["type"] == "preset" and sp["preset"] == "claude_code" and sp["append"]
-    assert tools == list(d._DEFAULT_TOOLS)          # role-ful, but no manager tools
+    assert tools == list(d._DEFAULT_TOOLS)  # role-ful, but no manager tools
     assert not any("manager" in t for t in tools)
 
 
 def test_role_boot_worker_grants_case_submission_only_with_claim_capability(monkeypatch):
     from src.backends import claude_driver as d
+
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
     monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = _driver()

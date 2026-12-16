@@ -10,23 +10,32 @@ managed claim/start/complete DB seams. No backend/CLI: the autouse spawn guard
 from the producer-1 suite makes ``_SDKSession.start`` / ``ClaudeSDKClient.connect``
 / ``create_subprocess_exec`` raise, and no test reaches a backend.
 """
+
 import asyncio
 import json
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control.db import (
-    CACHE_HEARTBEAT_ACTION, CACHE_HEARTBEAT_MACHINE_SENTINEL, producer_turn_id,
+    CACHE_HEARTBEAT_ACTION,
+    CACHE_HEARTBEAT_MACHINE_SENTINEL,
+    producer_turn_id,
 )
-from src.core.interfaces import Session, SessionStatus as SS
+from src.core.interfaces import Session
+from src.core.interfaces import SessionStatus as SS
 from tests.test_session_cache_heartbeat import _cache_evidence
 from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
+    NOW,
+    _managed_rows,
+    _no_cli_spawn,
+    _sess,
+    _setup,
+    _submit,
 )
 
 
@@ -39,7 +48,9 @@ class _Notifier:
     def __init__(self):
         self.calls = []
 
-    async def notify_task_outcome(self, task_id, result, *, session=None, chat_id=None, prefix="", reliable=False):
+    async def notify_task_outcome(
+        self, task_id, result, *, session=None, chat_id=None, prefix="", reliable=False
+    ):
         self.calls.append(task_id)
 
 
@@ -62,9 +73,17 @@ def _env(tmp_path, monkeypatch, *, enroll=True, status=SS.AWAITING_INPUT):
 
 
 def _job(job_id="job_x", *, notify=1, notify_agent=1, status="done"):
-    return {"id": job_id, "session_id": "sess-1", "node_id": "worker-a", "label": "npm test",
-            "status": status, "exit_code": 0 if status == "done" else 1,
-            "tail": "all tests passed", "notify": notify, "notify_agent": notify_agent}
+    return {
+        "id": job_id,
+        "session_id": "sess-1",
+        "node_id": "worker-a",
+        "label": "npm test",
+        "status": status,
+        "exit_code": 0 if status == "done" else 1,
+        "tail": "all tests passed",
+        "notify": notify,
+        "notify_agent": notify_agent,
+    }
 
 
 def _process(o, job):
@@ -76,9 +95,14 @@ def _kind(db, kind):
 
 
 def _legacy_session_rows(db):
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE COALESCE(queue_protocol, 0) = 0 AND session_id = 'sess-1'"
-    ).fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute(
+            "SELECT * FROM mesh_tasks WHERE COALESCE(queue_protocol, 0) = 0 AND session_id = 'sess-1'"
+        )
+        .fetchall()
+    ]
 
 
 def _restart(o_like):
@@ -146,8 +170,11 @@ def test_W02_job_turn_attaches_to_the_sessions_open_case_once(tmp_path, monkeypa
     assert turn["flow_run_id"] == cid
     links = db.list_flow_links(flow_run_id=cid, entity_type="task")
     assert [lk["entity_id"] for lk in links] == [turn["id"]]
-    attached = [e for e in db.list_flow_events(cid)
-                if e["event_type"] == "task.attached" and e.get("entity_id") == turn["id"]]
+    attached = [
+        e
+        for e in db.list_flow_events(cid)
+        if e["event_type"] == "task.attached" and e.get("entity_id") == turn["id"]
+    ]
     assert len(attached) == 1
     # no Case was BORN for the notification and the Manager was not relabelled
     assert len(db.list_open_cases()) == 1
@@ -189,6 +216,7 @@ def test_W04_notify_only_record_is_audit_only_and_never_undoes_a_hold(tmp_path, 
 
     def _no_pending_window(*a, **k):
         raise AssertionError("audit row must not pass through a claimable pending state")
+
     monkeypatch.setattr(db, "enqueue_task", _no_pending_window)
     _process(o, _job(notify_agent=0))
     row = db.get_task("job_x")
@@ -240,7 +268,10 @@ def test_W06_job_turn_of_an_interrupted_case_is_withdrawn_at_activation(tmp_path
 def _arm_heartbeat(db):
     _cache_evidence(db, session_id="sess-1", cache_read=1000)
     hb = db.ensure_cache_heartbeat_owner(
-        "sess-1", reason="manual", owner_type="operator", owner_id="manual",
+        "sess-1",
+        reason="manual",
+        owner_type="operator",
+        owner_id="manual",
     )
     assert hb is not None and hb["status"] == "active"
     _make_due(db, hb["id"])
@@ -248,10 +279,11 @@ def _arm_heartbeat(db):
 
 
 def _make_due(db, hb_id):
-    past = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    past = (datetime.now(UTC) - timedelta(seconds=10)).isoformat()
     with db._write() as conn:  # test clock: the controller is due now
-        conn.execute("UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?",
-                     (past, hb_id))
+        conn.execute(
+            "UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?", (past, hb_id)
+        )
 
 
 def _beat(o, db):
@@ -263,8 +295,12 @@ def _hb_rows(db):
 
 
 def _lease(db):
-    rows = [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE action = ?", (CACHE_HEARTBEAT_ACTION,)).fetchall()]
+    rows = [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE action = ?", (CACHE_HEARTBEAT_ACTION,))
+        .fetchall()
+    ]
     assert len(rows) <= 1
     return rows[0] if rows else None
 
@@ -331,9 +367,16 @@ def test_H03_held_session_gets_no_heartbeat_and_the_hold_is_kept(tmp_path, monke
     assert db.operator_stop_hold("sess-1") == "operator_stop"
     # the in-txn idle guard refuses even a direct admission racing the stop
     with pytest.raises(tq.OwnershipConflictError):
-        db.enqueue_turn(session_id="sess-1", body="hb", turn_kind="heartbeat",
-                        operation_id="k", idempotency_scope="automation:sess-1:heartbeat",
-                        machine_id="worker-a", idle_only=True, require_enrolled=True)
+        db.enqueue_turn(
+            session_id="sess-1",
+            body="hb",
+            turn_kind="heartbeat",
+            operation_id="k",
+            idempotency_scope="automation:sess-1:heartbeat",
+            machine_id="worker-a",
+            idle_only=True,
+            require_enrolled=True,
+        )
     assert db.operator_stop_hold("sess-1") == "operator_stop"
 
 
@@ -394,7 +437,7 @@ def test_H05b_expired_activated_heartbeat_is_never_claimed_late(tmp_path, monkey
     assert _pass(db, o).activated == 1
     assert db.get_task(hb_turn)["status"] == "pending"
     real_now = db_mod._now
-    later = lambda: (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()  # noqa: E731
+    later = lambda: (datetime.now(UTC) + timedelta(hours=1)).isoformat()  # noqa: E731
     monkeypatch.setattr(db_mod, "_now", later)  # the ledger clock is past the deadline
     with pytest.raises(tq.OwnershipConflictError):
         db.claim_turn(hb_turn, "worker-a", "worker_daemon", "inc-1")
@@ -403,9 +446,15 @@ def test_H05b_expired_activated_heartbeat_is_never_claimed_late(tmp_path, monkey
     assert db.get_active_turn("sess-1") is None  # the slot is free for real work
     # a HUMAN turn never expires at claim, even with a stamped deadline
     monkeypatch.setattr(db_mod, "_now", real_now)
-    h = db.enqueue_turn(session_id="sess-1", body="human", turn_source="human",
-                        operation_id="op-h", machine_id="worker-a", require_enrolled=True,
-                        expires_at=datetime.now(timezone.utc).isoformat())
+    h = db.enqueue_turn(
+        session_id="sess-1",
+        body="human",
+        turn_source="human",
+        operation_id="op-h",
+        machine_id="worker-a",
+        require_enrolled=True,
+        expires_at=datetime.now(UTC).isoformat(),
+    )
     _pass(db, o)
     monkeypatch.setattr(db_mod, "_now", later)
     assert db.claim_turn(str(h), "worker-a", "worker_daemon", "inc-1")
@@ -440,8 +489,15 @@ def test_H07_completed_heartbeat_is_finalized_durably_exactly_once(tmp_path, mon
     turn = _hb_rows(db)[0]["id"]
     _pass(db, o)
     tok = _run(db, turn)
-    db.complete_turn(turn, tok, {"success": True, "output": "ok", "usage": {
-        "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 0}})
+    db.complete_turn(
+        turn,
+        tok,
+        {
+            "success": True,
+            "output": "ok",
+            "usage": {"cache_read_input_tokens": 5000, "cache_creation_input_tokens": 0},
+        },
+    )
     # a RESTARTED gateway (no in-memory finalizer) records the beat
     o2 = _restart(o)
     _beat(o2, db)
@@ -468,8 +524,14 @@ def test_H07b_racing_finalizers_count_the_beat_once(tmp_path, monkeypatch):
     tok = _run(db, turn)
     db.complete_turn(turn, tok, {"success": True})
     lease = _lease(db)
-    args = (lease["id"], turn, "completed", json.loads(lease["payload"]),
-            {"success": True}, "sess-1")
+    args = (
+        lease["id"],
+        turn,
+        "completed",
+        json.loads(lease["payload"]),
+        {"success": True},
+        "sess-1",
+    )
     assert db._finalize_heartbeat_lease(*args)["beat"] is True
     assert db._finalize_heartbeat_lease(*args) is None  # lost the CAS
     assert db.get_cache_heartbeat(hb_id)["beat_count"] == 1
@@ -522,6 +584,7 @@ def test_U01_unenrolled_producers_touch_no_managed_state(tmp_path, monkeypatch):
     async def _legacy_submit(description, **kw):
         submits.append(kw)
         return "task_legacy"
+
     o.submit_instruction = _legacy_submit
     stmts, threads = [], set()
     real_conn = type(db)._conn
@@ -530,6 +593,7 @@ def test_U01_unenrolled_producers_touch_no_managed_state(tmp_path, monkeypatch):
         c = real_conn(self)
         c.set_trace_callback(lambda sql: (stmts.append(sql), threads.add(threading.get_ident())))
         return c
+
     monkeypatch.setattr(type(db), "_conn", traced)
     _process(o, _job())
     _process(o, _job("job_y", notify_agent=0))
@@ -537,16 +601,25 @@ def test_U01_unenrolled_producers_touch_no_managed_state(tmp_path, monkeypatch):
 
     async def _drain():  # the legacy in-memory finalizer task was scheduled
         await asyncio.sleep(0)
+
     asyncio.run(_drain())
     monkeypatch.setattr(type(db), "_conn", real_conn)
     assert stmts
-    forbidden = ("turn_queue_enrolled", "queue_protocol = 1", "turn_queue_hold",
-                 "producer_turn_id", "idx_mesh_tasks_producer_link",
-                 "idx_mesh_turns_session_open", "mesh_turn_revisions")
+    forbidden = (
+        "turn_queue_enrolled",
+        "queue_protocol = 1",
+        "turn_queue_hold",
+        "producer_turn_id",
+        "idx_mesh_tasks_producer_link",
+        "idx_mesh_turns_session_open",
+        "mesh_turn_revisions",
+    )
     # [A82 Stage 8a] The session upsert names the marker column (INSERT-seeded
     # born managed, never updated on conflict) — a row write, not a read of
     # managed state (C07 excludes it the same way).
-    assert not [q for q in stmts if any(f in q for f in forbidden) and "INSERT INTO sessions" not in q]
+    assert not [
+        q for q in stmts if any(f in q for f in forbidden) and "INSERT INTO sessions" not in q
+    ]
     # Watched continuations now obey the A82 retired-execution boundary; an
     # unenrolled session is audited/refused, never sent to a legacy submitter.
     assert [k["source"] for k in submits] == ["cache_heartbeat"]
@@ -566,6 +639,7 @@ def test_RW01_untyped_admission_error_retries_then_audits_and_never_escapes(tmp_
 
     def boom(*a, **k):
         raise RuntimeError("database is locked")
+
     o._managed_carrier_assignment = boom
     _process(o, _job())  # does not raise
     assert _kind(db, "watched_job") == []
@@ -579,17 +653,29 @@ def test_RW01_untyped_admission_error_retries_then_audits_and_never_escapes(tmp_
 
 
 def _second_session_heartbeat(db, sid="sess-2"):
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="/tmp/repo", status=SS.AWAITING_INPUT,
-        created_at=NOW, updated_at=NOW, machine_id="worker-a", backend_session_id="native-2",
-        driver_type="sdk", driver_status="live"))
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.AWAITING_INPUT,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+            backend_session_id="native-2",
+            driver_type="sdk",
+            driver_status="live",
+        )
+    )
     _cache_evidence(db, session_id=sid, cache_read=1000, task_id="t2", turn_id="turn_2")
-    hb = db.ensure_cache_heartbeat_owner(sid, reason="manual", owner_type="operator",
-                                         owner_id="manual")
-    later = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    hb = db.ensure_cache_heartbeat_owner(
+        sid, reason="manual", owner_type="operator", owner_id="manual"
+    )
+    later = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
     with db._write() as conn:  # due AFTER the enrolled one (ordered by next_due_at)
-        conn.execute("UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?",
-                     (later, hb["id"]))
+        conn.execute(
+            "UPDATE session_cache_heartbeats SET next_due_at = ? WHERE id = ?", (later, hb["id"])
+        )
     return hb["id"]
 
 
@@ -605,17 +691,21 @@ def test_RW02_failing_enrolled_heartbeat_does_not_starve_the_due_list(tmp_path, 
             legacy.append(kw["source"])
             return "task_legacy_hb"
         return await real_submit(description, **kw)
+
     o.submit_instruction = submit
 
     def boom(*a, **k):
         raise RuntimeError("database is locked")
+
     o._managed_carrier_assignment = boom
     o.running = False  # the legacy in-memory finalizer exits at once
     assert _beat(o, db) == 1
     assert legacy == ["cache_heartbeat"] and _hb_rows(db) == []
 
 
-def test_RW03_human_admitted_behind_an_activated_heartbeat_withdraws_it_at_claim(tmp_path, monkeypatch):
+def test_RW03_human_admitted_behind_an_activated_heartbeat_withdraws_it_at_claim(
+    tmp_path, monkeypatch
+):
     """P2 inverted: the heartbeat was activated (pending) before the human
     arrived; the claim withdraws it (`claim:not_idle`) and the human runs next."""
     db, o = _env(tmp_path, monkeypatch)
@@ -697,7 +787,8 @@ def test_RW05b_audit_write_failure_keeps_the_notification_queued(tmp_path, monke
     # fault injection at the storage layer: the audit INSERT itself fails
     db._conn().execute(
         "CREATE TRIGGER fail_audit BEFORE INSERT ON mesh_tasks WHEN NEW.action = 'watched_job' "
-        "BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
     db._conn().commit()
     _pass(db, o)
     assert db.get_task(job_turn)["status"] == "queued"  # not withdrawn without its record
@@ -726,15 +817,25 @@ def test_R2_case_pause_revalidated_at_activation(tmp_path, monkeypatch):
     assert _beat(o, db) == 1
     turn = _hb_rows(db)[0]["id"]
     case_id = db.create_flow_run("task_case", "execution")
-    db.append_flow_event(case_id, "worker.wait_pending", "manager", entity_type="wait_group",
-                         entity_id="wg", payload={"wait_group_id": "wg", "condition": "ALL",
-                                                  "member_task_ids": ["w"]})
-    db.ensure_cache_heartbeat_owner("sess-1", reason="case_wait_group",
-                                    owner_type="wait_group", owner_id=f"{case_id}:wg")
-    db.append_flow_event(case_id, "flow.quota_paused", "system", entity_type="task",
-                         entity_id="paused", payload={"session_id": "sess-1",
-                                                      "paused_task_id": "paused",
-                                                      "provider": "claude"})
+    db.append_flow_event(
+        case_id,
+        "worker.wait_pending",
+        "manager",
+        entity_type="wait_group",
+        entity_id="wg",
+        payload={"wait_group_id": "wg", "condition": "ALL", "member_task_ids": ["w"]},
+    )
+    db.ensure_cache_heartbeat_owner(
+        "sess-1", reason="case_wait_group", owner_type="wait_group", owner_id=f"{case_id}:wg"
+    )
+    db.append_flow_event(
+        case_id,
+        "flow.quota_paused",
+        "system",
+        entity_type="task",
+        entity_id="paused",
+        payload={"session_id": "sess-1", "paused_task_id": "paused", "provider": "claude"},
+    )
     _pass(db, o)
     assert db.get_task(turn)["status"] == "withdrawn"
     assert any("case_pause_active" in str(a.get("actor")) for a in db.get_turn_revisions(turn))
@@ -745,7 +846,7 @@ def test_R3_cache_evidence_revalidated_at_activation(tmp_path, monkeypatch):
     _arm_heartbeat(db)
     assert _beat(o, db) == 1
     turn = _hb_rows(db)[0]["id"]
-    monkeypatch.setenv("CACHE_HEARTBEAT_MIN_CACHE_TOKENS", str(10 ** 9))
+    monkeypatch.setenv("CACHE_HEARTBEAT_MIN_CACHE_TOKENS", str(10**9))
     _pass(db, o)
     assert db.get_task(turn)["status"] == "withdrawn"
     assert any("cache_below_threshold" in str(a.get("actor")) for a in db.get_turn_revisions(turn))
@@ -758,10 +859,12 @@ def test_R4_unreadable_marker_fails_closed_on_the_job_path(tmp_path, monkeypatch
     async def submit(description, **kw):
         legacy.append(kw)
         return "task_legacy"
+
     o.submit_instruction = submit
 
     def unreadable(*a, **k):
         raise RuntimeError("database is locked")
+
     monkeypatch.setattr(db, "is_session_enrolled", unreadable)
     _process(o, _job())
     _process(o, _job("job_y", notify_agent=0))
@@ -778,6 +881,7 @@ def _claim_via_route(db, tid, monkeypatch):
     from fastapi.testclient import TestClient
 
     import src.control.task_server as ts
+
     hints = []
     monkeypatch.setattr(ts, "get_db", lambda: db)
     monkeypatch.setattr(ts, "_worker_token", lambda: "tok")
@@ -786,7 +890,8 @@ def _claim_via_route(db, tid, monkeypatch):
     r = TestClient(ts.app).post(
         f"/tasks/{tid}/claim-managed",
         json={"node_id": "worker-a", "incarnation_id": "inc-1", "queue_protocols": [1]},
-        headers={"Authorization": "Bearer tok"})
+        headers={"Authorization": "Bearer tok"},
+    )
     return r, hints
 
 
@@ -816,6 +921,7 @@ def test_F02_post_commit_error_writes_no_contradicting_audit(tmp_path, monkeypat
 
     def boom(*a, **k):
         raise RuntimeError("post-commit boom")
+
     o._emit_event = boom
     _process(o, _job())
     assert [r["status"] for r in _kind(db, "watched_job")] == ["queued"]
@@ -833,14 +939,17 @@ def _obsolete_job_turn(tmp_path, monkeypatch):
     return db, o, cid, job_turn
 
 
-def test_F03_withdraw_failure_writes_no_audit_and_a_later_run_is_not_contradicted(tmp_path, monkeypatch):
+def test_F03_withdraw_failure_writes_no_audit_and_a_later_run_is_not_contradicted(
+    tmp_path, monkeypatch
+):
     """P5b: audit + withdrawal are ONE transaction. A failing withdrawal
     (storage fault on its revision audit) leaves NO audit row; if the Case is
     then reopened the turn runs, with nothing claiming it was withdrawn."""
     db, o, cid, job_turn = _obsolete_job_turn(tmp_path, monkeypatch)
     db._conn().execute(
         "CREATE TRIGGER fail_withdraw BEFORE INSERT ON mesh_turn_revisions "
-        "BEGIN SELECT RAISE(ABORT, 'database is locked'); END")
+        "BEGIN SELECT RAISE(ABORT, 'database is locked'); END"
+    )
     db._conn().commit()
     _pass(db, o)
     assert db.get_task(job_turn)["status"] == "queued" and db.get_task("job_x") is None
@@ -871,6 +980,7 @@ def test_F02b_unreadable_turn_probe_writes_no_audit(tmp_path, monkeypatch):
 
     def boom(*a, **k):
         raise RuntimeError("post-commit boom")
+
     o._emit_event = boom
     real_get = db.get_task
 
@@ -878,6 +988,7 @@ def test_F02b_unreadable_turn_probe_writes_no_audit(tmp_path, monkeypatch):
         if str(tid).startswith("jturn_"):
             raise RuntimeError("database is locked")
         return real_get(tid)
+
     monkeypatch.setattr(db, "get_task", probe)
     _process(o, _job())
     monkeypatch.setattr(db, "get_task", real_get)

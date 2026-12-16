@@ -32,6 +32,7 @@ is the forcing function: a new ``/api/*`` endpoint with no meaningful success
 schema fails that test, so the docs can no longer silently drift back to the
 empty ``{}`` body that OpenAPI explorers render as ``null``.
 """
+
 from __future__ import annotations
 
 import json
@@ -50,7 +51,7 @@ ERRORS_PATH = DOCS_DIR / "ERRORS.md"
 # Ensure `src` is importable when run from anywhere.
 sys.path.insert(0, str(REPO_ROOT))
 
-from src.control.control_api import build_control_api, _REASON_STATUS  # noqa: E402
+from src.control.control_api import _REASON_STATUS, build_control_api  # noqa: E402
 
 API_VERSION = "1.0.0"
 
@@ -90,11 +91,20 @@ TAG_FOR_SEGMENT: dict[str, str] = {
 
 TAG_ORDER_AND_DESC: list[tuple[str, str]] = [
     ("Health", "Unauthenticated liveness/status probe."),
-    ("Sessions", "Create, inspect and drive agent sessions (lifecycle, instructions, transcript, usage, uploads)."),
+    (
+        "Sessions",
+        "Create, inspect and drive agent sessions (lifecycle, instructions, transcript, usage, uploads).",
+    ),
     ("Turns", "The managed turn queue: admit, list, edit, withdraw and resolve turn requests."),
-    ("Cases", "Manager case control: open/close cases, record reviews, decompose work, wait groups, specs and artifacts."),
+    (
+        "Cases",
+        "Manager case control: open/close cases, record reviews, decompose work, wait groups, specs and artifacts.",
+    ),
     ("Work", "Read-only projections over work/case flows (graph, timeline)."),
-    ("Monitoring", "Read-only observability: nodes, mesh health, events (SSE), artifacts, tasks and jobs."),
+    (
+        "Monitoring",
+        "Read-only observability: nodes, mesh health, events (SSE), artifacts, tasks and jobs.",
+    ),
     ("Admin", "Runtime control: feature flags, approvals, browser push, git operations."),
     ("Cost & Metrics", "Cost explorer, usage/metrics, quota windows and alerts."),
 ]
@@ -123,7 +133,7 @@ def _api_description() -> str:
         "`GET /health` and `GET /api/events/stream` (which authenticates in-handler).\n\n"
         "### Response envelope\n"
         "Lifecycle/mutation endpoints return a stable envelope:\n\n"
-        "```json\n{ \"ok\": true, \"reason\": null }\n```\n\n"
+        '```json\n{ "ok": true, "reason": null }\n```\n\n'
         "On failure the body carries a machine-readable `reason` code and a "
         "human `detail`; the server owns the code, the client owns the wording. "
         "Every `reason` and its HTTP status is catalogued in "
@@ -170,19 +180,21 @@ def _error_components() -> tuple[dict[str, Any], dict[str, Any]]:
             "content": {
                 "application/json": {
                     "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
-                    "example": {"ok": False, "reason": "unauthorized",
-                                "detail": "Invalid token"},
+                    "example": {"ok": False, "reason": "unauthorized", "detail": "Invalid token"},
                 }
             },
         },
         "PayloadTooLarge": {
             "description": "Request body exceeded the streamed pre-parse cap "
-                           "(rejected before parsing).",
+            "(rejected before parsing).",
             "content": {
                 "application/json": {
                     "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
-                    "example": {"ok": False, "reason": "payload_too_large",
-                                "detail": "Request body too large"},
+                    "example": {
+                        "ok": False,
+                        "reason": "payload_too_large",
+                        "detail": "Request body too large",
+                    },
                 }
             },
         },
@@ -197,9 +209,7 @@ def _overlay(spec: dict[str, Any]) -> dict[str, Any]:
         "description": _api_description(),
         "license": {"name": "See repository LICENSE"},
     }
-    spec["servers"] = [
-        {"url": "http://127.0.0.1:9003", "description": "Local gateway (default)"}
-    ]
+    spec["servers"] = [{"url": "http://127.0.0.1:9003", "description": "Local gateway (default)"}]
     spec["tags"] = [{"name": n, "description": d} for n, d in TAG_ORDER_AND_DESC]
 
     schemas, responses = _error_components()
@@ -207,7 +217,9 @@ def _overlay(spec: dict[str, Any]) -> dict[str, Any]:
     spec["components"].setdefault("responses", {}).update(responses)
 
     for path, item in spec.get("paths", {}).items():
-        segment = path.split("/")[2] if path.startswith("/api/") and len(path.split("/")) > 2 else None
+        segment = (
+            path.split("/")[2] if path.startswith("/api/") and len(path.split("/")) > 2 else None
+        )
         tag = TAG_FOR_SEGMENT.get(segment, "Health" if path == "/health" else "Monitoring")
         body_capped = any(rx.match(path) for rx in BODY_CAPPED)
         for method, op in item.items():
@@ -221,13 +233,9 @@ def _overlay(spec: dict[str, Any]) -> dict[str, Any]:
             responses_obj = op.setdefault("responses", {})
             secured = bool(op.get("security")) and path not in PUBLIC_PATHS
             if secured:
-                responses_obj.setdefault(
-                    "401", {"$ref": "#/components/responses/Unauthorized"}
-                )
+                responses_obj.setdefault("401", {"$ref": "#/components/responses/Unauthorized"})
             if body_capped:
-                responses_obj.setdefault(
-                    "413", {"$ref": "#/components/responses/PayloadTooLarge"}
-                )
+                responses_obj.setdefault("413", {"$ref": "#/components/responses/PayloadTooLarge"})
     return spec
 
 
@@ -242,7 +250,9 @@ def generate_openapi() -> dict[str, Any]:
         for m in item
         if m in {"get", "post", "put", "patch", "delete"}
     )
-    print(f"wrote {OPENAPI_PATH.relative_to(REPO_ROOT)}  ({len(spec['paths'])} paths, {ops} operations)")
+    print(
+        f"wrote {OPENAPI_PATH.relative_to(REPO_ROOT)}  ({len(spec['paths'])} paths, {ops} operations)"
+    )
     return spec
 
 
@@ -268,9 +278,21 @@ REASON_DOC: dict[str, str] = {
 
 # HTTP-layer errors that are not reason-coded in _REASON_STATUS.
 HTTP_LAYER_ERRORS: list[tuple[str, str, str]] = [
-    ("401", "unauthorized", "Missing or invalid bearer token. Send `Authorization: Bearer <DASHBOARD_TOKEN>`."),
-    ("413", "payload_too_large", "The raw request body exceeded the streamed pre-parse cap and was rejected before parsing (`src/control/body_cap.py`)."),
-    ("422", "validation_error", "The request body failed Pydantic validation. The response `detail` lists the offending fields."),
+    (
+        "401",
+        "unauthorized",
+        "Missing or invalid bearer token. Send `Authorization: Bearer <DASHBOARD_TOKEN>`.",
+    ),
+    (
+        "413",
+        "payload_too_large",
+        "The raw request body exceeded the streamed pre-parse cap and was rejected before parsing (`src/control/body_cap.py`).",
+    ),
+    (
+        "422",
+        "validation_error",
+        "The request body failed Pydantic validation. The response `detail` lists the offending fields.",
+    ),
     ("500", "server_misconfigured", "`DASHBOARD_TOKEN` is not configured on the gateway."),
 ]
 
@@ -279,8 +301,10 @@ def generate_errors(today: str) -> None:
     lines: list[str] = []
     lines.append("# Control API — Error Catalog")
     lines.append("")
-    lines.append(f"_Generated {today} by `scripts/api_docs/generate_api_docs.py` "
-                 "from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._")
+    lines.append(
+        f"_Generated {today} by `scripts/api_docs/generate_api_docs.py` "
+        "from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._"
+    )
     lines.append("")
     lines.append("Failed requests return a stable envelope:")
     lines.append("")
@@ -288,8 +312,10 @@ def generate_errors(today: str) -> None:
     lines.append('{ "ok": false, "reason": "<machine_code>", "detail": "<human prose>" }')
     lines.append("```")
     lines.append("")
-    lines.append("The server owns the `reason` code; the client owns how it is "
-                 "worded for users. Map the code, not the prose.")
+    lines.append(
+        "The server owns the `reason` code; the client owns how it is "
+        "worded for users. Map the code, not the prose."
+    )
     lines.append("")
     lines.append("## Reason codes")
     lines.append("")
@@ -301,8 +327,9 @@ def generate_errors(today: str) -> None:
     lines.append("")
     lines.append("## Transport / HTTP-layer errors")
     lines.append("")
-    lines.append("These are enforced by the framework or middleware rather than a "
-                 "`CommandResult.reason`:")
+    lines.append(
+        "These are enforced by the framework or middleware rather than a `CommandResult.reason`:"
+    )
     lines.append("")
     lines.append("| HTTP | `reason` | Meaning |")
     lines.append("| ---- | -------- | ------- |")

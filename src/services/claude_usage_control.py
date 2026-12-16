@@ -5,12 +5,13 @@ does not read Claude Code status-line/cache files. It sends the same control
 request that the TypeScript Agent SDK uses to the already-connected Claude Code
 SDK transport.
 """
+
 from __future__ import annotations
 
 import asyncio
 import os
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal
@@ -49,7 +50,7 @@ class ClaudeQuotaSnapshot(BaseModel):
 
 
 def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
+    return datetime.now(tz=UTC)
 
 
 def _sdk_version() -> str | None:
@@ -59,7 +60,9 @@ def _sdk_version() -> str | None:
         return None
 
 
-def claude_code_version(*, cli_path: str | Path | None = None, timeout_sec: float = 2.0) -> str | None:
+def claude_code_version(
+    *, cli_path: str | Path | None = None, timeout_sec: float = 2.0
+) -> str | None:
     if cli_path is None:
         try:
             import claude_agent_sdk
@@ -92,8 +95,8 @@ def _parse_datetime(value: object) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _number(value: object) -> float | None:
@@ -174,7 +177,9 @@ def claude_primary_prewarm_reading_valid(raw: dict[str, object]) -> bool:
     reset = window.get("resets_at")
     return (
         raw.get("rate_limits_available") is True
-        and used is not None and math.isfinite(used) and 0 <= used <= 100
+        and used is not None
+        and math.isfinite(used)
+        and 0 <= used <= 100
         and (reset is None or reset == "" or _parse_datetime(reset) is not None)
     )
 
@@ -297,8 +302,13 @@ async def open_claude_window_with_minimal_turn(
     assert_live_calls_allowed("claude-quota-prewarm")
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
-    out: dict[str, object] = {"ok": False, "usd": None, "session_id": None,
-                              "subtype": None, "error": ""}
+    out: dict[str, object] = {
+        "ok": False,
+        "usd": None,
+        "session_id": None,
+        "subtype": None,
+        "error": "",
+    }
     if run_id:
         _claude_quota_runs.add(run_id)
     try:
@@ -323,7 +333,9 @@ async def open_claude_window_with_minimal_turn(
             )
 
             async def _run() -> None:
-                async with aclosing(query(prompt=QUOTA_ACTIVATION_PROMPT, options=options)) as messages:
+                async with aclosing(
+                    query(prompt=QUOTA_ACTIVATION_PROMPT, options=options)
+                ) as messages:
                     async for message in messages:
                         if isinstance(message, ResultMessage):
                             out["ok"] = not bool(getattr(message, "is_error", False))

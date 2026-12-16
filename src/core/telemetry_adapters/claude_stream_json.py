@@ -37,7 +37,7 @@ import json
 import math
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.core.telemetry import TelemetryContext, TelemetryEvent, build_event
 
@@ -48,7 +48,7 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.:\-]")
 _MAX_TOOL_NAME = 80
 
 # Tool-name → category mapping (Claude-native names).
-_TOOL_CATEGORIES: Dict[str, str] = {
+_TOOL_CATEGORIES: dict[str, str] = {
     "Bash": "shell",
     "Edit": "file_write",
     "MultiEdit": "file_write",
@@ -92,7 +92,7 @@ class ClaudeStreamJsonAdapter:
         self._sequence = 0
         self._tool_sequence = 0
         # Pending assistant usage that may be superseded by type=result usage.
-        self._pending_assistant_usage: Optional[Dict[str, Any]] = None
+        self._pending_assistant_usage: dict[str, Any] | None = None
         # Set to True once a type=result usage event is emitted so we know to
         # discard the pending assistant usage.
         self._result_usage_emitted = False
@@ -109,7 +109,9 @@ class ClaudeStreamJsonAdapter:
         self._compaction_trigger: str = "unknown"
 
     def observe_assistant_usage(
-        self, usage: dict[str, object], message_id: str,
+        self,
+        usage: dict[str, object],
+        message_id: str,
     ) -> list[TelemetryEvent]:
         """Emit an interim invocation aggregate under the final aggregate's ID.
 
@@ -122,12 +124,18 @@ class ClaudeStreamJsonAdapter:
         if not isinstance(message_id, str) or not message_id or len(message_id) > 512:
             self._live_last_context = None
             return []
-        fields = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        fields = (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
         if any(field in usage and _int_or_none(usage[field]) is None for field in fields):
             self._live_last_context = None
             return []
         counters: dict[str, int] = {
-            field: value for field in fields
+            field: value
+            for field in fields
             if type(value := usage.get(field)) is int and 0 <= value <= 2**63 - 1
         }
         if not counters:
@@ -140,33 +148,61 @@ class ClaudeStreamJsonAdapter:
         updated = {**previous, **counters}
         if updated == previous:
             return []
-        if any(self._live_totals.get(field, 0) + value - previous.get(field, 0) > 2**63 - 1
-               for field, value in updated.items()):
+        if any(
+            self._live_totals.get(field, 0) + value - previous.get(field, 0) > 2**63 - 1
+            for field, value in updated.items()
+        ):
             self._live_last_context = None
             return []
         self._live_messages[message_id] = updated
         self._live_last_context = (
-            sum(updated.get(field, 0) for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-            if "input_tokens" in updated else None
+            sum(
+                updated.get(field, 0)
+                for field in (
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                )
+            )
+            if "input_tokens" in updated
+            else None
         )
         if self._live_first_context is None:
             self._live_first_context = self._live_last_context
         for field, value in updated.items():
-            self._live_totals[field] = self._live_totals.get(field, 0) + value - previous.get(field, 0)
+            self._live_totals[field] = (
+                self._live_totals.get(field, 0) + value - previous.get(field, 0)
+            )
         event = self._build_usage_event(
-            self._live_totals, event_time=None, usage_source="claude.assistant.live",
+            self._live_totals,
+            event_time=None,
+            usage_source="claude.assistant.live",
         )
-        events = [event.model_copy(update={"attributes": {
-            **event.attributes, "usage_coverage": "partial",
-            "counter_semantics": "running_invocation_total",
-            # Context describes the latest request, not the sum of requests.
-            "context_tokens": self._live_last_context,
-        }})]
+        events = [
+            event.model_copy(
+                update={
+                    "attributes": {
+                        **event.attributes,
+                        "usage_coverage": "partial",
+                        "counter_semantics": "running_invocation_total",
+                        # Context describes the latest request, not the sum of requests.
+                        "context_tokens": self._live_last_context,
+                    }
+                }
+            )
+        ]
         if self._compaction_before is not None and self._live_last_context is not None:
-            events.append(self._event("context.compacted", event_time=None, attributes={
-                "before_tokens": self._compaction_before, "after_tokens": self._live_last_context,
-                "trigger": self._compaction_trigger,
-            }))
+            events.append(
+                self._event(
+                    "context.compacted",
+                    event_time=None,
+                    attributes={
+                        "before_tokens": self._compaction_before,
+                        "after_tokens": self._live_last_context,
+                        "trigger": self._compaction_trigger,
+                    },
+                )
+            )
             self._compaction_before = None
         return events
 
@@ -174,8 +210,8 @@ class ClaudeStreamJsonAdapter:
         self,
         line: str,
         *,
-        event_time: Optional[datetime] = None,
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None = None,
+    ) -> list[TelemetryEvent]:
         raw = (line or "").strip()
         if not raw:
             return []
@@ -212,7 +248,9 @@ class ClaudeStreamJsonAdapter:
             metadata = payload.get("compact_metadata") or payload.get("compactMetadata")
             if isinstance(metadata, dict):
                 before = metadata.get("pre_tokens")
-                self._compaction_before = _int_or_none(before if before is not None else metadata.get("preTokens"))
+                self._compaction_before = _int_or_none(
+                    before if before is not None else metadata.get("preTokens")
+                )
                 trigger = metadata.get("trigger")
                 self._compaction_trigger = trigger if trigger in ("auto", "manual") else "unknown"
             self._live_last_context = None
@@ -236,7 +274,7 @@ class ClaudeStreamJsonAdapter:
             )
         ]
 
-    def coverage_events(self, *, event_time: Optional[datetime] = None) -> List[TelemetryEvent]:
+    def coverage_events(self, *, event_time: datetime | None = None) -> list[TelemetryEvent]:
         """Emit static coverage declarations for this adapter's capabilities."""
         return [
             self._event(
@@ -281,7 +319,7 @@ class ClaudeStreamJsonAdapter:
             ),
         ]
 
-    def flush_pending_usage(self, *, event_time: Optional[datetime] = None) -> List[TelemetryEvent]:
+    def flush_pending_usage(self, *, event_time: datetime | None = None) -> list[TelemetryEvent]:
         """Emit any pending assistant-level usage that was not superseded by result usage.
 
         Call this after processing all lines to ensure the usage event is emitted
@@ -295,22 +333,32 @@ class ClaudeStreamJsonAdapter:
                 usage_source="claude.assistant.message.usage",
             )
             if self._live_totals:
-                event = event.model_copy(update={"attributes": {
-                    **event.attributes, "context_tokens": self._live_last_context,
-                    "usage_coverage": "partial",
-                }})
+                event = event.model_copy(
+                    update={
+                        "attributes": {
+                            **event.attributes,
+                            "context_tokens": self._live_last_context,
+                            "usage_coverage": "partial",
+                        }
+                    }
+                )
             self._pending_assistant_usage = None
             events.append(event)
         return events
 
-    def _flush_compaction(self, *, event_time: Optional[datetime]) -> List[TelemetryEvent]:
+    def _flush_compaction(self, *, event_time: datetime | None) -> list[TelemetryEvent]:
         """Retain a boundary even when the command has no next request sample."""
         if self._compaction_before is None:
             return []
-        event = self._event("context.compacted", event_time=event_time, attributes={
-            "before_tokens": self._compaction_before, "after_tokens": None,
-            "trigger": self._compaction_trigger,
-        })
+        event = self._event(
+            "context.compacted",
+            event_time=event_time,
+            attributes={
+                "before_tokens": self._compaction_before,
+                "after_tokens": None,
+                "trigger": self._compaction_trigger,
+            },
+        )
         self._compaction_before = None
         return [event]
 
@@ -320,12 +368,12 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_assistant(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=assistant``.  Store usage as pending; never emit yet."""
-        events: List[TelemetryEvent] = []
+        events: list[TelemetryEvent] = []
         if payload.get("parent_tool_use_id"):
             return events
         message = payload.get("message")
@@ -339,8 +387,11 @@ class ClaudeStreamJsonAdapter:
                 # follow and should supersede this one.
                 message_id = message.get("id")
                 if isinstance(message_id, str) and message_id:
-                    events.extend(event for event in self.observe_assistant_usage(usage, message_id)
-                                  if event.event_name == "context.compacted")
+                    events.extend(
+                        event
+                        for event in self.observe_assistant_usage(usage, message_id)
+                        if event.event_name == "context.compacted"
+                    )
                     self._pending_assistant_usage = dict(self._live_totals) or None
                 else:
                     self._live_last_context = None
@@ -350,17 +401,25 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_result(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=result``.  Emit usage from here; discard assistant pending."""
         events = self._flush_compaction(event_time=event_time)
         reported_cost = payload.get("turn_cost_usd")
-        if type(reported_cost) in (int, float) and 0 <= reported_cost <= 2**63 - 1 and math.isfinite(reported_cost):
+        if (
+            type(reported_cost) in (int, float)
+            and 0 <= reported_cost <= 2**63 - 1
+            and math.isfinite(reported_cost)
+        ):
             self._reported_cost = float(reported_cost)
         cumulative = payload.get("total_cost_usd")
-        if type(cumulative) in (int, float) and 0 <= cumulative <= 2**63 - 1 and math.isfinite(cumulative):
+        if (
+            type(cumulative) in (int, float)
+            and 0 <= cumulative <= 2**63 - 1
+            and math.isfinite(cumulative)
+        ):
             self._cumulative_cost = float(cumulative)
         models = payload.get("modelUsage")
         if isinstance(models, dict):
@@ -372,40 +431,48 @@ class ClaudeStreamJsonAdapter:
             if isinstance(selected, dict):
                 self._context_window = _int_or_none(selected.get("contextWindow"))
         usage = payload.get("usage")
-        if (isinstance(usage, dict) and usage) or self._reported_cost is not None or self._cumulative_cost is not None:
+        if (
+            (isinstance(usage, dict) and usage)
+            or self._reported_cost is not None
+            or self._cumulative_cost is not None
+        ):
             usage = usage if isinstance(usage, dict) else {}
             # This is the authoritative final aggregate; discard any pending
             # assistant usage to avoid double-counting.
             self._pending_assistant_usage = None
             self._result_usage_emitted = True
-            events.append(self._build_usage_event(
-                usage,
-                event_time=event_time,
-                usage_source="claude.result.usage",
-            ))
+            events.append(
+                self._build_usage_event(
+                    usage,
+                    event_time=event_time,
+                    usage_source="claude.result.usage",
+                )
+            )
 
         # ``stop_reason`` and ``is_error`` are structural — safe to record.
         stop_reason = str(payload.get("stop_reason") or "").strip() or None
         is_error = bool(payload.get("is_error", False))
         status = "failed" if is_error else "success"
 
-        events.append(self._event(
-            "invocation.completed",
-            event_time=event_time,
-            attributes={
-                "status": status,
-                **({"error_code": "backend_error"} if is_error else {}),
-                **({"exit_code": 1} if is_error else {"exit_code": 0}),
-            },
-        ))
+        events.append(
+            self._event(
+                "invocation.completed",
+                event_time=event_time,
+                attributes={
+                    "status": status,
+                    **({"error_code": "backend_error"} if is_error else {}),
+                    **({"exit_code": 1} if is_error else {"exit_code": 0}),
+                },
+            )
+        )
         return events
 
     def _consume_tool_use(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=tool_use`` — emit tool.call.started; NEVER store input."""
         tool_id = str(payload.get("id") or "").strip()
         raw_name = str(payload.get("name") or "").strip()
@@ -428,10 +495,10 @@ class ClaudeStreamJsonAdapter:
 
     def _consume_tool_result(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        event_time: Optional[datetime],
-    ) -> List[TelemetryEvent]:
+        event_time: datetime | None,
+    ) -> list[TelemetryEvent]:
         """Handle ``type=tool_result`` — emit tool.call.completed; NEVER store content."""
         tool_id = str(payload.get("tool_use_id") or "").strip()
         # Never store payload.get("content") — it is tool result text.
@@ -442,7 +509,7 @@ class ClaudeStreamJsonAdapter:
                 event_time=event_time,
                 tool_call_id=tool_id or None,
                 attributes={
-                    "tool_name": "unknown",   # name not repeated in tool_result
+                    "tool_name": "unknown",  # name not repeated in tool_result
                     "tool_category": "other",
                     "sequence": self._tool_sequence,
                     "status": "success",
@@ -452,9 +519,9 @@ class ClaudeStreamJsonAdapter:
 
     def _build_usage_event(
         self,
-        usage: Dict[str, Any],
+        usage: dict[str, Any],
         *,
-        event_time: Optional[datetime],
+        event_time: datetime | None,
         usage_source: str,
     ) -> TelemetryEvent:
         """Build a model.request.usage event from a Claude usage dict.
@@ -470,14 +537,17 @@ class ClaudeStreamJsonAdapter:
             usage.get("cache_creation_input_tokens", usage.get("cache_creation_tokens"))
         )
 
-        attributes: Dict[str, Any] = {
+        attributes: dict[str, Any] = {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cache_read_tokens": cache_read,
             "cache_creation_tokens": cache_create,
-            "context_tokens": self._live_last_context if usage_source == "claude.result.usage" or self._live_totals else (
+            "context_tokens": self._live_last_context
+            if usage_source == "claude.result.usage" or self._live_totals
+            else (
                 input_tokens + (cache_read or 0) + (cache_create or 0)
-                if input_tokens is not None else None
+                if input_tokens is not None
+                else None
             ),
             "context_entry_tokens": self._live_first_context,
             "context_window_tokens": self._context_window,
@@ -489,9 +559,7 @@ class ClaudeStreamJsonAdapter:
             "usage_source": usage_source,
             "usage_coverage": "aggregate_only",
             "counter_semantics": "final_invocation_total",
-            "work_category": (
-                "retry" if self.context.spawn_reason == "retry" else "primary"
-            ),
+            "work_category": ("retry" if self.context.spawn_reason == "retry" else "primary"),
         }
         # Omit None values rather than emitting null for unknown counts.
         attributes = {k: v for k, v in attributes.items() if v is not None}
@@ -505,10 +573,10 @@ class ClaudeStreamJsonAdapter:
         self,
         event_name: str,
         *,
-        event_time: Optional[datetime],
-        attributes: Dict[str, Any],
-        tool_call_id: Optional[str] = None,
-        model_request_id: Optional[str] = None,
+        event_time: datetime | None,
+        attributes: dict[str, Any],
+        tool_call_id: str | None = None,
+        model_request_id: str | None = None,
     ) -> TelemetryEvent:
         self._sequence += 1
         return build_event(
@@ -529,7 +597,7 @@ class ClaudeStreamJsonAdapter:
         )
 
 
-def _int_or_none(value: Any) -> Optional[int]:
+def _int_or_none(value: Any) -> int | None:
     if value is None:
         return None
     return value if type(value) is int and 0 <= value <= 2**63 - 1 else None

@@ -1,10 +1,10 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
-from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
 from src.control.db import MeshDB
+from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
 from src.core.interfaces import Session, SessionStatus
 from src.orchestrator import TaskOrchestrator
 from src.worker.agent import WorkerAgent, _mark_nudge_received
@@ -108,8 +108,8 @@ def test_gateway_self_node_excluded_from_stats_and_live_nodes(tmp_path):
     feeds the System tab + the machine picker). Real workers are untouched."""
     import socket
 
-    from src.control.db import _is_gateway_self_node
     from src.control import control_api
+    from src.control.db import _is_gateway_self_node
 
     host = socket.gethostname()
     db = MeshDB(str(tmp_path / "mesh.db"))
@@ -136,6 +136,7 @@ def test_gateway_self_node_excluded_from_stats_and_live_nodes(tmp_path):
     # _live_nodes() (DB-fallback path — registry empty in-process): self-node gone.
     monkeypatch_db = lambda: db  # noqa: E731 - local shim for _db()
     import src.control.control_api as _ca
+
     _orig_db = _ca._db
     _ca._db = monkeypatch_db
     try:
@@ -174,8 +175,8 @@ def _registry_node(node_id: str, *, used=None, total=2) -> NodeInfo:
         api_port=9001,
         capabilities=NodeCapabilities(backends=["claude"], max_concurrent=total),
         status="online",
-        last_heartbeat=datetime.now(tz=timezone.utc),
-        registered_at=datetime.now(tz=timezone.utc),
+        last_heartbeat=datetime.now(tz=UTC),
+        registered_at=datetime.now(tz=UTC),
     )
     if used is not None:
         node.live_state = {
@@ -184,7 +185,7 @@ def _registry_node(node_id: str, *, used=None, total=2) -> NodeInfo:
             "slots_total": total,
             "active_tasks": [f"task_{i}" for i in range(used)],
         }
-        node.live_state_updated_at = datetime.now(tz=timezone.utc)
+        node.live_state_updated_at = datetime.now(tz=UTC)
     return node
 
 
@@ -229,7 +230,7 @@ async def test_preroute_refresh_nudges_capable_nodes(monkeypatch):
 
     def fake_nudge(node, node_id, db):
         calls.append(node_id)
-        node.live_state_updated_at = datetime.now(tz=timezone.utc)
+        node.live_state_updated_at = datetime.now(tz=UTC)
         return True
 
     from config import config

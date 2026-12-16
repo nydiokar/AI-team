@@ -35,6 +35,7 @@ class ProbeError(Exception):
 @contextmanager
 def deadline(seconds: float) -> Iterator[None]:
     """Bound the entire synchronous operation, including DNS and slow headers."""
+
     def expire(_signum: int, _frame: object) -> None:
         raise TimeoutError
 
@@ -51,8 +52,13 @@ def _origin(raw: str) -> SplitResult:
     try:
         url = urlsplit(raw)
         if (
-            len(raw) > 2048 or not url.hostname or url.username is not None
-            or url.password is not None or url.query or url.fragment or url.path not in ("", "/")
+            len(raw) > 2048
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or url.query
+            or url.fragment
+            or url.path not in ("", "/")
         ):
             raise ValueError
         _ = url.port
@@ -66,9 +72,15 @@ def _origin(raw: str) -> SplitResult:
 
 
 def _get(
-    url: SplitResult, path: str, password: str | None, *, timeout: float = REQUEST_SECONDS,
+    url: SplitResult,
+    path: str,
+    password: str | None,
+    *,
+    timeout: float = REQUEST_SECONDS,
 ) -> tuple[int, object]:
-    connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    connection = (
+        http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    )
     conn = connection(url.hostname, url.port, timeout=timeout)
     headers = {"Accept": "application/json"}
     if password is not None:
@@ -110,8 +122,13 @@ def _safe_version(value: object) -> str | None:
 def _cli(binary: str, *args: str) -> str:
     try:
         result = subprocess.run(
-            [binary, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, errors="replace", timeout=REQUEST_SECONDS, check=True,
+            [binary, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            timeout=REQUEST_SECONDS,
+            check=True,
         )
     except (OSError, subprocess.SubprocessError):
         raise ProbeError("cli_unavailable") from None
@@ -143,14 +160,27 @@ def _spawn(binary: str) -> Iterator[tuple[SplitResult, str]]:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         password = secrets.token_urlsafe(32)
-        env = {name: os.environ[name] for name in ("HOME", "PATH", "LANG", "LC_ALL") if name in os.environ}
-        env.update(OPENCODE_PASSWORD=password, XDG_DATA_HOME=directory,
-                   XDG_STATE_HOME=directory, XDG_CACHE_HOME=directory, XDG_CONFIG_HOME=directory)
+        env = {
+            name: os.environ[name]
+            for name in ("HOME", "PATH", "LANG", "LC_ALL")
+            if name in os.environ
+        }
+        env.update(
+            OPENCODE_PASSWORD=password,
+            XDG_DATA_HOME=directory,
+            XDG_STATE_HOME=directory,
+            XDG_CACHE_HOME=directory,
+            XDG_CONFIG_HOME=directory,
+        )
         try:
             child = subprocess.Popen(
                 [binary, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
-                cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True,
+                cwd=directory,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
         except OSError:
             raise ProbeError("spawn_failed") from None
@@ -159,7 +189,9 @@ def _spawn(binary: str) -> Iterator[tuple[SplitResult, str]]:
             until = time.monotonic() + STARTUP_SECONDS
             while child.poll() is None and (remaining := until - time.monotonic()) > 0:
                 try:
-                    status, info = _get(url, "/api/info", password, timeout=min(remaining, REQUEST_SECONDS))
+                    status, info = _get(
+                        url, "/api/info", password, timeout=min(remaining, REQUEST_SECONDS)
+                    )
                 except ProbeError as exc:
                     if exc.args[0] not in ("transport_failure", "request_timeout"):
                         raise
@@ -213,14 +245,19 @@ def probe(url: SplitResult, password: str) -> dict[str, object]:
             normalized |= isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict)
     provider_status, providers = _get(url, "/api/provider", password)
     if (
-        provider_status != 200 or not isinstance(providers, dict)
+        provider_status != 200
+        or not isinstance(providers, dict)
         or not isinstance(providers.get("data"), list)
         or not isinstance(providers.get("location"), dict)
     ):
         raise ProbeError("unexpected_provider_response")
     return {
         "server_version": version,
-        "routes": {"/api/info": authenticated, "/api/config": config_status, "/api/provider": provider_status},
+        "routes": {
+            "/api/info": authenticated,
+            "/api/config": config_status,
+            "/api/provider": provider_status,
+        },
         "unauthenticated_info": unauthenticated,
         "config_entries": len(config),
         "mcp_config_present": mcp_present,
@@ -232,14 +269,26 @@ def probe(url: SplitResult, password: str) -> dict[str, object]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--url", help="API origin, HTTPS or numeric loopback HTTP. Password from OPENCODE_PASSWORD.")
-    target.add_argument("--spawn", action="store_true", help="Start an isolated temporary loopback V2 server.")
+    target.add_argument(
+        "--url", help="API origin, HTTPS or numeric loopback HTTP. Password from OPENCODE_PASSWORD."
+    )
+    target.add_argument(
+        "--spawn", action="store_true", help="Start an isolated temporary loopback V2 server."
+    )
     parser.add_argument("--binary", default="opencode", help="OpenCode executable to check.")
     default_state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    parser.add_argument("--service-file", type=Path, default=default_state / "opencode/service.json",
-                        help="Read URL and password from this file when there is no --url or --spawn.")
+    parser.add_argument(
+        "--service-file",
+        type=Path,
+        default=default_state / "opencode/service.json",
+        help="Read URL and password from this file when there is no --url or --spawn.",
+    )
     args = parser.parse_args()
-    summary: dict[str, object] = {"ok": False, "max_body_bytes": MAX_BODY_BYTES, "request_seconds": REQUEST_SECONDS}
+    summary: dict[str, object] = {
+        "ok": False,
+        "max_body_bytes": MAX_BODY_BYTES,
+        "request_seconds": REQUEST_SECONDS,
+    }
     try:
         version = _safe_version(_cli(args.binary, "--version"))
         if version is None or not version.startswith("2."):
@@ -265,7 +314,10 @@ def main() -> int:
     except ProbeError as exc:
         summary["error"] = exc.args[0]
     print(json.dumps(summary, sort_keys=True))
-    print("OpenCode V2 probe passed." if summary["ok"] else "OpenCode V2 probe failed.", file=sys.stderr)
+    print(
+        "OpenCode V2 probe passed." if summary["ok"] else "OpenCode V2 probe failed.",
+        file=sys.stderr,
+    )
     return 0 if summary["ok"] else 1
 
 

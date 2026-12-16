@@ -12,6 +12,7 @@ client here at startup. While one is installed:
 The controller processes (gateway, task-server, local-execution gateway) never
 install a client, so their behaviour is unchanged.
 """
+
 from __future__ import annotations
 
 from typing import Protocol
@@ -21,6 +22,7 @@ class ControllerStateClient(Protocol):
     def runtime_flag_row(self, flag_name: str) -> dict[str, str] | None:
         """The controller's registry row for ``flag_name`` or None (no row / unknown)."""
         ...
+
 
 _active: ControllerStateClient | None = None
 

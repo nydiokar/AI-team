@@ -19,9 +19,8 @@ The returned state strings match the frontend ``TaskState`` union
 (web/src/domain/status.ts) EXACTLY — that contract is the reason this is a
 shared vocabulary, not a private enum.
 """
-from __future__ import annotations
 
-from typing import Optional
+from __future__ import annotations
 
 # Canonical UI task states (mirror web/src/domain/status.ts TaskState).
 QUEUED = "queued"
@@ -68,7 +67,7 @@ _TERMINAL = {SUCCEEDED, FAILED, CANCELLED}
 
 def derive_task_state(
     mesh_status: str,
-    session_status: Optional[str] = None,
+    session_status: str | None = None,
 ) -> str:
     """Canonical UI task state from the mesh status, overlaid by session status.
 

@@ -5,6 +5,7 @@ process-tree lifetime, JSON-RPC framing, request correlation, bounded buffers,
 and event routing. It has no Session, Task, database, or admission-policy
 knowledge. Unknown backend notifications are intentionally ignored here.
 """
+
 from __future__ import annotations
 
 import json
@@ -28,15 +29,33 @@ logger = logging.getLogger(__name__)
 # [A82 step 4 rework, M1] Ids of requests whose caller stopped waiting: their
 # late reply is routed (or dropped) instead of failing the shared client.
 MAX_LATE = 256
-REQUEST_METHODS = frozenset({
-    "initialize", "thread/start", "thread/resume", "thread/unsubscribe",
-    "thread/archive", "thread/unarchive", "thread/compact/start", "turn/start", "turn/interrupt",
-    "model/list", "thread/read", "account/rateLimits/read", "config/read",
-})
-CONSUMED_NOTIFICATIONS = frozenset({
-    "turn/started", "turn/completed", "thread/tokenUsage/updated",
-    "item/started", "item/completed", "error",
-})
+REQUEST_METHODS = frozenset(
+    {
+        "initialize",
+        "thread/start",
+        "thread/resume",
+        "thread/unsubscribe",
+        "thread/archive",
+        "thread/unarchive",
+        "thread/compact/start",
+        "turn/start",
+        "turn/interrupt",
+        "model/list",
+        "thread/read",
+        "account/rateLimits/read",
+        "config/read",
+    }
+)
+CONSUMED_NOTIFICATIONS = frozenset(
+    {
+        "turn/started",
+        "turn/completed",
+        "thread/tokenUsage/updated",
+        "item/started",
+        "item/completed",
+        "error",
+    }
+)
 
 
 def _create_windows_job(process: subprocess.Popen[bytes]) -> int:
@@ -45,28 +64,40 @@ def _create_windows_job(process: subprocess.Popen[bytes]) -> int:
     from ctypes import wintypes
 
     class BasicLimitInformation(ctypes.Structure):
-        _fields_ = [("per_process_user_time_limit", ctypes.c_longlong),
-                    ("per_job_user_time_limit", ctypes.c_longlong),
-                    ("limit_flags", wintypes.DWORD),
-                    ("minimum_working_set_size", ctypes.c_size_t),
-                    ("maximum_working_set_size", ctypes.c_size_t),
-                    ("active_process_limit", wintypes.DWORD),
-                    ("affinity", ctypes.c_size_t),
-                    ("priority_class", wintypes.DWORD),
-                    ("scheduling_class", wintypes.DWORD)]
+        _fields_ = [
+            ("per_process_user_time_limit", ctypes.c_longlong),
+            ("per_job_user_time_limit", ctypes.c_longlong),
+            ("limit_flags", wintypes.DWORD),
+            ("minimum_working_set_size", ctypes.c_size_t),
+            ("maximum_working_set_size", ctypes.c_size_t),
+            ("active_process_limit", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("priority_class", wintypes.DWORD),
+            ("scheduling_class", wintypes.DWORD),
+        ]
 
     class IoCounters(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_ulonglong) for name in (
-            "read_operation_count", "write_operation_count", "other_operation_count",
-            "read_transfer_count", "write_transfer_count", "other_transfer_count")]
+        _fields_ = [
+            (name, ctypes.c_ulonglong)
+            for name in (
+                "read_operation_count",
+                "write_operation_count",
+                "other_operation_count",
+                "read_transfer_count",
+                "write_transfer_count",
+                "other_transfer_count",
+            )
+        ]
 
     class ExtendedLimitInformation(ctypes.Structure):
-        _fields_ = [("basic_limit_information", BasicLimitInformation),
-                    ("io_info", IoCounters),
-                    ("process_memory_limit", ctypes.c_size_t),
-                    ("job_memory_limit", ctypes.c_size_t),
-                    ("peak_process_memory_used", ctypes.c_size_t),
-                    ("peak_job_memory_used", ctypes.c_size_t)]
+        _fields_ = [
+            ("basic_limit_information", BasicLimitInformation),
+            ("io_info", IoCounters),
+            ("process_memory_limit", ctypes.c_size_t),
+            ("job_memory_limit", ctypes.c_size_t),
+            ("peak_process_memory_used", ctypes.c_size_t),
+            ("peak_job_memory_used", ctypes.c_size_t),
+        ]
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     job = kernel32.CreateJobObjectW(None, None)
@@ -85,6 +116,7 @@ def _create_windows_job(process: subprocess.Popen[bytes]) -> int:
 
 def _close_windows_job(job: int) -> None:
     import ctypes
+
     ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
 
 
@@ -111,8 +143,11 @@ class CodexRPCError(CodexProtocolError):
         # Codex reports archived resume under the generic invalid-request code,
         # with no dedicated error data. Match the native message for this ID.
         message = self.error.get("message")
-        return (self.error.get("code") == -32600 and isinstance(message, str)
-                and message.startswith(f"session {thread_id} is archived."))
+        return (
+            self.error.get("code") == -32600
+            and isinstance(message, str)
+            and message.startswith(f"session {thread_id} is archived.")
+        )
 
 
 class EventChannel:
@@ -156,8 +191,11 @@ class CodexAppServerClient:
 
     def start(self) -> None:
         self.process = subprocess.Popen(
-            [self.executable, "app-server", "--stdio"], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env,
+            [self.executable, "app-server", "--stdio"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
             start_new_session=os.name != "nt",
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
@@ -169,15 +207,23 @@ class CodexAppServerClient:
                 self.process.wait(timeout=2)
                 self.process = None
                 raise CodexProtocolError("codex_runtime_ownership_unavailable") from exc
-        for name, target in (("reader", self._read), ("writer", self._write),
-                             ("stderr", self._read_stderr)):
+        for name, target in (
+            ("reader", self._read),
+            ("writer", self._write),
+            ("stderr", self._read_stderr),
+        ):
             thread = threading.Thread(target=target, name=f"codex-app-server-{name}", daemon=True)
             self.readers.append(thread)
             thread.start()
         try:
-            self.request("initialize", {"clientInfo": {"name": "ai-team", "version": "1"},
-                                        # Per-thread empty environment disables native workspace tools.
-                                        "capabilities": {"experimentalApi": True}})
+            self.request(
+                "initialize",
+                {
+                    "clientInfo": {"name": "ai-team", "version": "1"},
+                    # Per-thread empty environment disables native workspace tools.
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
             self.writes.put_nowait(b'{"method":"initialized","params":{}}\n')
             # Account metadata only: no inference and no token spend. Optional
             # for API-key/older runtimes; never prevent sessions from starting.
@@ -193,8 +239,10 @@ class CodexAppServerClient:
             # the shared log. Preserve bounded diagnostic facts before discard.
             logger.warning(
                 "event=codex_startup_failed error_type=%s pid=%s exit_code=%s stderr_bytes=%d",
-                type(exc).__name__, process.pid if process else None,
-                process.returncode if process else None, len(self.stderr),
+                type(exc).__name__,
+                process.pid if process else None,
+                process.returncode if process else None,
+                len(self.stderr),
             )
             raise
 
@@ -231,16 +279,33 @@ class CodexAppServerClient:
             raise CodexProtocolError("codex_quota_mcp_config_invalid")
         return tuple(servers)
 
-    def attach_thread(self, thread_id: str, cwd: str, model: str | None,
-                      config: dict[str, JsonValue], *,
-                      isolated: bool = False) -> dict[str, JsonValue]:
+    def attach_thread(
+        self,
+        thread_id: str,
+        cwd: str,
+        model: str | None,
+        config: dict[str, JsonValue],
+        *,
+        isolated: bool = False,
+    ) -> dict[str, JsonValue]:
         """Attach the exact thread under the caller's ownership, restoring it if archived."""
-        params: dict[str, JsonValue] = {"cwd": cwd, "model": model,
-            "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
+        params: dict[str, JsonValue] = {
+            "cwd": cwd,
+            "model": model,
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+            "config": config,
+        }
         if isolated:
-            params.update({"sandbox": "read-only", "ephemeral": True, "environments": [],
-                           "baseInstructions": "Answer directly in one short reply.",
-                           "developerInstructions": "Do not call tools."})
+            params.update(
+                {
+                    "sandbox": "read-only",
+                    "ephemeral": True,
+                    "environments": [],
+                    "baseInstructions": "Answer directly in one short reply.",
+                    "developerInstructions": "Do not call tools.",
+                }
+            )
         if not thread_id:
             return self.request("thread/start", params, timeout=RPC_TIMEOUT)
         params.update({"threadId": thread_id, "excludeTurns": True})
@@ -263,14 +328,25 @@ class CodexAppServerClient:
             raise CodexProtocolError("codex_thread_identity_mismatch")
         return attach_request("thread/resume", params)
 
-    def start_turn(self, thread_id: str, message: str, cwd: str,
-                   model: str | None, effort: str | None,
-                   client_message_id: str | None = None,
-                   on_late: Callable[[dict[str, JsonValue]], None] | None = None,
-                   *, isolated: bool = False) -> dict[str, JsonValue]:
-        params: dict[str, JsonValue] = {"threadId": thread_id,
-            "input": [{"type": "text", "text": message}], "cwd": cwd,
-            "model": model, "effort": effort}
+    def start_turn(
+        self,
+        thread_id: str,
+        message: str,
+        cwd: str,
+        model: str | None,
+        effort: str | None,
+        client_message_id: str | None = None,
+        on_late: Callable[[dict[str, JsonValue]], None] | None = None,
+        *,
+        isolated: bool = False,
+    ) -> dict[str, JsonValue]:
+        params: dict[str, JsonValue] = {
+            "threadId": thread_id,
+            "input": [{"type": "text", "text": message}],
+            "cwd": cwd,
+            "model": model,
+            "effort": effort,
+        }
         if isolated:
             params["environments"] = []
         if client_message_id:
@@ -284,10 +360,13 @@ class CodexAppServerClient:
         return self.request("thread/read", {"threadId": thread_id}, timeout=RPC_TIMEOUT)
 
     def interrupt(self, thread_id: str, turn_id: str) -> None:
-        self.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=INTERRUPT_TIMEOUT)
+        self.request(
+            "turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=INTERRUPT_TIMEOUT
+        )
 
-    def compact(self, thread_id: str,
-                on_late: Callable[[dict[str, JsonValue]], None] | None = None) -> None:
+    def compact(
+        self, thread_id: str, on_late: Callable[[dict[str, JsonValue]], None] | None = None
+    ) -> None:
         self.request("thread/compact/start", {"threadId": thread_id}, on_late=on_late)
 
     def unload(self, thread_id: str) -> None:
@@ -325,8 +404,13 @@ class CodexAppServerClient:
                     except queue.Empty:
                         break
 
-    def request(self, method: str, params: dict[str, JsonValue], timeout: float = RPC_TIMEOUT,
-                on_late: Callable[[dict[str, JsonValue]], None] | None = None) -> dict[str, JsonValue]:
+    def request(
+        self,
+        method: str,
+        params: dict[str, JsonValue],
+        timeout: float = RPC_TIMEOUT,
+        on_late: Callable[[dict[str, JsonValue]], None] | None = None,
+    ) -> dict[str, JsonValue]:
         with self.lock:
             self.check()
             if method not in REQUEST_METHODS or not isinstance(params, dict):
@@ -361,8 +445,9 @@ class CodexAppServerClient:
                         # thread's turn). Its late reply is routed, not fatal.
                         self.late[request_id] = on_late
                         self.late_at[request_id] = time.monotonic()
-                        raise CodexRPCTimeout(f"codex_rpc_deadline_exceeded:{method}",
-                                              request_id) from None
+                        raise CodexRPCTimeout(
+                            f"codex_rpc_deadline_exceeded:{method}", request_id
+                        ) from None
             self.check()
             if "error" in response:
                 error = response["error"]
@@ -410,6 +495,7 @@ class CodexAppServerClient:
 
     def _set_rate_limits(self, value: JsonValue) -> None:
         from src.core.telemetry_adapters.codex import native_rate_limits
+
         # Retain only the allowlisted counters, never credits/account payloads.
         self.rate_limits = native_rate_limits(value)
 
@@ -452,7 +538,10 @@ class CodexAppServerClient:
                         if isinstance(params, dict):
                             limits = params.get("rateLimits")
                             # Model-scoped buckets cannot replace overall Codex limits.
-                            if isinstance(limits, dict) and limits.get("limitId") in (None, "codex"):
+                            if isinstance(limits, dict) and limits.get("limitId") in (
+                                None,
+                                "codex",
+                            ):
                                 self._set_rate_limits(limits)
                         continue
                     if method not in CONSUMED_NOTIFICATIONS:

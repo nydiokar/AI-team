@@ -58,8 +58,7 @@ def _resolve_target_node_id(explicit: str | None) -> str:
 def main(apply: bool, from_host: str, node_id: str) -> int:
     if not node_id:
         logger.error(
-            "No target node id. Set WORKER_NODE_ID in .env / environment, "
-            "or pass --node-id <id>."
+            "No target node id. Set WORKER_NODE_ID in .env / environment, or pass --node-id <id>."
         )
         return 2
 

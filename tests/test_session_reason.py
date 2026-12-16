@@ -16,17 +16,18 @@ and re-runs the core cases against a REAL file-backed MeshDB.
 
 No paid CLI, no network.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.control.db import CaseReasonEvidence
 from src.core.interfaces import SessionStatus
 from src.core.session_reason import (
-    SessionReason,
-    _REASON_KINDS,
     _CLOSED_CASE_STATUSES,
+    _REASON_KINDS,
+    SessionReason,
     build_reason_batch,
     derive_session_reason,
     derive_session_reasons,
@@ -39,10 +40,11 @@ from src.core.session_reason import (
 @dataclass
 class _FakeSession:
     """Only the fields the derivation reads off the loaded row."""
+
     session_id: str
     status: SessionStatus
-    case_role: Optional[str] = None
-    current_case_id: Optional[str] = None
+    case_role: str | None = None
+    current_case_id: str | None = None
     machine_id: str = ""
 
 
@@ -56,13 +58,13 @@ class _FakeDB:
     def __init__(
         self,
         *,
-        running_job_session_ids: Optional[List[str]] = None,
-        case_status: Optional[Dict[str, Optional[str]]] = None,  # cid -> status ("" open)
-        case_events: Optional[Dict[str, List[Dict[str, Any]]]] = None,  # cid -> flow_events
-        quota_paused: Optional[List[str]] = None,
-        retry_paused: Optional[List[str]] = None,
-        inbox_waiting: Optional[List[str]] = None,  # sids pending_for reports waiting
-        live_task_session_ids: Optional[List[str]] = None,  # sids owning a non-terminal task
+        running_job_session_ids: list[str] | None = None,
+        case_status: dict[str, str | None] | None = None,  # cid -> status ("" open)
+        case_events: dict[str, list[dict[str, Any]]] | None = None,  # cid -> flow_events
+        quota_paused: list[str] | None = None,
+        retry_paused: list[str] | None = None,
+        inbox_waiting: list[str] | None = None,  # sids pending_for reports waiting
+        live_task_session_ids: list[str] | None = None,  # sids owning a non-terminal task
     ) -> None:
         self._running = set(running_job_session_ids or [])
         # case_status None value or missing key => no flow_run row (get_flow_run None)
@@ -72,7 +74,7 @@ class _FakeDB:
         self._retry = set(retry_paused or [])
         self._inbox_waiting = set(inbox_waiting or [])
         self._live_tasks = set(live_task_session_ids or [])
-        self.calls: Dict[str, int] = {}
+        self.calls: dict[str, int] = {}
 
     def _bump(self, name: str) -> None:
         self.calls[name] = self.calls.get(name, 0) + 1
@@ -85,40 +87,43 @@ class _FakeDB:
     def case_reason_evidence(self, flow_run_ids: list[str]) -> dict[str, CaseReasonEvidence]:
         self._bump("case_reason_evidence")
         return {
-            cid: CaseReasonEvidence(status=self._case_status[cid],
-                                    quota_paused=cid in self._quota and bool(self._case_events.get(cid)),
-                                    retry_paused=cid in self._retry and bool(self._case_events.get(cid)))
-            for cid in set(flow_run_ids) if cid in self._case_status
+            cid: CaseReasonEvidence(
+                status=self._case_status[cid],
+                quota_paused=cid in self._quota and bool(self._case_events.get(cid)),
+                retry_paused=cid in self._retry and bool(self._case_events.get(cid)),
+            )
+            for cid in set(flow_run_ids)
+            if cid in self._case_status
         }
 
-    def max_flow_event_ids(self, flow_run_ids: List[str]) -> Dict[str, int]:
+    def max_flow_event_ids(self, flow_run_ids: list[str]) -> dict[str, int]:
         self._bump("max_flow_event_ids")
-        out: Dict[str, int] = {}
+        out: dict[str, int] = {}
         for cid in flow_run_ids:
             evs = self._case_events.get(cid)
             if evs:
                 out[cid] = len(evs)  # any positive id-ish value == "has events"
         return out
 
-    def get_flow_run(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("get_flow_run")
         if flow_run_id not in self._case_status:
             return None
         return {"flow_run_id": flow_run_id, "status": self._case_status[flow_run_id]}
 
-    def case_quota_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def case_quota_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("case_quota_pause")
         return {"paused_at": "x"} if flow_run_id in self._quota else None
 
-    def transient_pause(self, flow_run_id: str) -> Optional[Dict[str, Any]]:
+    def transient_pause(self, flow_run_id: str) -> dict[str, Any] | None:
         self._bump("transient_pause")
         return {"paused_at": "x"} if flow_run_id in self._retry else None
 
-    def inbox_waiting_for(self, session_ids: List[str]) -> Dict[str, bool]:
+    def inbox_waiting_for(self, session_ids: list[str]) -> dict[str, bool]:
         self._bump("inbox_waiting_for")
         return {sid: sid in self._inbox_waiting for sid in session_ids}
 
-    def live_task_sessions(self, session_ids: List[str]) -> set:
+    def live_task_sessions(self, session_ids: list[str]) -> set:
         # One batched read for the whole page — the own-work liveness condition.
         self._bump("live_task_sessions")
         return {sid for sid in session_ids if sid in self._live_tasks}
@@ -129,12 +134,12 @@ class _FakeDB:
         return list(self._case_events.get(flow_run_id, []))
 
 
-def _pending(gid: str) -> Dict[str, Any]:
+def _pending(gid: str) -> dict[str, Any]:
     # Legacy wait-group marker: A104 ignores it (inbox is the only wait truth).
     return {"entity_type": "wait_group", "entity_id": gid, "event_type": "worker.wait_pending"}
 
 
-def _reason_of(db: _FakeDB, session: _FakeSession) -> Optional[SessionReason]:
+def _reason_of(db: _FakeDB, session: _FakeSession) -> SessionReason | None:
     return derive_session_reasons(db, [session])[session.session_id]
 
 
@@ -194,8 +199,11 @@ def test_paused_retry_when_no_quota():
 
 def test_waiting_workers_for_manager_with_unresolved_wait_group():
     # A104: "unresolved wait" == pending_for(s1) reports outstanding work.
-    db = _FakeDB(case_status={"c1": ""}, case_events={"c1": [{"event_type": "flow.created"}]},
-                 inbox_waiting=["s1"])
+    db = _FakeDB(
+        case_status={"c1": ""},
+        case_events={"c1": [{"event_type": "flow.created"}]},
+        inbox_waiting=["s1"],
+    )
     s = _FakeSession("s1", SessionStatus.AWAITING_INPUT, "manager", "c1")
     assert _reason_of(db, s) == SessionReason(kind="waiting_workers", confidence="high")
 
@@ -211,14 +219,20 @@ def test_resolved_wait_group_is_not_waiting_workers():
 def test_worker_with_unresolved_wait_group_is_not_waiting_workers():
     # A104: the reason is per-SESSION, not per-Case: a worker on a Case whose
     # Manager is waiting is NOT waiting_workers itself ...
-    db = _FakeDB(case_status={"c1": ""}, case_events={"c1": [{"event_type": "flow.created"}]},
-                 inbox_waiting=["mgr"])
+    db = _FakeDB(
+        case_status={"c1": ""},
+        case_events={"c1": [{"event_type": "flow.created"}]},
+        inbox_waiting=["mgr"],
+    )
     s = _FakeSession("s1", SessionStatus.AWAITING_INPUT, "worker", "c1")
     r = _reason_of(db, s)
     assert r == SessionReason(kind="open_case_idle", confidence="medium")
     # ... but role-free: a worker that itself requested work IS waiting_workers.
-    db2 = _FakeDB(case_status={"c1": ""}, case_events={"c1": [{"event_type": "flow.created"}]},
-                  inbox_waiting=["s1"])
+    db2 = _FakeDB(
+        case_status={"c1": ""},
+        case_events={"c1": [{"event_type": "flow.created"}]},
+        inbox_waiting=["s1"],
+    )
     assert _reason_of(db2, s) == SessionReason(kind="waiting_workers", confidence="high")
 
 
@@ -239,25 +253,30 @@ def test_work_in_flight_when_session_owns_a_live_task():
 
 def test_work_in_flight_ranks_below_pauses_but_above_absence_based_waits():
     # A paused session is still paused (pause wins over live-task proof) ...
-    paused = _FakeDB(case_status={"c1": ""}, case_events={"c1": [{"event_type": "x"}]},
-                     quota_paused=["c1"], live_task_session_ids=["s1"])
+    paused = _FakeDB(
+        case_status={"c1": ""},
+        case_events={"c1": [{"event_type": "x"}]},
+        quota_paused=["c1"],
+        live_task_session_ids=["s1"],
+    )
     s = _FakeSession("s1", SessionStatus.AWAITING_INPUT, "manager", "c1")
     assert _reason_of(paused, s) == SessionReason(kind="paused_quota", confidence="high")
     # ... but a live task outranks waiting_workers / waiting_job / open_case_idle,
     # all of which are inference/absence-based next to positive ledger proof.
-    db = _FakeDB(running_job_session_ids=["s1"], case_status={"c1": ""},
-                 case_events={"c1": [{"event_type": "x"}]},
-                 inbox_waiting=["s1"], live_task_session_ids=["s1"])
+    db = _FakeDB(
+        running_job_session_ids=["s1"],
+        case_status={"c1": ""},
+        case_events={"c1": [{"event_type": "x"}]},
+        inbox_waiting=["s1"],
+        live_task_session_ids=["s1"],
+    )
     assert _reason_of(db, s) == SessionReason(kind="work_in_flight", confidence="high")
 
 
 def test_live_task_read_is_bounded_once_per_page():
     # One batched live-task read for the whole page, never per session (no N+1).
-    db = _FakeDB(case_status={"c1": ""},
-                 live_task_session_ids=["s1", "s2"])
-    sessions = [
-        _FakeSession(f"s{i}", SessionStatus.IDLE, "worker", "c1") for i in (1, 2, 3)
-    ]
+    db = _FakeDB(case_status={"c1": ""}, live_task_session_ids=["s1", "s2"])
+    sessions = [_FakeSession(f"s{i}", SessionStatus.IDLE, "worker", "c1") for i in (1, 2, 3)]
     derive_session_reasons(db, sessions)
     assert db.calls.get("live_task_sessions", 0) == 1
 
@@ -321,10 +340,14 @@ def test_racy_ledger_event_written_between_watermark_and_scan():
     db = _FakeDB(case_status={"c1": ""}, case_events={"c1": [{"event_type": "flow.created"}]})
     s = _FakeSession("s1", SessionStatus.AWAITING_INPUT, "manager", "c1")
     batch = build_reason_batch(db, [s])
-    assert derive_session_reason(s, batch) == SessionReason(kind="open_case_idle", confidence="medium")
+    assert derive_session_reason(s, batch) == SessionReason(
+        kind="open_case_idle", confidence="medium"
+    )
     # inbox races forward (a dispatch requested by s1)
     db._inbox_waiting.add("s1")
-    assert derive_session_reason(s, batch) == SessionReason(kind="open_case_idle", confidence="medium")
+    assert derive_session_reason(s, batch) == SessionReason(
+        kind="open_case_idle", confidence="medium"
+    )
     assert _reason_of(db, s) == SessionReason(kind="waiting_workers", confidence="high")
 
 
@@ -334,13 +357,9 @@ def test_racy_ledger_event_written_between_watermark_and_scan():
 def test_no_n_plus_1_for_a_page_of_sessions():
     # A page of many sessions across all states.
     managers = [
-        _FakeSession(f"m{i}", SessionStatus.AWAITING_INPUT, "manager", f"cm{i}")
-        for i in range(5)
+        _FakeSession(f"m{i}", SessionStatus.AWAITING_INPUT, "manager", f"cm{i}") for i in range(5)
     ]
-    workers = [
-        _FakeSession(f"w{i}", SessionStatus.IDLE, "worker", f"cw{i}")
-        for i in range(5)
-    ]
+    workers = [_FakeSession(f"w{i}", SessionStatus.IDLE, "worker", f"cw{i}") for i in range(5)]
     busy = [_FakeSession(f"b{i}", SessionStatus.BUSY, "worker", f"cb{i}") for i in range(5)]
     sessions = managers + workers + busy
 
@@ -386,7 +405,8 @@ def test_vocabulary_matches_spec():
         "open_case_idle",
         "work_in_flight",
         "idle",
-        "node_offline", "unavailable",
+        "node_offline",
+        "unavailable",
     }
 
 
@@ -414,7 +434,9 @@ def test_against_real_meshdb(tmp_path):
     assert _reason_of(db, mgr) == SessionReason(kind="waiting_workers", confidence="high")
 
     # Completion consumed by a tagged review => open_case_idle (the stuck tell).
-    db.append_flow_event(mgr_case, "review.accepted", "manager", entity_type="task", entity_id="task_w1")
+    db.append_flow_event(
+        mgr_case, "review.accepted", "manager", entity_type="task", entity_id="task_w1"
+    )
     assert derive_session_reasons(db, [mgr])[mgr.session_id] == SessionReason(
         kind="open_case_idle", confidence="medium"
     )
@@ -452,18 +474,28 @@ def test_work_in_flight_against_real_meshdb(tmp_path):
     from src.core.interfaces import Session
 
     def _seed_session(sid: str) -> None:
-        db.upsert_session(Session(
-            session_id=sid, backend="claude", repo_path="/tmp",
-            status=SessionStatus.IDLE, created_at="2026-10-14T00:00:00+00:00",
-            updated_at="2026-10-14T00:00:00+00:00",
-        ))
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="claude",
+                repo_path="/tmp",
+                status=SessionStatus.IDLE,
+                created_at="2026-10-14T00:00:00+00:00",
+                updated_at="2026-10-14T00:00:00+00:00",
+            )
+        )
 
     # A session parked IDLE that still owns a RUNNING mesh task => work_in_flight.
     _seed_session("sess_live")
     _seed_session("sess_done")
     db.enqueue_task(
-        task_id="t_live", session_id="sess_live", machine_id="node1",
-        backend="claude", action="chat", payload={"prompt": "x"}, status="running",
+        task_id="t_live",
+        session_id="sess_live",
+        machine_id="node1",
+        backend="claude",
+        action="chat",
+        payload={"prompt": "x"},
+        status="running",
     )
     live = _FakeSession("sess_live", SessionStatus.IDLE, "worker", None)
     assert derive_session_reasons(db, [live])[live.session_id] == SessionReason(
@@ -472,8 +504,13 @@ def test_work_in_flight_against_real_meshdb(tmp_path):
 
     # A terminal (completed) task is NOT live => falls through to plain idle.
     db.enqueue_task(
-        task_id="t_done", session_id="sess_done", machine_id="node1",
-        backend="claude", action="chat", payload={"prompt": "x"}, status="completed",
+        task_id="t_done",
+        session_id="sess_done",
+        machine_id="node1",
+        backend="claude",
+        action="chat",
+        payload={"prompt": "x"},
+        status="completed",
     )
     done = _FakeSession("sess_done", SessionStatus.IDLE, None, None)
     assert derive_session_reasons(db, [done])[done.session_id] == SessionReason(
@@ -489,10 +526,12 @@ def test_live_task_statuses_do_not_drift_from_managed_open_predicate():
     # same non-terminal status vocabulary, or a session could show the wrong
     # state. _MANAGED_OPEN_STATUSES is the single source of truth; assert the
     # predicate string is built from exactly those statuses.
-    from src.control.db import _MANAGED_OPEN_STATUSES, _MANAGED_OPEN_PREDICATE
+    from src.control.db import _MANAGED_OPEN_PREDICATE, _MANAGED_OPEN_STATUSES
 
     for status in _MANAGED_OPEN_STATUSES:
         assert f"'{status}'" in _MANAGED_OPEN_PREDICATE
     # No terminal status may sneak into the live set.
-    assert not ({"completed", "failed", "failed_node_offline", "cancelled", "withdrawn"}
-                & set(_MANAGED_OPEN_STATUSES))
+    assert not (
+        {"completed", "failed", "failed_node_offline", "cancelled", "withdrawn"}
+        & set(_MANAGED_OPEN_STATUSES)
+    )

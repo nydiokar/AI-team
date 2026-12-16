@@ -4,15 +4,20 @@ Verifies the reserved vocabulary (CONTROL_CONTRACT §7) is emitted with correct
 names + correlation, that validation rejects bad inputs with stable reason
 codes, and that the service mutates no state (no engine, no tables).
 """
+
 import pytest
 
 from src.core import observability
-from src.services.workflow_service import (
-    WorkflowService, WORKFLOW_EVENTS,
-    EVENT_REVIEW_REQUESTED, EVENT_REVIEW_COMPLETED, EVENT_HANDOFF_CREATED,
-    EVENT_APPROVAL_REQUESTED, EVENT_APPROVAL_GRANTED,
-)
 from src.services.session_service import CommandResult
+from src.services.workflow_service import (
+    EVENT_APPROVAL_GRANTED,
+    EVENT_APPROVAL_REQUESTED,
+    EVENT_HANDOFF_CREATED,
+    EVENT_REVIEW_COMPLETED,
+    EVENT_REVIEW_REQUESTED,
+    WORKFLOW_EVENTS,
+    WorkflowService,
+)
 
 
 @pytest.fixture
@@ -31,6 +36,7 @@ def _events(file):
 
 
 # --- happy path: each method emits its reserved event -----------------------
+
 
 def test_review_requested_emits(svc, events_file):
     res = svc.review_requested(session_id="s1", reviewer="alice", note="please look")
@@ -84,6 +90,7 @@ def test_approval_denied_uses_same_event_with_granted_false(svc, events_file):
 
 # --- validation: stable reason codes, nothing emitted on reject -------------
 
+
 def test_missing_session_id_rejected(svc, events_file):
     res = svc.review_requested(session_id="")
     assert not res.ok and res.reason == "missing_session_id"
@@ -108,18 +115,23 @@ def test_approval_requires_action(svc, events_file):
 
 # --- vocabulary integrity ---------------------------------------------------
 
+
 def test_reserved_vocabulary_is_exactly_the_contract_set():
     assert WORKFLOW_EVENTS == {
-        "review.requested", "review.completed",
+        "review.requested",
+        "review.completed",
         "handoff.created",
-        "approval.requested", "approval.granted",
+        "approval.requested",
+        "approval.granted",
     }
 
 
 # --- wired into the orchestrator -------------------------------------------
 
+
 def test_orchestrator_exposes_workflow_service():
     from src.orchestrator import TaskOrchestrator
+
     orch = TaskOrchestrator()
     assert isinstance(orch.workflow_service, WorkflowService)
     # Shares no store / holds no state — stateless by construction.

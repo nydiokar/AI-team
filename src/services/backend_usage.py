@@ -12,10 +12,11 @@ Observed token *usage* is not a *limit* — we never derive a limit from usage.
 
 This is a read-only projection. It does no network I/O and bounds its DB reads.
 """
+
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ _REASON_NO_LIMIT_SOURCE = "no_backend_limit_source"
 _REASON_NO_IDENTITY_SOURCE = "no_backend_identity_source"
 
 
-def _configured_model(cfg: Any, backend: str) -> Optional[str]:
+def _configured_model(cfg: Any, backend: str) -> str | None:
     """Best-effort read of a backend's configured/default model from config."""
     key_map = {
         "claude": ("claude", "default_model"),
@@ -63,7 +64,7 @@ def _configured_model(cfg: Any, backend: str) -> Optional[str]:
         return None
 
 
-def _aggregate_usage(dst: Dict[str, int], usage: Any, *, cumulative: bool) -> None:
+def _aggregate_usage(dst: dict[str, int], usage: Any, *, cumulative: bool) -> None:
     """Fold one turn's usage into the running totals.
 
     ``cumulative=False`` (default backends): additive per-invocation counters →
@@ -85,10 +86,10 @@ def _aggregate_usage(dst: Dict[str, int], usage: Any, *, cumulative: bool) -> No
 def build_backend_usage(
     cfg: Any,
     *,
-    valid_backends: List[str],
+    valid_backends: list[str],
     telemetry_store: Any = None,
     turn_limit: int = 200,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Produce the honest per-backend usage/status view.
 
     ``telemetry_store`` may be None (telemetry disabled / unavailable) — the view
@@ -96,16 +97,16 @@ def build_backend_usage(
     telemetry-unavailable rather than empty.
     """
     telemetry_available = telemetry_store is not None
-    backends: List[Dict[str, Any]] = []
+    backends: list[dict[str, Any]] = []
 
     for name in valid_backends:
         cumulative = name in _CUMULATIVE_TOKEN_BACKENDS
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "backend": name,
             "configured_model": _configured_model(cfg, name),
             "observed_models": [],
-            "recent_usage": None,          # aggregated tokens from recent turns, or null
-            "model_usage": [],             # request-level usage, grouped by observed model
+            "recent_usage": None,  # aggregated tokens from recent turns, or null
+            "model_usage": [],  # request-level usage, grouped by observed model
             "recent_turn_count": 0,
             # How recent_usage was aggregated across turns: "sum" (additive
             # per-invocation counters) or "peak" (cumulative counters — the max
@@ -129,8 +130,8 @@ def build_backend_usage(
                 turns = []
 
             if turns:
-                usage_totals: Dict[str, int] = {}
-                observed: List[str] = []
+                usage_totals: dict[str, int] = {}
+                observed: list[str] = []
                 for turn in turns:
                     for m in turn.get("observed_models") or []:
                         if m and m not in observed:
@@ -151,7 +152,8 @@ def build_backend_usage(
 
             try:
                 model_rows = telemetry_store.list_model_usage(
-                    backend=name, limit=turn_limit,
+                    backend=name,
+                    limit=turn_limit,
                     aggregation="peak" if cumulative else "sum",
                 )
             except Exception as e:
@@ -160,26 +162,27 @@ def build_backend_usage(
                 logger.debug("event=backend_usage_model_rows_failed backend=%s err=%s", name, e)
                 model_rows = []
 
-            models: Dict[Optional[str], Dict[str, Any]] = {}
+            models: dict[str | None, dict[str, Any]] = {}
             for row in model_rows:
                 model = row.get("model") or None
                 models[model] = {
                     "model": model,
                     "recent_turn_count": int(row.get("recent_turn_count") or 0),
                     "recent_usage": {
-                        key: int(row[key])
-                        for key in _TOKEN_KEYS
-                        if row.get(key) is not None
+                        key: int(row[key]) for key in _TOKEN_KEYS if row.get(key) is not None
                     },
                     "usage_aggregation": "peak" if cumulative else "sum",
                 }
             for model in entry["observed_models"]:
-                models.setdefault(model, {
-                    "model": model,
-                    "recent_turn_count": 0,
-                    "recent_usage": None,
-                    "usage_aggregation": "peak" if cumulative else "sum",
-                })
+                models.setdefault(
+                    model,
+                    {
+                        "model": model,
+                        "recent_turn_count": 0,
+                        "recent_usage": None,
+                        "usage_aggregation": "peak" if cumulative else "sum",
+                    },
+                )
             entry["model_usage"] = sorted(
                 models.values(), key=lambda row: (row["model"] is None, row["model"] or "")
             )

@@ -1,4 +1,5 @@
 """Regression coverage for the standalone dispatch state manager."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -54,7 +55,9 @@ def test_invalid_status_is_distinct_from_missing_state(tmp_path: Path) -> None:
     assert dispatch.scan()[0].flags == ["BAD_STATUS"]
 
 
-def test_supporting_artifacts_are_excluded_without_hiding_unregistered_files(tmp_path: Path) -> None:
+def test_supporting_artifacts_are_excluded_without_hiding_unregistered_files(
+    tmp_path: Path,
+) -> None:
     dispatch = _module()
     dispatch.DISPATCH_DIR = tmp_path
     (tmp_path / ".dispatch_not_a_job").write_text("OLD_REPORT.md\n", encoding="utf-8")
@@ -72,9 +75,7 @@ def test_supporting_artifacts_are_excluded_without_hiding_unregistered_files(tmp
 
 def test_dependency_never_unblocks_without_explicit_opt_in() -> None:
     dispatch = _module()
-    prerequisite = dispatch.JobState(
-        "PRE", "PRE.md", "done", "", "", evidence=["pyproject.toml"]
-    )
+    prerequisite = dispatch.JobState("PRE", "PRE.md", "done", "", "", evidence=["pyproject.toml"])
     gated = dispatch.JobState("GATED", "GATED.md", "blocked", "", "", depends_on=["PRE"])
     opted_in = dispatch.JobState(
         "OPTED", "OPTED.md", "blocked", "", "", depends_on=["PRE"], auto_unblock=True
@@ -105,7 +106,11 @@ def _packet(dispatch, tmp_path: Path, contract: str):
 def test_done_is_refused_while_the_arch_contract_is_not_met(tmp_path: Path) -> None:
     dispatch = _module()
     # this repo at HEAD certainly still defines set_field in scripts/dispatch
-    packet = _packet(dispatch, tmp_path, "```arch-contract\nscope: [scripts/dispatch]\nretired: [set_field]\n```\n")
+    packet = _packet(
+        dispatch,
+        tmp_path,
+        "```arch-contract\nscope: [scripts/dispatch]\nretired: [set_field]\n```\n",
+    )
 
     try:
         dispatch.set_field("GATED_JOB", "status", "done")
@@ -119,19 +124,23 @@ def test_done_is_refused_while_the_arch_contract_is_not_met(tmp_path: Path) -> N
 
 def test_done_passes_when_the_arch_contract_is_met(tmp_path: Path) -> None:
     dispatch = _module()
-    packet = _packet(dispatch, tmp_path,
-                     "```arch-contract\nscope: [scripts/dispatch]\nretired: [zz_name_never_defined_anywhere]\n```\n")
+    packet = _packet(
+        dispatch,
+        tmp_path,
+        "```arch-contract\nscope: [scripts/dispatch]\nretired: [zz_name_never_defined_anywhere]\n```\n",
+    )
 
     dispatch.set_field("GATED_JOB", "status", "done")
 
     assert dispatch._read_yaml_block(packet)["status"] == "done"
 
 
-@pytest.mark.parametrize('scope', ['no_such_dir', 'scripts/dispatch, no_such_dir'])
+@pytest.mark.parametrize("scope", ["no_such_dir", "scripts/dispatch, no_such_dir"])
 def test_done_is_refused_when_the_contract_scope_is_incomplete(tmp_path: Path, scope: str) -> None:
     dispatch = _module()
-    packet = _packet(dispatch, tmp_path,
-                     f"```arch-contract\nscope: [{scope}]\nretired: [unused_sentinel]\n```\n")
+    packet = _packet(
+        dispatch, tmp_path, f"```arch-contract\nscope: [{scope}]\nretired: [unused_sentinel]\n```\n"
+    )
 
     with pytest.raises(SystemExit, match="arch-contract"):
         dispatch.set_field("GATED_JOB", "status", "done")

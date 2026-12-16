@@ -1,4 +1,5 @@
 """Hint-only controller transport; authority remains in the turn/inbox DB."""
+
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +29,9 @@ def build_router(require_auth: Callable[..., Awaitable[None]]) -> APIRouter:
                 async with asyncio.timeout(1):
                     async for chunk in request.stream():
                         if chunk:
-                            raise HTTPException(status_code=413, detail="turn_signal_body_not_empty")
+                            raise HTTPException(
+                                status_code=413, detail="turn_signal_body_not_empty"
+                            )
             except (TimeoutError, ClientDisconnect):
                 raise HTTPException(status_code=408, detail="turn_signal_body_incomplete") from None
             notify_turn_queue_changed()

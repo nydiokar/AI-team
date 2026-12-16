@@ -21,17 +21,16 @@ Hermetic: real MeshDB on tmp_path, no network, no CLI.
 
 import asyncio
 
-from src.core import Session, SessionStatus
 from src.control.db import MeshDB, respawn_task_id
-from src.orchestrator import TaskOrchestrator
+from src.core import Session, SessionStatus
 
 # Reuse the proven harness verbatim — same duck-typed self / store / service.
 from tests.test_case_respawn import (
     _db,
-    _on,
-    _FakeStore,
-    _FakeSessionService,
     _FakeOrch,
+    _FakeSessionService,
+    _FakeStore,
+    _on,
     _open_case_with_dead_manager,
 )
 
@@ -42,16 +41,38 @@ def _make_dead_session_row(db: MeshDB, sid: str) -> None:
     read can actually see it. Without a real row enrollment is a no-op."""
     now = "2026-09-27T00:00:00Z"
     sess = Session(
-        session_id=sid, backend="claude", repo_path="/repo",
-        status=SessionStatus.CLOSED, created_at=now, updated_at=now,
-        machine_id="__local__", backend_session_id="", model=None, effort=None,
-        last_task_id="", last_artifact_path="", last_summary="",
-        last_user_message="", last_result_summary="", last_files_modified=[],
-        telegram_chat_id=None, telegram_thread_id=None, owner_user_id=None,
-        task_history=[], origin=None, driver_type="", driver_status="",
-        cache_health="unknown", cache_unhealthy_count=0,
-        previous_backend_session_ids=[], current_case_id=None, case_role=None,
-        role_boot=None, continued_from=None, keep_pinned=False, keep_note="",
+        session_id=sid,
+        backend="claude",
+        repo_path="/repo",
+        status=SessionStatus.CLOSED,
+        created_at=now,
+        updated_at=now,
+        machine_id="__local__",
+        backend_session_id="",
+        model=None,
+        effort=None,
+        last_task_id="",
+        last_artifact_path="",
+        last_summary="",
+        last_user_message="",
+        last_result_summary="",
+        last_files_modified=[],
+        telegram_chat_id=None,
+        telegram_thread_id=None,
+        owner_user_id=None,
+        task_history=[],
+        origin=None,
+        driver_type="",
+        driver_status="",
+        cache_health="unknown",
+        cache_unhealthy_count=0,
+        previous_backend_session_ids=[],
+        current_case_id=None,
+        case_role=None,
+        role_boot=None,
+        continued_from=None,
+        keep_pinned=False,
+        keep_note="",
     )
     db.upsert_session(sess)
 
@@ -65,11 +86,14 @@ class _RoutingOrch(_FakeOrch):
         super().__init__(store, session_service)
         self.managed_calls = []
 
-    async def _respawn_manager_managed(self, db, case_id, generation,
-                                       dead_session_id, objective):
+    async def _respawn_manager_managed(self, db, case_id, generation, dead_session_id, objective):
         self.managed_calls.append(
-            {"case_id": case_id, "generation": generation,
-             "dead_session_id": dead_session_id, "objective": objective}
+            {
+                "case_id": case_id,
+                "generation": generation,
+                "dead_session_id": dead_session_id,
+                "objective": objective,
+            }
         )
         return True
 
@@ -77,6 +101,7 @@ class _RoutingOrch(_FakeOrch):
 # --------------------------------------------------------------------------- #
 # (a) ENROLLED dead Manager → managed respawn (Producer 7), NO legacy row      #
 # --------------------------------------------------------------------------- #
+
 
 def test_enrolled_dead_manager_routes_to_managed_respawn(tmp_path, monkeypatch):
     _on(monkeypatch)
@@ -97,13 +122,13 @@ def test_enrolled_dead_manager_routes_to_managed_respawn(tmp_path, monkeypatch):
     orch = _RoutingOrch(store, svc)
 
     generation = 1
-    owned = asyncio.run(
-        orch._do_respawn_manager_for_case(db, case_id, generation, dead_sid)
-    )
+    owned = asyncio.run(orch._do_respawn_manager_for_case(db, case_id, generation, dead_sid))
 
     # ROUTING PROOF: the enrolled dead Manager took the MANAGED path.
     assert owned is True
-    assert len(orch.managed_calls) == 1, "managed respawn was NOT invoked for an enrolled dead Manager"
+    assert len(orch.managed_calls) == 1, (
+        "managed respawn was NOT invoked for an enrolled dead Manager"
+    )
     assert orch.managed_calls[0]["dead_session_id"] == dead_sid
     assert orch.managed_calls[0]["objective"] == objective
 
@@ -116,6 +141,7 @@ def test_enrolled_dead_manager_routes_to_managed_respawn(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # (b) [A82 Stage 8a] UNENROLLED (legacy-born) dead Manager → ALSO managed      #
 # --------------------------------------------------------------------------- #
+
 
 def test_unenrolled_dead_manager_also_routes_to_managed_respawn(tmp_path, monkeypatch):
     """Converted from ``test_unenrolled_dead_manager_takes_legacy_respawn``: the
@@ -135,9 +161,7 @@ def test_unenrolled_dead_manager_also_routes_to_managed_respawn(tmp_path, monkey
     orch = _RoutingOrch(store, svc)
 
     generation = 1
-    owned = asyncio.run(
-        orch._do_respawn_manager_for_case(db, case_id, generation, dead_sid)
-    )
+    owned = asyncio.run(orch._do_respawn_manager_for_case(db, case_id, generation, dead_sid))
 
     assert owned is True
     assert len(orch.managed_calls) == 1

@@ -7,9 +7,10 @@ methods on a bare instance, the REAL ``SessionService`` (close via its public
 the REAL scheduler pass / Case ``close_case``. No backend/CLI (autouse spawn
 guard imported from the producer-1 suite).
 """
+
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -20,10 +21,15 @@ from src.core.interfaces import ExecutionResult, SessionStatus
 from src.orchestrator import TaskOrchestrator
 from tests.inbox_seed import seed_finished_child
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    _client, _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
+    _client,
+    _managed_rows,
+    _no_cli_spawn,
+    _sess,
+    _setup,
+    _submit,
 )
 
-PAST = (datetime.now(tz=timezone.utc) - timedelta(seconds=1)).isoformat()
+PAST = (datetime.now(tz=UTC) - timedelta(seconds=1)).isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +37,7 @@ def _fresh_allowance(monkeypatch):
     """The shared legacy+managed allowance is process-global: isolate it so
     this file's admissions never leak into other suites' capacity."""
     monkeypatch.setattr(ta, "ALLOWANCE", ta.SharedWaitingAllowance())
+
 
 class _GatewayBackend:
     """Gateway-local backend stand-in: records legacy close/compact calls (a
@@ -58,7 +65,8 @@ def _wire(o):
     o._running_exec_tasks = {}
     o._backends = {"claude": _GatewayBackend()}
     o.session_service = SessionService(
-        o.session_store, repo_path_validator=lambda _p: None,
+        o.session_store,
+        repo_path_validator=lambda _p: None,
         remote_close_dispatcher=o._dispatch_remote_close,
         managed_close=o._close_managed_session,
     )
@@ -66,11 +74,15 @@ def _wire(o):
 
 
 def _pass(db, o):
-    return asyncio.run(ts.run_scheduler_pass(
-        db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        recover_lineage=o._recover_managed_lineage,
-        void_lineage=o._void_withdrawn_lineage_async,
-    ))
+    return asyncio.run(
+        ts.run_scheduler_pass(
+            db,
+            o._prepare_managed_turn,
+            allowance=ta.SharedWaitingAllowance(),
+            recover_lineage=o._recover_managed_lineage,
+            void_lineage=o._void_withdrawn_lineage_async,
+        )
+    )
 
 
 def _run(db, tid, node="worker-a"):
@@ -80,8 +92,12 @@ def _run(db, tid, node="worker-a"):
 
 
 def _control_rows(db, action):
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE action = ? ORDER BY created_at", (action,)).fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE action = ? ORDER BY created_at", (action,))
+        .fetchall()
+    ]
 
 
 def _with_native(db, native="native-1"):
@@ -167,7 +183,9 @@ def test_cancel_nudges_the_claiming_carrier_after_control_commit(tmp_path, monke
     assert db.get_task(tid)["status"] == "running"
 
 
-def test_explicit_stop_retry_redelivers_after_a_control_receipt_without_reusing_its_id(tmp_path, monkeypatch):
+def test_explicit_stop_retry_redelivers_after_a_control_receipt_without_reusing_its_id(
+    tmp_path, monkeypatch
+):
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
     tid = _submit(o, operation_id="cancel-retry")
@@ -175,7 +193,9 @@ def test_explicit_stop_retry_redelivers_after_a_control_receipt_without_reusing_
     _run(db, tid)
     first = db.request_turn_cancel(tid)
     assert db.claim_task(first.control_task_id, "worker-a")
-    db.complete_task(first.control_task_id, {"success": True, "output": "interrupt delivered or armed"})
+    db.complete_task(
+        first.control_task_id, {"success": True, "output": "interrupt delivered or armed"}
+    )
     # A receipt acknowledged delivery, but the native turn is STILL running.
     retry = db.request_turn_cancel(tid)
     assert retry.control_task_id != first.control_task_id
@@ -230,8 +250,15 @@ def test_C05_recovery_hold_with_cancel_resolves_cancelled(tmp_path, monkeypatch)
     assert o.cancel_task(t1) is True
     assert len(_control_rows(db, "cancel_managed")) == 1
     res = db.resolve_recovery(
-        t1, tok, {"quiescent": True, "terminal": True, "source": "carrier",
-                  "stop_evidence": "backend_quiescent", "task_id": t1},
+        t1,
+        tok,
+        {
+            "quiescent": True,
+            "terminal": True,
+            "source": "carrier",
+            "stop_evidence": "backend_quiescent",
+            "task_id": t1,
+        },
         resolved_status="failed",
     )
     assert res.resolved_status == "cancelled" and db.get_task(t1)["status"] == "cancelled"
@@ -272,8 +299,9 @@ def test_C06b_stop_with_no_active_turn_cancels_nothing(tmp_path, monkeypatch):
 def test_C06c_stop_ledger_unreadable_fails_closed_503(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
-    monkeypatch.setattr(db, "is_session_enrolled",
-                        lambda sid: (_ for _ in ()).throw(RuntimeError("malformed")))
+    monkeypatch.setattr(
+        db, "is_session_enrolled", lambda sid: (_ for _ in ()).throw(RuntimeError("malformed"))
+    )
     c = _client(monkeypatch, o)
     r = c.post("/api/sessions/sess-1/stop", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 503
@@ -299,8 +327,10 @@ def test_C07_unenrolled_controls_cannot_bypass_queue_for_compaction(tmp_path, mo
         def cb(sql):
             with lock:
                 stmts.append((_th.current_thread().name, sql))
+
         c.set_trace_callback(cb)
         return c
+
     monkeypatch.setattr(type(db), "_conn", traced)
     assert o.cancel_task("task_unknown") is False
     c = _client(monkeypatch, o)
@@ -314,9 +344,19 @@ def test_C07_unenrolled_controls_cannot_bypass_queue_for_compaction(tmp_path, mo
     monkeypatch.setattr(type(db), "_conn", real_conn)
     assert o._backends["claude"].compacted == []
     assert len({t for t, _ in stmts}) >= 2  # the route threads were traced too
-    bad = [sql for _, sql in stmts if "INSERT INTO sessions" not in sql and (
-        "turn_queue_enrolled" in sql or "queue_protocol" in sql or "cancel_managed" in sql
-        or "cancel_token" in sql or "lineage" in sql or "task_unknown" in sql)]
+    bad = [
+        sql
+        for _, sql in stmts
+        if "INSERT INTO sessions" not in sql
+        and (
+            "turn_queue_enrolled" in sql
+            or "queue_protocol" in sql
+            or "cancel_managed" in sql
+            or "cancel_token" in sql
+            or "lineage" in sql
+            or "task_unknown" in sql
+        )
+    ]
     assert bad == [], bad
     assert _managed_rows(db) == [] and _control_rows(db, "cancel_managed") == []
 
@@ -351,8 +391,10 @@ def test_K01b_web_compact_route_returns_queued_envelope(tmp_path, monkeypatch):
     _wire(o)
     _with_native(db)
     c = _client(monkeypatch, o)
-    r = c.post("/api/sessions/sess-1/compact",
-               headers={"Authorization": "Bearer tok", "Idempotency-Key": "web-k"})
+    r = c.post(
+        "/api/sessions/sess-1/compact",
+        headers={"Authorization": "Bearer tok", "Idempotency-Key": "web-k"},
+    )
     body = r.json()
     assert r.status_code == 200 and body["ok"] is True and body["queued"] is True
     assert db.get_task(body["task_id"])["idempotency_key"] == "web-k"
@@ -365,6 +407,7 @@ def test_K02_compaction_waits_for_the_slot_and_keeps_its_bare_command(tmp_path, 
 
     async def inject(task):  # stands in for restart/compact context injection
         task.prompt = "<prior_context>x</prior_context>\n" + (task.prompt or "")
+
     monkeypatch.setattr(o, "_maybe_inject_restart_recovery_context", inject, raising=False)
     t1 = _submit(o, operation_id="a")
     _pass(db, o)
@@ -421,7 +464,9 @@ def test_L01_close_withdraws_queued_cancels_active_and_tears_down_on_carrier(tmp
     with pytest.raises(tq.TurnQueueError):
         _submit(o, operation_id="late")
     # The cancelled attempt's late result cannot resurrect the native id.
-    out = db.complete_turn(t1, tok, {"success": False}, status="failed", native_session_id="native-2")
+    out = db.complete_turn(
+        t1, tok, {"success": False}, status="failed", native_session_id="native-2"
+    )
     assert out.status == "cancelled"
     assert _sess().backend_session_id == ""
     assert db.get_active_turn("sess-1") is None
@@ -446,8 +491,11 @@ def test_L01c_close_ledger_failure_fails_closed_and_retry_converges(tmp_path, mo
     _wire(o)
     t1 = _submit(o, operation_id="a")
     real = db.close_session_turns
-    monkeypatch.setattr(db, "close_session_turns",
-                        lambda *a, **k: (_ for _ in ()).throw(tq.BackingStoreError("locked")))
+    monkeypatch.setattr(
+        db,
+        "close_session_turns",
+        lambda *a, **k: (_ for _ in ()).throw(tq.BackingStoreError("locked")),
+    )
     res = o.session_service.close_session("sess-1", backends=o._backends)
     assert not res.ok and res.reason == "turn_queue_unavailable"
     assert _sess().status != SessionStatus.CLOSED and db.get_task(t1)["status"] == "queued"
@@ -459,8 +507,11 @@ def test_L01c_close_ledger_failure_fails_closed_and_retry_converges(tmp_path, mo
 def test_L01d_web_close_route_maps_ledger_failure_to_503(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
-    monkeypatch.setattr(db, "close_session_turns",
-                        lambda *a, **k: (_ for _ in ()).throw(tq.BackingStoreError("locked")))
+    monkeypatch.setattr(
+        db,
+        "close_session_turns",
+        lambda *a, **k: (_ for _ in ()).throw(tq.BackingStoreError("locked")),
+    )
     c = _client(monkeypatch, o)
     r = c.post("/api/sessions/sess-1/close", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 503
@@ -495,8 +546,7 @@ def test_L02_close_voids_a_withdrawn_birth_child_case(tmp_path, monkeypatch):
     assert db.get_task(tb)["lineage_state"] == "voided"
     voided = [e for e in db.list_flow_events(parent) if e["event_type"] == "task.dispatch_voided"]
     assert [e["entity_id"] for e in voided] == [child_b]
-    closed = o.close_case(parent, outcome="closed", actor="manager",
-                          continuation_plan="next: A99")
+    closed = o.close_case(parent, outcome="closed", actor="manager", continuation_plan="next: A99")
     assert closed == {"ok": True, "closed": True, "reason": None}
 
 
@@ -513,6 +563,7 @@ def test_L03_pending_lineage_with_live_writer_is_voided_after_its_lease(tmp_path
         if et == "task.dispatched":
             raise SystemExit("crash mid-lineage")
         return real(fid, et, *a, **k)
+
     monkeypatch.setattr(o, "_record_flow_event", crash)
     with pytest.raises(SystemExit):
         _birth(o, "b", parent)
@@ -528,8 +579,16 @@ def test_L03_pending_lineage_with_live_writer_is_voided_after_its_lease(tmp_path
     res = _pass(db, o)
     assert res.void_outstanding == 1 and res.lineage_voided == 0
     # The stale writer finishes its last write group after the close …
-    real(parent, "task.dispatched", "system", entity_type="flow", entity_id=child,
-         payload={"child_task_id": tid}, strict=True, once=True)
+    real(
+        parent,
+        "task.dispatched",
+        "system",
+        entity_type="flow",
+        entity_id=child,
+        payload={"child_task_id": tid},
+        strict=True,
+        once=True,
+    )
     # … its lease expires; the sweep voids the lineage.
     db._conn().execute("UPDATE mesh_tasks SET lineage_lease_until=? WHERE id=?", (PAST, tid))
     res = _pass(db, o)
@@ -550,8 +609,9 @@ def test_L03b_void_crash_midway_rerun_converges(tmp_path, monkeypatch):
     tb = _birth(o, "b", parent)
     child = db.get_task(tb)["flow_run_id"]
     real_close = o.close_case
-    monkeypatch.setattr(o, "close_case",
-                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("crash in void")))
+    monkeypatch.setattr(
+        o, "close_case", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("crash in void"))
+    )
     assert o.session_service.close_session("sess-1", backends=o._backends).ok
     assert db.get_task(tb)["lineage_state"] == "void"  # left for the sweep
     monkeypatch.setattr(o, "close_case", real_close)
@@ -667,6 +727,7 @@ def test_L05_admission_and_activation_refused_inside_the_close_window(tmp_path, 
         except tq.TurnQueueError as e:
             seen["refused"] = e.status_code
         return real(*a, **k)
+
     monkeypatch.setattr(db, "request_turn_cancel", in_window)
     assert o.session_service.close_session("sess-1", backends=o._backends).ok
     assert seen == {"refused": 409}
@@ -753,9 +814,16 @@ def test_R03b_plain_cancel_and_automation_admission_do_not_touch_the_hold(tmp_pa
     assert _sess().status == SessionStatus.IDLE
     assert o.stop_managed_session_turn(_sess()) == (True, t1)
     assert _sess().status == SessionStatus.CANCELLED
-    db.enqueue_turn(session_id="sess-1", backend="claude", payload={"prompt": "auto"},
-                    body="auto", turn_source="system", operation_id="sys-1",
-                    idempotency_scope="system:sess-1", machine_id="worker-a")
+    db.enqueue_turn(
+        session_id="sess-1",
+        backend="claude",
+        payload={"prompt": "auto"},
+        body="auto",
+        turn_source="system",
+        operation_id="sys-1",
+        idempotency_scope="system:sess-1",
+        machine_id="worker-a",
+    )
     assert _sess().status == SessionStatus.CANCELLED  # automation never releases it
 
 
@@ -764,7 +832,7 @@ def test_R04_stopped_enrolled_manager_is_not_woken_by_automation(tmp_path, monke
     import inspect
 
     from src.core.interfaces import SessionStatus as SS
-    from tests.test_case_transient_resume import _Orch, _append_pause, _iso, _now
+    from tests.test_case_transient_resume import _append_pause, _iso, _now, _Orch
 
     respawns = []
 
@@ -795,8 +863,9 @@ def test_R04_stopped_enrolled_manager_is_not_woken_by_automation(tmp_path, monke
         s = _sess()
         s.status = SS.AWAITING_INPUT
         o.session_store.save(s)
-        case_id = db.open_case("ship X", "sess-1", role="manager",
-                               completion_criteria='{"round_cap": 5}')
+        case_id = db.open_case(
+            "ship X", "sess-1", role="manager", completion_criteria='{"round_cap": 5}'
+        )
         if stop:
             t = _submit(o, operation_id=f"op-{case_id}")
             _pass(db, o)
@@ -830,8 +899,11 @@ def test_R04_stopped_enrolled_manager_is_not_woken_by_automation(tmp_path, monke
     woke, deliveries, cont, db, owned, _ = scenario(stop=True)
     assert woke == 0 and deliveries == [] and cont == []
     assert respawns == []  # operator-held, not dead: never replaced
-    approvals = db._conn().execute("SELECT COUNT(*) FROM approvals").fetchone()[0] \
-        if db._conn().execute("SELECT name FROM sqlite_master WHERE name='approvals'").fetchone() else 0
+    approvals = (
+        db._conn().execute("SELECT COUNT(*) FROM approvals").fetchone()[0]
+        if db._conn().execute("SELECT name FROM sqlite_master WHERE name='approvals'").fetchone()
+        else 0
+    )
     assert approvals == 0
 
 
@@ -862,8 +934,9 @@ def test_R04b_crash_respawn_approval_is_not_proposed_for_a_stopped_manager(tmp_p
     s = _sess()
     s.status = SS.AWAITING_INPUT
     o.session_store.save(s)
-    case_id = db.open_case("ship X", "sess-1", role="manager",
-                           completion_criteria='{"round_cap": 5}')
+    case_id = db.open_case(
+        "ship X", "sess-1", role="manager", completion_criteria='{"round_cap": 5}'
+    )
     t = _submit(o, operation_id="op")
     _pass(db, o)
     _run(db, t)
@@ -896,8 +969,11 @@ def test_R05_automation_dispatch_keeps_the_hold_operator_web_releases(tmp_path, 
     _t1, t2 = _stop_with_queued(o, db)
     c = _client(monkeypatch, o)
     # dispatch_worker-shaped request (scripts/mcp_manager.py): automation.
-    r = c.post("/api/instructions", json={"description": "worker objective", "session_id": "sess-1"},
-               headers={"Authorization": "Bearer tok", "X-AI-Team-Principal": "automation"})
+    r = c.post(
+        "/api/instructions",
+        json={"description": "worker objective", "session_id": "sess-1"},
+        headers={"Authorization": "Bearer tok", "X-AI-Team-Principal": "automation"},
+    )
     assert r.status_code == 200, r.text
     auto_row = db.get_task(r.json()["task_id"])
     assert auto_row["turn_source"] == "system"
@@ -907,8 +983,11 @@ def test_R05_automation_dispatch_keeps_the_hold_operator_web_releases(tmp_path, 
     _pass(db, o)
     assert db.get_task(t2)["status"] == "queued"
     # Web-UI-shaped request (no principal header): operator ⇒ releases.
-    r = c.post("/api/instructions", json={"description": "go on", "session_id": "sess-1"},
-               headers={"Authorization": "Bearer tok"})
+    r = c.post(
+        "/api/instructions",
+        json={"description": "go on", "session_id": "sess-1"},
+        headers={"Authorization": "Bearer tok"},
+    )
     assert r.status_code == 200, r.text
     assert db.get_task(r.json()["task_id"])["turn_source"] == "human"
     assert _sess().status == SessionStatus.IDLE and db.operator_stop_hold("sess-1") is None
@@ -983,8 +1062,12 @@ def test_R03c_hold_is_enforced_by_head_selection_and_by_activation(tmp_path, mon
     db._conn().execute("UPDATE sessions SET status = 'cancelled' WHERE session_id = 'sess-1'")
     assert db.select_eligible_turn_heads(25) == []
     out = db.activate_prepared_turn(
-        t1, expected_revision=int(head["revision"]), expected_config_revision=int(srev),
-        action="resume_session", payload={"prompt": "x"}, machine_id="worker-a",
+        t1,
+        expected_revision=int(head["revision"]),
+        expected_config_revision=int(srev),
+        action="resume_session",
+        payload={"prompt": "x"},
+        machine_id="worker-a",
     )
     assert out == "ineligible" and db.get_task(t1)["status"] == "queued"
 
@@ -1008,6 +1091,7 @@ def test_R10_quota_auto_resume_does_not_resume_a_stopped_manager(tmp_path, monke
             _pass(db, o)
             _run(db, t)
             assert o.stop_managed_session_turn(_sess())[0] is True
+
         class _AutoQ(Q._Orch):
             """[A82 Stage 4e] falls back to the REAL methods (managed resume)."""
 
@@ -1022,6 +1106,7 @@ def test_R10_quota_auto_resume_does_not_resume_a_stopped_manager(tmp_path, monke
         async def resume_case(case_id, **kw):
             resumes.append(case_id)
             return await real_resume(case_id, **kw)
+
         auto.resume_case = resume_case
         Q._pause(auto, db, case_id, "sess-1")
         owned = asyncio.run(auto._handle_quota_paused_case(db, case_id))
@@ -1038,7 +1123,9 @@ def test_R10_quota_auto_resume_does_not_resume_a_stopped_manager(tmp_path, monke
     assert owned is True and deliveries == [] and resumes == [] and pause is not None
 
 
-def test_R07b_release_keeps_a_non_cancelled_status_when_the_hold_record_is_set(tmp_path, monkeypatch):
+def test_R07b_release_keeps_a_non_cancelled_status_when_the_hold_record_is_set(
+    tmp_path, monkeypatch
+):
     """M3 kill: a stale save rewrote status while the hold record stands; the
     operator's release clears the record but never clobbers that status."""
     db, o = _setup(tmp_path, monkeypatch)
@@ -1061,9 +1148,12 @@ def test_R08b_activation_refuses_on_the_hold_record_alone(tmp_path, monkeypatch)
     db.upsert_session(s)  # status no longer says cancelled
     row = db.get_task(t2)
     out = db.activate_prepared_turn(
-        t2, expected_revision=int(row["revision"]),
+        t2,
+        expected_revision=int(row["revision"]),
         expected_config_revision=int(db.get_session("sess-1")["config_revision"]),
-        action="resume_session", payload={"prompt": "x"}, machine_id="worker-a",
+        action="resume_session",
+        payload={"prompt": "x"},
+        machine_id="worker-a",
     )
     assert out == "ineligible" and db.get_task(t2)["status"] == "queued"
 
@@ -1073,7 +1163,6 @@ def test_R11_unenrolled_case_automation_never_reads_the_hold_record(tmp_path, mo
     recipient (the legacy ``submit_instruction`` wake is gone) — and the wake
     path still never reads the hold record; the message dies (bounded)."""
     import inspect
-    import threading as _th
 
     from src.core.interfaces import SessionStatus as SS
     from tests.test_case_transient_resume import _Orch
@@ -1090,8 +1179,9 @@ def test_R11_unenrolled_case_automation_never_reads_the_hold_record(tmp_path, mo
     s = _sess()
     s.status = SS.AWAITING_INPUT
     o.session_store.save(s)
-    case_id = db.open_case("ship X", "sess-1", role="manager",
-                           completion_criteria='{"round_cap": 5}')
+    case_id = db.open_case(
+        "ship X", "sess-1", role="manager", completion_criteria='{"round_cap": 5}'
+    )
     seed_finished_child(db, case_id, "w1", requester="sess-1")
     stmts = []
     real_conn = type(db)._conn
@@ -1100,6 +1190,7 @@ def test_R11_unenrolled_case_automation_never_reads_the_hold_record(tmp_path, mo
         c = real_conn(self)
         c.set_trace_callback(lambda sql: stmts.append(sql))
         return c
+
     monkeypatch.setattr(type(db), "_conn", traced)
     auto = _Auto(o.session_store)
     assert asyncio.run(auto._continue_case_once(db, case_id)) == 0
@@ -1110,8 +1201,10 @@ def test_R11_unenrolled_case_automation_never_reads_the_hold_record(tmp_path, mo
     # Bounded: an unenrolled recipient can never be woken, so its message dies
     # with an alert (recipient_not_enrolled) instead of pending forever.
     assert db.pending_for("sess-1").messages == []
-    assert db._conn().execute("SELECT state, last_error FROM agent_inbox").fetchone()[:] \
-        == ("dead", "recipient_not_enrolled")
+    assert db._conn().execute("SELECT state, last_error FROM agent_inbox").fetchone()[:] == (
+        "dead",
+        "recipient_not_enrolled",
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1133,6 +1226,7 @@ def _auto_cls(respawns):
                 return getattr(TaskOrchestrator, name)
             attr = getattr(TaskOrchestrator, name)
             return attr.__get__(self) if callable(attr) else attr
+
     return _Auto
 
 
@@ -1156,6 +1250,7 @@ def _flaky_hold(monkeypatch, db, fail_first=1):
         if calls["n"] <= fail_first:
             raise RuntimeError("database is locked (injected)")
         return real(self, sid)
+
     monkeypatch.setattr(type(db), "operator_stop_hold", flaky)
     return calls
 
@@ -1218,11 +1313,13 @@ def test_F02_quota_hold_check_falls_back_to_the_case_manager(tmp_path, monkeypat
     async def resume_case(cid, **kw):
         resumes.append(cid)
         return {"ok": True}
+
     auto.resume_case = resume_case
     Q._pause(auto, db, case_id, "sess-1")
     real_pause = db.case_quota_pause
-    monkeypatch.setattr(db, "case_quota_pause",
-                        lambda cid: {**(real_pause(cid) or {}), "session_id": ""})
+    monkeypatch.setattr(
+        db, "case_quota_pause", lambda cid: {**(real_pause(cid) or {}), "session_id": ""}
+    )
     assert asyncio.run(auto._handle_quota_paused_case(db, case_id)) is True
     assert resumes == []
 
@@ -1240,12 +1337,14 @@ def test_F03_quota_path_reads_nothing_new_when_nothing_is_enrolled(tmp_path, mon
     auto = Q._Orch(o.session_store, snapshots=Q._restored_snapshot())
     Q._pause(auto, db, case_id, "sess-1")
     real_pause = db.case_quota_pause
-    monkeypatch.setattr(db, "case_quota_pause",
-                        lambda cid: {**(real_pause(cid) or {}), "session_id": ""})
+    monkeypatch.setattr(
+        db, "case_quota_pause", lambda cid: {**(real_pause(cid) or {}), "session_id": ""}
+    )
     looked = []
     real_mgr = db.case_manager_session_id
-    monkeypatch.setattr(db, "case_manager_session_id",
-                        lambda cid: (looked.append(cid), real_mgr(cid))[1])
+    monkeypatch.setattr(
+        db, "case_manager_session_id", lambda cid: (looked.append(cid), real_mgr(cid))[1]
+    )
     before = len(looked)
     monkeypatch.setattr(auto, "resume_case", _async_noop, raising=False)
     asyncio.run(auto._handle_quota_paused_case(db, case_id))
@@ -1281,10 +1380,17 @@ def test_F04b_coalesced_automation_admission_keeps_the_hold(tmp_path, monkeypatc
     _wire(o)
     _stop_with_queued(o, db)
     for _ in range(2):
-        db.enqueue_turn(session_id="sess-1", backend="claude", payload={"prompt": "hb"},
-                        body="hb", turn_source="system", operation_id=f"hb-{_}",
-                        idempotency_scope="system:sess-1", machine_id="worker-a",
-                        coalesce_key="heartbeat:sess-1")
+        db.enqueue_turn(
+            session_id="sess-1",
+            backend="claude",
+            payload={"prompt": "hb"},
+            body="hb",
+            turn_source="system",
+            operation_id=f"hb-{_}",
+            idempotency_scope="system:sess-1",
+            machine_id="worker-a",
+            coalesce_key="heartbeat:sess-1",
+        )
     assert db.operator_stop_hold("sess-1") == "operator_stop"
 
 
@@ -1307,8 +1413,12 @@ def test_F05_web_upload_into_a_held_enrolled_session_has_no_side_effect(tmp_path
     c = _client(monkeypatch, o)
     deliveries = []
     for data in ({"instruction": "read it"}, {}):
-        r = c.post("/api/sessions/sess-1/upload", headers={"Authorization": "Bearer tok"},
-                   files={"file": ("a.txt", b"hi")}, data=data)
+        r = c.post(
+            "/api/sessions/sess-1/upload",
+            headers={"Authorization": "Bearer tok"},
+            files={"file": ("a.txt", b"hi")},
+            data=data,
+        )
         assert r.status_code == 200, r.text
         deliveries.append(r.json()["delivery"])
     assert deliveries == ["attached", "pending_instruction"]

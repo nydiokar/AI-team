@@ -9,17 +9,18 @@ Shadow writes: if the mesh DB is initialised (MESH_SHADOW_WRITE=true, the
 default), every save() also calls MeshDB.upsert_session() so the DB stays in
 sync.  The JSON files remain authoritative — the DB is a queryable mirror.
 """
+
 import json
 import logging
 import socket
 import sqlite3
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from src.core.interfaces import Session, SessionStatus, SessionOrigin
+from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.session_projection import SessionListProjection, session_values
 from src.core.timeutil import now_iso
 
@@ -33,6 +34,7 @@ _BINDINGS_FILE = _PROJECT_ROOT / "state" / "telegram" / "active_bindings.json"
 
 class SessionListRead(BaseModel):
     """Read provenance; recovered or skipped rows do not establish a live inventory."""
+
     sessions: list[SessionListProjection]
     source: Literal["database", "json"]
     partial: bool = False
@@ -46,17 +48,21 @@ class SessionStore:
         # save() push a `session_status_changed` event ONLY on a real transition
         # (the single choke point — every status write funnels through save(), so
         # the push can never drift out of sync with a new transition site).
-        self._last_status: Dict[str, str] = {}
+        self._last_status: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Session CRUD
     # ------------------------------------------------------------------
 
-    def create(self, backend: str, repo_path: str,
-                telegram_chat_id: Optional[int] = None,
-                owner_user_id: Optional[int] = None,
-                machine_id: Optional[str] = None,
-                session_id: Optional[str] = None) -> Session:
+    def create(
+        self,
+        backend: str,
+        repo_path: str,
+        telegram_chat_id: int | None = None,
+        owner_user_id: int | None = None,
+        machine_id: str | None = None,
+        session_id: str | None = None,
+    ) -> Session:
         # A11: stamp the pinned node atomically at create time. Previously this
         # always wrote `socket.gethostname()` (the local host) and callers that
         # wanted a remote pin had to set `machine_id` and `save()` afterwards —
@@ -80,13 +86,16 @@ class SessionStore:
         )
         self._write(session)
         self._shadow_write(session)
-        logger.info(f"session_created id={session.session_id} backend={backend} path={repo_path} machine_id={pinned}")
+        logger.info(
+            f"session_created id={session.session_id} backend={backend} path={repo_path} machine_id={pinned}"
+        )
         return session
 
-    def get(self, session_id: str) -> Optional[Session]:
+    def get(self, session_id: str) -> Session | None:
         # Read from DB first when available (DB is canonical state source).
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None:
                 row = db.get_session(session_id)
@@ -96,7 +105,8 @@ class SessionStore:
                     except Exception as e:
                         logger.warning(
                             "session_db_row_parse_failed id=%s err=%s — falling back to JSON",
-                            session_id, e,
+                            session_id,
+                            e,
                         )
         except Exception:
             pass
@@ -147,6 +157,7 @@ class SessionStore:
                 return
             self._last_status[sid] = status
             from src.core.observability import emit_event
+
             emit_event(
                 "session_status_changed",
                 session_id=sid,
@@ -154,23 +165,26 @@ class SessionStore:
                 previous_status=prev,
             )
         except Exception as e:
-            logger.debug("session_status_emit_failed id=%s err=%s",
-                         getattr(session, "session_id", "?"), e)
+            logger.debug(
+                "session_status_emit_failed id=%s err=%s", getattr(session, "session_id", "?"), e
+            )
 
     def _shadow_write(self, session: Session) -> None:
         """Mirror session into the mesh DB if shadow writes are enabled."""
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None:
                 db.upsert_session(session)
         except Exception as e:
             logger.debug("shadow_write_failed session_id=%s err=%s", session.session_id, e)
 
-    def list_all(self, limit: int = 10000, *, keep_pinned: Optional[bool] = None) -> List[Session]:
+    def list_all(self, limit: int = 10000, *, keep_pinned: bool | None = None) -> list[Session]:
         # Read from DB first when available (DB is canonical state source).
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None:
                 rows = db.list_sessions(limit=limit, keep_pinned=keep_pinned)
@@ -182,14 +196,17 @@ class SessionStore:
                         sid = row.get("session_id", "unknown")
                         logger.warning(
                             "session_db_row_parse_failed id=%s err=%s — skipping",
-                            sid, e,
+                            sid,
+                            e,
                         )
                 return sessions
         except Exception:
             pass
         # Fall back to JSON directory scan when DB is unavailable.
         sessions = []
-        for p in sorted(_SESSIONS_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        for p in sorted(
+            _SESSIONS_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True
+        ):
             if len(sessions) >= limit:
                 break
             try:
@@ -201,17 +218,22 @@ class SessionStore:
                 pass
         return sessions
 
-    def list_summaries(self, limit: int = 200, *, keep_pinned: Optional[bool] = None) -> List[SessionListProjection]:
+    def list_summaries(
+        self, limit: int = 200, *, keep_pinned: bool | None = None
+    ) -> list[SessionListProjection]:
         """Compatibility reader; callers needing availability use read_summaries."""
         return self.read_summaries(limit, keep_pinned=keep_pinned).sessions
 
-    def read_summaries(self, limit: int = 200, *, keep_pinned: bool | None = None) -> SessionListRead:
+    def read_summaries(
+        self, limit: int = 200, *, keep_pinned: bool | None = None
+    ) -> SessionListRead:
         """Compact rows plus explicit fallback/parse-failure provenance."""
         partial: bool = False
         db = None
         # Read from DB first when available (DB is canonical state source).
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None:
                 rows = db.list_session_summaries(limit=limit, keep_pinned=keep_pinned)
@@ -224,7 +246,8 @@ class SessionStore:
                         sid = row.get("session_id", "unknown")
                         logger.warning(
                             "session_db_row_parse_failed id=%s err=%s — skipping",
-                            sid, e,
+                            sid,
+                            e,
                         )
                 return SessionListRead(sessions=sessions, source="database", partial=partial)
         except sqlite3.OperationalError:
@@ -234,7 +257,9 @@ class SessionStore:
             pass
         # Fall back to JSON directory scan when DB is unavailable.
         sessions = []
-        for p in sorted(_SESSIONS_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        for p in sorted(
+            _SESSIONS_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True
+        ):
             if len(sessions) >= limit:
                 break
             try:
@@ -254,7 +279,9 @@ class SessionStore:
         # process lifetime (one entry per session ever saved).
         self._last_status.pop(session_id, None)
 
-    def prune_empty_closed_sessions(self, limit: int = 100, *, dry_run: bool = True) -> Dict[str, Any]:
+    def prune_empty_closed_sessions(
+        self, limit: int = 100, *, dry_run: bool = True
+    ) -> dict[str, Any]:
         """Prune closed sessions that have no durable conversation/evidence.
 
         DB rows are canonical for this operation. The DB layer owns the strict
@@ -262,6 +289,7 @@ class SessionStore:
         the JSON mirrors and stale Telegram bindings for rows actually deleted.
         """
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"matched": 0, "deleted": 0, "session_ids": [], "dry_run": dry_run}
@@ -282,7 +310,9 @@ class SessionStore:
             self.delete(sid)
         if deleted_ids:
             bindings = self._load_bindings()
-            keep = {chat_id: sid for chat_id, sid in bindings.items() if sid not in set(deleted_ids)}
+            keep = {
+                chat_id: sid for chat_id, sid in bindings.items() if sid not in set(deleted_ids)
+            }
             if keep != bindings:
                 self._save_bindings(keep)
         return {
@@ -306,7 +336,7 @@ class SessionStore:
         bindings.pop(str(chat_id), None)
         self._save_bindings(bindings)
 
-    def get_active(self, chat_id: int) -> Optional[Session]:
+    def get_active(self, chat_id: int) -> Session | None:
         bindings = self._load_bindings()
         session_id = bindings.get(str(chat_id))
         if not session_id:
@@ -324,9 +354,11 @@ class SessionStore:
 
     def _write(self, session: Session) -> None:
         path = _SESSIONS_DIR / f"{session.session_id}.json"
-        path.write_text(json.dumps(self._to_dict(session), indent=2, ensure_ascii=False), encoding="utf-8")
+        path.write_text(
+            json.dumps(self._to_dict(session), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
-    def _load_bindings(self) -> Dict[str, str]:
+    def _load_bindings(self) -> dict[str, str]:
         if not _BINDINGS_FILE.exists():
             return {}
         try:
@@ -334,8 +366,10 @@ class SessionStore:
         except Exception:
             return {}
 
-    def _save_bindings(self, bindings: Dict[str, str]) -> None:
-        _BINDINGS_FILE.write_text(json.dumps(bindings, indent=2, ensure_ascii=False), encoding="utf-8")
+    def _save_bindings(self, bindings: dict[str, str]) -> None:
+        _BINDINGS_FILE.write_text(
+            json.dumps(bindings, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
     @staticmethod
     def _to_dict(s: Session) -> dict:

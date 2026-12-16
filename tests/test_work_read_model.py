@@ -8,22 +8,28 @@ ledger sections, and lineage graph edges come from parent/child rows only.
 
 from src.control.work_read_model import (
     BUCKETS,
-    case_bucket,
-    build_work_list,
-    build_case_ledger,
-    build_case_detail,
-    build_case_timeline,
-    build_case_graph,
-    build_case_roster,
     _is_agent_spawn,
+    build_case_detail,
+    build_case_graph,
+    build_case_ledger,
+    build_case_roster,
+    build_case_timeline,
+    build_work_list,
+    case_bucket,
 )
 
 
 def _flow(fid, **kw):
     base = {
-        "flow_run_id": fid, "task_id": None, "objective_lock": None,
-        "current_stage": None, "status": None, "created_at": "t0",
-        "updated_at": None, "parent_flow_run_id": None, "dispatched_by": None,
+        "flow_run_id": fid,
+        "task_id": None,
+        "objective_lock": None,
+        "current_stage": None,
+        "status": None,
+        "created_at": "t0",
+        "updated_at": None,
+        "parent_flow_run_id": None,
+        "dispatched_by": None,
         "dispatch_file": None,
     }
     base.update(kw)
@@ -31,6 +37,7 @@ def _flow(fid, **kw):
 
 
 # --- bucket derivation (authoritative fields only) -------------------------
+
 
 def test_case_bucket_from_status_and_stage():
     assert case_bucket(_flow("a", status="closed")) == "closed"
@@ -55,6 +62,7 @@ def test_bucket_membership():
 
 # --- A29 adversarial authority fixtures ------------------------------------
 
+
 def test_rework_status_buckets_as_blocked():
     # A29 terminal-failure seam writes status='blocked'; rework variants join it.
     assert case_bucket(_flow("a", status="blocked")) == "blocked"
@@ -77,11 +85,17 @@ def test_conflict_flow_summary_vs_task_link_is_not_silently_resolved():
     # so the UI has both authoritative truths — it does not silently override one.
     flow = _flow("case-1", current_stage="execution")  # summary: no terminal status
     links = [
-        {"entity_type": "task", "entity_id": "t-done", "role": "root_task",
-         "created_by": "system", "created_at": "t1", "metadata_json": None},
+        {
+            "entity_type": "task",
+            "entity_id": "t-done",
+            "role": "root_task",
+            "created_by": "system",
+            "created_at": "t1",
+            "metadata_json": None,
+        },
     ]
     detail = build_case_detail(flow, links, event_count=1)
-    assert detail["case"]["bucket"] == "active"        # summary rendered honestly
+    assert detail["case"]["bucket"] == "active"  # summary rendered honestly
     assert detail["ledger"]["tasks"][0]["entity_id"] == "t-done"  # task truth present
     assert detail["coverage"]["has_links"] is True
 
@@ -91,18 +105,22 @@ def test_unlinked_case_renders_empty_not_inferred():
     detail = build_case_detail(_flow("bare"), [], event_count=0)
     assert all(detail["ledger"][s] == [] for s in detail["ledger"])
     assert detail["coverage"] == {
-        "has_links": False, "has_events": False, "has_parent": False, "is_root": True,
+        "has_links": False,
+        "has_events": False,
+        "has_parent": False,
+        "is_root": True,
     }
 
 
 # --- work list -------------------------------------------------------------
 
+
 def test_build_work_list_counts_buckets():
     rows = [
-        _flow("a", current_stage="execution"),     # active
-        _flow("b", status="blocked"),              # blocked
-        _flow("c", status="closed"),               # closed
-        _flow("d"),                                # unknown
+        _flow("a", current_stage="execution"),  # active
+        _flow("b", status="blocked"),  # blocked
+        _flow("c", status="closed"),  # closed
+        _flow("d"),  # unknown
     ]
     model = build_work_list(rows)
     assert model["total"] == 4
@@ -116,6 +134,7 @@ def test_build_work_list_counts_buckets():
 
 
 # --- ledger grouping -------------------------------------------------------
+
 
 def test_build_case_ledger_groups_and_keeps_empty_sections():
     links = [
@@ -140,6 +159,7 @@ def test_build_case_ledger_empty_input():
 
 # --- detail ----------------------------------------------------------------
 
+
 def test_build_case_detail_coverage_and_lineage():
     flow = _flow("child", current_stage="execution", parent_flow_run_id="parent")
     parent = _flow("parent", current_stage="closure")
@@ -151,7 +171,10 @@ def test_build_case_detail_coverage_and_lineage():
     assert detail["parent"]["flow_run_id"] == "parent"
     assert detail["counts"] == {"links": 1, "events": 3, "children": 0}
     assert detail["coverage"] == {
-        "has_links": True, "has_events": True, "has_parent": True, "is_root": False,
+        "has_links": True,
+        "has_events": True,
+        "has_parent": True,
+        "is_root": False,
     }
 
 
@@ -166,6 +189,7 @@ def test_build_case_detail_root_with_no_links():
 
 # --- timeline --------------------------------------------------------------
 
+
 def test_build_case_timeline_orders_events_and_lists_evidence():
     events = [
         {"id": 1, "event_type": "flow.created", "actor": "system"},
@@ -179,6 +203,7 @@ def test_build_case_timeline_orders_events_and_lists_evidence():
 
 
 # --- graph -----------------------------------------------------------------
+
 
 def test_build_case_graph_nodes_and_edges():
     flow = _flow("me", current_stage="execution", parent_flow_run_id="dad")
@@ -198,6 +223,7 @@ def test_build_case_graph_nodes_and_edges():
 
 # --- [Cockpit] roster projection ------------------------------------------
 
+
 def _slink(sid, role):
     return {"entity_type": "session", "entity_id": sid, "role": role}
 
@@ -215,11 +241,22 @@ def test_is_agent_spawn_flags_claude_cli_only():
 def test_build_case_roster_sessions_tokens_and_totals():
     links = [_slink("mgr1", "manager"), _slink("wk1", "worker")]
     session_rows = {
-        "mgr1": {"backend": "claude", "status": "idle", "model": "sonnet",
-                 "machine_id": "", "updated_at": "t9",
-                 "last_result_summary": "reviewed T1"},
-        "wk1": {"backend": "claude", "status": "busy", "model": "opus",
-                "machine_id": "Horse", "updated_at": "t8", "last_summary": "building"},
+        "mgr1": {
+            "backend": "claude",
+            "status": "idle",
+            "model": "sonnet",
+            "machine_id": "",
+            "updated_at": "t9",
+            "last_result_summary": "reviewed T1",
+        },
+        "wk1": {
+            "backend": "claude",
+            "status": "busy",
+            "model": "opus",
+            "machine_id": "Horse",
+            "updated_at": "t8",
+            "last_summary": "building",
+        },
     }
     tokens = {
         "mgr1": {"input": 100, "output": 20, "cache_read": 5, "cache_creation": 0, "total": 120},
@@ -244,7 +281,9 @@ def test_build_case_roster_dedupes_dual_role_session():
     # flow_links unique key includes role, so one session can appear twice on a
     # case (manager + worker). It must render ONCE and its tokens count ONCE.
     links = [_slink("s1", "manager"), _slink("s1", "worker")]
-    tokens = {"s1": {"input": 100, "output": 100, "cache_read": 0, "cache_creation": 0, "total": 200}}
+    tokens = {
+        "s1": {"input": 100, "output": 100, "cache_read": 0, "cache_creation": 0, "total": 200}
+    }
     roster = build_case_roster("c", links, {}, tokens, {"s1": 2}, [])
     assert roster["counts"]["sessions"] == 1
     assert [s["session_id"] for s in roster["sessions"]] == ["s1"]
@@ -262,14 +301,34 @@ def test_build_case_roster_missing_session_row_is_honest():
 
 def test_build_case_roster_jobs_flags_and_running_count():
     jobs = [
-        {"id": "job_a", "label": "IGNITION_1", "command": "claude -p --model opus 'x'",
-         "session_id": "mgr1", "node_id": "gateway-host", "status": "running",
-         "started_at": "t1", "started_epoch": 1000.0, "finished_at": None,
-         "exit_code": None, "tail": None, "orphaned": 0},
-        {"id": "job_b", "label": "train", "command": "python train.py",
-         "session_id": "mgr1", "node_id": "gateway-host", "status": "lost",
-         "started_at": "t0", "started_epoch": 900.0, "finished_at": None,
-         "exit_code": None, "tail": "killed", "orphaned": 1},
+        {
+            "id": "job_a",
+            "label": "IGNITION_1",
+            "command": "claude -p --model opus 'x'",
+            "session_id": "mgr1",
+            "node_id": "gateway-host",
+            "status": "running",
+            "started_at": "t1",
+            "started_epoch": 1000.0,
+            "finished_at": None,
+            "exit_code": None,
+            "tail": None,
+            "orphaned": 0,
+        },
+        {
+            "id": "job_b",
+            "label": "train",
+            "command": "python train.py",
+            "session_id": "mgr1",
+            "node_id": "gateway-host",
+            "status": "lost",
+            "started_at": "t0",
+            "started_epoch": 900.0,
+            "finished_at": None,
+            "exit_code": None,
+            "tail": "killed",
+            "orphaned": 1,
+        },
     ]
     roster = build_case_roster("c", [], {}, {}, {}, jobs)
     assert roster["counts"] == {"sessions": 0, "jobs": 2, "running_jobs": 1}

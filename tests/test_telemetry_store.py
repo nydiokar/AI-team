@@ -16,10 +16,14 @@ def _events():
         "backend": "codex",
     }
     return [
-        build_event("turn.accepted", event_time=start, observed_time=start,
-                    attributes={"task_id": "turn_store", "source": "test"}, **common),
-        build_event("turn.started", event_time=start, observed_time=start,
-                    attributes={}, **common),
+        build_event(
+            "turn.accepted",
+            event_time=start,
+            observed_time=start,
+            attributes={"task_id": "turn_store", "source": "test"},
+            **common,
+        ),
+        build_event("turn.started", event_time=start, observed_time=start, attributes={}, **common),
         build_event(
             "invocation.created",
             event_time=start,
@@ -58,9 +62,9 @@ def test_schema_migration_creates_telemetry_tables(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     names = {
         row[0]
-        for row in db._conn().execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
+        for row in db._conn()
+        .execute("SELECT name FROM sqlite_master WHERE type='table'")
+        .fetchall()
     }
     assert {
         "llm_turns",
@@ -71,8 +75,7 @@ def test_schema_migration_creates_telemetry_tables(tmp_path):
         "llm_events",
     }.issubset(names)
     event_columns = {
-        row[1]
-        for row in db._conn().execute("PRAGMA table_info(llm_events)").fetchall()
+        row[1] for row in db._conn().execute("PRAGMA table_info(llm_events)").fetchall()
     }
     assert "clock_quality" in event_columns
 
@@ -94,37 +97,75 @@ def test_list_model_usage_groups_all_models_and_keeps_per_model_peak(tmp_path):
         }
         return [
             build_event("turn.started", event_time=at, observed_time=at, attributes={}, **common),
-            build_event("invocation.created", event_time=at, observed_time=at,
-                        invocation_id=invocation_id,
-                        attributes={"attempt": 1, "spawn_reason": "initial", "action": "run_oneoff"},
-                        **common),
-            build_event("model.request.usage", event_time=at + timedelta(seconds=1),
-                        observed_time=at + timedelta(seconds=1), invocation_id=invocation_id,
-                        model_request_id=f"{invocation_id}:mr:1",
-                        attributes={"sequence": 1, "input_tokens": input_tokens,
-                                    "output_tokens": 2, "usage_granularity": "request",
-                                    "usage_source": "fixture", "usage_coverage": "complete",
-                                    "work_category": "primary"}, **common),
-            build_event("model.request.usage", event_time=at + timedelta(seconds=1),
-                        observed_time=at + timedelta(seconds=1), invocation_id=invocation_id,
-                        attributes={"input_tokens": 999, "output_tokens": 999,
-                                    "usage_granularity": "invocation_total",
-                                    "usage_source": "aggregate_fixture",
-                                    "usage_coverage": "aggregate_only",
-                                    "work_category": "primary"}, **common),
-            build_event("turn.completed", event_time=at + timedelta(seconds=2),
-                        observed_time=at + timedelta(seconds=2), invocation_id=invocation_id,
-                        attributes={"status": "success", "timeout_status": "none", "exit_code": 0},
-                        **common),
+            build_event(
+                "invocation.created",
+                event_time=at,
+                observed_time=at,
+                invocation_id=invocation_id,
+                attributes={"attempt": 1, "spawn_reason": "initial", "action": "run_oneoff"},
+                **common,
+            ),
+            build_event(
+                "model.request.usage",
+                event_time=at + timedelta(seconds=1),
+                observed_time=at + timedelta(seconds=1),
+                invocation_id=invocation_id,
+                model_request_id=f"{invocation_id}:mr:1",
+                attributes={
+                    "sequence": 1,
+                    "input_tokens": input_tokens,
+                    "output_tokens": 2,
+                    "usage_granularity": "request",
+                    "usage_source": "fixture",
+                    "usage_coverage": "complete",
+                    "work_category": "primary",
+                },
+                **common,
+            ),
+            build_event(
+                "model.request.usage",
+                event_time=at + timedelta(seconds=1),
+                observed_time=at + timedelta(seconds=1),
+                invocation_id=invocation_id,
+                attributes={
+                    "input_tokens": 999,
+                    "output_tokens": 999,
+                    "usage_granularity": "invocation_total",
+                    "usage_source": "aggregate_fixture",
+                    "usage_coverage": "aggregate_only",
+                    "work_category": "primary",
+                },
+                **common,
+            ),
+            build_event(
+                "turn.completed",
+                event_time=at + timedelta(seconds=2),
+                observed_time=at + timedelta(seconds=2),
+                invocation_id=invocation_id,
+                attributes={"status": "success", "timeout_status": "none", "exit_code": 0},
+                **common,
+            ),
         ]
 
     store.insert_events(turn_events("model_turn_1", "model_inv_1", "gpt-6.2-sol", start, 80))
-    store.insert_events(turn_events(
-        "model_turn_2", "model_inv_2", "gpt-6.2-sol", start + timedelta(seconds=10), 120,
-    ))
-    store.insert_events(turn_events(
-        "model_turn_3", "model_inv_3", "future-codex-model", start + timedelta(seconds=20), 25,
-    ))
+    store.insert_events(
+        turn_events(
+            "model_turn_2",
+            "model_inv_2",
+            "gpt-6.2-sol",
+            start + timedelta(seconds=10),
+            120,
+        )
+    )
+    store.insert_events(
+        turn_events(
+            "model_turn_3",
+            "model_inv_3",
+            "future-codex-model",
+            start + timedelta(seconds=20),
+            25,
+        )
+    )
 
     usage = store.list_model_usage(backend="codex", aggregation="peak")
 
@@ -154,10 +195,13 @@ def test_lifecycle_repair_also_removes_fabricated_start_on_withdrawn_history(tmp
     db = MeshDB(str(tmp_path / "withdrawn.db"))
     store = TelemetryStore(db)
     accepted = _events()[0]
-    complete = accepted.model_copy(update={
-        "event_id": "withdrawn-event", "event_name": "turn.completed",
-        "attributes": {"status": "withdrawn"},
-    })
+    complete = accepted.model_copy(
+        update={
+            "event_id": "withdrawn-event",
+            "event_name": "turn.completed",
+            "attributes": {"status": "withdrawn"},
+        }
+    )
     store.insert_events([accepted, complete])
     with db._write() as conn:
         conn.execute("UPDATE llm_turns SET projection_version=1, started_at=created_at")
@@ -234,9 +278,7 @@ def test_reconcile_closes_stale_turn_from_terminal_mesh_task(tmp_path):
     }
     store.insert_events(
         [
-            build_event(
-                "turn.started", event_time=start, observed_time=start, **common
-            ),
+            build_event("turn.started", event_time=start, observed_time=start, **common),
             build_event(
                 "invocation.created",
                 event_time=start,
@@ -398,10 +440,7 @@ def test_context_growth_between_turns_requires_backend_session_continuity(tmp_pa
     )
     third = store.get_turn("turn_context_3")
     assert third["metrics"]["context_growth_between_turns"] is None
-    assert (
-        third["metrics"]["context_discontinuity_reason"]
-        == "backend_session_changed"
-    )
+    assert third["metrics"]["context_discontinuity_reason"] == "backend_session_changed"
 
 
 def test_retention_prunes_events_then_deletes_expired_summaries(tmp_path):
@@ -418,9 +457,7 @@ def test_retention_prunes_events_then_deletes_expired_summaries(tmp_path):
             "backend": "codex",
         }
         return [
-            build_event(
-                "turn.started", event_time=at, observed_time=at, **common
-            ),
+            build_event("turn.started", event_time=at, observed_time=at, **common),
             build_event(
                 "turn.completed",
                 event_time=at + timedelta(seconds=1),
@@ -434,12 +471,8 @@ def test_retention_prunes_events_then_deletes_expired_summaries(tmp_path):
             ),
         ]
 
-    store.insert_events(
-        terminal_events("turn_prune_events", now - timedelta(days=40))
-    )
-    store.insert_events(
-        terminal_events("turn_delete_summary", now - timedelta(days=200))
-    )
+    store.insert_events(terminal_events("turn_prune_events", now - timedelta(days=40)))
+    store.insert_events(terminal_events("turn_delete_summary", now - timedelta(days=200)))
     preserved_metrics = store.get_turn("turn_prune_events")["metrics"]
 
     result = store.cleanup(
@@ -490,9 +523,7 @@ def test_ordinary_aggregate_turn_has_process_and_unknown_request_granularity(tmp
     }
     store.insert_events(
         [
-            build_event(
-                "turn.started", event_time=start, observed_time=start, **common
-            ),
+            build_event("turn.started", event_time=start, observed_time=start, **common),
             build_event(
                 "invocation.created",
                 event_time=start,

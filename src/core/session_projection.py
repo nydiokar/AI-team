@@ -4,6 +4,7 @@ The adapter deliberately retains the legacy Session dataclass parser's tolerance
 model_construct prevents Pydantic coercion/rejection from changing visible rows.
 Status and cache-count parsing still reject exactly where the full parser does.
 """
+
 from __future__ import annotations
 
 import json

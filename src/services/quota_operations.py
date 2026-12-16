@@ -1,4 +1,5 @@
 """Bounded provider operations shared by the carrier and local execution."""
+
 from __future__ import annotations
 
 import asyncio
@@ -71,7 +72,8 @@ class ClaudeQuotaOperations:
         quota = config.quota
         self.key = quota.claude_principal_key
         self.adapter = ClaudeGetUsageQuotaAdapter(
-            principal_key=self.key, cli_path=config.claude.sdk_cli_path,
+            principal_key=self.key,
+            cli_path=config.claude.sdk_cli_path,
             timeout_sec=min(quota.claude_get_usage_timeout_sec, timeout_sec),
             activation_model=model or quota.prewarm_model,
         )
@@ -86,8 +88,13 @@ class ClaudeQuotaOperations:
         if result.get("ok"):
             error = ""
         uncertain = error == "TimeoutError"
-        return QuotaReceipt(ok=bool(result.get("ok")), error=error, usd=result.get("usd"),
-                            uncertain=uncertain, quiet=not uncertain)
+        return QuotaReceipt(
+            ok=bool(result.get("ok")),
+            error=error,
+            usd=result.get("usd"),
+            uncertain=uncertain,
+            quiet=not uncertain,
+        )
 
     async def quiet(self, run_id: str) -> bool:
         from src.services.claude_usage_control import claude_quota_turn_quiet
@@ -114,7 +121,10 @@ class CodexQuotaOperations:
         from src.services.claude_usage_control import QUOTA_ACTIVATION_PROMPT
 
         result = await asyncio.to_thread(
-            self.backend.prewarm_quota, run_id, QUOTA_ACTIVATION_PROMPT, self.timeout_sec,
+            self.backend.prewarm_quota,
+            run_id,
+            QUOTA_ACTIVATION_PROMPT,
+            self.timeout_sec,
         )
         return QuotaReceipt.model_validate({"quiet": not result.get("uncertain"), **result})
 
@@ -129,8 +139,11 @@ _PROVIDER_OPERATIONS: dict[str, type[ClaudeQuotaOperations] | type[CodexQuotaOpe
 
 
 async def execute_quota_operation(
-    run_id: str, operation: QuotaOperation, backends: dict[str, Any],
-    *, local: bool = False,
+    run_id: str,
+    operation: QuotaOperation,
+    backends: dict[str, Any],
+    *,
+    local: bool = False,
 ) -> QuotaReceipt:
     spec = spec_for_provider(operation.provider)
     factory = _PROVIDER_OPERATIONS.get(operation.provider)
@@ -158,16 +171,29 @@ async def execute_quota_operation(
     # The configured key stays on the carrier. The controller already indexes
     # historical telemetry by this provider-scoped hash.
     if runtime.key.strip():
-        principal = QuotaPrincipal(principal.provider, principal.principal_hash,
-                                   f"{principal.provider}-configured", principal.authentication_mode)
-    return QuotaReceipt(ok=True, quiet=quiet, evidence=QuotaEvidence(
-        principal=principal, capability=capability, buckets=buckets, snapshots=samples, active=active,
-        primary_eligible=runtime.primary_eligible,
-    ))
+        principal = QuotaPrincipal(
+            principal.provider,
+            principal.principal_hash,
+            f"{principal.provider}-configured",
+            principal.authentication_mode,
+        )
+    return QuotaReceipt(
+        ok=True,
+        quiet=quiet,
+        evidence=QuotaEvidence(
+            principal=principal,
+            capability=capability,
+            buckets=buckets,
+            snapshots=samples,
+            active=active,
+            primary_eligible=runtime.primary_eligible,
+        ),
+    )
 
 
 class ReportedQuotaAdapter:
     """Feed a carrier's immutable observation through the existing canonical ingest."""
+
     def __init__(self, evidence: QuotaEvidence) -> None:
         self.evidence = evidence
         self.provider = evidence.principal.provider

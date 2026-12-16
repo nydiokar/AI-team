@@ -1,17 +1,26 @@
+import asyncio
+import shutil
+import uuid
+from datetime import datetime
+from pathlib import Path
+
 from src.backends import claude_code
 from src.backends.claude_code import ClaudeCodeBackend
 from src.backends.claude_driver import SALVAGE_ERROR_BANNER
+from src.core.interfaces import (
+    ExecutionResult,
+    SessionStatus,
+    Task,
+    TaskPriority,
+    TaskResult,
+    TaskStatus,
+    TaskType,
+)
 from src.orchestrator import (
     TaskOrchestrator,
-    _session_status_after_result,
     _reclassify_salvaged_turn_success,
+    _session_status_after_result,
 )
-from src.core.interfaces import ExecutionResult, Task, TaskType, TaskPriority, TaskStatus, TaskResult, SessionStatus
-import asyncio
-from datetime import datetime
-from pathlib import Path
-import shutil
-import uuid
 
 
 def test_parse_prefers_plain_text_output_for_session_turns():
@@ -149,7 +158,10 @@ def test_short_failure_reason_distills_rate_limit_from_stream_json():
         return_code=1,
     )
 
-    assert TaskOrchestrator._short_failure_reason(result) == "Claude usage limit reached — resets 11pm (Europe/Kiev)"
+    assert (
+        TaskOrchestrator._short_failure_reason(result)
+        == "Claude usage limit reached — resets 11pm (Europe/Kiev)"
+    )
 
 
 def test_classify_error_detects_rate_limit_event_from_stream_json():
@@ -285,7 +297,9 @@ def test_salvaged_detection_survives_gateway_reclassification_and_committed_work
         success=False,
         output=f"{SALVAGE_ERROR_BANNER}\n\n---\n\n"
         "I need to verify the eviction decision ... the oldest note is at line 419.",
-        errors=["[Horse] [ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
+        errors=[
+            "[Horse] [ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
+        ],
         files_modified=[],
         execution_time=412.0,
         timestamp=datetime.now().isoformat(),
@@ -361,7 +375,7 @@ def test_text_only_usage_limit_reaches_the_session_layer_as_a_quota_pause():
         files_modified=[],
         execution_time=10.0,
         timestamp=datetime.now().isoformat(),
-        raw_stdout='',
+        raw_stdout="",
         raw_stderr="",
         return_code=1,
     )
@@ -397,7 +411,9 @@ def test_reclassify_salvaged_turn_success_flips_success_true():
     assert result.success is True
     # Audit trail (original error signal) must survive the flip untouched.
     assert result.error_class == "backend_error"
-    assert result.errors == ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"]
+    assert result.errors == [
+        "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
+    ]
     assert result.output.startswith(SALVAGE_ERROR_BANNER)
 
 
@@ -477,6 +493,7 @@ def test_short_failure_reason_handles_session_limit_phrasing():
 def test_recover_stale_busy_session_marks_error_and_notifies(monkeypatch):
     root = Path.cwd() / ".test_session_artifacts" / uuid.uuid4().hex[:8]
     from config import config
+
     try:
         results_dir = root / "results"
         summaries_dir = root / "summaries"
@@ -490,8 +507,16 @@ def test_recover_stale_busy_session_marks_error_and_notifies(monkeypatch):
         monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
 
         import src.services.session_store as session_store_module
-        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False)
-        monkeypatch.setattr(session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json", raising=False)
+
+        monkeypatch.setattr(
+            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
+        )
+        monkeypatch.setattr(
+            session_store_module,
+            "_BINDINGS_FILE",
+            state_dir / "telegram" / "active_bindings.json",
+            raising=False,
+        )
 
         orch = TaskOrchestrator()
         session = orch.session_store.create("codex", str(root), telegram_chat_id=1, owner_user_id=2)
@@ -503,7 +528,9 @@ def test_recover_stale_busy_session_marks_error_and_notifies(monkeypatch):
 
         class _FakeTelegram:
             async def notify_completion(self, task_id, summary, success=True, chat_id=None):
-                captured.append({"task_id": task_id, "summary": summary, "success": success, "chat_id": chat_id})
+                captured.append(
+                    {"task_id": task_id, "summary": summary, "success": success, "chat_id": chat_id}
+                )
 
         orch.telegram_interface = _FakeTelegram()
 
@@ -531,6 +558,7 @@ def test_recover_paused_pinned_hold_becomes_honest_terminal(monkeypatch):
     bare ERROR, and no spurious 'interrupted' completion notification."""
     root = Path.cwd() / ".test_session_artifacts" / uuid.uuid4().hex[:8]
     from config import config
+
     try:
         results_dir = root / "results"
         summaries_dir = root / "summaries"
@@ -544,11 +572,21 @@ def test_recover_paused_pinned_hold_becomes_honest_terminal(monkeypatch):
         monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
 
         import src.services.session_store as session_store_module
-        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False)
-        monkeypatch.setattr(session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json", raising=False)
+
+        monkeypatch.setattr(
+            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
+        )
+        monkeypatch.setattr(
+            session_store_module,
+            "_BINDINGS_FILE",
+            state_dir / "telegram" / "active_bindings.json",
+            raising=False,
+        )
 
         orch = TaskOrchestrator()
-        session = orch.session_store.create("claude", str(root), telegram_chat_id=1, owner_user_id=2)
+        session = orch.session_store.create(
+            "claude", str(root), telegram_chat_id=1, owner_user_id=2
+        )
         session.status = SessionStatus.PAUSED_PINNED_NODE_OFFLINE
         session.machine_id = "remote-worker-01"
         orch.session_store.save(session)
@@ -624,6 +662,7 @@ def test_format_file_change_lines_includes_type_and_stats():
 def test_write_artifacts_include_session_metadata_and_archive_copy(monkeypatch):
     root = Path.cwd() / ".test_session_artifacts" / uuid.uuid4().hex[:8]
     from config import config
+
     try:
         results_dir = root / "results"
         summaries_dir = root / "summaries"
@@ -637,11 +676,21 @@ def test_write_artifacts_include_session_metadata_and_archive_copy(monkeypatch):
         monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
 
         import src.services.session_store as session_store_module
-        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False)
-        monkeypatch.setattr(session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json", raising=False)
+
+        monkeypatch.setattr(
+            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
+        )
+        monkeypatch.setattr(
+            session_store_module,
+            "_BINDINGS_FILE",
+            state_dir / "telegram" / "active_bindings.json",
+            raising=False,
+        )
 
         orch = TaskOrchestrator()
-        session = orch.session_store.create("claude", str(root), telegram_chat_id=1, owner_user_id=2)
+        session = orch.session_store.create(
+            "claude", str(root), telegram_chat_id=1, owner_user_id=2
+        )
         session.backend_session_id = "backend-123"
         orch.session_store.save(session)
 
@@ -656,7 +705,11 @@ def test_write_artifacts_include_session_metadata_and_archive_copy(monkeypatch):
             prompt="Inspect",
             success_criteria=[],
             context="",
-            metadata={"session_id": session.session_id, "cwd": str(root), "source": "telegram_session"},
+            metadata={
+                "session_id": session.session_id,
+                "cwd": str(root),
+                "source": "telegram_session",
+            },
         )
         result = TaskResult(
             task_id=task.id,
@@ -697,6 +750,7 @@ def test_failed_worker_result_commits_native_identity_for_next_resume(tmp_path):
     """A failed native turn can still establish its resume identity. The
     managed completion transaction persists it without gateway-local execution."""
     from types import SimpleNamespace
+
     from src.control.db import MeshDB
     from src.control.turn_queue import ManagedTurnOwnership
     from src.core.interfaces import Session
@@ -705,42 +759,79 @@ def test_failed_worker_result_commits_native_identity_for_next_resume(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     try:
         session = Session(
-            session_id="failed-native", backend="claude", repo_path=str(tmp_path),
-            status=SessionStatus.IDLE, created_at="2026-11-02T12:00:00Z",
-            updated_at="2026-11-02T12:00:00Z", backend_session_id="stable-session-id",
+            session_id="failed-native",
+            backend="claude",
+            repo_path=str(tmp_path),
+            status=SessionStatus.IDLE,
+            created_at="2026-11-02T12:00:00Z",
+            updated_at="2026-11-02T12:00:00Z",
+            backend_session_id="stable-session-id",
             machine_id="worker-a",
         )
-        db.upsert_node(node_id="worker-a", tailscale_ip="127.0.0.1", api_port=9001,
-                       backends=["claude"], max_concurrent=1, incarnation_id="inc-a")
+        db.upsert_node(
+            node_id="worker-a",
+            tailscale_ip="127.0.0.1",
+            api_port=9001,
+            backends=["claude"],
+            max_concurrent=1,
+            incarnation_id="inc-a",
+        )
         db.upsert_session(session)
         db.enroll_session(session.session_id)
         db.enqueue_turn(
-            task_id="failed-turn", session_id=session.session_id, backend="claude",
-            machine_id="worker-a", action="resume_session", payload={"prompt": "Inspect"},
-            turn_source="human", turn_kind="instruction",
+            task_id="failed-turn",
+            session_id=session.session_id,
+            backend="claude",
+            machine_id="worker-a",
+            action="resume_session",
+            payload={"prompt": "Inspect"},
+            turn_source="human",
+            turn_kind="instruction",
         )
         db.activate_turn("failed-turn")
         claim = db.claim_turn("failed-turn", "worker-a", "worker_daemon", "inc-a")
         db.start_turn("failed-turn", str(claim), "inc-a")
         failing = ExecutionResult(
-            success=False, output="", backend_session_id="native-from-failed-turn",
-            errors=["Claude exited with code 1"], return_code=1,
+            success=False,
+            output="",
+            backend_session_id="native-from-failed-turn",
+            errors=["Claude exited with code 1"],
+            return_code=1,
         )
         backend = SimpleNamespace(resume_session=lambda *args, **kwargs: failing)
-        row = {"id": "failed-turn", "session_id": session.session_id, "backend": "claude",
-               "action": "resume_session", "payload": {"prompt": "Inspect", "session": {
-                   "session_id": session.session_id, "backend": "claude", "repo_path": str(tmp_path),
-                   "backend_session_id": session.backend_session_id,
-               }}}
+        row = {
+            "id": "failed-turn",
+            "session_id": session.session_id,
+            "backend": "claude",
+            "action": "resume_session",
+            "payload": {
+                "prompt": "Inspect",
+                "session": {
+                    "session_id": session.session_id,
+                    "backend": "claude",
+                    "repo_path": str(tmp_path),
+                    "backend_session_id": session.backend_session_id,
+                },
+            },
+        }
         ownership = ManagedTurnOwnership(
-            task_id="failed-turn", session_id=session.session_id, node_id="worker-a",
-            incarnation_id="inc-a", claim_token=str(claim), turn_uuid="uuid-failed",
+            task_id="failed-turn",
+            session_id=session.session_id,
+            node_id="worker-a",
+            incarnation_id="inc-a",
+            claim_token=str(claim),
+            turn_uuid="uuid-failed",
         )
         result = asyncio.run(_execute_task(row, {"claude": backend}, ownership=ownership))
         assert result["success"] is False
         assert result["errors"] == ["Claude exited with code 1"]
-        db.complete_turn("failed-turn", str(claim), result, status="failed",
-                         native_session_id=result["backend_session_id"])
+        db.complete_turn(
+            "failed-turn",
+            str(claim),
+            result,
+            status="failed",
+            native_session_id=result["backend_session_id"],
+        )
         reloaded = db.get_session(session.session_id)
         assert reloaded["backend_session_id"] == "native-from-failed-turn"
         assert db.get_active_turn(session.session_id) is None
@@ -752,6 +843,7 @@ def test_missing_backend_conversation_does_not_create_an_unowned_retry(tmp_path)
     """The retired gateway path silently recreated missing conversations. A
     claimed carrier attempt returns its failure once; recovery belongs to the queue."""
     from types import SimpleNamespace
+
     from src.control.turn_queue import ManagedTurnOwnership
     from src.worker.agent import _execute_task
 
@@ -760,27 +852,46 @@ def test_missing_backend_conversation_does_not_create_an_unowned_retry(tmp_path)
     def resume(session, prompt, *, turn, **kwargs):
         calls.append((session.backend_session_id, turn.turn_uuid))
         return ExecutionResult(
-            success=False, output="", backend_session_id=session.backend_session_id,
+            success=False,
+            output="",
+            backend_session_id=session.backend_session_id,
             errors=["No conversation found with session ID: stale-session-id"],
-            error_class="session_lost", return_code=1,
+            error_class="session_lost",
+            return_code=1,
         )
 
     def create(*args, **kwargs):
         raise AssertionError("carrier must not create a second unowned attempt")
 
-    row = {"id": "lost-turn", "session_id": "lost-session", "backend": "claude",
-           "action": "resume_session", "payload": {"prompt": "Inspect", "session": {
-               "session_id": "lost-session", "backend": "claude", "repo_path": str(tmp_path),
-               "backend_session_id": "stale-session-id",
-           }}}
+    row = {
+        "id": "lost-turn",
+        "session_id": "lost-session",
+        "backend": "claude",
+        "action": "resume_session",
+        "payload": {
+            "prompt": "Inspect",
+            "session": {
+                "session_id": "lost-session",
+                "backend": "claude",
+                "repo_path": str(tmp_path),
+                "backend_session_id": "stale-session-id",
+            },
+        },
+    }
     ownership = ManagedTurnOwnership(
-        task_id="lost-turn", session_id="lost-session", node_id="worker-a",
-        claim_token="token", turn_uuid="uuid-lost",
+        task_id="lost-turn",
+        session_id="lost-session",
+        node_id="worker-a",
+        claim_token="token",
+        turn_uuid="uuid-lost",
     )
-    result = asyncio.run(_execute_task(
-        row, {"claude": SimpleNamespace(resume_session=resume, create_session=create)},
-        ownership=ownership,
-    ))
+    result = asyncio.run(
+        _execute_task(
+            row,
+            {"claude": SimpleNamespace(resume_session=resume, create_session=create)},
+            ownership=ownership,
+        )
+    )
     assert result["success"] is False
     assert result["error_class"] == "session_lost"
     assert result["backend_session_id"] == "stale-session-id"

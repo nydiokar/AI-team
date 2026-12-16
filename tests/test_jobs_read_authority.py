@@ -1,4 +1,5 @@
 """Controller jobs authority, real SQL budget and bounded HTTP failures (offline)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -55,8 +56,10 @@ def test_controller_two_selects_no_http_or_session_loads(controller, monkeypatch
 def test_controller_ownership_filter_and_full_response_contract(controller, monkeypatch) -> None:
     db = get_db()
     with db._write() as conn:
-        conn.execute("INSERT INTO sessions (session_id,backend,repo_path,status,created_at,updated_at) "
-                     "VALUES ('owner','claude','/repo','closed','1','1')")
+        conn.execute(
+            "INSERT INTO sessions (session_id,backend,repo_path,status,created_at,updated_at) "
+            "VALUES ('owner','claude','/repo','closed','1','1')"
+        )
     owners = [None, "", "  ", "missing", "json-only", "owner"]
     for i, sid in enumerate(owners):
         db.register_job(job_id=f"j{i}", node_id="n", label="job", session_id=sid)
@@ -67,13 +70,22 @@ def test_controller_ownership_filter_and_full_response_contract(controller, monk
     # override the controller database's ownership, nor require a file load.
     controller.session_store.get = Mock(return_value=object())
     actual = controller.list_watched_jobs(limit=50)
-    assert actual == {"running": db.list_jobs(status="running", limit=50),
-                      "recent": db.list_jobs(limit=50)}
+    assert actual == {
+        "running": db.list_jobs(status="running", limit=50),
+        "recent": db.list_jobs(limit=50),
+    }
     assert {j["id"]: j["orphaned"] for j in actual["recent"]} == {
-        "j0": 0, "j1": 1, "j2": 1, "j3": 1, "j4": 1, "j5": 0,
+        "j0": 0,
+        "j1": 1,
+        "j2": 1,
+        "j3": 1,
+        "j4": 1,
+        "j5": 0,
     }
     # Newer owned job must not consume the unowned limit. recent includes done.
-    assert [j["id"] for j in controller.list_watched_jobs(limit=2, ownership="unowned")["recent"]] == ["j4", "j3"]
+    assert [
+        j["id"] for j in controller.list_watched_jobs(limit=2, ownership="unowned")["recent"]
+    ] == ["j4", "j3"]
     scoped = controller.list_watched_jobs(session_id="owner")
     assert [j["id"] for j in scoped["running"]] == ["j5"]
     assert scoped["running"] == scoped["recent"]
@@ -81,15 +93,25 @@ def test_controller_ownership_filter_and_full_response_contract(controller, monk
 
 
 @pytest.mark.parametrize("mode,orphaned", [("controller", 1), ("federated", 0)])
-def test_json_only_owner_is_an_explicit_mode_difference(controller, monkeypatch, tmp_path, mode, orphaned) -> None:
+def test_json_only_owner_is_an_explicit_mode_difference(
+    controller, monkeypatch, tmp_path, mode, orphaned
+) -> None:
     from src.services import session_store
 
     monkeypatch.setattr(config.mesh, "jobs_read_mode", mode)
     monkeypatch.setattr(session_store, "_SESSIONS_DIR", tmp_path)
-    (tmp_path / "json-only.json").write_text(json.dumps({
-        "session_id": "json-only", "backend": "claude", "repo_path": "/repo",
-        "status": "idle", "created_at": "1", "updated_at": "1",
-    }))
+    (tmp_path / "json-only.json").write_text(
+        json.dumps(
+            {
+                "session_id": "json-only",
+                "backend": "claude",
+                "repo_path": "/repo",
+                "status": "idle",
+                "created_at": "1",
+                "updated_at": "1",
+            }
+        )
+    )
     controller.session_store = session_store.SessionStore()
     controller._cached_remote_watched_jobs = Mock(return_value={"running": [], "recent": []})
     get_db().register_job(job_id="json-job", node_id="n", label="job", session_id="json-only")
@@ -115,7 +137,9 @@ def test_default_controller_mode_does_not_follow_controller_url(monkeypatch) -> 
     assert Config().mesh.jobs_read_mode == "controller"
 
 
-@pytest.mark.parametrize("mode,url,token", [("auto", "url", "t"), ("federated", "", "t"), ("federated", "url", "")])
+@pytest.mark.parametrize(
+    "mode,url,token", [("auto", "url", "t"), ("federated", "", "t"), ("federated", "url", "")]
+)
 def test_invalid_jobs_configuration_fails_startup(monkeypatch, mode, url, token) -> None:
     monkeypatch.setenv("JOBS_READ_MODE", mode)
     monkeypatch.setenv("CONTROLLER_URL", url)
@@ -139,7 +163,9 @@ def test_jobs_api_unavailable_is_503(controller, monkeypatch, facade, failure) -
         getter = lambda: None
     elif failure == "query":
         database = get_db()
-        monkeypatch.setattr(database, "list_jobs", Mock(side_effect=sqlite3.OperationalError("query failed")))
+        monkeypatch.setattr(
+            database, "list_jobs", Mock(side_effect=sqlite3.OperationalError("query failed"))
+        )
         getter = lambda: database
     else:
         getter = Mock(side_effect=sqlite3.OperationalError("private database path"))
@@ -166,11 +192,16 @@ def test_federated_api_requires_union_facade(controller, monkeypatch) -> None:
     assert response.json() == {"detail": "jobs_unavailable"}
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=51", "limit=x", "ownership=invalid", "session_id=" + "s" * 1025])
+@pytest.mark.parametrize(
+    "query", ["limit=0", "limit=51", "limit=x", "ownership=invalid", "session_id=" + "s" * 1025]
+)
 def test_jobs_api_rejects_malformed_bounds_before_read(controller, monkeypatch, query) -> None:
     client = _client(monkeypatch, controller)
     controller.list_watched_jobs = Mock(side_effect=AssertionError("must reject before read"))
-    assert client.get(f"/api/jobs?{query}", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 422
+    assert (
+        client.get(f"/api/jobs?{query}", headers={"Authorization": f"Bearer {TOKEN}"}).status_code
+        == 422
+    )
 
 
 def test_jobs_api_bound_holds_through_serialization_and_releases(controller, monkeypatch) -> None:
@@ -198,7 +229,10 @@ def test_jobs_api_bound_holds_through_serialization_and_releases(controller, mon
     monkeypatch.setattr(monitoring.JSONResponse, "render", render)
     controller.list_watched_jobs = Mock(return_value={"running": [], "recent": []})
     with ThreadPoolExecutor(max_workers=4) as pool:
-        requests = [pool.submit(client.get, "/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}) for _ in range(4)]
+        requests = [
+            pool.submit(client.get, "/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"})
+            for _ in range(4)
+        ]
         try:
             assert entered.wait(10)
             for _ in range(96):
@@ -219,7 +253,9 @@ def test_jobs_api_bound_holds_through_serialization_and_releases(controller, mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["controller", "federated"])
-async def test_completion_fetch_is_off_loop_and_uses_selected_source(controller, monkeypatch, mode) -> None:
+async def test_completion_fetch_is_off_loop_and_uses_selected_source(
+    controller, monkeypatch, mode
+) -> None:
     import src.control.db as db_mod
 
     monkeypatch.setattr(config.mesh, "jobs_read_mode", mode)
@@ -237,9 +273,11 @@ async def test_completion_fetch_is_off_loop_and_uses_selected_source(controller,
 
     def get_database() -> SimpleNamespace:
         threads.append(threading.get_ident())
-        return SimpleNamespace(stage_local_job_completions=fetch,
-                               stage_job_completions=lambda *args: None,
-                               pending_job_completions=lambda **kwargs: [])
+        return SimpleNamespace(
+            stage_local_job_completions=fetch,
+            stage_job_completions=lambda *args: None,
+            pending_job_completions=lambda **kwargs: [],
+        )
 
     def remote(cursor: str) -> dict:
         threads.append(threading.get_ident())
@@ -250,6 +288,7 @@ async def test_completion_fetch_is_off_loop_and_uses_selected_source(controller,
     controller._remote_job_completion_page = remote
     poll = asyncio.create_task(controller._poll_job_completions_once())
     try:
+
         async def heartbeat() -> None:
             while not entered.is_set():
                 await asyncio.sleep(0.001)
@@ -270,7 +309,9 @@ async def test_completion_fetch_is_off_loop_and_uses_selected_source(controller,
 
 
 @pytest.mark.asyncio
-async def test_completion_reader_obtains_a_thread_local_sqlite_connection(controller, monkeypatch) -> None:
+async def test_completion_reader_obtains_a_thread_local_sqlite_connection(
+    controller, monkeypatch
+) -> None:
     db = get_db()
     loop_connection = db._conn()
     db.register_job(job_id="terminal", node_id="n", label="job")
@@ -290,7 +331,9 @@ async def test_completion_reader_obtains_a_thread_local_sqlite_connection(contro
 
 
 @pytest.mark.asyncio
-async def test_federated_completion_requires_durable_local_receipts(controller, monkeypatch) -> None:
+async def test_federated_completion_requires_durable_local_receipts(
+    controller, monkeypatch
+) -> None:
     import src.control.db as db_mod
 
     monkeypatch.setattr(config.mesh, "jobs_read_mode", "federated")

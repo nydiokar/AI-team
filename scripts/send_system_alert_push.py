@@ -8,6 +8,7 @@ the same encryption, VAPID signing, and gone-subscription handling as every
 other push the app sends — never a hand-rolled HTTP call. Best-effort: must
 never raise into the caller, so a caller can always safely background it.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -38,7 +39,11 @@ def main() -> int:
         try:
             svc = PushService(config, db)
             payload = build_task_payload(
-                title=args.title, body=args.body, task_id=None, session_id=None, url=args.url,
+                title=args.title,
+                body=args.body,
+                task_id=None,
+                session_id=None,
+                url=args.url,
             )
             asyncio.run(svc.fanout(payload))
         finally:

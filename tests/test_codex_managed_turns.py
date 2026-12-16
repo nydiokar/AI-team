@@ -9,10 +9,8 @@ status, die before the response or mid-turn, and hold a turn so a late result
 arrives after the managed deadline. No model provider is reachable: the paid
 codex CLI is never invoked.
 """
-from __future__ import annotations
 
-from functools import partial
-from tests.turn_control_helpers import session_turn, session_compaction
+from __future__ import annotations
 
 import json
 import os
@@ -35,8 +33,9 @@ from src.backends.codex_native import CodexBackend
 from src.backends.codex_ownership import CodexOwnership
 from src.control.turn_queue import ManagedTurnOwnership
 from src.core.interfaces import Session, SessionStatus
-from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
 from src.core.process_utils import process_gone_proof, process_identity
+from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
+from tests.turn_control_helpers import session_compaction, session_turn
 
 FAKE_APP_SERVER = r'''#!/usr/bin/env python3
 """Fake `codex app-server --stdio` (JSON-RPC lines). Control file is re-read
@@ -250,9 +249,15 @@ class Harness(SimpleNamespace):
         Path(self.release_path).write_text("go")
 
     def session(self, sid: str = "sess-1", native: str = "") -> Session:
-        return Session(session_id=sid, backend="codex", repo_path=self.repo, status=SessionStatus.IDLE,
-                       created_at="2026-10-02T00:00:00", updated_at="2026-10-02T00:00:00",
-                       backend_session_id=native)
+        return Session(
+            session_id=sid,
+            backend="codex",
+            repo_path=self.repo,
+            status=SessionStatus.IDLE,
+            created_at="2026-10-02T00:00:00",
+            updated_at="2026-10-02T00:00:00",
+            backend_session_id=native,
+        )
 
 
 @pytest.fixture
@@ -277,9 +282,16 @@ def h(tmp_path, monkeypatch):
         backends.append(backend)
         return backend
 
-    harness = Harness(tmp_path=tmp_path, repo=str(repo), home=home, ctl_path=str(tmp_path / "ctl.json"),
-                      spy_path=str(tmp_path / "spy.jsonl"), release_path=str(tmp_path / "release"),
-                      make=make, backend=make())
+    harness = Harness(
+        tmp_path=tmp_path,
+        repo=str(repo),
+        home=home,
+        ctl_path=str(tmp_path / "ctl.json"),
+        spy_path=str(tmp_path / "spy.jsonl"),
+        release_path=str(tmp_path / "release"),
+        make=make,
+        backend=make(),
+    )
     harness.ctl()
     yield harness
     harness.release()
@@ -287,9 +299,17 @@ def h(tmp_path, monkeypatch):
         backend.terminate_active_processes()
 
 
-def own(sid: str = "sess-1", turn_uuid: str | None = None, task: str = "t-1") -> ManagedTurnOwnership:
-    return ManagedTurnOwnership(task_id=task, session_id=sid, node_id="Horse", claim_token="tok",
-                                incarnation_id="inc-1", turn_uuid=turn_uuid or uuid.uuid4().hex)
+def own(
+    sid: str = "sess-1", turn_uuid: str | None = None, task: str = "t-1"
+) -> ManagedTurnOwnership:
+    return ManagedTurnOwnership(
+        task_id=task,
+        session_id=sid,
+        node_id="Horse",
+        claim_token="tok",
+        incarnation_id="inc-1",
+        turn_uuid=turn_uuid or uuid.uuid4().hex,
+    )
 
 
 def run_bg(fn, *args, **kwargs) -> tuple[threading.Thread, dict]:
@@ -340,14 +360,29 @@ def owners(home: Path) -> list[tuple]:
 # backend constant).
 # --------------------------------------------------------------------------- #
 def _tc(ownership: ManagedTurnOwnership, *, on_process=None, stall: float | None = None):
-    return turn_control(ownership.turn_uuid, ownership=ownership, on_process=on_process, stall_override=stall)
+    return turn_control(
+        ownership.turn_uuid, ownership=ownership, on_process=on_process, stall_override=stall
+    )
 
 
-def run_turn(backend, session, message, ownership, *, on_process=None, stall=None,
-             telemetry_context=None, telemetry_sink=None):
-    return backend.resume_session(session, message, telemetry_context=telemetry_context,
-                                  telemetry_sink=telemetry_sink,
-                                  turn=_tc(ownership, on_process=on_process, stall=stall))
+def run_turn(
+    backend,
+    session,
+    message,
+    ownership,
+    *,
+    on_process=None,
+    stall=None,
+    telemetry_context=None,
+    telemetry_sink=None,
+):
+    return backend.resume_session(
+        session,
+        message,
+        telemetry_context=telemetry_context,
+        telemetry_sink=telemetry_sink,
+        turn=_tc(ownership, on_process=on_process, stall=stall),
+    )
 
 
 def run_compaction(backend, session, ownership, *, on_process=None, stall=None):
@@ -365,20 +400,54 @@ def drop_turn(backend, session, turn_uuid):
 # --------------------------------------------------------------------------- #
 # Capability + happy path: attribution by write-ahead mapping, identity first
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(("control", "success", "error_class", "errors"), [
-    ({"retry_error": True}, True, "", []),
-    ({"foreign_error": True, "final_status": "failed"}, False, "backend_error",
-     ["Codex reported a failed turn without a provider reason."]),
-    ({"bound_error": {"message": "Try again after 3:46 AM.", "codexErrorInfo": "usageLimitExceeded"},
-      "retry_error": True, "foreign_error": True, "final_status": "failed"},
-     False, "usage_limit", ["Try again after 3:46 AM."]),
-    ({"bound_error": {"message": "Earlier error."}, "final_status": "failed",
-      "terminal_error": {"codexErrorInfo": "contextWindowExceeded"}},
-     False, "context_overflow", ["The context window is full. Use /compact or start a new session."]),
-    ({"bound_error": {"message": "Previous error notification."}, "final_status": "interrupted"},
-     False, "cancelled", ["cancelled"]),
-])
-def test_codex_turn_result_uses_only_bound_terminal_failure_evidence(h, control, success, error_class, errors):
+@pytest.mark.parametrize(
+    ("control", "success", "error_class", "errors"),
+    [
+        ({"retry_error": True}, True, "", []),
+        (
+            {"foreign_error": True, "final_status": "failed"},
+            False,
+            "backend_error",
+            ["Codex reported a failed turn without a provider reason."],
+        ),
+        (
+            {
+                "bound_error": {
+                    "message": "Try again after 3:46 AM.",
+                    "codexErrorInfo": "usageLimitExceeded",
+                },
+                "retry_error": True,
+                "foreign_error": True,
+                "final_status": "failed",
+            },
+            False,
+            "usage_limit",
+            ["Try again after 3:46 AM."],
+        ),
+        (
+            {
+                "bound_error": {"message": "Earlier error."},
+                "final_status": "failed",
+                "terminal_error": {"codexErrorInfo": "contextWindowExceeded"},
+            },
+            False,
+            "context_overflow",
+            ["The context window is full. Use /compact or start a new session."],
+        ),
+        (
+            {
+                "bound_error": {"message": "Previous error notification."},
+                "final_status": "interrupted",
+            },
+            False,
+            "cancelled",
+            ["cancelled"],
+        ),
+    ],
+)
+def test_codex_turn_result_uses_only_bound_terminal_failure_evidence(
+    h, control, success, error_class, errors
+):
     h.ctl(**control)
     result = run_turn(h.backend, h.session(), "test", own())
     assert result.success is success
@@ -392,14 +461,21 @@ def test_bound_codex_failure_reaches_authenticated_transcript(h, monkeypatch):
 
     from fastapi.testclient import TestClient
 
-    from src.control import control_api, db as db_module, task_server
+    from src.control import control_api, task_server
+    from src.control import db as db_module
     from src.orchestrator import TaskOrchestrator
     from src.worker.agent import _execute_task
 
-    h.ctl(final_status="failed", bound_error={
-        "message": "Try again after 3:46 AM. Authorization: Bearer fixture-secret\nStack trace: internal-only",
-        "codexErrorInfo": "usageLimitExceeded", "additionalDetails": "provider-diagnostic",
-    }, foreign_error=True, retry_error=True)
+    h.ctl(
+        final_status="failed",
+        bound_error={
+            "message": "Try again after 3:46 AM. Authorization: Bearer fixture-secret\nStack trace: internal-only",
+            "codexErrorInfo": "usageLimitExceeded",
+            "additionalDetails": "provider-diagnostic",
+        },
+        foreign_error=True,
+        retry_error=True,
+    )
     db = db_module.MeshDB(str(h.tmp_path / "mesh.db"))
     monkeypatch.setattr(db_module, "get_db", lambda: db)
     monkeypatch.setattr(task_server, "get_db", lambda: db)
@@ -409,30 +485,59 @@ def test_bound_codex_failure_reaches_authenticated_transcript(h, monkeypatch):
     session.machine_id = "Horse"
     db.upsert_session(session)
     db.enroll_session(session.session_id)
-    db.upsert_node(node_id="Horse", tailscale_ip="", api_port=9000, backends=["codex"],
-                   managed_backends=["codex"], max_concurrent=1, incarnation_id="inc-1")
+    db.upsert_node(
+        node_id="Horse",
+        tailscale_ip="",
+        api_port=9000,
+        backends=["codex"],
+        managed_backends=["codex"],
+        max_concurrent=1,
+        incarnation_id="inc-1",
+    )
     db.enqueue_turn(
-        task_id="t-1", session_id=session.session_id, backend="codex", action="resume_session",
-        payload={"prompt": "Report progress.", "session": {
-            "session_id": session.session_id, "backend": "codex", "repo_path": h.repo,
-        }},
-        machine_id="Horse", turn_source="human", turn_kind="instruction",
+        task_id="t-1",
+        session_id=session.session_id,
+        backend="codex",
+        action="resume_session",
+        payload={
+            "prompt": "Report progress.",
+            "session": {
+                "session_id": session.session_id,
+                "backend": "codex",
+                "repo_path": h.repo,
+            },
+        },
+        machine_id="Horse",
+        turn_source="human",
+        turn_kind="instruction",
     )
     db.activate_turn("t-1")
     token = db.claim_turn("t-1", "Horse", "worker_daemon", "inc-1")
     db.start_turn("t-1", token, incarnation_id="inc-1")
-    ownership = ManagedTurnOwnership(task_id="t-1", session_id=session.session_id, node_id="Horse",
-                                     claim_token=token, incarnation_id="inc-1", turn_uuid=uuid.uuid4().hex)
-    worker_result = asyncio.run(_execute_task(
-        db.get_task("t-1"), {"codex": h.backend}, node_id="Horse", ownership=ownership,
-    ))
+    ownership = ManagedTurnOwnership(
+        task_id="t-1",
+        session_id=session.session_id,
+        node_id="Horse",
+        claim_token=token,
+        incarnation_id="inc-1",
+        turn_uuid=uuid.uuid4().hex,
+    )
+    worker_result = asyncio.run(
+        _execute_task(
+            db.get_task("t-1"),
+            {"codex": h.backend},
+            node_id="Horse",
+            ownership=ownership,
+        )
+    )
     reason = "Try again after 3:46 AM. Authorization: Bearer [redacted]"
     assert worker_result["errors"] == [reason]
     assert worker_result["error_class"] == "usage_limit"
     assert worker_result["output"]
     task_api = TestClient(task_server.app)
     ledger = task_api.post(
-        "/tasks/t-1/result-managed", headers={"Authorization": "Bearer worker-test"},
+        "/tasks/t-1/result-managed",
+        headers={"Authorization": "Bearer worker-test"},
         json={**worker_result, "node_id": "Horse", "claim_token": token},
     )
     assert ledger.status_code == 200, ledger.text
@@ -442,14 +547,23 @@ def test_bound_codex_failure_reaches_authenticated_transcript(h, monkeypatch):
     assert stored["reply_text"] == worker_result["output"]
     assert stored["error_class"] == "usage_limit"
 
-    dashboard = TestClient(control_api.build_control_api(TaskOrchestrator.__new__(TaskOrchestrator)))
-    response = dashboard.get(f"/api/sessions/{session.session_id}/messages",
-                             headers={"Authorization": "Bearer dashboard-test"})
+    dashboard = TestClient(
+        control_api.build_control_api(TaskOrchestrator.__new__(TaskOrchestrator))
+    )
+    response = dashboard.get(
+        f"/api/sessions/{session.session_id}/messages",
+        headers={"Authorization": "Bearer dashboard-test"},
+    )
     assert response.status_code == 200, response.text
     [turn] = response.json()["messages"]
     assert turn["failure"] == {"message": reason, "has_reply": True}
     assert turn["result"] == worker_result["output"]
-    for diagnostic in ("fixture-secret", "internal-only", "provider-diagnostic", "Foreign provider failure"):
+    for diagnostic in (
+        "fixture-secret",
+        "internal-only",
+        "provider-diagnostic",
+        "Foreign provider failure",
+    ):
         assert diagnostic not in response.text
         assert diagnostic not in stored["result"]
 
@@ -476,7 +590,11 @@ def test_capability_and_attributed_turn_with_process_identity_before_submit(h):
     assert len(rows) == 1
     row = rows[0]
     assert (row["turn_uuid"], row["session_key"], row["thread_id"], row["state"]) == (
-        ownership.turn_uuid, "sess-1", thread_id, "completed")
+        ownership.turn_uuid,
+        "sess-1",
+        thread_id,
+        "completed",
+    )
     assert row["native_turn_id"].startswith("turn-")
     assert owners(h.home) == [], "terminal outcome releases ownership"
     assert h.backend.is_quiescent(h.session()) is True
@@ -599,8 +717,9 @@ def test_crash_between_submit_and_response_is_recovery_and_never_resubmitted(h):
 def test_app_server_death_mid_turn_is_attributable_failure_with_process_proof(h):
     h.ctl(die_mid_turn=True)
     idents: list[dict] = []
-    result = run_turn(h.backend, h.session(), "hello", own(turn_uuid="uuid-die"),
-                                        on_process=idents.append)
+    result = run_turn(
+        h.backend, h.session(), "hello", own(turn_uuid="uuid-die"), on_process=idents.append
+    )
     assert result.success is False and result.error_class != "recovery_required"
     assert "codex_runtime_lost" in " ".join(result.errors)
     assert process_gone_proof(idents[0]) is not None
@@ -638,7 +757,8 @@ def test_working_turn_longer_than_the_stall_window_is_never_cut_off(h):
     elapsed: float = 1000.0
     ownership = own(turn_uuid="uuid-long")
     control = TurnControl(
-        turn_uuid=ownership.turn_uuid, ownership=ownership,
+        turn_uuid=ownership.turn_uuid,
+        ownership=ownership,
         limits=TurnLimits(stall_sec=0.6, hard_cap_sec=2.4),
         progress=ProgressClock(now=lambda: elapsed),
     )
@@ -825,7 +945,10 @@ def test_legacy_owner_without_identity_is_unknown_and_busy(h):
     legacy.acquire("sess-1", "thr-legacy", str(Path(h.repo).resolve()))
     successor = h.make()
     assert successor.is_quiescent(h.session(native="thr-legacy")) is False
-    assert run_turn(successor, h.session(native="thr-legacy"), "x", own()).error_class == "managed_conflict"
+    assert (
+        run_turn(successor, h.session(native="thr-legacy"), "x", own()).error_class
+        == "managed_conflict"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -853,9 +976,14 @@ def test_sender_capability_reaches_thread_config_and_never_disk(h):
 def _held_neighbour(h) -> tuple[threading.Thread, dict, int]:
     """Session A holds a managed turn natively in flight on the shared app-server."""
     h.ctl(hold=h.release_path)
-    th_a, box_a = run_bg(run_turn, h.backend, h.session("sess-a"), "a",
-                         own("sess-a", "uuid-a", task="t-a"))
-    wait_for(lambda: any(r["turn_uuid"] == "uuid-a" and r["native_turn_id"] for r in managed_rows(h.home)))
+    th_a, box_a = run_bg(
+        run_turn, h.backend, h.session("sess-a"), "a", own("sess-a", "uuid-a", task="t-a")
+    )
+    wait_for(
+        lambda: any(
+            r["turn_uuid"] == "uuid-a" and r["native_turn_id"] for r in managed_rows(h.home)
+        )
+    )
     return th_a, box_a, h.backend._client.process.pid
 
 
@@ -903,9 +1031,15 @@ def test_M1_slow_thread_read_in_quiescence_probe_never_kills_a_neighbour(h, monk
 
 def test_M1_slow_interrupt_never_kills_the_shared_app_server(h, monkeypatch):
     th_a, box_a, pid = _held_neighbour(h)
-    th_b, box_b = run_bg(run_turn, h.backend, h.session("sess-b"), "b",
-                         own("sess-b", "uuid-b", task="t-b"))
-    wait_for(lambda: len(managed_rows(h.home)) == 2 and all(r["native_turn_id"] for r in managed_rows(h.home)))
+    th_b, box_b = run_bg(
+        run_turn, h.backend, h.session("sess-b"), "b", own("sess-b", "uuid-b", task="t-b")
+    )
+    wait_for(
+        lambda: (
+            len(managed_rows(h.home)) == 2
+            and all(r["native_turn_id"] for r in managed_rows(h.home))
+        )
+    )
     monkeypatch.setattr(app_server_mod, "INTERRUPT_TIMEOUT", 0.3, raising=False)
     h.ctl(hold=h.release_path, interrupt_delay=5.5)  # beyond the legacy 5 s interrupt deadline
     assert cancel_turn(h.backend, h.session("sess-b"), "uuid-b") is True
@@ -918,7 +1052,9 @@ def test_M1_legacy_turn_start_deadline_never_kills_a_managed_neighbour(h, monkey
     th_a, box_a, pid = _held_neighbour(h)
     monkeypatch.setattr(app_server_mod, "RPC_TIMEOUT", 0.3)
     h.ctl(hold=h.release_path, start_delay=1.0)
-    legacy = h.backend.resume_session(h.session("sess-legacy"), "x", turn=_tc(own(sid="sess-legacy")))
+    legacy = h.backend.resume_session(
+        h.session("sess-legacy"), "x", turn=_tc(own(sid="sess-legacy"))
+    )
     assert legacy.success is False
     assert h.backend.is_quiescent(h.session("sess-legacy")) is False, "held, never blindly released"
     _neighbour_survives(h, th_a, box_a, pid)
@@ -932,12 +1068,16 @@ def test_m1_turn_refused_after_write_ahead_is_rebeginnable(h):
     assert cancel_turn(h.backend, session, "uuid-requeued") is True
     first = run_turn(h.backend, session, "x", own(turn_uuid="uuid-requeued"))
     assert first.error_class == "managed_conflict"
-    assert {r["turn_uuid"]: r["state"] for r in managed_rows(h.home)} == {"uuid-requeued": "not_submitted"}
+    assert {r["turn_uuid"]: r["state"] for r in managed_rows(h.home)} == {
+        "uuid-requeued": "not_submitted"
+    }
     # The carrier requeues the provably-unsent attempt; the next claim runs it.
     again = run_turn(h.backend, session, "x", own(turn_uuid="uuid-requeued"))
     assert again.success, again.errors
     assert len(h.requests("turn/start")) == 1
-    assert {r["turn_uuid"]: r["state"] for r in managed_rows(h.home)} == {"uuid-requeued": "completed"}
+    assert {r["turn_uuid"]: r["state"] for r in managed_rows(h.home)} == {
+        "uuid-requeued": "completed"
+    }
 
 
 def test_m2_cutover_sweep_clears_identityless_owner_only_when_its_process_is_gone(h):
@@ -949,7 +1089,9 @@ def test_m2_cutover_sweep_clears_identityless_owner_only_when_its_process_is_gon
     managed.acquire("sess-2", "thr-managed", str(Path(h.repo).resolve()), process={"pid": 1 << 30})
     no_app_server = h.tmp_path / "proc"  # a fake, empty process table (no live app-server)
     no_app_server.mkdir()
-    assert sweep_legacy_owners(proc_root=no_app_server) == [], "the owning process (this one) is alive"
+    assert sweep_legacy_owners(proc_root=no_app_server) == [], (
+        "the owning process (this one) is alive"
+    )
     assert h.make().is_quiescent(h.session(native="thr-legacy")) is False
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
@@ -959,7 +1101,9 @@ def test_m2_cutover_sweep_clears_identityless_owner_only_when_its_process_is_gon
     conn.close()
     assert sweep_legacy_owners(proc_root=no_app_server) == [legacy.owner]
     remaining = {owner for _key, owner in owners(h.home)}
-    assert legacy.owner not in remaining and remaining, "the managed owner is clear_dead_owners' job"
+    assert legacy.owner not in remaining and remaining, (
+        "the managed owner is clear_dead_owners' job"
+    )
     assert h.make().is_quiescent(h.session(native="thr-legacy")) is True
 
 
@@ -1074,9 +1218,13 @@ def test_N1_hung_app_server_forget_drops_hold_and_late_id_and_recycle_unwedges(h
     assert drop_turn(h.backend, h.session(), "uuid-h") is True
     assert h.backend._held == {}, "operator forget must drop the hold"
     assert client.late == {}, "operator forget must drop the late id's route"
-    assert h.backend.is_quiescent(h.session()) is False, "the unanswered prompt may still be accepted"
+    assert h.backend.is_quiescent(h.session()) is False, (
+        "the unanswered prompt may still be accepted"
+    )
     time.sleep(1.1)  # past the late-reply window: the app-server is unresponsive
-    assert h.backend.is_quiescent(h.session()) is True, "hung app-server recycled; session not wedged"
+    assert h.backend.is_quiescent(h.session()) is True, (
+        "hung app-server recycled; session not wedged"
+    )
     assert process_gone_proof(ident) is not None, "recycle = provable process death"
     assert owners(h.home) == []
     h.ctl()
@@ -1089,8 +1237,10 @@ def test_N1_held_turn_on_a_hung_app_server_resolves_by_recycle_without_forget(h,
     monkeypatch.setattr(app_server_mod, "RPC_TIMEOUT", 0.3)
     monkeypatch.setattr(native_mod, "UNRESPONSIVE_AFTER_SEC", 1.0)
     h.ctl(start_delay=30)
-    assert run_turn(h.backend, h.session(), "x", own(turn_uuid="uuid-h2")).error_class \
+    assert (
+        run_turn(h.backend, h.session(), "x", own(turn_uuid="uuid-h2")).error_class
         == "recovery_required"
+    )
     assert h.backend.is_quiescent(h.session()) is False
     time.sleep(1.1)
     assert h.backend.is_quiescent(h.session()) is True
@@ -1129,7 +1279,9 @@ def test_m2_quiescence_reason_names_an_identityless_legacy_owner(h):
 # --------------------------------------------------------------------------- #
 # [A82 pre-cutover rework, F1] forget never drops the cross-process fence
 # --------------------------------------------------------------------------- #
-def _forgotten_unanswered(h, monkeypatch, start_delay: float) -> tuple[CodexBackend, CodexBackend, str]:
+def _forgotten_unanswered(
+    h, monkeypatch, start_delay: float
+) -> tuple[CodexBackend, CodexBackend, str]:
     monkeypatch.setattr(app_server_mod, "RPC_TIMEOUT", 0.3)
     h.ctl(start_delay=start_delay)  # A's app-server answers turn/start late (or never)
     a = h.backend
@@ -1142,11 +1294,15 @@ def _forgotten_unanswered(h, monkeypatch, start_delay: float) -> tuple[CodexBack
     return a, b, tid
 
 
-def test_F1_forget_keeps_the_fence_while_the_submission_is_unanswered_on_a_live_app_server(h, monkeypatch):
+def test_F1_forget_keeps_the_fence_while_the_submission_is_unanswered_on_a_live_app_server(
+    h, monkeypatch
+):
     """Inverts the reviewer probe ``test_probe_n1_forget_fence.py``."""
     a, b, tid = _forgotten_unanswered(h, monkeypatch, start_delay=3)
     assert a._client.process.poll() is None
-    assert owners(h.home) != [], "forget must not drop the owner rows of a still-unanswered submission"
+    assert owners(h.home) != [], (
+        "forget must not drop the owner rows of a still-unanswered submission"
+    )
     assert b.is_quiescent(h.session(native=tid)) is False
     assert b.quiescence_reason(h.session(native=tid)) == "other_owner_not_provably_gone"
     assert a.is_quiescent(h.session(native=tid)) is False
@@ -1157,8 +1313,12 @@ def test_F1_forget_keeps_the_fence_while_the_submission_is_unanswered_on_a_live_
     h.ctl()
     assert run_turn(b, h.session(native=tid), "y", own(turn_uuid="uuid-b", task="t-2")).success
     starts = [(x["pid"], x["params"].get("threadId")) for x in h.requests("turn/start")]
-    assert [s for s in starts if s[1] == tid and s[0] == a._client.process.pid] == [(a._client.process.pid, tid)]
-    assert len([s for s in starts if s[1] == tid]) == 2, "B ran only after A's turn ended — never concurrently"
+    assert [s for s in starts if s[1] == tid and s[0] == a._client.process.pid] == [
+        (a._client.process.pid, tid)
+    ]
+    assert len([s for s in starts if s[1] == tid]) == 2, (
+        "B ran only after A's turn ended — never concurrently"
+    )
 
 
 def test_F1_forget_keeps_the_fence_while_the_native_turn_runs(h):
@@ -1213,12 +1373,17 @@ def test_create_session_runs_the_first_prompt_under_the_turn_uuid(h):
 
 
 def test_natural_methods_preserve_turn_identity_compaction_and_cancellation(h):
-    first = session_turn(h.backend, h.session(), "hi", own(turn_uuid="uuid-shim"))  # → resume_session
+    first = session_turn(
+        h.backend, h.session(), "hi", own(turn_uuid="uuid-shim")
+    )  # → resume_session
     assert first.success, first.errors
     native = first.backend_session_id
     assert h.requests("turn/start")[0]["params"]["clientUserMessageId"] == "uuid-shim"
-    compact = session_compaction(h.backend, h.session(native=native),  # → compact_session
-                                               own(turn_uuid="uuid-shim-c"))
+    compact = session_compaction(
+        h.backend,
+        h.session(native=native),  # → compact_session
+        own(turn_uuid="uuid-shim-c"),
+    )
     assert compact.success, compact.errors
     assert {r["turn_uuid"]: r["kind"] for r in managed_rows(h.home)}["uuid-shim-c"] == "compaction"
     assert h.backend.cancel(h.session(), "uuid-armed-shim") is True  # → cancel (arm)
@@ -1229,7 +1394,7 @@ def test_natural_methods_preserve_turn_identity_compaction_and_cancellation(h):
 
 def _protocol_available() -> bool:
     from src.backends.codex_native import _managed_protocol_supported
-    from src.core.process_utils import resolve_codex_executable, ensure_node_on_path
+    from src.core.process_utils import ensure_node_on_path, resolve_codex_executable
 
     env = ensure_node_on_path()
     executable = resolve_codex_executable(env)

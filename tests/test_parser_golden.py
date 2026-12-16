@@ -2,15 +2,16 @@
 """
 Golden test: TaskParser deterministically parses a minimal task file.
 """
+
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from src.core.interfaces import TaskPriority, TaskType
 from src.services.task_parser import TaskParser
-from src.core.interfaces import TaskType, TaskPriority
 
 
 def test_parser_minimal_golden(tmp_path: Path):
@@ -48,4 +49,3 @@ None
     assert t.target_files == ["src/orchestrator.py"]
     assert "Analyze orchestrator." in t.prompt
     assert t.success_criteria == ["Done"]
-

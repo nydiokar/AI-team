@@ -18,6 +18,7 @@ Precedence when several apply: 3 > 4 > 5.
         --controller-db ~/ai-team-data/controller/state/mesh.db \
         --worker-db ~/dev/AI-team/state/mesh.db [--json]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -93,7 +94,9 @@ def _flag_conflicts(conn: sqlite3.Connection) -> list[FlagConflict]:
         ORDER BY w.flag_name
         """
     ).fetchall()
-    return [FlagConflict(flag_name=r[0], controller_value=r[1], worker_value=str(r[2])) for r in rows]
+    return [
+        FlagConflict(flag_name=r[0], controller_value=r[1], worker_value=str(r[2])) for r in rows
+    ]
 
 
 def _skip_reason(conn: sqlite3.Connection, table: str) -> str | None:
@@ -112,16 +115,25 @@ def _table_divergence(conn: sqlite3.Connection, table: str) -> TableDivergence |
     key_expr = " || '|' || ".join(f"CAST(w.{_quote(k)} AS TEXT)" for k in pk)
     only_sql = f"FROM w.{t} AS w WHERE NOT EXISTS (SELECT 1 FROM main.{t} AS c WHERE {join})"
     worker_only = int(conn.execute(f"SELECT COUNT(*) {only_sql}").fetchone()[0])
-    samples = [_safe_key(str(r[0])) for r in conn.execute(f"SELECT {key_expr} {only_sql} LIMIT {_SAMPLE}")]
+    samples = [
+        _safe_key(str(r[0])) for r in conn.execute(f"SELECT {key_expr} {only_sql} LIMIT {_SAMPLE}")
+    ]
     worker_newer = 0
     shared_cols = set(_columns(conn, "w", table)) & set(_columns(conn, "main", table))
     if "updated_at" in shared_cols:
-        newer_sql = f"FROM w.{t} AS w JOIN main.{t} AS c ON {join} WHERE w.updated_at > c.updated_at"
+        newer_sql = (
+            f"FROM w.{t} AS w JOIN main.{t} AS c ON {join} WHERE w.updated_at > c.updated_at"
+        )
         worker_newer = int(conn.execute(f"SELECT COUNT(*) {newer_sql}").fetchone()[0])
-        samples += [_safe_key(str(r[0])) for r in conn.execute(f"SELECT {key_expr} {newer_sql} LIMIT {_SAMPLE}")]
+        samples += [
+            _safe_key(str(r[0]))
+            for r in conn.execute(f"SELECT {key_expr} {newer_sql} LIMIT {_SAMPLE}")
+        ]
     if not worker_only and not worker_newer:
         return None
-    return TableDivergence(table=table, worker_only=worker_only, worker_newer=worker_newer, sample_keys=samples)
+    return TableDivergence(
+        table=table, worker_only=worker_only, worker_newer=worker_newer, sample_keys=samples
+    )
 
 
 def build_report(controller_db: Path, worker_db: Path) -> AuthorityReport:
@@ -129,22 +141,32 @@ def build_report(controller_db: Path, worker_db: Path) -> AuthorityReport:
     try:
         conn.execute("ATTACH DATABASE ? AS w", (_ro_uri(worker_db),))
         controller_tables = {
-            str(r[0]) for r in conn.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'")
+            str(r[0])
+            for r in conn.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'")
         }
         worker_tables: list[str] = [
-            str(r[0]) for r in conn.execute(
+            str(r[0])
+            for r in conn.execute(
                 "SELECT name FROM w.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
             )
         ]
         skipped: list[SkippedTable] = []
         compared: list[str] = []
         for table in worker_tables:
-            reason = "absent from controller" if table not in controller_tables else _skip_reason(conn, table)
+            reason = (
+                "absent from controller"
+                if table not in controller_tables
+                else _skip_reason(conn, table)
+            )
             if reason:
                 skipped.append(SkippedTable(table=table, reason=reason))
             elif table != "runtime_flags":
                 compared.append(table)
-        conflicts = _flag_conflicts(conn) if "runtime_flags" in controller_tables and "runtime_flags" in worker_tables else []
+        conflicts = (
+            _flag_conflicts(conn)
+            if "runtime_flags" in controller_tables and "runtime_flags" in worker_tables
+            else []
+        )
         tables = [d for d in (_table_divergence(conn, t) for t in compared) if d]
     finally:
         conn.close()
@@ -163,7 +185,10 @@ def _render(report: AuthorityReport) -> str:
     lines: list[str] = []
     if report.flag_conflicts:
         lines.append("RUNTIME FLAG CONFLICTS (operator decides; nothing is copied):")
-        lines += [f"  {c.flag_name}: controller={c.controller_value!r} worker={c.worker_value!r}" for c in report.flag_conflicts]
+        lines += [
+            f"  {c.flag_name}: controller={c.controller_value!r} worker={c.worker_value!r}"
+            for c in report.flag_conflicts
+        ]
     else:
         lines.append("runtime_flags: worker rows all match the controller")
     for t in report.tables:
@@ -178,7 +203,9 @@ def _render(report: AuthorityReport) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--controller-db", type=Path, required=True)
     parser.add_argument("--worker-db", type=Path, required=True)
     parser.add_argument("--json", action="store_true")

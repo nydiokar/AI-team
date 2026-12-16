@@ -4,13 +4,14 @@ Live incident 2026-10-10 (Horse): 10 pooled claude.exe under one live worker whi
 gateway had 1 open session — their close_session tasks were reaped before claim, and a
 plain disconnect leaves MCP grandchildren (cmd → npx → node) running.
 """
+
 import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any
 
 import psutil
 import pytest
@@ -26,7 +27,7 @@ from src.core.process_utils import (
     terminate_snapshot,
 )
 
-NOW = datetime(2026, 10, 10, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 10, 10, 12, 0, 0, tzinfo=UTC).isoformat()
 
 
 def _gone(pid: int, timeout: float = 5.0) -> bool:
@@ -46,12 +47,22 @@ def _gone(pid: int, timeout: float = 5.0) -> bool:
 # --------------------------------------------------------------------------- #
 def test_terminal_session_ids_returns_only_closed_known_rows(tmp_path: Any) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
-    for sid, status in (("s-open", SessionStatus.AWAITING_INPUT), ("s-closed", SessionStatus.CLOSED)):
-        db.upsert_session(Session(
-            session_id=sid, backend="claude", repo_path="/tmp/r",
-            status=status, created_at=NOW, updated_at=NOW, machine_id="Horse",
-        ))
-    got: List[str] = db.terminal_session_ids(["s-open", "s-closed", "s-unknown", "s-closed", ""])
+    for sid, status in (
+        ("s-open", SessionStatus.AWAITING_INPUT),
+        ("s-closed", SessionStatus.CLOSED),
+    ):
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="claude",
+                repo_path="/tmp/r",
+                status=status,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id="Horse",
+            )
+        )
+    got: list[str] = db.terminal_session_ids(["s-open", "s-closed", "s-unknown", "s-closed", ""])
     assert got == ["s-closed"]  # unknown ids are never proof of closure
     assert db.terminal_session_ids([]) == []
 
@@ -93,7 +104,7 @@ def test_snapshot_kills_grandchild_after_root_dies() -> None:
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process fixture")
 def test_reap_unowned_spares_owned_foreign_and_young() -> None:
     def spawn(**stamps: str) -> subprocess.Popen:
-        env: Dict[str, str] = {**os.environ, **stamps}
+        env: dict[str, str] = {**os.environ, **stamps}
         return subprocess.Popen(["sleep", "60"], env=env)
 
     ours = {WORKER_NODE_ENV: "node-a", WORKER_INCARNATION_ENV: "inc-1"}
@@ -105,11 +116,22 @@ def test_reap_unowned_spares_owned_foreign_and_young() -> None:
     try:
         time.sleep(0.2)  # let exec() replace the forked image (env readable)
         # Young processes are spared (a session mid-spawn has no pid recorded yet).
-        assert reap_unowned_worker_children(
-            "inc-1", "node-a", [owned.pid], names=("sleep",), min_age_sec=3600,
-        ) == []
+        assert (
+            reap_unowned_worker_children(
+                "inc-1",
+                "node-a",
+                [owned.pid],
+                names=("sleep",),
+                min_age_sec=3600,
+            )
+            == []
+        )
         reaped = reap_unowned_worker_children(
-            "inc-1", "node-a", [owned.pid], names=("sleep",), min_age_sec=0,
+            "inc-1",
+            "node-a",
+            [owned.pid],
+            names=("sleep",),
+            min_age_sec=0,
         )
         assert reaped == [unowned.pid]
         unowned.wait(timeout=5)
@@ -126,14 +148,14 @@ def test_reap_unowned_spares_owned_foreign_and_young() -> None:
 # Worker reconcile: closes what the gateway reports closed, via backend.close
 # --------------------------------------------------------------------------- #
 class _FakeBackend:
-    def __init__(self, ids: List[str]) -> None:
+    def __init__(self, ids: list[str]) -> None:
         self.ids = ids
-        self.closed: List[str] = []
+        self.closed: list[str] = []
 
-    def live_session_ids(self) -> List[str]:
+    def live_session_ids(self) -> list[str]:
         return list(self.ids)
 
-    def owned_pids(self) -> List[int]:
+    def owned_pids(self) -> list[int]:
         return []
 
     def close(self, session: Any) -> None:
@@ -141,9 +163,9 @@ class _FakeBackend:
 
 
 class _FakeHTTP:
-    def __init__(self, closed: List[str]) -> None:
+    def __init__(self, closed: list[str]) -> None:
         self.closed = closed
-        self.posts: List[Any] = []
+        self.posts: list[Any] = []
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
         self.posts.append((path, body))
@@ -164,7 +186,10 @@ def test_reconcile_once_closes_gateway_closed_sessions() -> None:
     assert backend.closed == ["s-closed"]
     path, body = w._http.posts[0]
     assert path == "/nodes/sessions/reconcile"
-    assert body == {"node_id": "Horse", "session_ids": ["s-open", "s-closed"]}  # one-offs never sent
+    assert body == {
+        "node_id": "Horse",
+        "session_ids": ["s-open", "s-closed"],
+    }  # one-offs never sent
 
 
 def test_reconcile_skips_http_when_pool_empty() -> None:

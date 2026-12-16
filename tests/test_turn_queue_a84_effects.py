@@ -24,12 +24,13 @@ E09 Case child ⇒ exactly one ``task.finished`` (flow drive ON) across re-drain
 E10 the pending-effects read is served by the partial index (no table scan)
 E11 the consumer loop discovers a cross-process completion with no hint
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -43,10 +44,10 @@ from src.core.interfaces import Session, SessionStatus
 from src.core.session_task_queue import SessionTaskQueue
 from src.orchestrator import TaskOrchestrator
 
-NOW: str = datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW: str = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC).isoformat()
 TOKEN: str = "a84-admin"
-AUTH: Dict[str, str] = {"Authorization": f"Bearer {TOKEN}"}
-WAUTH: Dict[str, str] = {"Authorization": "Bearer wtok"}
+AUTH: dict[str, str] = {"Authorization": f"Bearer {TOKEN}"}
+WAUTH: dict[str, str] = {"Authorization": "Bearer wtok"}
 SID: str = "sess-a84"
 CHAT: int = 4242
 
@@ -67,23 +68,44 @@ class _Notifier:
     """Records every ``notify_task_outcome`` call (the real dispatcher's seam)."""
 
     def __init__(self) -> None:
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
         self.fail: int = 0  # raise on the next N calls
 
-    async def notify_task_outcome(self, task_id: str, result: Any, *, session: Any = None,
-                                  chat_id: Optional[int] = None, prefix: str = "") -> None:
-        self.calls.append({"task_id": task_id, "success": bool(result.success),
-                           "output": result.output, "chat_id": chat_id,
-                           "session_id": getattr(session, "session_id", None)})
+    async def notify_task_outcome(
+        self,
+        task_id: str,
+        result: Any,
+        *,
+        session: Any = None,
+        chat_id: int | None = None,
+        prefix: str = "",
+    ) -> None:
+        self.calls.append(
+            {
+                "task_id": task_id,
+                "success": bool(result.success),
+                "output": result.output,
+                "chat_id": chat_id,
+                "session_id": getattr(session, "session_id", None),
+            }
+        )
         if self.fail:
             self.fail -= 1
             raise RuntimeError("notifier backend down")
 
 
 class _Env:
-    def __init__(self, gw: MeshDB, ts_db: MeshDB, orch: TaskOrchestrator,
-                 api: TestClient, carrier: TestClient, notifier: _Notifier,
-                 reconciled: List[str], summaries: List[str]) -> None:
+    def __init__(
+        self,
+        gw: MeshDB,
+        ts_db: MeshDB,
+        orch: TaskOrchestrator,
+        api: TestClient,
+        carrier: TestClient,
+        notifier: _Notifier,
+        reconciled: list[str],
+        summaries: list[str],
+    ) -> None:
         self.gw = gw
         self.ts_db = ts_db
         self.orch = orch
@@ -94,31 +116,54 @@ class _Env:
         self.summaries = summaries
 
     def create(self, body: str, op: str) -> str:
-        r = self.api.post(f"/api/sessions/{SID}/turn-requests", headers=AUTH,
-                          json={"body": body, "operation_id": op})
+        r = self.api.post(
+            f"/api/sessions/{SID}/turn-requests",
+            headers=AUTH,
+            json={"body": body, "operation_id": op},
+        )
         assert r.status_code == 202, r.text
         return str(r.json()["turn_id"])
 
     def schedule(self) -> None:
-        res = asyncio.run(sched.run_scheduler_pass(
-            self.gw, self.orch._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        ))
+        res = asyncio.run(
+            sched.run_scheduler_pass(
+                self.gw,
+                self.orch._prepare_managed_turn,
+                allowance=ta.SharedWaitingAllowance(),
+            )
+        )
         assert res.activated == 1
 
     def claim_start(self, tid: str) -> str:
-        tok = self.carrier.post(f"/tasks/{tid}/claim-managed", headers=WAUTH,
-                                json={"node_id": "worker-a", "incarnation_id": "inc-1"}).json()["claim_token"]
-        assert self.carrier.post(f"/tasks/{tid}/start-managed", headers=WAUTH, json={
-            "node_id": "worker-a", "claim_token": tok, "incarnation_id": "inc-1",
-        }).status_code == 200
+        tok = self.carrier.post(
+            f"/tasks/{tid}/claim-managed",
+            headers=WAUTH,
+            json={"node_id": "worker-a", "incarnation_id": "inc-1"},
+        ).json()["claim_token"]
+        assert (
+            self.carrier.post(
+                f"/tasks/{tid}/start-managed",
+                headers=WAUTH,
+                json={
+                    "node_id": "worker-a",
+                    "claim_token": tok,
+                    "incarnation_id": "inc-1",
+                },
+            ).status_code
+            == 200
+        )
         return str(tok)
 
     def run_turn(self, body: str, op: str, **result: Any) -> str:
         tid = self.create(body, op)
         self.schedule()
         tok = self.claim_start(tid)
-        envelope: Dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
-                                    "output": f"reply to {body}"}
+        envelope: dict[str, Any] = {
+            "node_id": "worker-a",
+            "claim_token": tok,
+            "success": True,
+            "output": f"reply to {body}",
+        }
         envelope.update(result)
         r = self.carrier.post(f"/tasks/{tid}/result-managed", headers=WAUTH, json=envelope)
         assert r.status_code == 200, r.text
@@ -127,15 +172,20 @@ class _Env:
     def drain(self) -> int:
         return asyncio.run(self.orch._drain_managed_turn_effects_once(self.gw))
 
-    def row(self, tid: str) -> Dict[str, Any]:
-        return dict(self.gw._conn().execute("SELECT * FROM mesh_tasks WHERE id = ?", (tid,)).fetchone())
+    def row(self, tid: str) -> dict[str, Any]:
+        return dict(
+            self.gw._conn().execute("SELECT * FROM mesh_tasks WHERE id = ?", (tid,)).fetchone()
+        )
 
-    def session_row(self) -> Dict[str, Any]:
-        return dict(self.gw._conn().execute(
-            "SELECT * FROM sessions WHERE session_id = ?", (SID,)).fetchone())
+    def session_row(self) -> dict[str, Any]:
+        return dict(
+            self.gw._conn()
+            .execute("SELECT * FROM sessions WHERE session_id = ?", (SID,))
+            .fetchone()
+        )
 
 
-def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: Optional[int]) -> _Env:
+def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: int | None) -> _Env:
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
     from src.control import telemetry_store
@@ -143,19 +193,26 @@ def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: Option
     from src.services.session_store import SessionStore
 
     path = str(tmp_path / "mesh.db")
-    gw: MeshDB = MeshDB(path)      # the gateway process's connection
-    ts_db: MeshDB = MeshDB(path)   # the task-server process's connection
+    gw: MeshDB = MeshDB(path)  # the gateway process's connection
+    ts_db: MeshDB = MeshDB(path)  # the task-server process's connection
     monkeypatch.setattr(db_mod, "get_db", lambda: gw)
     monkeypatch.setattr(control_api, "_db", lambda: gw)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     monkeypatch.setattr(ts, "get_db", lambda: ts_db)
     monkeypatch.setattr(ts, "_worker_token", lambda: "wtok")
     monkeypatch.setattr(nr_mod, "_registry", nr_mod.NodeRegistry())
-    gw.upsert_session(Session(
-        session_id=SID, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-        telegram_chat_id=chat_id,
-    ))
+    gw.upsert_session(
+        Session(
+            session_id=SID,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+            telegram_chat_id=chat_id,
+        )
+    )
     gw.enroll_session(SID)
     o: TaskOrchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
     o.session_store = SessionStore()
@@ -168,24 +225,46 @@ def _make_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, chat_id: Option
     o._emit_turn_telemetry = lambda name, task, data=None, **k: None
     notifier = _Notifier()
     o.notifier = notifier
-    summaries: List[str] = []
+    summaries: list[str] = []
     o._write_session_summary = lambda session, result: summaries.append(session.session_id)
     o._append_session_event = lambda sid, tid, result: None
-    reconciled: List[str] = []
+    reconciled: list[str] = []
     real_reconcile = telemetry_store.TelemetryStore.reconcile
 
-    def _spy(self: Any, *, turn_id: Optional[str] = None, since_hours: float = 1.0) -> Dict[str, Any]:
+    def _spy(self: Any, *, turn_id: str | None = None, since_hours: float = 1.0) -> dict[str, Any]:
         reconciled.append(str(turn_id))
         return real_reconcile(self, turn_id=turn_id, since_hours=since_hours)
 
     monkeypatch.setattr(telemetry_store.TelemetryStore, "reconcile", _spy)
     carrier = TestClient(ts.app)
-    assert carrier.post("/nodes/register", headers=WAUTH, json={
-        "node_id": "worker-a", "tailscale_ip": "127.0.0.1", "api_port": 0, "incarnation_id": "inc-1",
-        "capabilities": {"backends": ["claude"], "queue_protocols": [0, 1], "managed_backends": ["claude"]},
-    }).status_code == 200
-    return _Env(gw, ts_db, o, TestClient(control_api.build_control_api(o)), carrier,
-                notifier, reconciled, summaries)
+    assert (
+        carrier.post(
+            "/nodes/register",
+            headers=WAUTH,
+            json={
+                "node_id": "worker-a",
+                "tailscale_ip": "127.0.0.1",
+                "api_port": 0,
+                "incarnation_id": "inc-1",
+                "capabilities": {
+                    "backends": ["claude"],
+                    "queue_protocols": [0, 1],
+                    "managed_backends": ["claude"],
+                },
+            },
+        ).status_code
+        == 200
+    )
+    return _Env(
+        gw,
+        ts_db,
+        o,
+        TestClient(control_api.build_control_api(o)),
+        carrier,
+        notifier,
+        reconciled,
+        summaries,
+    )
 
 
 def _age_fence(env: _Env, tid: str, seconds: float = 3600.0) -> None:
@@ -194,20 +273,30 @@ def _age_fence(env: _Env, tid: str, seconds: float = 3600.0) -> None:
 
     fence = str(env.row(tid)["effects_fence"] or "")
     token = fence.split(":", 1)[1] if ":" in fence else "x"
-    env.gw._conn().execute("UPDATE mesh_tasks SET effects_fence = ? WHERE id = ?",
-                           (f"{time.time() - seconds:.3f}:{token}", tid))
+    env.gw._conn().execute(
+        "UPDATE mesh_tasks SET effects_fence = ? WHERE id = ?",
+        (f"{time.time() - seconds:.3f}:{token}", tid),
+    )
     env.gw._conn().commit()
 
 
-def _driver(env: _Env) -> Tuple[Any, ...]:
+def _driver(env: _Env) -> tuple[Any, ...]:
     s = env.session_row()
-    return (s["driver_type"], s["driver_status"], s["cache_health"],
-            s["cache_unhealthy_count"], s["previous_backend_session_ids"])
+    return (
+        s["driver_type"],
+        s["driver_status"],
+        s["cache_health"],
+        s["cache_unhealthy_count"],
+        s["previous_backend_session_ids"],
+    )
 
 
-REAL_DRIVER: Dict[str, Any] = {
-    "driver_type": "sdk", "driver_status": "lost", "cache_health": "unhealthy",
-    "cache_unhealthy_count": 2, "previous_backend_session_ids": ["old-1"],
+REAL_DRIVER: dict[str, Any] = {
+    "driver_type": "sdk",
+    "driver_status": "lost",
+    "cache_health": "unhealthy",
+    "cache_unhealthy_count": 2,
+    "previous_backend_session_ids": ["old-1"],
     "backend_session_id": "native-1",
 }
 
@@ -224,13 +313,21 @@ def web(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Env:
 
 # E01 ----------------------------------------------------------------------- #
 def test_E01_telegram_turn_runs_every_effect_exactly_once(tg: _Env) -> None:
-    usage: Dict[str, Any] = {"input_tokens": 11, "output_tokens": 7}
+    usage: dict[str, Any] = {"input_tokens": 11, "output_tokens": 7}
     tid = tg.run_turn(
-        "hello", "op-1", files_modified=["a.py", "b.py"], usage=usage,
-        telemetry_invocation_id="inv-1", driver_type="sdk", driver_status="live",
-        cache_health="healthy", cache_unhealthy_count=0,
-        previous_backend_session_ids=["old-1"], backend_session_id="native-1",
-        execution_time=1.5, return_code=0,
+        "hello",
+        "op-1",
+        files_modified=["a.py", "b.py"],
+        usage=usage,
+        telemetry_invocation_id="inv-1",
+        driver_type="sdk",
+        driver_status="live",
+        cache_health="healthy",
+        cache_unhealthy_count=0,
+        previous_backend_session_ids=["old-1"],
+        backend_session_id="native-1",
+        execution_time=1.5,
+        return_code=0,
     )
     row = tg.row(tid)
     # Persisted durably in the completion commit (before any consumer ran).
@@ -245,13 +342,24 @@ def test_E01_telegram_turn_runs_every_effect_exactly_once(tg: _Env) -> None:
     srow = tg.session_row()
     assert srow["driver_status"] == "live" and srow["cache_health"] == "healthy"
     assert json.loads(srow["previous_backend_session_ids"]) == ["old-1"]
-    assert tg.gw._conn().execute(
-        "SELECT COUNT(*) FROM task_events WHERE task_id = ?", (tid,)).fetchone()[0] == 1
+    assert (
+        tg.gw._conn()
+        .execute("SELECT COUNT(*) FROM task_events WHERE task_id = ?", (tid,))
+        .fetchone()[0]
+        == 1
+    )
     assert tg.notifier.calls == []  # nothing in the task-server process
 
     assert tg.drain() == 1
-    assert tg.notifier.calls == [{"task_id": tid, "success": True, "output": "reply to hello",
-                                  "chat_id": CHAT, "session_id": SID}]
+    assert tg.notifier.calls == [
+        {
+            "task_id": tid,
+            "success": True,
+            "output": "reply to hello",
+            "chat_id": CHAT,
+            "session_id": SID,
+        }
+    ]
     assert tg.reconciled == [tid]
     assert tg.summaries == [SID]
     srow = tg.session_row()
@@ -273,13 +381,17 @@ def test_E01_telegram_turn_runs_every_effect_exactly_once(tg: _Env) -> None:
 def test_E02_web_turn_notifies_once_without_a_chat(web: _Env) -> None:
     tid = web.run_turn("from the web", "op-w")
     assert web.drain() == 1
-    assert [(c["task_id"], c["chat_id"], c["session_id"]) for c in web.notifier.calls] == [(tid, None, SID)]
+    assert [(c["task_id"], c["chat_id"], c["session_id"]) for c in web.notifier.calls] == [
+        (tid, None, SID)
+    ]
     assert web.row(tid)["effects_state"] == "done"
     assert web.drain() == 0 and len(web.notifier.calls) == 1
 
 
 # E03 ----------------------------------------------------------------------- #
-def test_E03_crash_after_notify_before_mark_never_resends(tg: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_E03_crash_after_notify_before_mark_never_resends(
+    tg: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tid = tg.run_turn("crashy", "op-c")
     real = tg.gw.transition_turn_effects
 
@@ -295,7 +407,7 @@ def test_E03_crash_after_notify_before_mark_never_resends(tg: _Env, monkeypatch:
     assert tg.row(tid)["effects_state"] == "notifying"
     monkeypatch.setattr(tg.gw, "transition_turn_effects", real)  # "restart"
     assert tg.drain() == 0  # a fresh fence may be another consumer in flight
-    _age_fence(tg, tid)     # ... until it outlives the notify bound
+    _age_fence(tg, tid)  # ... until it outlives the notify bound
     assert tg.drain() == 1
     assert tg.drain() == 0
     assert len(tg.notifier.calls) == 1  # the user never gets the reply twice
@@ -305,7 +417,9 @@ def test_E03_crash_after_notify_before_mark_never_resends(tg: _Env, monkeypatch:
 
 
 # E04 ----------------------------------------------------------------------- #
-def test_E04_crash_before_the_fence_sends_exactly_once(tg: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_E04_crash_before_the_fence_sends_exactly_once(
+    tg: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tid = tg.run_turn("early crash", "op-e")
     real = tg.gw.transition_turn_effects
 
@@ -355,7 +469,8 @@ def test_E05b_transient_notifier_failure_retries_then_delivers(tg: _Env) -> None
 
 
 def test_E05c_hung_notifier_times_out_and_is_never_resent(
-    tg: _Env, monkeypatch: pytest.MonkeyPatch,
+    tg: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import src.orchestrator as orch_mod
 
@@ -378,11 +493,12 @@ def test_E05c_hung_notifier_times_out_and_is_never_resent(
 
 # E06 ----------------------------------------------------------------------- #
 def test_E06_failing_idempotent_effect_retries_without_renotifying(
-    tg: _Env, monkeypatch: pytest.MonkeyPatch,
+    tg: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tid = tg.run_turn("db blip", "op-d")
     real = tg.gw.project_turn_session
-    fails: List[int] = [1]
+    fails: list[int] = [1]
 
     def _flaky(*a: Any, **k: Any) -> bool:
         if fails[0]:
@@ -404,8 +520,11 @@ def test_E06_failing_idempotent_effect_retries_without_renotifying(
 def test_E07_legacy_completion_is_untouched(tg: _Env) -> None:
     tg.gw.enqueue_task("legacy-1", None, None, "claude", "run_oneoff", {"prompt": "x"})
     tg.carrier.post("/tasks/legacy-1/claim", headers=WAUTH, json={"node_id": "worker-a"})
-    r = tg.carrier.post("/tasks/legacy-1/result", headers=WAUTH,
-                        json={"node_id": "worker-a", "success": True, "output": "legacy ok"})
+    r = tg.carrier.post(
+        "/tasks/legacy-1/result",
+        headers=WAUTH,
+        json={"node_id": "worker-a", "success": True, "output": "legacy ok"},
+    )
     assert r.status_code == 200, r.text
     row = tg.row("legacy-1")
     assert row["status"] == "completed" and row["effects_state"] is None
@@ -429,8 +548,9 @@ def test_E08b_recovery_resolution_runs_effects_once(tg: _Env) -> None:
     tg.schedule()
     tok = tg.claim_start(tid)
     tg.ts_db.enter_recovery(task_id=tid, claim_token=tok, reason="carrier lost")
-    tg.ts_db.resolve_recovery(tid, tok, {"quiescent": True, "terminal": True, "task_id": tid},
-                              resolved_status="failed")
+    tg.ts_db.resolve_recovery(
+        tid, tok, {"quiescent": True, "terminal": True, "task_id": tid}, resolved_status="failed"
+    )
     assert tg.row(tid)["effects_state"] == "pending"
     assert tg.drain() == 1 and tg.drain() == 0
     assert [(c["task_id"], c["success"]) for c in tg.notifier.calls] == [(tid, False)]
@@ -438,7 +558,9 @@ def test_E08b_recovery_resolution_runs_effects_once(tg: _Env) -> None:
 
 
 # E09 ----------------------------------------------------------------------- #
-def test_E09_case_child_gets_exactly_one_task_finished(tg: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_E09_case_child_gets_exactly_one_task_finished(
+    tg: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     case_id = tg.gw.create_flow_run("a84-root", "queued")
     tid = tg.run_turn("case work", "op-k")
     tg.gw._conn().execute("UPDATE mesh_tasks SET flow_run_id = ? WHERE id = ?", (case_id, tid))
@@ -448,13 +570,19 @@ def test_E09_case_child_gets_exactly_one_task_finished(tg: _Env, monkeypatch: py
     tg.gw._conn().commit()
     tg.drain()  # a forced re-run must not duplicate the Case signal
     finished = [e for e in tg.gw.list_flow_events(case_id) if e["event_type"] == "task.finished"]
-    assert [(e["entity_id"], json.loads(e["payload_json"])["outcome"]) for e in finished] == [(tid, "success")]
+    assert [(e["entity_id"], json.loads(e["payload_json"])["outcome"]) for e in finished] == [
+        (tid, "success")
+    ]
 
 
 # E10 ----------------------------------------------------------------------- #
 def test_E10_pending_effects_read_uses_the_partial_index(tg: _Env) -> None:
-    plan = " ".join(str(r[-1]) for r in tg.gw._conn().execute(
-        "EXPLAIN QUERY PLAN " + tg.gw._PENDING_EFFECTS_SQL, (25,)).fetchall())
+    plan = " ".join(
+        str(r[-1])
+        for r in tg.gw._conn()
+        .execute("EXPLAIN QUERY PLAN " + tg.gw._PENDING_EFFECTS_SQL, (25,))
+        .fetchall()
+    )
     # A walk of the PARTIAL index only (it holds just the outstanding rows;
     # legacy/finished rows are never visited) and no sort step.
     assert "USING INDEX idx_mesh_tasks_turn_effects" in plan
@@ -464,7 +592,8 @@ def test_E10_pending_effects_read_uses_the_partial_index(tg: _Env) -> None:
 
 # E11 ----------------------------------------------------------------------- #
 def test_E11_consumer_loop_discovers_cross_process_completion(
-    tg: _Env, monkeypatch: pytest.MonkeyPatch,
+    tg: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tid = tg.run_turn("looped", "op-l")
 
@@ -492,11 +621,16 @@ def test_E11_consumer_loop_discovers_cross_process_completion(
 # inverted, plus F4-F6 and the telemetry gap.
 # ---------------------------------------------------------------------------
 
+
 def _finish(env: _Env, tid: str, **result: Any) -> None:
     env.schedule()
     tok = env.claim_start(tid)
-    envelope: Dict[str, Any] = {"node_id": "worker-a", "claim_token": tok, "success": True,
-                                "output": "ok"}
+    envelope: dict[str, Any] = {
+        "node_id": "worker-a",
+        "claim_token": tok,
+        "success": True,
+        "output": "ok",
+    }
     envelope.update(result)
     r = env.carrier.post(f"/tasks/{tid}/result-managed", headers=WAUTH, json=envelope)
     assert r.status_code == 200, r.text
@@ -515,8 +649,12 @@ def test_R1b_compaction_envelope_never_wipes_driver_state(tg: _Env) -> None:
     tg.run_turn("a", "op-a", **REAL_DRIVER)
     before = _driver(tg)
     asyncio.run(tg.orch.compact_session(SID, operation_id="cmp-1"))
-    [cid] = [r[0] for r in tg.gw._conn().execute(
-        "SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'").fetchall()]
+    [cid] = [
+        r[0]
+        for r in tg.gw._conn()
+        .execute("SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'")
+        .fetchall()
+    ]
     _finish(tg, cid, output="compacted")
     assert tg.row(cid)["action"] == "compact_session"
     assert _driver(tg) == before
@@ -528,10 +666,21 @@ def test_R1c_non_conversational_action_never_applies_driver_state(tg: _Env) -> N
     tg.run_turn("a", "op-a", **REAL_DRIVER)
     before = _driver(tg)
     asyncio.run(tg.orch.compact_session(SID, operation_id="cmp-3"))
-    [cid] = [r[0] for r in tg.gw._conn().execute(
-        "SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'").fetchall()]
-    _finish(tg, cid, output="compacted", driver_type="sdk", driver_status="live",
-            cache_health="healthy", previous_backend_session_ids=[])
+    [cid] = [
+        r[0]
+        for r in tg.gw._conn()
+        .execute("SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'")
+        .fetchall()
+    ]
+    _finish(
+        tg,
+        cid,
+        output="compacted",
+        driver_type="sdk",
+        driver_status="live",
+        cache_health="healthy",
+        previous_backend_session_ids=[],
+    )
     assert _driver(tg) == before
 
 
@@ -562,13 +711,15 @@ def test_R2_stop_during_send_lets_the_send_finish_and_marks_it(tg: _Env) -> None
 
 
 def test_R2b_stop_before_the_fence_keeps_the_row_pending(
-    tg: _Env, monkeypatch: pytest.MonkeyPatch,
+    tg: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tid = tg.run_turn("a", "op-a")
     real = tg.orch._apply_managed_turn_projections
 
-    def _slow(*a: Any, **k: Any) -> List[str]:
+    def _slow(*a: Any, **k: Any) -> list[str]:
         import time
+
         time.sleep(0.3)
         return real(*a, **k)
 
@@ -598,7 +749,7 @@ def test_R3_second_consumer_never_steals_an_in_flight_fence(tg: _Env) -> None:
 
     tg.notifier.notify_task_outcome = _slow  # type: ignore[method-assign]
 
-    async def _race() -> Tuple[bool, bool]:
+    async def _race() -> tuple[bool, bool]:
         a = asyncio.create_task(tg.orch._run_managed_turn_effects(tg.gw, tid))
         await asyncio.sleep(0.2)
         b = await tg.orch._run_managed_turn_effects(tg.ts_db, tid)  # a 2nd gateway
@@ -619,15 +770,23 @@ def test_R4_poisoned_rows_fail_visibly_and_never_starve_good_rows(tg: _Env) -> N
     assert tg.drain() == 1
     base = tg.row(seed)
     conn = tg.gw._conn()
-    poisoned: List[str] = []
+    poisoned: list[str] = []
     for i in range(MANAGED_EFFECTS_BATCH + 1):
-        r = dict(base, id=f"poison-{i:02d}", payload="{garbled", effects_state="pending",
-                 effects_attempts=0, effects_error=None,
-                 completed_at=f"2000-01-01T00:00:{i:02d}+00:00",
-                 idempotency_key=f"poison-{i}", queue_sequence=None)
+        r = dict(
+            base,
+            id=f"poison-{i:02d}",
+            payload="{garbled",
+            effects_state="pending",
+            effects_attempts=0,
+            effects_error=None,
+            completed_at=f"2000-01-01T00:00:{i:02d}+00:00",
+            idempotency_key=f"poison-{i}",
+            queue_sequence=None,
+        )
         cols = ", ".join(r)
-        conn.execute(f"INSERT INTO mesh_tasks ({cols}) VALUES ({', '.join('?' * len(r))})",
-                     list(r.values()))
+        conn.execute(
+            f"INSERT INTO mesh_tasks ({cols}) VALUES ({', '.join('?' * len(r))})", list(r.values())
+        )
         poisoned.append(r["id"])
     conn.commit()
     good = tg.run_turn("good", "op-g")
@@ -661,8 +820,12 @@ def test_R6_compaction_never_notifies_nor_touches_history(tg: _Env) -> None:
     tg.drain()
     srow = tg.session_row()
     asyncio.run(tg.orch.compact_session(SID, operation_id="cmp-2"))
-    [cid] = [r[0] for r in tg.gw._conn().execute(
-        "SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'").fetchall()]
+    [cid] = [
+        r[0]
+        for r in tg.gw._conn()
+        .execute("SELECT id FROM mesh_tasks WHERE turn_kind = 'compaction'")
+        .fetchall()
+    ]
     _finish(tg, cid, output="compacted")
     assert tg.drain() == 1 and tg.drain() == 0
     assert [c["task_id"] for c in tg.notifier.calls] == [first]
@@ -679,11 +842,19 @@ def _accept_telemetry(env: _Env, tid: str) -> None:
     from src.control.telemetry_store import TelemetryStore
     from src.core.telemetry import build_event
 
-    TelemetryStore(env.gw).insert_events([build_event(
-        "turn.accepted", turn_id=tid, session_id=SID, node_id="gw",
-        emitter_process_instance_id="gw-1", source="gateway",
-        attributes={"task_id": tid, "source": "web"},
-    )])
+    TelemetryStore(env.gw).insert_events(
+        [
+            build_event(
+                "turn.accepted",
+                turn_id=tid,
+                session_id=SID,
+                node_id="gw",
+                emitter_process_instance_id="gw-1",
+                source="gateway",
+                attributes={"task_id": tid, "source": "web"},
+            )
+        ]
+    )
     turn = TelemetryStore(env.gw).get_turn(tid)
     assert turn["final_status"] == "queued"
     assert turn["started_at"] is None
@@ -697,9 +868,16 @@ def test_R7_cancelled_managed_turn_closes_its_telemetry_turn(tg: _Env) -> None:
     tg.schedule()
     tok = tg.claim_start(tid)
     tg.gw.request_turn_cancel(tid, actor="operator")
-    r = tg.carrier.post(f"/tasks/{tid}/result-managed", headers=WAUTH, json={
-        "node_id": "worker-a", "claim_token": tok, "success": False, "errors": ["interrupted"],
-    })
+    r = tg.carrier.post(
+        f"/tasks/{tid}/result-managed",
+        headers=WAUTH,
+        json={
+            "node_id": "worker-a",
+            "claim_token": tok,
+            "success": False,
+            "errors": ["interrupted"],
+        },
+    )
     assert r.status_code == 200 and tg.row(tid)["status"] == "cancelled"
     tg.drain()
     assert TelemetryStore(tg.gw).get_turn(tid)["final_status"] == "cancelled"
@@ -740,11 +918,18 @@ def test_R8_migration_42_is_cheap_on_a_large_table_and_reads_stay_indexed(tmp_pa
     [sql] = [m for v, m in _get_migrations() if v == 42]
     c = sqlite3.connect(str(tmp_path / "big.db"))
     c.execute("PRAGMA journal_mode=WAL")
-    c.execute("CREATE TABLE mesh_tasks(id TEXT PRIMARY KEY, status TEXT, completed_at TEXT, "
-              "result TEXT, reply_text TEXT, payload TEXT)")
+    c.execute(
+        "CREATE TABLE mesh_tasks(id TEXT PRIMARY KEY, status TEXT, completed_at TEXT, "
+        "result TEXT, reply_text TEXT, payload TEXT)"
+    )
     blob = "x" * 1100
-    c.executemany("INSERT INTO mesh_tasks VALUES (?, ?, ?, ?, ?, ?)", (
-        (f"t{i}", "completed", f"2026-{i:09d}", blob, blob[:500], blob[:300]) for i in range(60000)))
+    c.executemany(
+        "INSERT INTO mesh_tasks VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            (f"t{i}", "completed", f"2026-{i:09d}", blob, blob[:500], blob[:300])
+            for i in range(60000)
+        ),
+    )
     c.commit()
     t0 = time.monotonic()
     c.execute("BEGIN IMMEDIATE")
@@ -767,7 +952,7 @@ def test_R9_turn_scoped_reconcile_never_aggregates_all_llm_events(tg: _Env) -> N
     over the whole llm_events table."""
     from src.control.telemetry_store import TelemetryStore
 
-    seen: List[str] = []
+    seen: list[str] = []
     conn = tg.gw._conn()
     conn.set_trace_callback(seen.append)
     try:
@@ -797,7 +982,8 @@ def test_N1_shutdown_grace_fits_inside_the_container_stop_budget() -> None:
 
 
 def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
-    tg: _Env, monkeypatch: pytest.MonkeyPatch,
+    tg: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import sqlite3
 
@@ -806,7 +992,7 @@ def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
 
     tid = tg.run_turn("contended", "op-n2")
     real_t, real_g = tg.gw.transition_turn_effects, tg.gw.get_task
-    left: List[int] = [MANAGED_EFFECTS_MAX_ATTEMPTS + 2]
+    left: list[int] = [MANAGED_EFFECTS_MAX_ATTEMPTS + 2]
 
     def _fence(task_id: str, from_state: str, to_state: str, **kw: Any) -> bool:
         if to_state == "notifying" and left[0] > 0:
@@ -814,7 +1000,7 @@ def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
             raise BackingStoreError("managed transition_turn_effects deadline exceeded")
         return real_t(task_id, from_state, to_state, **kw)
 
-    flaky_reads: List[int] = [2]
+    flaky_reads: list[int] = [2]
 
     def _get(task_id: str) -> Any:
         if flaky_reads[0] > 0:
@@ -834,7 +1020,9 @@ def test_N2_transient_db_errors_never_exhaust_the_attempt_limit(
 def test_N3_notifying_row_without_a_fence_is_closed_not_stuck(tg: _Env) -> None:
     tid = tg.run_turn("legacy fence", "op-n3")
     tg.gw._conn().execute(
-        "UPDATE mesh_tasks SET effects_state = 'notifying', effects_fence = NULL WHERE id = ?", (tid,))
+        "UPDATE mesh_tasks SET effects_state = 'notifying', effects_fence = NULL WHERE id = ?",
+        (tid,),
+    )
     tg.gw._conn().commit()
     assert tg.drain() == 1 and tg.drain() == 0
     row = tg.row(tid)

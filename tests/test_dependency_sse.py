@@ -16,7 +16,9 @@ from src.core import observability
 
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_gateway_sse_disconnect_and_reconnect(
-    loop: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    loop: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(observability, "_LOGS_DIR", tmp_path)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "isolated-token")
@@ -48,15 +50,21 @@ def test_gateway_sse_disconnect_and_reconnect(
                             await task
                             pytest.fail("server exited before startup")
                         await asyncio.sleep(0.01)
-                    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+                    async with httpx.AsyncClient(
+                        base_url=f"http://127.0.0.1:{port}", trust_env=False
+                    ) as client:
                         assert (await client.get("/api/events/stream")).status_code == 401
-                        async with client.stream("GET", "/api/events/stream?token=isolated-token") as response:
+                        async with client.stream(
+                            "GET", "/api/events/stream?token=isolated-token"
+                        ) as response:
                             assert response.status_code == 200
                             assert response.headers["content-type"].startswith("text/event-stream")
                             assert await anext(response.aiter_lines()) == ": connected"
                         await asyncio.wait_for(closed[0].wait(), timeout=3)
                         observability.emit_event("dependency_reconnect", session_id="offline")
-                        async with client.stream("GET", "/api/events/stream?token=isolated-token") as response:
+                        async with client.stream(
+                            "GET", "/api/events/stream?token=isolated-token"
+                        ) as response:
                             assert "dependency_reconnect" in await anext(response.aiter_lines())
                         await asyncio.wait_for(closed[1].wait(), timeout=3)
             finally:

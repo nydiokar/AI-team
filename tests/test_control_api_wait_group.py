@@ -5,11 +5,11 @@ re-enters the Case. The route validates the condition + member list up front (§
 boundary), and delegates to ``orchestrator.arm_wait_group``. These assert the route
 contract; the db-layer arming is covered by ``test_case_continuation``.
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-
 
 TOKEN = "test-control-token"
 
@@ -23,7 +23,9 @@ class _StubOrchestrator:
         self.state_calls = []
         self._brief_ok = True
 
-    def arm_wait_group(self, case_id, wait_group_id, condition, member_task_ids, *, actor="manager"):
+    def arm_wait_group(
+        self, case_id, wait_group_id, condition, member_task_ids, *, actor="manager"
+    ):
         self.calls.append((case_id, wait_group_id, condition, list(member_task_ids), actor))
         return {"ok": True, "event_id": 42}
 
@@ -35,15 +37,37 @@ class _StubOrchestrator:
 
     def reconcile_worker_waits(self, case_id, *, actor="manager"):
         self.reconcile_calls.append(("waits", case_id, actor))
-        return {"ok": True, "reason": None, "resolved": [{"task_id": "t1", "outcome": "success"}],
-                "pending": [{"task_id": "t2"}]}
+        return {
+            "ok": True,
+            "reason": None,
+            "resolved": [{"task_id": "t1", "outcome": "success"}],
+            "pending": [{"task_id": "t2"}],
+        }
 
-    async def sweep_orphaned_cases(self, *, limit=200, dry_run=False, reason="manager_session_unavailable", close_terminal_orphans=True):
-        self.sweep_calls.append({"limit": limit, "dry_run": dry_run, "reason": reason, "close_terminal_orphans": close_terminal_orphans})
+    async def sweep_orphaned_cases(
+        self,
+        *,
+        limit=200,
+        dry_run=False,
+        reason="manager_session_unavailable",
+        close_terminal_orphans=True,
+    ):
+        self.sweep_calls.append(
+            {
+                "limit": limit,
+                "dry_run": dry_run,
+                "reason": reason,
+                "close_terminal_orphans": close_terminal_orphans,
+            }
+        )
         return {"ok": True, "dry_run": dry_run, "scanned": limit, "candidates": [], "cleaned": []}
 
-    async def set_case_state(self, case_id, *, state, actor="operator", reason="operator_state_change"):
-        self.state_calls.append({"case_id": case_id, "state": state, "actor": actor, "reason": reason})
+    async def set_case_state(
+        self, case_id, *, state, actor="operator", reason="operator_state_change"
+    ):
+        self.state_calls.append(
+            {"case_id": case_id, "state": state, "actor": actor, "reason": reason}
+        )
         return {"ok": True, "changed": True, "status": state}
 
 
@@ -79,7 +103,6 @@ def test_requires_auth(client):
     assert client.post("/api/cases/c1/wait-group", json=_BODY).status_code in (401, 403)
 
 
-
 def test_arms_and_delegates_when_flag_on(client, monkeypatch, orch):
     r = client.post("/api/cases/c1/wait-group", json=_BODY, headers=_auth())
     assert r.status_code == 200
@@ -88,6 +111,7 @@ def test_arms_and_delegates_when_flag_on(client, monkeypatch, orch):
 
 
 # --- A54 get_case_brief route (read-only, NOT flag-gated) -------------------
+
 
 def test_brief_requires_auth(client):
     assert client.get("/api/cases/c1/brief").status_code in (401, 403)
@@ -137,9 +161,11 @@ def test_too_many_members_413(client, monkeypatch, orch):
 # [A52] CaseOpenBody.round_cap validation (gt=0)                               #
 # --------------------------------------------------------------------------- #
 
+
 def test_case_open_body_rejects_non_positive_round_cap():
     import pytest as _pytest
     from pydantic import ValidationError
+
     from src.control.control_api import CaseOpenBody
 
     for bad in (0, -1):
@@ -157,6 +183,7 @@ def test_case_open_body_accepts_positive_round_cap_and_none():
 # --------------------------------------------------------------------------- #
 # [A53] POST /api/cases/{id}/interrupt (kill path)                             #
 # --------------------------------------------------------------------------- #
+
 
 class _KillOrchestrator:
     def __init__(self, result):
@@ -180,7 +207,9 @@ def test_interrupt_requires_auth(monkeypatch):
 
 
 def test_interrupt_ok(monkeypatch):
-    orch = _KillOrchestrator({"ok": True, "cancelled_tasks": ["t1"], "already": False, "status": "blocked"})
+    orch = _KillOrchestrator(
+        {"ok": True, "cancelled_tasks": ["t1"], "already": False, "status": "blocked"}
+    )
     client = _kill_client(monkeypatch, orch)
     r = client.post("/api/cases/c1/interrupt", json={"reason": "runaway"}, headers=_auth())
     assert r.status_code == 200
@@ -207,6 +236,7 @@ def test_interrupt_not_flag_gated(monkeypatch):
 # POST /api/cases/orphans/sweep                                                #
 # --------------------------------------------------------------------------- #
 
+
 def test_orphan_sweep_requires_auth(client):
     assert client.post("/api/cases/orphans/sweep", json={}).status_code in (401, 403)
 
@@ -219,17 +249,20 @@ def test_orphan_sweep_delegates_to_orchestrator(client, orch):
     )
     assert r.status_code == 200
     assert r.json()["dry_run"] is True
-    assert orch.sweep_calls == [{
-        "limit": 7,
-        "dry_run": True,
-        "reason": "manual_cleanup",
-        "close_terminal_orphans": True,
-    }]
+    assert orch.sweep_calls == [
+        {
+            "limit": 7,
+            "dry_run": True,
+            "reason": "manual_cleanup",
+            "close_terminal_orphans": True,
+        }
+    ]
 
 
 # --------------------------------------------------------------------------- #
 # POST /api/cases/{id}/state                                                   #
 # --------------------------------------------------------------------------- #
+
 
 def test_case_state_requires_auth(client):
     assert client.post("/api/cases/c1/state", json={"state": "open"}).status_code in (401, 403)
@@ -243,17 +276,21 @@ def test_case_state_delegates_to_orchestrator(client, orch):
     )
     assert r.status_code == 200
     assert r.json()["status"] == "open"
-    assert orch.state_calls == [{
-        "case_id": "c1",
-        "state": "open",
-        "actor": "operator",
-        "reason": "recovered",
-    }]
+    assert orch.state_calls == [
+        {
+            "case_id": "c1",
+            "state": "open",
+            "actor": "operator",
+            "reason": "recovered",
+        }
+    ]
 
 
 def test_case_state_unknown_case_404(monkeypatch):
     class _StateFailOrchestrator(_StubOrchestrator):
-        async def set_case_state(self, case_id, *, state, actor="operator", reason="operator_state_change"):
+        async def set_case_state(
+            self, case_id, *, state, actor="operator", reason="operator_state_change"
+        ):
             return {"ok": False, "reason": "case_not_found"}
 
     client = _kill_client(monkeypatch, _StateFailOrchestrator())

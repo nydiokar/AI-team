@@ -10,13 +10,14 @@ must carry it, and the consumer (`_make_session_from_payload`) must restore it �
 plus a regression guard that a role-less session stays byte-identical (case_role
 absent ⇒ None, the default path).
 """
-from datetime import datetime, timezone
+
+from datetime import UTC, datetime
 
 from src.core.interfaces import Session, SessionStatus
 
 
 def _session(case_role=None, current_case_id=None) -> Session:
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return Session(
         session_id="s-1",
         backend="claude",
@@ -53,8 +54,14 @@ def test_make_session_from_payload_restores_case_role():
     from src.worker.agent import _make_session_from_payload
 
     restored = _make_session_from_payload(
-        {"session": {"session_id": "s-1", "backend": "claude", "case_role": "manager",
-                     "current_case_id": "case-abc"}}
+        {
+            "session": {
+                "session_id": "s-1",
+                "backend": "claude",
+                "case_role": "manager",
+                "current_case_id": "case-abc",
+            }
+        }
     )
     assert restored.case_role == "manager"
     assert restored.current_case_id == "case-abc"
@@ -65,9 +72,7 @@ def test_make_session_from_payload_absent_case_role_is_none():
     exactly as before this fix — no spurious role boot on ordinary workers."""
     from src.worker.agent import _make_session_from_payload
 
-    restored = _make_session_from_payload(
-        {"session": {"session_id": "s-1", "backend": "claude"}}
-    )
+    restored = _make_session_from_payload({"session": {"session_id": "s-1", "backend": "claude"}})
     assert restored.case_role is None
 
 

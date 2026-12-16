@@ -1,11 +1,12 @@
 """
 Configuration settings for the AI Task Orchestrator
 """
+
 import os
 import sys
-from pathlib import Path
 from dataclasses import dataclass
-from typing import List, Dict, Any, Literal, Optional
+from pathlib import Path
+from typing import Literal
 
 # Environment variables owned by this process config. When AI_TEAM_ENV_FILE is
 # explicit, that file is authoritative for these keys: commented/deleted keys
@@ -92,6 +93,7 @@ _MANAGED_ENV_KEYS = {
 # Load environment variables from .env file
 try:
     from dotenv import dotenv_values, load_dotenv
+
     # Prefer explicit PM2 env file, then this project root, then CWD.
     configured_env = os.getenv("AI_TEAM_ENV_FILE")
     env_candidates = (
@@ -113,10 +115,12 @@ try:
 except ImportError:
     print("Warning: python-dotenv not available, using system environment only", file=sys.stderr)
 
+
 @dataclass
 class ClaudeConfig:
     """Claude Code CLI configuration"""
-    base_command: List[str]
+
+    base_command: list[str]
     output_format: str = "json"
     headless_mode: bool = True
     skip_permissions: bool = False
@@ -129,30 +133,34 @@ class ClaudeConfig:
     # breach, surfaces the session honestly instead of a silent stall. A Manager
     # session legitimately runs many turns, so this MUST be sized independently of
     # the one-off `max_turns`.
-    sdk_max_turns: Optional[int] = None
-    sdk_max_budget_usd: Optional[float] = None
+    sdk_max_turns: int | None = None
+    sdk_max_budget_usd: float | None = None
     # Explicit `claude` binary for the persistent SDK driver. None (default) ⇒
     # the executable bundled inside the installed claude-agent-sdk, which can be
     # months older than the CLI on the box. Set CLAUDE_SDK_CLI_PATH per node to
     # run its workers on a specific CLI without touching the SDK dependency.
-    sdk_cli_path: Optional[str] = None
+    sdk_cli_path: str | None = None
     # Working directory controls
-    base_cwd: Optional[str] = None
-    allowed_root: Optional[str] = None
+    base_cwd: str | None = None
+    allowed_root: str | None = None
     # Default model (alias like "sonnet"/"opus", or full name). None = CLI default.
-    default_model: Optional[str] = None
+    default_model: str | None = None
     # Driver preference: "sdk" (default) | "auto" (SDK); retired CLI modes fail closed
     driver_type: str = "sdk"
+
 
 @dataclass
 class CodexConfig:
     """Codex CLI configuration"""
+
     # Default model name passed via `-m` (e.g. "gpt-5.5"). None = CLI/config.toml default.
-    default_model: Optional[str] = None
+    default_model: str | None = None
+
 
 @dataclass
 class LlamaConfig:
     """Local LLAMA configuration"""
+
     model: str = "llama3.2:latest"
     host: str = "localhost"
     port: int = 11434
@@ -162,41 +170,49 @@ class LlamaConfig:
     max_parse_chars: int = 200_000
     max_prompt_chars: int = 32_000
     max_summary_input_chars: int = 40_000
-    
+
+
 @dataclass
 class TelegramConfig:
     """Telegram bot configuration"""
+
     bot_token: str = ""
-    allowed_users: List[int] = None
-    notification_chat_id: Optional[int] = None
+    allowed_users: list[int] = None
+    notification_chat_id: int | None = None
     upload_max_mb: int = 0  # 0 = no cap; Telegram's own limits apply
-    
+
     def __post_init__(self):
         if self.allowed_users is None:
             self.allowed_users = []
-            
+
+
 @dataclass
 class OpenCodeConfig:
     """Configuration for the worker's OpenCode v2 server backend."""
-    default_model: Optional[str] = "opencode/big-pickle"
-    default_agent: Optional[str] = None
-    timeout_seconds: int = 1800           # 30 min wall-clock cap (inactivity timeout is primary)
+
+    default_model: str | None = "opencode/big-pickle"
+    default_agent: str | None = None
+    timeout_seconds: int = 1800  # 30 min wall-clock cap (inactivity timeout is primary)
     collect_diff: bool = True
     run_tests_after: bool = False
-    test_command: Optional[str] = None
-    server_port: int = 4096               # preferred port; falls back to any free port
+    test_command: str | None = None
+    server_port: int = 4096  # preferred port; falls back to any free port
+
 
 @dataclass
 class ValidationConfig:
     """Validation engine configuration"""
+
     similarity_threshold: float = 0.7
     entropy_threshold: float = 0.8
     max_retries: int = 3
     backoff_multiplier: int = 2
-    
+
+
 @dataclass
 class SystemConfig:
     """System-wide configuration"""
+
     tasks_dir: str = "tasks"
     results_dir: str = "results"
     summaries_dir: str = "summaries"
@@ -208,8 +224,12 @@ class SystemConfig:
     # flag rejects work that would otherwise enter the local backend path.
     local_execution_enabled: bool = True
     task_timeout: int = 0  # explicit wall-clock kill (0 = use driver fallback of 4x inactivity_timeout_sec; drivers always enforce a hard cap now)
-    inactivity_timeout_sec: int = 36000  # Turn no-progress budget consumed by the carrier (10 hours)
-    sdk_turn_timeout_sec: int = 36000   # Legacy accepted config; carrier TurnControl owns session deadlines
+    inactivity_timeout_sec: int = (
+        36000  # Turn no-progress budget consumed by the carrier (10 hours)
+    )
+    sdk_turn_timeout_sec: int = (
+        36000  # Legacy accepted config; carrier TurnControl owns session deadlines
+    )
     task_heartbeat_interval_sec: int = 300  # send "still working" every 5 min for long tasks
     guarded_write: bool = False
     # When True, _write_artifacts moves the heavy raw_stdout NDJSON (87% of
@@ -228,7 +248,8 @@ class SystemConfig:
     # between them so both the opening context and Claude's conclusion are visible.
     # Env: TG_REPLY_MAX_CHARS (e.g. 2000)
     telegram_reply_max_chars: int = 0
-    
+
+
 @dataclass
 class MeshConfig:
     """Agent mesh network configuration.
@@ -239,23 +260,24 @@ class MeshConfig:
     DB_PATH is relative to the project root unless absolute.
     On the VPS this will point to a persistent volume path.
     """
-    enabled: bool = False                   # MESH_ENABLED — activates worker dispatch
-    db_path: str = "state/mesh.db"          # MESH_DB_PATH — SQLite file location
-    tailscale_ip: str = ""                  # MESH_TAILSCALE_IP — this node's TS IP
+
+    enabled: bool = False  # MESH_ENABLED — activates worker dispatch
+    db_path: str = "state/mesh.db"  # MESH_DB_PATH — SQLite file location
+    tailscale_ip: str = ""  # MESH_TAILSCALE_IP — this node's TS IP
     # Container bind addresses are distinct from the host's Tailscale address.
     # Empty preserves the legacy bind-to-tailscale behavior.
-    bind_host: str = ""                      # MESH_BIND_HOST
-    task_server_port: int = 9002            # MESH_TASK_SERVER_PORT
+    bind_host: str = ""  # MESH_BIND_HOST
+    task_server_port: int = 9002  # MESH_TASK_SERVER_PORT
     # [A82 Stage 4a] Registered node id of this host's managed-turn carrier (the
     # local worker daemon's WORKER_NODE_ID). Unpinned / host-pinned enrolled
     # sessions are assigned to it; never inferred from the hostname.
-    local_carrier_node_id: str = ""         # MESH_LOCAL_CARRIER_NODE_ID
-    worker_token: str = ""                  # WORKER_TOKEN — shared mesh auth secret
-    protected_cases_enabled: bool = False   # AI_TEAM_PROTECTED_CASES_ENABLED (admission only)
+    local_carrier_node_id: str = ""  # MESH_LOCAL_CARRIER_NODE_ID
+    worker_token: str = ""  # WORKER_TOKEN — shared mesh auth secret
+    protected_cases_enabled: bool = False  # AI_TEAM_PROTECTED_CASES_ENABLED (admission only)
     delegated_assignments_enabled: bool = False  # DELEGATED_ASSIGNMENTS_ENABLED
     jobs_read_mode: Literal["controller", "federated"] = "controller"  # JOBS_READ_MODE
-    node_heartbeat_timeout_sec: int = 90    # MESH_HEARTBEAT_TIMEOUT_SEC
-    oneoff_queue_timeout_sec: int = 36000   # MESH_ONEOFF_QUEUE_TIMEOUT_SEC (10 hours)
+    node_heartbeat_timeout_sec: int = 90  # MESH_HEARTBEAT_TIMEOUT_SEC
+    oneoff_queue_timeout_sec: int = 36000  # MESH_ONEOFF_QUEUE_TIMEOUT_SEC (10 hours)
     # AGENT_18 — pinned-worker offline fallback (Option A, bounded hold-and-requeue).
     # When a session pinned to a remote node is dispatched while that node reads
     # offline, wait up to this many seconds for it to re-register (polling liveness)
@@ -263,49 +285,61 @@ class MeshConfig:
     # (e.g. a 30s reboot) then stays invisible. 0 ⇒ DISABLED: byte-identical to the
     # pre-A18 (A11) behavior — fail immediately, no hold. Never relocates a pinned
     # turn to another host (that would break backend_session_id continuity — A11).
-    affinity_offline_grace_sec: int = 0     # MESH_AFFINITY_OFFLINE_GRACE_SEC
+    affinity_offline_grace_sec: int = 0  # MESH_AFFINITY_OFFLINE_GRACE_SEC
     # Poll cadence while holding for the pinned node to come back. Clamped to the
     # grace window at use-site so a large interval can't overshoot the deadline.
     affinity_offline_poll_interval_sec: float = 5.0  # MESH_AFFINITY_OFFLINE_POLL_INTERVAL_SEC
-    claim_lease_sec: int = 300              # MESH_CLAIM_LEASE_SEC — stale-claim reaper threshold (T4)
-    claim_max_runtime_sec: int = 36000      # MESH_CLAIM_MAX_RUNTIME_SEC — hard cap for active claimed tasks (10 hours)
+    claim_lease_sec: int = 300  # MESH_CLAIM_LEASE_SEC — stale-claim reaper threshold (T4)
+    claim_max_runtime_sec: int = (
+        36000  # MESH_CLAIM_MAX_RUNTIME_SEC — hard cap for active claimed tasks (10 hours)
+    )
     # [#177] Pending-task reaper (sibling of the stale-CLAIM reaper). Cancels
     # pending rows that can never be claimed: a closed session, an unknown/offline
     # pinned node past the grace window, or an age-ceiling leak. 0 on a threshold
     # disables that reason; enabled=False disables the whole sweep.
-    pending_reaper_grace_sec: int = 1800    # MESH_PENDING_REAPER_GRACE_SEC — unknown/offline pin must persist this long
-    pending_max_age_sec: int = 604800       # MESH_PENDING_MAX_AGE_SEC — absolute ceiling for any pending row (7d)
-    session_reconcile_interval_sec: int = 60  # MESH_SESSION_RECONCILE_INTERVAL_SEC — 0 disables M3 loop
+    pending_reaper_grace_sec: int = (
+        1800  # MESH_PENDING_REAPER_GRACE_SEC — unknown/offline pin must persist this long
+    )
+    pending_max_age_sec: int = (
+        604800  # MESH_PENDING_MAX_AGE_SEC — absolute ceiling for any pending row (7d)
+    )
+    session_reconcile_interval_sec: int = (
+        60  # MESH_SESSION_RECONCILE_INTERVAL_SEC — 0 disables M3 loop
+    )
     # A60 — §7 warm-worker idle-reaper. A65/A48 keep worker sessions warm (backend
     # slot held) after a Case closes, for re-dialogue. Idle beyond this TTL with no
     # open Case affiliation ⇒ reaped on the same reconciliation sweep. Generous
     # default so it never fights normal re-dialogue latency; 0 disables the reaper
     # entirely (byte-identical to pre-A60 behavior).
-    warm_worker_idle_ttl_sec: int = 3600     # MESH_WARM_WORKER_IDLE_TTL_SEC — 0 disables
-    routing_freshness_wait_sec: float = 2.0  # MESH_ROUTING_FRESHNESS_WAIT_SEC — pre-route nudge wait; 0 disables
-    routing_live_state_max_age_sec: int = 90  # MESH_ROUTING_LIVE_STATE_MAX_AGE_SEC — stale state is ignored for slot routing
-    shadow_write: bool = True               # always mirror to DB even when mesh routing is off
+    warm_worker_idle_ttl_sec: int = 3600  # MESH_WARM_WORKER_IDLE_TTL_SEC — 0 disables
+    routing_freshness_wait_sec: float = (
+        2.0  # MESH_ROUTING_FRESHNESS_WAIT_SEC — pre-route nudge wait; 0 disables
+    )
+    routing_live_state_max_age_sec: int = (
+        90  # MESH_ROUTING_LIVE_STATE_MAX_AGE_SEC — stale state is ignored for slot routing
+    )
+    shadow_write: bool = True  # always mirror to DB even when mesh routing is off
     # State Separation Phase 2: when False (default), the task server runs as its
     # own process (server_main.py / ai-team-server) and the gateway reaches it
     # over HTTP + the shared DB. Set MESH_EMBEDDED_SERVER=true to run it embedded
     # inside the gateway (single-process / fallback mode). Never run both at once.
-    embedded_server: bool = False           # MESH_EMBEDDED_SERVER
+    embedded_server: bool = False  # MESH_EMBEDDED_SERVER
     # Mesh health sliding-window detection (Phase 4.1)
-    mesh_health_window_size: int = 6         # MESH_HEALTH_WINDOW_SIZE
-    mesh_health_failure_threshold: int = 3   # MESH_HEALTH_FAILURE_THRESHOLD
+    mesh_health_window_size: int = 6  # MESH_HEALTH_WINDOW_SIZE
+    mesh_health_failure_threshold: int = 3  # MESH_HEALTH_FAILURE_THRESHOLD
     # Cockpit M3 read-only web dashboard (consumes db.list_* + events.ndjson).
-    dashboard_port: int = 9003               # DASHBOARD_PORT
-    dashboard_token: str = ""                # DASHBOARD_TOKEN — falls back to worker_token
+    dashboard_port: int = 9003  # DASHBOARD_PORT
+    dashboard_token: str = ""  # DASHBOARD_TOKEN — falls back to worker_token
     # Control API embedded in the gateway process (U1 — replaces dashboard_main).
     # Serves the read API on dashboard_port from inside the gateway, sharing its
     # live SessionService / NodeRegistry. Default on; set false to disable.
-    control_api_enabled: bool = True         # CONTROL_API_ENABLED
+    control_api_enabled: bool = True  # CONTROL_API_ENABLED
     # Bind host for the Control API (UI + API). Empty → falls back to tailscale_ip,
     # then 127.0.0.1. Set to the machine's Tailscale IP to expose only to the tailnet.
     # Never set 0.0.0.0 unless you intend to expose it on every interface.
-    control_api_host: str = ""               # CONTROL_API_HOST
+    control_api_host: str = ""  # CONTROL_API_HOST
     # Empty preserves CONTROL_API_HOST's existing external/bind behavior.
-    control_api_bind_host: str = ""          # CONTROL_API_BIND_HOST
+    control_api_bind_host: str = ""  # CONTROL_API_BIND_HOST
 
 
 @dataclass
@@ -326,11 +360,12 @@ class TelemetryConfig:
 class PushConfig:
     """Web Push (#21) config. Push is *disabled* unless both VAPID keys and a
     contact subject are present; absence never crashes the gateway."""
-    vapid_public_key: str = ""       # VAPID_PUBLIC_KEY (base64url, exposed to browser)
-    vapid_private_key: str = ""      # VAPID_PRIVATE_KEY (base64url, secret)
-    vapid_subject: str = ""          # VAPID_SUBJECT (mailto: or https: contact URI)
-    fanout_concurrency: int = 8      # max concurrent sends per outcome
-    send_timeout_sec: float = 5.0    # per-send network timeout
+
+    vapid_public_key: str = ""  # VAPID_PUBLIC_KEY (base64url, exposed to browser)
+    vapid_private_key: str = ""  # VAPID_PRIVATE_KEY (base64url, secret)
+    vapid_subject: str = ""  # VAPID_SUBJECT (mailto: or https: contact URI)
+    fanout_concurrency: int = 8  # max concurrent sends per outcome
+    send_timeout_sec: float = 5.0  # per-send network timeout
     max_subscribe_bytes: int = 4096  # reject subscribe bodies larger than this
 
     @property
@@ -352,20 +387,21 @@ class PushConfig:
 @dataclass
 class QuotaConfig:
     """Observe-only quota coordinator configuration."""
-    enabled: bool = False                  # QUOTA_COORDINATOR_ENABLED
+
+    enabled: bool = False  # QUOTA_COORDINATOR_ENABLED
     db_path: str = "state/quota_windows.db"  # QUOTA_DB_PATH
-    observe_interval_sec: int = 300        # QUOTA_OBSERVE_INTERVAL_SEC
+    observe_interval_sec: int = 300  # QUOTA_OBSERVE_INTERVAL_SEC
     observe_max_interval_sec: int = 21600  # QUOTA_OBSERVE_MAX_INTERVAL_SEC
-    reset_probe_lead_sec: int = 900        # QUOTA_RESET_PROBE_LEAD_SEC
+    reset_probe_lead_sec: int = 900  # QUOTA_RESET_PROBE_LEAD_SEC
     claude_get_usage_timeout_sec: float = 60.0  # CLAUDE_GET_USAGE_TIMEOUT_SEC
-    claude_principal_key: str = ""         # CLAUDE_QUOTA_PRINCIPAL_KEY
-    codex_principal_key: str = ""          # CODEX_QUOTA_PRINCIPAL_KEY
+    claude_principal_key: str = ""  # CLAUDE_QUOTA_PRINCIPAL_KEY
+    codex_principal_key: str = ""  # CODEX_QUOTA_PRINCIPAL_KEY
     # Window prewarming (QUOTA_PREWARM_ENABLED flag; runs around the clock by
     # design — the value of an already-ticking window only exists before work
     # starts). One activation per window at most; these are the extra bounds.
-    prewarm_model: str = "haiku"             # QUOTA_PREWARM_MODEL — cheapest tier
-    prewarm_min_interval_sec: int = 3600     # QUOTA_PREWARM_MIN_INTERVAL_SEC
-    prewarm_max_per_day: int = 8             # QUOTA_PREWARM_MAX_PER_DAY
+    prewarm_model: str = "haiku"  # QUOTA_PREWARM_MODEL — cheapest tier
+    prewarm_min_interval_sec: int = 3600  # QUOTA_PREWARM_MIN_INTERVAL_SEC
+    prewarm_max_per_day: int = 8  # QUOTA_PREWARM_MAX_PER_DAY
     prewarm_delay_after_reset_sec: int = 120  # QUOTA_PREWARM_DELAY_AFTER_RESET_SEC
     # Spec §13 cost gate: max utilization the activation itself may consume,
     # measured as the provider's used_percent delta across it. Two breaches open
@@ -376,18 +412,19 @@ class QuotaConfig:
     # the prewarmer allows ONE half-open trial, doubling the wait per failed trial
     # up to the cap. This is what keeps warming ticking through a passing provider/
     # auth blip WITHOUT a manual worker restart. cost/anchor circuits stay latched.
-    prewarm_circuit_cooldown_sec: int = 3600      # QUOTA_PREWARM_CIRCUIT_COOLDOWN_SEC
+    prewarm_circuit_cooldown_sec: int = 3600  # QUOTA_PREWARM_CIRCUIT_COOLDOWN_SEC
     prewarm_circuit_cooldown_max_sec: int = 21600  # QUOTA_PREWARM_CIRCUIT_COOLDOWN_MAX_SEC
     # Bounded history (A78 §4): redundant confirmation snapshots older than
     # this many days are pruned (boundary-FIRST rows are always kept).
     # 0 disables pruning entirely.
-    snapshot_retention_days: int = 14       # QUOTA_SNAPSHOT_RETENTION_DAYS
+    snapshot_retention_days: int = 14  # QUOTA_SNAPSHOT_RETENTION_DAYS
     # Bounded coordinator_events (A93): diagnostic events older than this many
     # days are pruned daily. 0 disables event pruning.
-    event_retention_days: int = 14          # QUOTA_EVENT_RETENTION_DAYS
+    event_retention_days: int = 14  # QUOTA_EVENT_RETENTION_DAYS
     # Append-only history (A93): pruned snapshots and compacted event runs are
     # always copied to quota_archive.db (next to db_path) before deletion; a
     # failed archive deletes nothing.
+
 
 class Config:
     """Main configuration class"""
@@ -395,7 +432,7 @@ class Config:
     def __init__(self):
         self.claude = ClaudeConfig(
             base_command=self._get_claude_command(),
-            skip_permissions=os.getenv("CLAUDE_SKIP_PERMISSIONS", "false").lower() == "true"
+            skip_permissions=os.getenv("CLAUDE_SKIP_PERMISSIONS", "false").lower() == "true",
         )
         # Base working directory and allowlist root are expected via environment overrides; no OS-specific default.
         # Optional overrides from env
@@ -422,7 +459,7 @@ class Config:
         self.telegram = TelegramConfig(
             bot_token=os.getenv("GATEWAY_TELEGRAM_BOT_TOKEN", ""),
             allowed_users=self._parse_allowed_users(),
-            notification_chat_id=self._parse_chat_id()
+            notification_chat_id=self._parse_chat_id(),
         )
         self.validation = ValidationConfig()
         self.system = SystemConfig()
@@ -438,61 +475,64 @@ class Config:
         self.quota = QuotaConfig()
         # Apply env overrides for selected runtime-tunable settings
         self._apply_env_overrides()
-        
-    def _get_claude_command(self) -> List[str]:
+
+    def _get_claude_command(self) -> list[str]:
         """Determine the best Claude Code command configuration"""
         base_cmd = ["claude"]  # Use the correct claude command
-        
+
         # Check for automation flags
         if os.getenv("CLAUDE_SKIP_PERMISSIONS", "false").lower() == "true":
             base_cmd.append("--dangerously-skip-permissions")
-        
-        base_cmd.extend([
-            "--output-format", "json",
-            "-p"  # Headless mode
-        ])
-        
+
+        base_cmd.extend(
+            [
+                "--output-format",
+                "json",
+                "-p",  # Headless mode
+            ]
+        )
+
         return base_cmd
-        
-    def _parse_allowed_users(self) -> List[int]:
+
+    def _parse_allowed_users(self) -> list[int]:
         """Parse allowed Telegram users from environment"""
         users_str = os.getenv("GATEWAY_TELEGRAM_ALLOWED_USERS", "")
         if not users_str:
             return []
-        
+
         try:
             return [int(uid.strip()) for uid in users_str.split(",") if uid.strip()]
         except ValueError:
             return []
-    
-    def _parse_chat_id(self) -> Optional[int]:
+
+    def _parse_chat_id(self) -> int | None:
         """Parse Telegram chat ID from environment"""
         chat_id_str = os.getenv("GATEWAY_TELEGRAM_CHAT_ID", "")
         if not chat_id_str:
             return None
-        
+
         try:
             return int(chat_id_str)
         except ValueError:
             return None
-        
-    def validate(self) -> List[str]:
+
+    def validate(self) -> list[str]:
         """Validate configuration and return any errors"""
         errors = []
-        
+
         if not self.telegram.bot_token:
             errors.append("GATEWAY_TELEGRAM_BOT_TOKEN environment variable is required")
-            
+
         if not self.telegram.allowed_users:
             errors.append("GATEWAY_TELEGRAM_ALLOWED_USERS environment variable is required")
-            
+
         if self.telegram.notification_chat_id == 0:
             errors.append("GATEWAY_TELEGRAM_CHAT_ID environment variable is required")
-            
+
         return errors
 
     @staticmethod
-    def _validated_default_model(backend: str, value: str) -> Optional[str]:
+    def _validated_default_model(backend: str, value: str) -> str | None:
         """Validate a *_DEFAULT_MODEL env value through the model catalog.
 
         Claude rejects unknown names; Codex and OpenCode pass through because
@@ -501,6 +541,7 @@ class Config:
         """
         try:
             from config.models import validate as _validate_model
+
             return _validate_model(backend, value)
         except Exception:
             # If the catalog can't be imported for any reason, don't block startup.
@@ -577,7 +618,12 @@ class Config:
         try:
             local_execution = os.getenv("GATEWAY_LOCAL_EXECUTION_ENABLED")
             if local_execution is not None:
-                self.system.local_execution_enabled = local_execution.lower() in ("1", "true", "yes", "on")
+                self.system.local_execution_enabled = local_execution.lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                )
         except Exception:
             pass
         try:
@@ -650,7 +696,9 @@ class Config:
         try:
             v = os.getenv("OPENCODE_DEFAULT_MODEL")
             if v:
-                self.opencode.default_model = self._validated_default_model("opencode", v) or self.opencode.default_model
+                self.opencode.default_model = (
+                    self._validated_default_model("opencode", v) or self.opencode.default_model
+                )
         except Exception:
             pass
         # Claude / Codex default model env overrides (validated through the catalog).
@@ -788,17 +836,21 @@ class Config:
         except Exception:
             pass
         self.mesh.delegated_assignments_enabled = os.getenv(
-            "DELEGATED_ASSIGNMENTS_ENABLED", "false",
+            "DELEGATED_ASSIGNMENTS_ENABLED",
+            "false",
         ).strip().lower() in ("1", "true")
         self.mesh.protected_cases_enabled = os.getenv(
-            "AI_TEAM_PROTECTED_CASES_ENABLED", "false",
+            "AI_TEAM_PROTECTED_CASES_ENABLED",
+            "false",
         ).strip().lower() in ("1", "true")
         jobs_read_mode: str = os.getenv("JOBS_READ_MODE", "controller").strip()
         if jobs_read_mode not in ("controller", "federated"):
             raise ValueError("JOBS_READ_MODE must be controller or federated")
         if jobs_read_mode == "federated":
             if not os.getenv("CONTROLLER_URL", "").strip() or not self.mesh.worker_token.strip():
-                raise ValueError("JOBS_READ_MODE=federated requires CONTROLLER_URL and WORKER_TOKEN")
+                raise ValueError(
+                    "JOBS_READ_MODE=federated requires CONTROLLER_URL and WORKER_TOKEN"
+                )
             self.mesh.jobs_read_mode = "federated"
         else:
             self.mesh.jobs_read_mode = "controller"
@@ -997,9 +1049,12 @@ class Config:
         - Base command is re-evaluated to reflect flag env changes.
         """
         # Recompute fields derived from env
-        self.claude.skip_permissions = os.getenv("CLAUDE_SKIP_PERMISSIONS", "false").lower() == "true"
+        self.claude.skip_permissions = (
+            os.getenv("CLAUDE_SKIP_PERMISSIONS", "false").lower() == "true"
+        )
         self.claude.base_command = self._get_claude_command()
         self._apply_env_overrides()
+
 
 # Global config instance
 config = Config()

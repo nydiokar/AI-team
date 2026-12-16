@@ -1,5 +1,6 @@
 """F2 from MeshDB and cost_read_model at 49c4dfa62: treat a display window as membership."""
 
+
 def append_link(conn, session, role):
     conn.execute("INSERT INTO flow_links (session, role) VALUES (?, ?)", (session, role))
 

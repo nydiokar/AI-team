@@ -4,13 +4,14 @@ These cover the logic lifted off the Telegram class (P1–P3) so both Telegram a
 the web API call one transport-neutral service. No paid backend: close uses a fake
 backend spy; model resolution uses the real config.models tables.
 """
+
 import socket
 
 import pytest
 
-from src.services.session_store import SessionStore
-from src.services.session_service import SessionService
 from src.core.interfaces import SessionStatus
+from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 
 
 @pytest.fixture
@@ -31,13 +32,15 @@ class _FakeBackend:
 
 
 def _make(svc, **kw):
-    res = svc.create_session(backend=kw.pop("backend", "claude"),
-                             repo_path=kw.pop("repo_path", "/tmp"), **kw)
+    res = svc.create_session(
+        backend=kw.pop("backend", "claude"), repo_path=kw.pop("repo_path", "/tmp"), **kw
+    )
     assert res.ok
     return res.session
 
 
 # --- close_session ----------------------------------------------------------
+
 
 def test_close_never_calls_a_gateway_backend_and_preserves_native_history(svc):
     s = _make(svc)
@@ -48,14 +51,15 @@ def test_close_never_calls_a_gateway_backend_and_preserves_native_history(svc):
 
     res = svc.close_session(s.session_id, backends={"claude": fake}, host=socket.gethostname())
     assert res.ok
-    assert fake.closed == []                         # native teardown belongs to carrier
+    assert fake.closed == []  # native teardown belongs to carrier
     reloaded = svc.store.get(s.session_id)
     assert reloaded.status == SessionStatus.CLOSED
-    assert reloaded.backend_session_id == ""        # cleared
+    assert reloaded.backend_session_id == ""  # cleared
     # ...but the native id is preserved for the Info panel / audit, and the read
     # model surfaces it as last_backend_session_id.
     assert "bsid-123" in reloaded.previous_backend_session_ids
     from src.core.view_models import SessionView
+
     assert SessionView.from_session(reloaded).last_backend_session_id == "bsid-123"
 
 
@@ -68,7 +72,7 @@ def test_close_remote_skips_backend(svc):
 
     res = svc.close_session(s.session_id, backends={"claude": fake}, host=socket.gethostname())
     assert res.ok
-    assert fake.closed == []                         # remote → backend.close NOT called
+    assert fake.closed == []  # remote → backend.close NOT called
     assert svc.store.get(s.session_id).status == SessionStatus.CLOSED
 
 
@@ -85,6 +89,7 @@ def test_close_unknown_session(svc):
 
 # --- restore_session --------------------------------------------------------
 
+
 def test_restore_closed_to_idle(svc):
     s = _make(svc)
     svc.close_session(s.session_id, backends={})
@@ -100,6 +105,7 @@ def test_restore_non_closed_rejected(svc):
 
 
 # --- set_model --------------------------------------------------------------
+
 
 def test_set_model_valid(svc):
     s = _make(svc, backend="claude")
@@ -139,6 +145,7 @@ def test_set_model_clear_to_default(svc):
 
 
 # --- mark_busy / mark_cancelled (dispatch-time status writes) ---------------
+
 
 def test_mark_busy_sets_status_and_message(svc):
     s = _make(svc)

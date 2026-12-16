@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Dry-run/apply cleanup for empty closed gateway sessions."""
+
 from __future__ import annotations
 
 import argparse
@@ -18,8 +19,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Prune closed sessions with no tasks, turns, events, jobs, approvals, or Case links.",
     )
-    parser.add_argument("--limit", type=int, default=100, help="Maximum candidate sessions to inspect.")
-    parser.add_argument("--apply", action="store_true", help="Actually delete eligible rows and JSON mirrors.")
+    parser.add_argument(
+        "--limit", type=int, default=100, help="Maximum candidate sessions to inspect."
+    )
+    parser.add_argument(
+        "--apply", action="store_true", help="Actually delete eligible rows and JSON mirrors."
+    )
     args = parser.parse_args()
 
     result = SessionStore().prune_empty_closed_sessions(

@@ -12,6 +12,7 @@ These fail red by asserting the missing managed helpers / columns; where a
 symbol exists today (continuation watermark) they assert the missing durable
 linkage contract.
 """
+
 from datetime import datetime
 
 import pytest
@@ -19,7 +20,6 @@ import pytest
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from tests.stage8a_legacy import enqueue_pre_cutover
-
 
 NOW = datetime(2026, 9, 25, 12, 0, 0)
 
@@ -111,10 +111,11 @@ def test_SYS02_obsolete_continuation_withdrawn(tmp_path):
     """
     db = _db(tmp_path)
     _session(db, "mgr-1")
-    withdraw = _resolve(db, "withdraw_turn", "revalidate_and_withdraw", "withdraw_obsolete_continuation")
+    withdraw = _resolve(
+        db, "withdraw_turn", "revalidate_and_withdraw", "withdraw_obsolete_continuation"
+    )
     assert withdraw is not None, (
-        "no withdraw seam for obsolete system continuations at activation "
-        "(design §7)"
+        "no withdraw seam for obsolete system continuations at activation (design §7)"
     )
 
 
@@ -156,10 +157,17 @@ def test_SYS04_finalizer_is_restart_reconcilable(tmp_path):
     case_id = db.open_case(objective="obj", session_id="mgr-1", role="manager")
     seed_finished_child(db, case_id, "w1", requester="mgr-1")
     (msg,) = db.pending_for("mgr-1").messages
-    wake = str(db.enqueue_turn(
-        session_id="mgr-1", body="wake", turn_kind="continuation", operation_id="wake-1",
-        flow_run_id=case_id, machine_id="worker-a", inbox_message_ids=[msg.message_id],
-    ))
+    wake = str(
+        db.enqueue_turn(
+            session_id="mgr-1",
+            body="wake",
+            turn_kind="continuation",
+            operation_id="wake-1",
+            flow_run_id=case_id,
+            machine_id="worker-a",
+            inbox_message_ids=[msg.message_id],
+        )
+    )
     with db._write() as conn:  # the scheduler's activation (not under test here)
         conn.execute("UPDATE mesh_tasks SET status = 'pending' WHERE id = ?", (wake,))
     tok = db.claim_turn(wake, "worker-a", "worker_daemon", "inc-1")
@@ -167,9 +175,14 @@ def test_SYS04_finalizer_is_restart_reconcilable(tmp_path):
     assert db.complete_turn(wake, tok, {"success": True, "output": "ok"}, status="completed")
 
     fresh = MeshDB(str(tmp_path / "mesh.db"))  # a restarted process: no in-memory state
-    state = fresh._conn().execute(
-        "SELECT state, delivery_turn_id FROM agent_inbox WHERE message_id = ?", (msg.message_id,),
-    ).fetchone()
+    state = (
+        fresh._conn()
+        .execute(
+            "SELECT state, delivery_turn_id FROM agent_inbox WHERE message_id = ?",
+            (msg.message_id,),
+        )
+        .fetchone()
+    )
     assert (state["state"], state["delivery_turn_id"]) == ("acked", wake)
     assert fresh.pending_for("mgr-1").messages == []
     assert fresh.inbox_ready_recipients() == []
@@ -188,8 +201,7 @@ def test_SYS05_retry_ABR_matrix_supersede_and_head_rules(tmp_path):
     db = _db(tmp_path)
     decide = _resolve(db, "decide_retry", "resolve_retry_decision", "managed_retry_decision")
     assert decide is not None, (
-        "no managed A/B/R retry-decision helper enforcing supersede/head rules "
-        "(design §7 / §3.9)"
+        "no managed A/B/R retry-decision helper enforcing supersede/head rules (design §7 / §3.9)"
     )
     # With an earlier waiting B, A's automatic retry is superseded and B is head.
     decision = decide(
@@ -212,7 +224,9 @@ def test_SYS06_cache_heartbeat_is_idle_only_and_expires(tmp_path):
     missing.
     """
     db = _db(tmp_path)
-    eligible = _resolve(db, "heartbeat_eligible", "is_heartbeat_eligible", "heartbeat_admission_eligible")
+    eligible = _resolve(
+        db, "heartbeat_eligible", "is_heartbeat_eligible", "heartbeat_admission_eligible"
+    )
     assert eligible is not None, (
         "no idle-only heartbeat eligibility check (design §7); heartbeat could "
         "queue behind real work"
@@ -234,9 +248,7 @@ def test_SYS07_respawn_links_new_session_turn_durably(tmp_path):
     """
     db = _db(tmp_path)
     link = _resolve(db, "link_respawn_turn", "record_respawn_link", "respawn_new_session_turn")
-    assert link is not None, (
-        "no durable respawn new-session/turn linkage (design §7)"
-    )
+    assert link is not None, "no durable respawn new-session/turn linkage (design §7)"
 
 
 # --------------------------------------------------------------------------- #
@@ -259,7 +271,7 @@ def test_SYS08_watched_job_single_notification_one_case(tmp_path):
         body="job X finished",
         turn_kind="continuation",
         flow_run_id=case_id,
-        coalesce_key=f"watched:jobX",
+        coalesce_key="watched:jobX",
     )
     tid2 = _enqueue_turn(
         db,
@@ -267,6 +279,8 @@ def test_SYS08_watched_job_single_notification_one_case(tmp_path):
         body="job X finished",
         turn_kind="continuation",
         flow_run_id=case_id,
-        coalesce_key=f"watched:jobX",
+        coalesce_key="watched:jobX",
     )
-    assert tid1 == tid2, "watched-job notification produced a duplicate wake (coalesce not enforced)"
+    assert tid1 == tid2, (
+        "watched-job notification produced a duplicate wake (coalesce not enforced)"
+    )

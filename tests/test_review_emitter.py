@@ -12,6 +12,7 @@ Proves:
 
 Run: `pytest tests/test_review_emitter.py -q`
 """
+
 from __future__ import annotations
 
 import importlib
@@ -23,12 +24,12 @@ import pytest
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 
-from src.control import control_api
 import src.control.db as db_mod
-from src.control.db import MeshDB, CaseCloseBlocked
+from src.control import control_api
+from src.control.db import CaseCloseBlocked, MeshDB
 from src.orchestrator import TaskOrchestrator
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 
 # Import the MCP tool surface the same hermetic way test_mcp_manager does.
 os.environ["AI_TEAM_ENV_FILE"] = "/nonexistent/mcp_manager_test.env"
@@ -42,6 +43,7 @@ TOKEN = "test-control-token"
 # ---------------------------------------------------------------------------
 # (a) record_review is a registered Manager tool
 # ---------------------------------------------------------------------------
+
 
 def test_record_review_registered_in_tools():
     names = {t["name"] for t in mcp_manager._TOOLS}
@@ -59,6 +61,7 @@ def test_record_review_rejects_bad_verdict():
 # ---------------------------------------------------------------------------
 # Control API fixtures (real seam over a real temp db)
 # ---------------------------------------------------------------------------
+
 
 class _StubOrchestrator:
     def __init__(self) -> None:
@@ -89,11 +92,15 @@ def _auth():
 # (b) route appends the correct review.* event per verdict
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("verdict,event_type", [
-    ("accepted", "review.accepted"),
-    ("rework_requested", "review.rework_requested"),
-    ("waived", "review.waived"),
-])
+
+@pytest.mark.parametrize(
+    "verdict,event_type",
+    [
+        ("accepted", "review.accepted"),
+        ("rework_requested", "review.rework_requested"),
+        ("waived", "review.waived"),
+    ],
+)
 def test_review_route_appends_event(monkeypatch, client, db, verdict, event_type):
     fid = db.open_case("obj", f"sess-{verdict}")
 
@@ -109,6 +116,7 @@ def test_review_route_appends_event(monkeypatch, client, db, verdict, event_type
     events = [e for e in db.list_flow_events(fid) if e["event_type"] == event_type]
     assert len(events) == 1
     import json as _json
+
     payload = _json.loads(events[0]["payload_json"])
     assert payload == {"verdict": verdict, "reason": "why"}
     assert events[0]["actor"] == "manager"
@@ -130,6 +138,7 @@ def test_review_route_tags_task_id(monkeypatch, client, db):
     assert ev[0]["entity_type"] == "task"
     assert ev[0]["entity_id"] == "task_abc123"
     import json as _json
+
     assert _json.loads(ev[0]["payload_json"]) == {"verdict": "accepted", "reason": "ok"}
 
 
@@ -151,11 +160,14 @@ def test_review_route_untagged_is_case_level(monkeypatch, client, db):
 def test_review_route_idempotency_key_dedupes_retry(monkeypatch, client, db):
     fid = db.open_case("obj", "sess-idem")
     endpoint = next(
-        r.endpoint for r in iter_route_contexts(client.app.routes)
+        r.endpoint
+        for r in iter_route_contexts(client.app.routes)
         if getattr(r, "path", "") == "/api/cases/{case_id}/review"
     )
     body = control_api.CaseReviewBody(
-        verdict="accepted", reason="ok", task_id="task_abc123",
+        verdict="accepted",
+        reason="ok",
+        task_id="task_abc123",
     )
 
     first = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
@@ -180,7 +192,8 @@ def test_review_route_db_failure_is_structured_retryable(monkeypatch, db):
     fid = db.open_case("obj", "sess-fail")
 
     endpoint = next(
-        r.endpoint for r in iter_route_contexts(client.app.routes)
+        r.endpoint
+        for r in iter_route_contexts(client.app.routes)
         if getattr(r, "path", "") == "/api/cases/{case_id}/review"
     )
     r = endpoint(
@@ -192,6 +205,7 @@ def test_review_route_db_failure_is_structured_retryable(monkeypatch, db):
 
     assert r.status_code == 503
     import json as _json
+
     assert _json.loads(r.body) == {
         "ok": False,
         "reason": "review_write_failed",
@@ -211,6 +225,7 @@ def test_review_route_surrogate_reason_does_not_500(monkeypatch, client, db):
     # surrogate travels as a \\udc81 escape and the server's json.loads reconstructs
     # the lone surrogate — exactly the path that crashed the default 422 renderer.
     import json as _json
+
     raw = _json.dumps({"verdict": "accepted", "reason": "flow-sizing \udc81 verdict"})
     r = client.post(
         f"/api/cases/{fid}/review",
@@ -230,18 +245,26 @@ def test_review_route_invalid_verdict_422(monkeypatch, client, db):
 
 def test_review_route_requires_token(monkeypatch, client, db):
     fid = db.open_case("obj", "sess-x")
-    assert client.post(f"/api/cases/{fid}/review", json={"verdict": "accepted"}).status_code in (401, 403)
+    assert client.post(f"/api/cases/{fid}/review", json={"verdict": "accepted"}).status_code in (
+        401,
+        403,
+    )
 
 
 # ---------------------------------------------------------------------------
 # (c) close-gate: refuse on unresolved rework; close after later accept OR waive
 # ---------------------------------------------------------------------------
 
+
 def test_close_blocked_by_unresolved_rework(monkeypatch, tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
-    db.append_flow_event(fid, "review.rework_requested", "manager",
-                         payload={"verdict": "rework_requested", "reason": "fix it"})
+    db.append_flow_event(
+        fid,
+        "review.rework_requested",
+        "manager",
+        payload={"verdict": "rework_requested", "reason": "fix it"},
+    )
     with pytest.raises(CaseCloseBlocked):
         db.close_case(fid)
 
@@ -249,7 +272,9 @@ def test_close_blocked_by_unresolved_rework(monkeypatch, tmp_path):
 def test_close_allowed_after_later_accept(monkeypatch, tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
-    db.append_flow_event(fid, "review.rework_requested", "manager", payload={"verdict": "rework_requested"})
+    db.append_flow_event(
+        fid, "review.rework_requested", "manager", payload={"verdict": "rework_requested"}
+    )
     db.append_flow_event(fid, "review.accepted", "manager", payload={"verdict": "accepted"})
     assert db.close_case(fid) is True
 
@@ -258,7 +283,9 @@ def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
     db.append_flow_event(
-        fid, "review.rework_requested", "manager",
+        fid,
+        "review.rework_requested",
+        "manager",
         payload={"verdict": "rework_requested", "reason": "repair obligation A"},
     )
     # `record_review` currently permits an unassigned task id. This reproduces the
@@ -266,7 +293,11 @@ def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
     # Case obligation and submission before allowing it to supersede anything.
     assert db.assignment_for_turn("unrelated-task") is None
     db.append_flow_event(
-        fid, "review.accepted", "manager", entity_type="task", entity_id="unrelated-task",
+        fid,
+        "review.accepted",
+        "manager",
+        entity_type="task",
+        entity_id="unrelated-task",
         payload={"verdict": "accepted", "reason": "task B is acceptable"},
     )
 
@@ -279,6 +310,10 @@ def test_close_remains_blocked_after_unrelated_task_accept(tmp_path):
 def test_close_allowed_after_later_waive(monkeypatch, tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     fid = db.open_case("obj", "sess-1")
-    db.append_flow_event(fid, "review.rework_requested", "manager", payload={"verdict": "rework_requested"})
-    db.append_flow_event(fid, "review.waived", "manager", payload={"verdict": "waived", "reason": "ok"})
+    db.append_flow_event(
+        fid, "review.rework_requested", "manager", payload={"verdict": "rework_requested"}
+    )
+    db.append_flow_event(
+        fid, "review.waived", "manager", payload={"verdict": "waived", "reason": "ok"}
+    )
     assert db.close_case(fid) is True

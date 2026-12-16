@@ -1,4 +1,5 @@
 """Offline transport tests. The fake executable cannot access a model provider."""
+
 import os
 import sys
 import threading
@@ -8,14 +9,17 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from src.backends.codex_app_server import (
-    CodexAppServerClient, CodexProtocolError, CodexRPCError, CodexRPCTimeout,
+    CodexAppServerClient,
+    CodexProtocolError,
+    CodexRPCError,
+    CodexRPCTimeout,
 )
 
 
 @pytest.fixture
 def server(tmp_path):
     script = tmp_path / "codex.py"
-    script.write_text('''#!/usr/bin/env python3
+    script.write_text("""#!/usr/bin/env python3
 import json,sys,time,os
 if "--version" in sys.argv:
     sys.exit(99)
@@ -48,7 +52,7 @@ for line in sys.stdin:
     if mode=="rejected":
         emit({"id":request["id"],"error":{"code":-32000,"message":"structured refusal","data":{"reason":"test"}}}); continue
     emit({"id":request["id"],"result":{}})
-''')
+""")
     executable = script
     if os.name == "nt":
         executable = tmp_path / "codex.cmd"
@@ -56,10 +60,12 @@ for line in sys.stdin:
     else:
         script.chmod(0o700)
     clients = []
+
     def make(**env):
         client = CodexAppServerClient(str(executable), {**os.environ, **env})
         clients.append(client)
         return client
+
     yield make
     for client in clients:
         client.close()
@@ -110,7 +116,10 @@ def test_rpc_error_retains_structured_payload(server):
     ],
 )
 def test_attach_does_not_unarchive_after_unrelated_rejection(
-    server, monkeypatch, code: int, message: str,
+    server,
+    monkeypatch,
+    code: int,
+    message: str,
 ) -> None:
     client = server()
     methods: list[str] = []
@@ -127,7 +136,9 @@ def test_attach_does_not_unarchive_after_unrelated_rejection(
 
 @pytest.mark.parametrize("restored_id", ["exact", "different"])
 def test_archive_recovery_is_bounded_and_checks_identity(
-    server, monkeypatch, restored_id: str,
+    server,
+    monkeypatch,
+    restored_id: str,
 ) -> None:
     client = server()
     calls: list[tuple[str, float]] = []
@@ -168,8 +179,12 @@ def test_deadline_is_request_scoped_and_late_reply_is_routed_not_fatal(server):
     client.start()
     late: list[dict] = []
     with pytest.raises(CodexRPCTimeout, match="deadline"):
-        client.request("turn/interrupt", {"threadId": "slow", "turnId": "turn"}, timeout=0.05,
-                       on_late=late.append)
+        client.request(
+            "turn/interrupt",
+            {"threadId": "slow", "turnId": "turn"},
+            timeout=0.05,
+            on_late=late.append,
+        )
     assert not client.failure
     assert client.request("turn/interrupt", {"threadId": "later", "turnId": "turn"}) == {}
     assert len(late) == 1 and late[0]["result"] == {}
@@ -184,9 +199,11 @@ def test_concurrent_rpc_ids_are_correlated(server):
     client = server()
     client.start()
     barrier = threading.Barrier(8)
+
     def invoke(index):
         barrier.wait(timeout=2)
         return client.request("turn/interrupt", {"threadId": str(index), "turnId": "turn"})
+
     with ThreadPoolExecutor(8) as pool:
         assert list(pool.map(invoke, range(8))) == [{}] * 8
     assert client.pending == {}
@@ -246,10 +263,10 @@ def test_hung_request_goes_late_then_unresponsive_and_its_route_can_be_forgotten
 def test_account_limits_are_sanitized_and_updated_without_thread_id(server):
     client = server()
     client.start()
-    assert client.rate_limits['primary']['used_percent'] == 31
-    assert client.rate_limits['plan_type'] == 'plus'
-    client.request('turn/interrupt', {'threadId': 'rate-limits', 'turnId': 'turn'})
-    assert client.rate_limits['primary']['used_percent'] == 45
+    assert client.rate_limits["primary"]["used_percent"] == 31
+    assert client.rate_limits["plan_type"] == "plus"
+    client.request("turn/interrupt", {"threadId": "rate-limits", "turnId": "turn"})
+    assert client.rate_limits["primary"]["used_percent"] == 45
     assert not client.failure
 
 
@@ -277,7 +294,9 @@ def test_quota_timeout_does_not_fail_shared_runtime_or_next_rpc(server) -> None:
 
 
 @pytest.mark.parametrize("timeouts", [1, 2])
-def test_runtime_retries_only_unpublished_initialize_timeout(server, monkeypatch, timeouts: int) -> None:
+def test_runtime_retries_only_unpublished_initialize_timeout(
+    server, monkeypatch, timeouts: int
+) -> None:
     import src.backends.codex_native as native
 
     clients: list[CodexAppServerClient] = []
@@ -340,8 +359,10 @@ def test_runtime_does_not_retry_protocol_rejection(server, monkeypatch) -> None:
 
     def make_client(executable, env) -> CodexAppServerClient:
         client = server()
+
         def rejected(*args, **kwargs) -> None:
             raise CodexRPCError({"code": -32000, "message": "refused"})
+
         monkeypatch.setattr(client, "request", rejected)
         clients.append(client)
         return client

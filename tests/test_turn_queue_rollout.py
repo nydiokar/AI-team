@@ -5,11 +5,11 @@ requests are idempotent for already enrolled sessions and refuse unmigrated
 records; retired flag values cannot enable a second execution path. Accepted
 managed rows retain restart/recovery/poller coverage below.
 """
+
 from __future__ import annotations
 
 import asyncio
-import threading
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,12 +18,16 @@ import src.control.db as db_mod
 from src.control import turn_queue as tq
 from src.control.db import MeshDB
 from src.core.interfaces import SessionStatus
-from src.orchestrator import TaskOrchestrator
 from src.core.session_task_queue import SessionTaskQueue
+from src.orchestrator import TaskOrchestrator
 from tests.test_turn_queue_4b import _pass, _run, _wire  # noqa: F401
-from tests.stage8a_legacy import claim_pre_cutover, enqueue_pre_cutover
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    _managed_rows, _no_cli_spawn, _register_carrier, _sess, _setup, _submit,
+    _managed_rows,
+    _no_cli_spawn,
+    _register_carrier,
+    _sess,
+    _setup,
+    _submit,
 )
 
 FLAG = "TURN_QUEUE_ENROLLMENT_ENABLED"
@@ -67,7 +71,9 @@ def test_ROLL01_flag_off_refuses_new_enrollment(tmp_path: Any, monkeypatch: Any)
     # (test_turn_queue_stage8a.py::test_S8_11b).
 
 
-def test_ROLL01b_flag_off_with_accepted_rows_survives_restart(tmp_path: Any, monkeypatch: Any) -> None:
+def test_ROLL01b_flag_off_with_accepted_rows_survives_restart(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
     """Accepted managed rows + flag OFF + gateway restart (new process state:
     new MeshDB instance on the same file, new orchestrator): consumption,
     admission for the still-enrolled session and recovery keep working."""
@@ -102,9 +108,19 @@ def test_ROLL01b_flag_off_with_accepted_rows_survives_restart(tmp_path: Any, mon
     # Recovery stays available: an uncertain attempt can be entered + resolved.
     tok2 = _run(db2, t2)
     assert db2.enter_recovery(t2, tok2, reason="deadline")
-    res = db2.resolve_recovery(t2, tok2, {"source": "operator", "task_id": t2, "quiescent": True,
-                                          "terminal": True, "terminal_status": "cancelled",
-                                          "acknowledged_uncertain": True}, resolved_status="cancelled")
+    res = db2.resolve_recovery(
+        t2,
+        tok2,
+        {
+            "source": "operator",
+            "task_id": t2,
+            "quiescent": True,
+            "terminal": True,
+            "terminal_status": "cancelled",
+            "acknowledged_uncertain": True,
+        },
+        resolved_status="cancelled",
+    )
     assert res.resolved_status == "cancelled"
     assert _pass(db2, o2).activated == 1 and db2.get_task(t3)["status"] == "pending"
 
@@ -112,7 +128,9 @@ def test_ROLL01b_flag_off_with_accepted_rows_survives_restart(tmp_path: Any, mon
 # --------------------------------------------------------------------------- #
 # ROLL02 — mesh off / no canonical DB: enrollment refused, legacy unchanged
 # --------------------------------------------------------------------------- #
-def test_ROLL02_no_canonical_db_refuses_enrollment(tmp_path: Any, monkeypatch: Any, flag_on: None) -> None:
+def test_ROLL02_no_canonical_db_refuses_enrollment(
+    tmp_path: Any, monkeypatch: Any, flag_on: None
+) -> None:
     _db, o = _setup(tmp_path, monkeypatch, enroll=False)
     monkeypatch.setattr(db_mod, "get_db", lambda: None)
     err = _refused(_enroll, o)
@@ -125,7 +143,8 @@ def test_ROLL02_no_canonical_db_refuses_enrollment(tmp_path: Any, monkeypatch: A
 # ROLL03 — eligibility: capability, liveness, quiescence, legacy work
 # --------------------------------------------------------------------------- #
 def test_ROLL03_enrolls_a_quiescent_capable_session_idempotently(
-        tmp_path: Any, monkeypatch: Any, flag_on: None) -> None:
+    tmp_path: Any, monkeypatch: Any, flag_on: None
+) -> None:
     db, o = _setup(tmp_path, monkeypatch, enroll=False)
     db.enroll_session("sess-1")  # migration/session creation, not a runtime flag
     assert _enroll(o) is False and _enrolled(db)
@@ -133,14 +152,6 @@ def test_ROLL03_enrolls_a_quiescent_capable_session_idempotently(
     assert _enroll(o) is False  # already enrolled: idempotent, no error
     tid = _submit(o, operation_id="m-1")
     assert isinstance(tid, tq.TurnAdmission)  # producers now take protocol 1
-
-
-
-
-
-
-
-
 
 
 # test_ROLL03f_legacy_in_memory_work_refused RETIRED at the A82 Stage-8b
@@ -165,8 +176,8 @@ def test_ROLL05b_legacy_poller_never_receives_managed_rows(tmp_path: Any, monkey
     polls the legacy routes. Managed rows are never handed to it (no double
     run), stay durable (nothing lost) and a new managed admission whose
     carrier lost its managed capability is refused (503), not accepted."""
-    import src.control.task_server as ts_mod
     import src.control.node_registry as nr_mod
+    import src.control.task_server as ts_mod
 
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
@@ -178,19 +189,30 @@ def test_ROLL05b_legacy_poller_never_receives_managed_rows(tmp_path: Any, monkey
     monkeypatch.setattr(ts_mod, "_worker_token", lambda: "tok")
     client = TestClient(ts_mod.app)
     h = {"Authorization": "Bearer tok"}
-    r = client.post("/nodes/register", json={
-        "node_id": "worker-a", "tailscale_ip": "127.0.0.1", "api_port": 0,
-        "incarnation_id": "old-binary", "capabilities": {"backends": ["claude"]},
-    }, headers=h)
+    r = client.post(
+        "/nodes/register",
+        json={
+            "node_id": "worker-a",
+            "tailscale_ip": "127.0.0.1",
+            "api_port": 0,
+            "incarnation_id": "old-binary",
+            "capabilities": {"backends": ["claude"]},
+        },
+        headers=h,
+    )
     assert r.status_code == 200, r.text
-    legacy: List[Dict[str, Any]] = client.get(
-        "/tasks/pending", params={"node_id": "worker-a"}, headers=h).json()
+    legacy: list[dict[str, Any]] = client.get(
+        "/tasks/pending", params={"node_id": "worker-a"}, headers=h
+    ).json()
     rows = legacy if isinstance(legacy, list) else legacy.get("tasks", [])
     assert all(row.get("id") != t1 for row in rows)
-    assert client.get("/tasks/pending-managed", params={"node_id": "worker-a"},
-                      headers=h).json() in ([], {"tasks": []})
-    assert client.post(f"/tasks/{t1}/claim", json={"node_id": "worker-a"},
-                       headers=h).status_code >= 400
+    assert client.get(
+        "/tasks/pending-managed", params={"node_id": "worker-a"}, headers=h
+    ).json() in ([], {"tasks": []})
+    assert (
+        client.post(f"/tasks/{t1}/claim", json={"node_id": "worker-a"}, headers=h).status_code
+        >= 400
+    )
     row = db.get_task(t1)
     assert row["status"] == "pending" and row["queue_protocol"] == 1  # durable, not run
     err = _refused(_submit, o)
@@ -200,18 +222,30 @@ def test_ROLL05b_legacy_poller_never_receives_managed_rows(tmp_path: Any, monkey
     # routes — refused at insert even for an unenrolled session.
     from src.core.interfaces import Session
 
-    db.upsert_session(Session(session_id="legacy-s", backend="claude", repo_path="/tmp/repo",
-                              status=SessionStatus.IDLE, created_at="2026-10-02T00:00:00",
-                              updated_at="2026-10-02T00:00:00", machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="legacy-s",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at="2026-10-02T00:00:00",
+            updated_at="2026-10-02T00:00:00",
+            machine_id="worker-a",
+        )
+    )
     db.unenroll_session_drained("legacy-s")
     with pytest.raises(tq.LegacyExecutionRefusedError):
-        db.enqueue_task("legacy-t", "legacy-s", "worker-a", "claude", "resume_session", {"prompt": "x"})
+        db.enqueue_task(
+            "legacy-t", "legacy-s", "worker-a", "claude", "resume_session", {"prompt": "x"}
+        )
     db.enqueue_task("close-t", "legacy-s", "worker-a", "claude", "close_session", {})
     legacy = client.get("/tasks/pending", params={"node_id": "worker-a"}, headers=h).json()
     rows = legacy if isinstance(legacy, list) else legacy.get("tasks", [])
     assert [r.get("id") for r in rows] == ["close-t"]
-    assert client.post("/tasks/close-t/claim", json={"node_id": "worker-a"},
-                       headers=h).status_code == 200
+    assert (
+        client.post("/tasks/close-t/claim", json={"node_id": "worker-a"}, headers=h).status_code
+        == 200
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -242,8 +276,11 @@ def test_ROLL06_enroll_unenroll_routes(tmp_path: Any, monkeypatch: Any) -> None:
     # [A82 Stage 8b] The unenroll leg (drain-gated `managed_obligation_remaining`)
     # was removed — the unenroll exit is retired and always refuses
     # (test_turn_queue_stage8a.py::test_S8_11).
-    r = c.post("/api/sessions/sess-1/turn-requests/enroll", headers=h,
-               content=b"x" * (17 * 1024), )
+    r = c.post(
+        "/api/sessions/sess-1/turn-requests/enroll",
+        headers=h,
+        content=b"x" * (17 * 1024),
+    )
     assert r.status_code == 413  # capped before any read/parse
 
 

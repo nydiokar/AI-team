@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -8,13 +8,13 @@ from src.core.telemetry import (
     TelemetryContext,
     TelemetryEvent,
     build_event,
+    current_telemetry_context,
     filter_events_for_detail_level,
     new_telemetry_id,
     sanitize_attributes,
     sanitize_tool_name,
-    telemetry_subprocess_env,
     telemetry_context,
-    current_telemetry_context,
+    telemetry_subprocess_env,
 )
 from src.orchestrator import TaskOrchestrator
 
@@ -159,7 +159,7 @@ def test_naive_timestamps_are_rejected():
             event_id="evt_1",
             event_name="turn.started",
             event_time=datetime.now(),
-            observed_time=datetime.now(timezone.utc),
+            observed_time=datetime.now(UTC),
             node_id="node",
             emitter_process_instance_id="proc",
             source="gateway",

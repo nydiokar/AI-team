@@ -3,6 +3,7 @@
 Covers the core contract: single failures don't trigger degradation,
 N consecutive failures do, and recovery is immediate on success.
 """
+
 from src.control.mesh_health import MeshHealth
 
 
@@ -132,16 +133,14 @@ def test_custom_threshold():
 def test_get_mesh_health_singleton(monkeypatch):
     """Module-level singleton respects config, returns same instance."""
     import config.settings as _s
+
     monkeypatch.setattr(_s.config.mesh, "mesh_health_window_size", 10)
     monkeypatch.setattr(_s.config.mesh, "mesh_health_failure_threshold", 5)
 
-    from src.control.mesh_health import get_mesh_health, _health
+    from src.control import mesh_health
 
-    _health = None  # force re-creation from config
-    import importlib
-    mod = importlib.import_module("src.control.mesh_health")
-    mod._health = None
+    monkeypatch.setattr(mesh_health, "_health", None)
 
-    h1 = get_mesh_health()
-    h2 = get_mesh_health()
+    h1 = mesh_health.get_mesh_health()
+    h2 = mesh_health.get_mesh_health()
     assert h1 is h2  # same instance

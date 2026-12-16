@@ -9,11 +9,12 @@ ADM03 fleet cap                            ADM08 bounded lock deadline
 ADM04 shared legacy+managed allowance      ADM09 admission concurrency permit
 ADM05 stored-intent byte caps              ADM10 edit byte re-accounting
 """
+
 import asyncio
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -23,7 +24,7 @@ from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from src.core.session_task_queue import SessionTaskQueue
 
-NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC).isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -48,12 +49,24 @@ def _db(tmp_path) -> MeshDB:
     return MeshDB(str(tmp_path / "mesh.db"))
 
 
-def _session(db: MeshDB, sid: str = "sess-1", *, enroll: bool = True,
-             status: SessionStatus = SessionStatus.IDLE) -> None:
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="/tmp/repo", status=status,
-        created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+def _session(
+    db: MeshDB,
+    sid: str = "sess-1",
+    *,
+    enroll: bool = True,
+    status: SessionStatus = SessionStatus.IDLE,
+) -> None:
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=status,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     if enroll:
         db.enroll_session(sid)
     else:  # [A82 Stage 8a] born managed: model the unenrolled session
@@ -62,8 +75,12 @@ def _session(db: MeshDB, sid: str = "sess-1", *, enroll: bool = True,
 
 def _req(sid: str = "sess-1", body: str = "hello", op: str = "op-1", **kw) -> ta.AdmissionRequest:
     fields = dict(
-        session_id=sid, body=body, payload={"prompt": body},
-        turn_source="human", operation_id=op, idempotency_scope=f"operator:{sid}:instruction",
+        session_id=sid,
+        body=body,
+        payload={"prompt": body},
+        turn_source="human",
+        operation_id=op,
+        idempotency_scope=f"operator:{sid}:instruction",
         admission_hash=f"h:{sid}:{body}",
     )
     fields.update(kw)
@@ -121,8 +138,11 @@ def test_ADM03_fleet_cap_counts_queued_and_pending_only(tmp_path):
     db = _db(tmp_path)
     for s in ("s1", "s2", "s3"):
         _session(db, s)
-    ids = [_admit(db, _req(s, op=f"{s}-{i}", body=f"{s}{i}"), cap=5)
-           for s in ("s1", "s2") for i in range(2)]
+    ids = [
+        _admit(db, _req(s, op=f"{s}-{i}", body=f"{s}{i}"), cap=5)
+        for s in ("s1", "s2")
+        for i in range(2)
+    ]
     ids.append(_admit(db, _req("s3", op="s3-0", body="z"), cap=5))
     with pytest.raises(tq.CapacityError):
         _admit(db, _req("s3", op="s3-1", body="zz"), cap=5)
@@ -168,8 +188,12 @@ def test_ADM04b_shared_allowance_managed_blocks_legacy(tmp_path):
         assert q.full()
         # After a DB refresh showing managed rows left the waiting set, legacy
         # regains the room.
-        for tid in [r["id"] for r in db._conn().execute(
-                "SELECT id FROM mesh_tasks WHERE queue_protocol=1").fetchall()]:
+        for tid in [
+            r["id"]
+            for r in db._conn()
+            .execute("SELECT id FROM mesh_tasks WHERE queue_protocol=1")
+            .fetchall()
+        ]:
             db.withdraw_turn(tid)
         gen = shared.snapshot_generation()
         assert shared.refresh_managed(db.managed_waiting_totals()["count"], gen)
@@ -191,8 +215,8 @@ def test_ADM04c_unshared_queue_is_plain_asyncio_capacity():
 
 def test_ADM04d_refresh_never_undercounts_a_racing_admission():
     shared = ta.SharedWaitingAllowance()
-    gen = shared.snapshot_generation()          # refresh starts, reads DB = 0
-    with shared.reserve(10) as slot:            # an admission commits meanwhile
+    gen = shared.snapshot_generation()  # refresh starts, reads DB = 0
+    with shared.reserve(10) as slot:  # an admission commits meanwhile
         slot["committed"] = 1
     assert shared.refresh_managed(0, gen) is False  # stale read discarded
     assert shared.managed_cached() == 1
@@ -200,6 +224,7 @@ def test_ADM04d_refresh_never_undercounts_a_racing_admission():
 
 def _fake_task(tid):
     import types
+
     return types.SimpleNamespace(id=tid)
 
 
@@ -323,8 +348,9 @@ def test_ADM09b_permit_released_by_thread_not_by_cancellation(tmp_path, monkeypa
     monkeypatch.setattr(db, "enqueue_turn", slow)
 
     async def scenario():
-        t = asyncio.create_task(ta.admit_turn_async(
-            db, _req(), fleet_cap=50, allowance=ta.SharedWaitingAllowance()))
+        t = asyncio.create_task(
+            ta.admit_turn_async(db, _req(), fleet_cap=50, allowance=ta.SharedWaitingAllowance())
+        )
         await asyncio.sleep(0.1)
         t.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -402,8 +428,9 @@ def test_ADM04f_shared_blocking_put_never_leaks_raw_queuefull(tmp_path):
 
 
 def test_ADM04g_orchestrator_throttle_maps_to_runtime_error(tmp_path, monkeypatch):
-    from src.orchestrator import TaskOrchestrator
     import types
+
+    from src.orchestrator import TaskOrchestrator
 
     shared = ta.SharedWaitingAllowance()
     o = TaskOrchestrator.__new__(TaskOrchestrator)
@@ -418,8 +445,9 @@ def test_ADM04g_orchestrator_throttle_maps_to_runtime_error(tmp_path, monkeypatc
         o._record_flow_run_start = lambda t: None
         o._record_flow_stage = lambda *a, **k: None
         o._task_requires_local_execution = lambda t: False
-        task = types.SimpleNamespace(id="t1", metadata={"source": "runtime"},
-                                     priority=types.SimpleNamespace(value="medium"))
+        task = types.SimpleNamespace(
+            id="t1", metadata={"source": "runtime"}, priority=types.SimpleNamespace(value="medium")
+        )
         monkeypatch.setattr(asyncio, "wait_for", _fast_wait_for)
         with shared.reserve(1):
             with pytest.raises(RuntimeError, match="Task queue is full"):

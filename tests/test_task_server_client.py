@@ -4,6 +4,7 @@ Covers the contract the gateway relies on: failures degrade to None/[] (so an
 unreachable server reads as "mesh unhealthy", not a crash), and the node cache
 honours its TTL.
 """
+
 import time
 
 import pytest
@@ -77,9 +78,7 @@ def test_list_nodes_returns_stale_cache_when_refresh_fails(monkeypatch, client):
 
 
 def test_get_node_finds_by_id(monkeypatch, client):
-    monkeypatch.setattr(
-        client, "_get", lambda path, **kw: [{"node_id": "x"}, {"node_id": "y"}]
-    )
+    monkeypatch.setattr(client, "_get", lambda path, **kw: [{"node_id": "x"}, {"node_id": "y"}])
     assert client.get_node("y") == {"node_id": "y"}
     assert client.get_node("z") is None
 

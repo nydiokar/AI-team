@@ -4,18 +4,19 @@ frozen until a poll/remount. Centralized in save() so it can never drift.
 
 No paid CLI, no network.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any
 
-from src.core.interfaces import SessionStatus
 from src.core import observability
+from src.core.interfaces import SessionStatus
 from src.services.session_store import SessionStore
 
 
-def _capture() -> List[Dict[str, Any]]:
-    events: List[Dict[str, Any]] = []
+def _capture() -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
     observability.register_event_forwarder(lambda e: events.append(e))
     return events
 
@@ -37,8 +38,11 @@ def test_emits_on_transition_and_is_idempotent_on_no_change() -> None:
         # A genuine transition => one more event carrying previous + new.
         store._emit_status_change(_sess("s1", SessionStatus.IDLE))
 
-        mine = [e for e in events
-                if e.get("event") == "session_status_changed" and e.get("session_id") == "s1"]
+        mine = [
+            e
+            for e in events
+            if e.get("event") == "session_status_changed" and e.get("session_id") == "s1"
+        ]
         assert len(mine) == 2
         assert mine[0]["status"] == "busy"
         assert mine[1]["status"] == "idle"

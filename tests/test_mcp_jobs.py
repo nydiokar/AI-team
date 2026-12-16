@@ -19,17 +19,19 @@ def test_watch_job_defaults_to_agent_followup(monkeypatch, tmp_path):
 
     text = mcp_jobs._watch_job({"command": "echo ok", "label": "noop"})
 
-    assert payloads == [{
-        "node_id": "Horse",
-        "label": "noop",
-        "command": "echo ok",
-        "cwd": str(tmp_path),
-        "session_id": "sess_123",
-        "notify": True,
-        "notify_agent": True,
-        "expected_runtime_sec": None,
-        "cache_heartbeat": "auto",
-    }]
+    assert payloads == [
+        {
+            "node_id": "Horse",
+            "label": "noop",
+            "command": "echo ok",
+            "cwd": str(tmp_path),
+            "session_id": "sess_123",
+            "notify": True,
+            "notify_agent": True,
+            "expected_runtime_sec": None,
+            "cache_heartbeat": "auto",
+        }
+    ]
     assert "Agent follow-up: yes" in text
     assert "System > Jobs" in text
     assert "Telegram" not in text
@@ -63,9 +65,7 @@ def test_windows_sleep_command_is_normalized(monkeypatch):
     # make pathlib build WindowsPath everywhere and crash on non-Windows CI.
     monkeypatch.setattr(mcp_jobs, "_is_windows", lambda: True)
 
-    command = mcp_jobs._normalize_worker_command(
-        "echo Test job started && sleep 10 && echo done"
-    )
+    command = mcp_jobs._normalize_worker_command("echo Test job started && sleep 10 && echo done")
 
     assert "sleep 10" not in command
     assert 'powershell -NoProfile -Command "Start-Sleep -Seconds 10"' in command
@@ -89,7 +89,9 @@ def test_watch_job_rejects_oversized_command(monkeypatch):
 
 def test_job_result_resolves_caller_and_uses_bounded_id(monkeypatch):
     import json
+
     import pytest
+
     from scripts import mcp_jobs
 
     calls = []

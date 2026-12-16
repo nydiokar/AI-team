@@ -9,8 +9,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, List, Protocol
+from typing import Protocol
 
 from src.control.telemetry_store import TelemetryStore
 from src.core.telemetry import (
@@ -99,7 +100,7 @@ class BufferedHttpTelemetrySink:
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self.detailed_events = bool(detailed_events)
         self.spool_max_age_days = max(1, int(spool_max_age_days))
-        self._events: List[TelemetryEvent] = []
+        self._events: list[TelemetryEvent] = []
         self._live_events: dict[str, TelemetryEvent] = {}
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
@@ -110,9 +111,7 @@ class BufferedHttpTelemetrySink:
         self._spool_lock = threading.Lock()
 
     def emit(self, event: TelemetryEvent) -> None:
-        filtered = filter_events_for_detail_level(
-            [event], detailed=self.detailed_events
-        )
+        filtered = filter_events_for_detail_level([event], detailed=self.detailed_events)
         if not filtered:
             return
         event = filtered[0]
@@ -122,9 +121,7 @@ class BufferedHttpTelemetrySink:
             self._events.append(event)
             should_flush = len(self._events) >= self.batch_size
             if not should_flush and self._timer is None:
-                self._timer = threading.Timer(
-                    self.flush_interval_ms / 1000.0, self._flush_ordinary
-                )
+                self._timer = threading.Timer(self.flush_interval_ms / 1000.0, self._flush_ordinary)
                 self._timer.daemon = True
                 timer_to_start = self._timer
         if timer_to_start is not None:
@@ -257,30 +254,25 @@ class BufferedHttpTelemetrySink:
             )
         return removed
 
-    def _batch_body(self, events: List[TelemetryEvent]) -> dict:
+    def _batch_body(self, events: list[TelemetryEvent]) -> dict:
         return {
             "batch_id": new_telemetry_id("batch"),
             "node_id": self.node_id,
             "events": [event.model_dump(mode="json") for event in events],
         }
 
-    def _split_batches(
-        self, events: List[TelemetryEvent]
-    ) -> List[List[TelemetryEvent]]:
+    def _split_batches(self, events: list[TelemetryEvent]) -> list[list[TelemetryEvent]]:
         """Bound batches by both event count and encoded request size."""
-        batches: List[List[TelemetryEvent]] = []
-        current: List[TelemetryEvent] = []
+        batches: list[list[TelemetryEvent]] = []
+        current: list[TelemetryEvent] = []
         for event in events:
             candidate = current + [event]
             body = self._batch_body(candidate)
             encoded_size = len(
-                json.dumps(
-                    body, ensure_ascii=False, separators=(",", ":")
-                ).encode("utf-8")
+                json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             )
             if current and (
-                len(candidate) > self.batch_size
-                or encoded_size > self.upload_max_bytes
+                len(candidate) > self.batch_size or encoded_size > self.upload_max_bytes
             ):
                 batches.append(current)
                 current = [event]
@@ -448,6 +440,7 @@ def _build_local_db_sink() -> TelemetrySink | None:
     try:
         from src.control.db import get_db
         from src.control.telemetry_store import TelemetryStore
+
         db = get_db()
         if db is not None:
             return DatabaseTelemetrySink(TelemetryStore(db))
@@ -469,6 +462,7 @@ def _http_target_is_colocated(resolved_url: str) -> bool:
     """
     try:
         from config import config
+
         host = (urllib.parse.urlparse(resolved_url).hostname or "").lower()
         if not host:
             return False
@@ -507,6 +501,7 @@ def build_runtime_telemetry_sink(
     """
     try:
         from config import config
+
         if not config.telemetry.enabled:
             return NullTelemetrySink()
 
@@ -548,10 +543,15 @@ def build_runtime_telemetry_sink(
         # so mirroring from a second process only adds cross-process lock
         # contention (the "database is locked" source). HTTP delivery is retained,
         # so no telemetry is lost. Remote workers keep both (distinct DB file).
-        if http_sink is not None and local_sink is not None and _http_target_is_colocated(resolved_url):
+        if (
+            http_sink is not None
+            and local_sink is not None
+            and _http_target_is_colocated(resolved_url)
+        ):
             logger.info(
                 "event=telemetry_local_mirror_dropped node_id=%s reason=colocated_gateway url=%s",
-                node_id, resolved_url,
+                node_id,
+                resolved_url,
             )
             local_sink = None
 

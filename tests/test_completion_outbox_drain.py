@@ -23,14 +23,19 @@ A104 Phase 5 deleted the Case ``continuation_mode`` birth marker and the
 ``CASE_COMPLETION_OUTBOX_ENABLED`` flag: D05 no longer asserts birth modes (there
 are none); its surviving per-requester isolation guarantee is kept.
 """
+
 from __future__ import annotations
 
 from src.control.db import MeshDB
 from src.core.interfaces import SessionStatus as SS
-
 from tests.inbox_seed import seed_finished_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401 — autouse fixtures
-    _add_session, _drive, _env, _fresh_allowance, _tick, _wakes,
+    _add_session,
+    _drive,
+    _env,
+    _fresh_allowance,
+    _tick,
+    _wakes,
 )
 from tests.test_case_continuation import _reviewed
 from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401
@@ -41,8 +46,12 @@ def _open_case(db: MeshDB, session_id="sess-1") -> str:
 
 
 def _inbox(db: MeshDB, case_id: str) -> dict:
-    return {r["about_task_id"]: dict(r) for r in db._conn().execute(
-        "SELECT * FROM agent_inbox WHERE case_id = ?", (case_id,)).fetchall()}
+    return {
+        r["about_task_id"]: dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM agent_inbox WHERE case_id = ?", (case_id,))
+        .fetchall()
+    }
 
 
 # --- D01: coalesced single wake + exactly-once drain ---------------------- #
@@ -51,7 +60,10 @@ def test_two_children_coalesce_to_one_wake_drained_once(tmp_path, monkeypatch):
     case_id = _open_case(db)
     seed_finished_child(db, case_id, "w1", requester="sess-1")
     seed_finished_child(db, case_id, "w2", requester="sess-1")
-    assert {m.about_task_id for m in db.pending_for("sess-1", case_id=case_id).messages} == {"w1", "w2"}
+    assert {m.about_task_id for m in db.pending_for("sess-1", case_id=case_id).messages} == {
+        "w1",
+        "w2",
+    }
 
     ran = _drive(db, o)
     # exactly ONE coalesced wake presenting BOTH children

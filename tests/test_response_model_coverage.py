@@ -23,9 +23,10 @@ Define ``ThingOut`` as a Pydantic model (reuse the shared primitives in
 with ``-> Dict[str, Any]`` / an empty model — the test rejects schemas with no
 properties precisely so the contract cannot be gamed.
 """
+
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -41,7 +42,7 @@ STREAMING_EXCEPTIONS: dict[str, str] = {
 SUCCESS_CODES = ("200", "201", "202")
 
 
-def _success_schema(operation: Dict[str, Any]) -> Dict[str, Any] | None:
+def _success_schema(operation: dict[str, Any]) -> dict[str, Any] | None:
     """Return the application/json success schema for an operation, or None."""
     responses = operation.get("responses", {})
     for code in SUCCESS_CODES:
@@ -54,7 +55,7 @@ def _success_schema(operation: Dict[str, Any]) -> Dict[str, Any] | None:
     return None
 
 
-def _is_meaningful(schema: Dict[str, Any] | None) -> bool:
+def _is_meaningful(schema: dict[str, Any] | None) -> bool:
     """A schema is meaningful if it names a component ($ref), composes them
     (allOf/anyOf/oneOf), or is an object/array with declared structure. A bare
     ``{}`` or a propertyless ``{"type": "object"}`` (what ``Dict[str, Any]``
@@ -71,10 +72,10 @@ def _is_meaningful(schema: Dict[str, Any] | None) -> bool:
     return "type" in schema
 
 
-def _api_operations() -> list[tuple[str, str, Dict[str, Any]]]:
+def _api_operations() -> list[tuple[str, str, dict[str, Any]]]:
     app = build_control_api(MagicMock())
     spec = app.openapi()
-    ops: list[tuple[str, str, Dict[str, Any]]] = []
+    ops: list[tuple[str, str, dict[str, Any]]] = []
     for path, item in spec.get("paths", {}).items():
         if not path.startswith("/api/"):
             continue

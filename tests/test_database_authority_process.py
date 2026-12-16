@@ -2,6 +2,7 @@
 mesh.db; the in-test "worker" has a different DB root and must observe controller
 flag changes over HTTP without ever creating a mesh.db of its own.
 """
+
 from __future__ import annotations
 
 import json
@@ -51,7 +52,10 @@ def controller(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     stderr_file = stderr_path.open("wb")  # a file, not a pipe: a chatty child can't block
     proc = subprocess.Popen(
         [sys.executable, str(REPO / "server_main.py")],
-        cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=stderr_file,
+        cwd=root,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=stderr_file,
     )
     base = f"http://127.0.0.1:{port}"
     try:
@@ -90,9 +94,13 @@ def worker_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     controller_state.uninstall()
 
 
-def test_worker_reads_controller_state_across_processes(controller: tuple[str, Path], worker_root: Path) -> None:
+def test_worker_reads_controller_state_across_processes(
+    controller: tuple[str, Path], worker_root: Path
+) -> None:
     base, controller_db_path = controller
-    operator_db = MeshDB(str(controller_db_path))  # the operator's /api/flags write, on the controller DB
+    operator_db = MeshDB(
+        str(controller_db_path)
+    )  # the operator's /api/flags write, on the controller DB
     try:
         remote = RemoteControllerState(_HTTP(base, TOKEN))
         controller_state.install(remote)
@@ -108,7 +116,8 @@ def test_worker_reads_controller_state_across_processes(controller: tuple[str, P
         intruder = RemoteControllerState(_HTTP(base, "wrong"))
         assert intruder.refresh() is False
         assert remote.runtime_flag_row("QUOTA_PREWARM_ENABLED") == {
-            "flag_name": "QUOTA_PREWARM_ENABLED", "value": "1",
+            "flag_name": "QUOTA_PREWARM_ENABLED",
+            "value": "1",
             "set_at": operator_db.get_runtime_flag("QUOTA_PREWARM_ENABLED")["set_at"],  # type: ignore[index]
         }
 
@@ -118,7 +127,9 @@ def test_worker_reads_controller_state_across_processes(controller: tuple[str, P
         operator_db.close()
 
 
-def test_worker_keeps_last_known_good_when_controller_dies(controller: tuple[str, Path], worker_root: Path) -> None:
+def test_worker_keeps_last_known_good_when_controller_dies(
+    controller: tuple[str, Path], worker_root: Path
+) -> None:
     base, controller_db_path = controller
     operator_db = MeshDB(str(controller_db_path))
     try:

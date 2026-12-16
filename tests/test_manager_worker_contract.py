@@ -24,18 +24,29 @@ Each scenario runs for both client shapes that exist in production on 2026-10-09
 The kanebra regression of 2026-10-09 (two Managers never nudged) was exactly the
 ``stale`` shape; these tests fail against the code that shipped before PR #216.
 """
+
 import pytest
 
-from src.core.interfaces import Session, SessionStatus as SS
+from src.core.interfaces import Session
+from src.core.interfaces import SessionStatus as SS
 from src.core.session_reason import derive_session_reasons
 from tests.test_agent_inbox_delivery import (  # noqa: F401
-    _add_session, _complete, _drive, _env, _fresh_allowance, _rows, _tick, _wakes,
+    _add_session,
+    _complete,
+    _drive,
+    _env,
+    _fresh_allowance,
+    _rows,
+    _tick,
+    _wakes,
 )
 from tests.test_turn_queue_4b import _pass, _run
 from tests.test_turn_queue_producer1 import NOW, _no_cli_spawn, _submit  # noqa: F401
 
-LEGACY_WAKE_HEAD = "[continuation] Worker completion(s) are ready for your review on this Case ({cid}). " \
-                   "Finished since your last turn: {tids}."
+LEGACY_WAKE_HEAD = (
+    "[continuation] Worker completion(s) are ready for your review on this Case ({cid}). "
+    "Finished since your last turn: {tids}."
+)
 CLIENTS = ("legacy", "stale")
 STALE_ENV_SESSION = "d9342d3315a3"
 
@@ -44,8 +55,17 @@ STALE_ENV_SESSION = "d9342d3315a3"
 def world(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
     # The dead session the stale worker env points at (closed long ago).
-    db.upsert_session(Session(session_id=STALE_ENV_SESSION, backend="claude", repo_path="/tmp/repo",
-                              status=SS.CLOSED, created_at=NOW, updated_at=NOW, machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id=STALE_ENV_SESSION,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.CLOSED,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     for w in ("w-1", "w-2"):
         _add_session(db, w)
     cid = db.open_case("ship the feature", "sess-1", role="manager")
@@ -62,8 +82,13 @@ def _manager_turn(db, o, op):
 
 def _dispatch(db, o, cid, worker, client, op):
     """dispatch_worker exactly as each production client does it."""
-    kw = dict(description=f"do the work ({op})", session_id=worker, source="automation_session",
-              join_case_id=cid, operation_id=op)
+    kw = dict(
+        description=f"do the work ({op})",
+        session_id=worker,
+        source="automation_session",
+        join_case_id=cid,
+        operation_id=op,
+    )
     if client == "stale":
         kw["requester_session_id"] = STALE_ENV_SESSION
     child = _submit(o, **kw)
@@ -88,8 +113,10 @@ def test_CW01_finished_worker_wakes_its_manager_once_with_the_review_turn(world,
     db, o, cid = world
     turn, tok = _manager_turn(db, o, "op-1")
     child = _dispatch(db, o, cid, "w-1", client, "d-1")
-    assert db.complete_turn(turn, tok, {"success": True, "output": "dispatched"}, status="completed")
-    assert _reason(db, o) == "waiting_workers"                     # waiting on its worker
+    assert db.complete_turn(
+        turn, tok, {"success": True, "output": "dispatched"}, status="completed"
+    )
+    assert _reason(db, o) == "waiting_workers"  # waiting on its worker
     _finish_worker(db, o, child)
     ran = _drive(db, o)
     wakes = _wakes(db)
@@ -99,7 +126,7 @@ def test_CW01_finished_worker_wakes_its_manager_once_with_the_review_turn(world,
     assert wake["prompt"].startswith(LEGACY_WAKE_HEAD.format(cid=cid, tids=child))
     assert "Run your review gate IN ORDER" in wake["prompt"]
     assert _rows(db, "SELECT id FROM mesh_tasks WHERE status = 'withdrawn'") == []
-    assert _reason(db, o) != "waiting_workers"                      # nothing left waiting
+    assert _reason(db, o) != "waiting_workers"  # nothing left waiting
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -128,7 +155,9 @@ def test_CW03_rework_redispatch_wakes_again_and_gates_the_close(world, client):
     assert first in wake1["prompt"]
     # In its review wake the Manager asks for rework and sends the SAME worker back.
     wtok = _run(db, wake1["id"])
-    assert o.record_review(cid, verdict="rework_requested", task_id=first, reason="tests missing")["ok"]
+    assert o.record_review(cid, verdict="rework_requested", task_id=first, reason="tests missing")[
+        "ok"
+    ]
     redo = _dispatch(db, o, cid, "w-1", client, "d-2")
     assert db.complete_turn(wake1["id"], wtok, {"success": True}, status="completed")
     refused = o.close_case(cid, actor="operator")

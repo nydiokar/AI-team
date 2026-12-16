@@ -13,12 +13,12 @@ Supported backends:
 Usage:
     python scripts/setup_mcp.py
 """
+
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-
 
 # Stable, PATH-resolvable launcher command names (see src/mcp_launchers.py).
 # Registered into backend configs INSTEAD of "<python> <abs path>" so ONE
@@ -152,11 +152,7 @@ def _register_codex(script: Path) -> None:
 
     # Platform-neutral stable command name (no host-specific absolute paths that
     # would also break TOML backslash parsing on Windows, e.g. "\U..." escapes).
-    entry = (
-        "\n[mcp_servers.jobs]\n"
-        f'command = "{JOBS_LAUNCHER}"\n'
-        "args = []\n"
-    )
+    entry = f'\n[mcp_servers.jobs]\ncommand = "{JOBS_LAUNCHER}"\nargs = []\n'
     with cfg_path.open("a", encoding="utf-8") as fh:
         fh.write(entry)
     print(f"  [codex]        {cfg_path}")
@@ -181,7 +177,9 @@ def main() -> None:
         if not manager_script.exists():
             print(f"Error: mcp_manager.py not found at {manager_script}", file=sys.stderr)
             sys.exit(1)
-        print(f"\n[--with-manager] Registering manager MCP server (Claude Code only): {manager_script}")
+        print(
+            f"\n[--with-manager] Registering manager MCP server (Claude Code only): {manager_script}"
+        )
         _register_claude_manager(manager_script)
 
     print()

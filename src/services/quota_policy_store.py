@@ -1,4 +1,5 @@
 """Transactional policy, schedule and activation ledger on the canonical quota DB."""
+
 from __future__ import annotations
 
 import json
@@ -95,20 +96,34 @@ class QuotaPolicyStore:
         }
 
     def replace(
-        self, provider: str, update: QuotaPolicyUpdate, *, legacy_warm_until: float = 0,
+        self,
+        provider: str,
+        update: QuotaPolicyUpdate,
+        *,
+        legacy_warm_until: float = 0,
     ) -> int:
         spec = spec_for_provider(provider)
         policy = update.policy
-        if spec is None or provider != spec.provider or not spec.observable or (policy.prewarm_enabled and not spec.prewarm_bucket):
+        if (
+            spec is None
+            or provider != spec.provider
+            or not spec.observable
+            or (policy.prewarm_enabled and not spec.prewarm_bucket)
+        ):
             raise PolicyConflict("quota_capability_unsupported")
-        if ((policy.prewarm_enabled or policy.observation_enabled) and not policy.node_id
-                or policy.prewarm_enabled and not policy.principal_hash):
+        if (
+            (policy.prewarm_enabled or policy.observation_enabled)
+            and not policy.node_id
+            or policy.prewarm_enabled
+            and not policy.principal_hash
+        ):
             raise PolicyConflict("quota_binding_required")
         if policy.circuit_cooldown_max_sec < policy.circuit_cooldown_sec:
             raise PolicyConflict("quota_invalid_cooldown")
         with self.store._write() as conn:
-            current = conn.execute("SELECT revision, policy FROM quota_policies WHERE provider=?",
-                                   (provider,)).fetchone()
+            current = conn.execute(
+                "SELECT revision, policy FROM quota_policies WHERE provider=?", (provider,)
+            ).fetchone()
             expected = update.expected_revision
             if (current["revision"] if current else 0) != expected:
                 raise PolicyConflict("quota_revision_conflict")
@@ -152,14 +167,21 @@ class QuotaPolicyStore:
             warm._roll_day(now)
             sample = (
                 self.store.latest_snapshot(provider, policy.principal_hash, spec.prewarm_bucket)
-                if policy.principal_hash and spec.prewarm_bucket else None
+                if policy.principal_hash and spec.prewarm_bucket
+                else None
             )
             providers[provider] = {
-                "revision": revision, "policy": policy.model_dump(),
-                "capabilities": {"observation": spec.observable, "prewarm": bool(spec.prewarm_bucket),
-                                 "unsupported_reason": spec.unsupported_reason},
-                "state": warm.read_status(sample=sample), "reason": state["reason"],
-                "next_observe": state["next_observe"], "next_prewarm": state["next_prewarm"],
+                "revision": revision,
+                "policy": policy.model_dump(),
+                "capabilities": {
+                    "observation": spec.observable,
+                    "prewarm": bool(spec.prewarm_bucket),
+                    "unsupported_reason": spec.unsupported_reason,
+                },
+                "state": warm.read_status(sample=sample),
+                "reason": state["reason"],
+                "next_observe": state["next_observe"],
+                "next_prewarm": state["next_prewarm"],
                 "pending_operation": (self.active(provider) or {}).get("id"),
                 "unsettled_attempt": (self.unsettled(provider) or {}).get("id"),
             }
@@ -169,37 +191,71 @@ class QuotaPolicyStore:
         acceptance = dict(watcher) if watcher else {}
         acceptance["providers"] = json.loads(acceptance.get("providers") or "{}")
         acceptance["state"] = (
-            "verdict_recorded" if acceptance.get("verdict") else
-            "monitoring" if acceptance.get("started") else "waiting_for_enabled_policy"
+            "verdict_recorded"
+            if acceptance.get("verdict")
+            else "monitoring"
+            if acceptance.get("started")
+            else "waiting_for_enabled_policy"
         )
         return {"providers": providers, "migration": migrations, "acceptance": acceptance}
 
     def schedule(self, provider: str, policy: QuotaPolicy) -> dict[str, Any]:
-        row = self.store._conn().execute(
-            "SELECT * FROM quota_schedule WHERE provider=? AND principal=?",
-            (provider, policy.principal_hash),
-        ).fetchone()
-        return dict(row) if row else {"state": "{}", "next_observe": 0, "next_prewarm": 0, "reason": ""}
+        row = (
+            self.store._conn()
+            .execute(
+                "SELECT * FROM quota_schedule WHERE provider=? AND principal=?",
+                (provider, policy.principal_hash),
+            )
+            .fetchone()
+        )
+        return (
+            dict(row)
+            if row
+            else {"state": "{}", "next_observe": 0, "next_prewarm": 0, "reason": ""}
+        )
 
     def active(self, provider: str) -> dict[str, Any] | None:
-        row = self.store._conn().execute(
-            "SELECT * FROM quota_operations WHERE provider=? AND phase IN ('queued','claimed','received')", (provider,),
-        ).fetchone()
+        row = (
+            self.store._conn()
+            .execute(
+                "SELECT * FROM quota_operations WHERE provider=? AND phase IN ('queued','claimed','received')",
+                (provider,),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def unsettled(self, provider: str) -> dict[str, Any] | None:
-        row = self.store._conn().execute(
-            "SELECT * FROM quota_attempts WHERE provider=? AND ended IS NULL", (provider,),
-        ).fetchone()
+        row = (
+            self.store._conn()
+            .execute(
+                "SELECT * FROM quota_attempts WHERE provider=? AND ended IS NULL",
+                (provider,),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def reserve(
-        self, provider: str, revision: int, policy: QuotaPolicy, kind: OperationKind,
-        now: datetime, *, context: dict[str, Any] | None = None, prior_run: str = "",
+        self,
+        provider: str,
+        revision: int,
+        policy: QuotaPolicy,
+        kind: OperationKind,
+        now: datetime,
+        *,
+        context: dict[str, Any] | None = None,
+        prior_run: str = "",
     ) -> str | None:
-        operation = QuotaOperation(provider=provider, revision=revision, kind=kind,
-                                   principal_hash=policy.principal_hash, prior_run=prior_run,
-                                   model=policy.model, timeout_sec=policy.timeout_sec)
+        operation = QuotaOperation(
+            provider=provider,
+            revision=revision,
+            kind=kind,
+            principal_hash=policy.principal_hash,
+            prior_run=prior_run,
+            model=policy.model,
+            timeout_sec=policy.timeout_sec,
+        )
         run_id = uuid4().hex
         at = now.timestamp()
         with self.store._write() as conn:
@@ -213,33 +269,60 @@ class QuotaPolicyStore:
             conn.execute(
                 """INSERT INTO quota_operations(id,provider,node,request,created,expires,phase,context)
                    VALUES (?,?,?,?,?,?,'queued',?)""",
-                (run_id, provider, policy.node_id, operation.model_dump_json(),
-                 at, at + 180, json.dumps(context or {})),
+                (
+                    run_id,
+                    provider,
+                    policy.node_id,
+                    operation.model_dump_json(),
+                    at,
+                    at + 180,
+                    json.dumps(context or {}),
+                ),
             )
         return run_id
 
     def operation(self, run_id: str) -> dict[str, Any] | None:
-        row = self.store._conn().execute("SELECT * FROM quota_operations WHERE id=?", (run_id,)).fetchone()
+        row = (
+            self.store._conn()
+            .execute("SELECT * FROM quota_operations WHERE id=?", (run_id,))
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def legacy_prewarm_retired(self) -> bool:
-        return bool(self.store._conn().execute(
-            "SELECT 1 FROM quota_policy_meta WHERE key='legacy:cutover'",
-        ).fetchone())
+        return bool(
+            self.store._conn()
+            .execute(
+                "SELECT 1 FROM quota_policy_meta WHERE key='legacy:cutover'",
+            )
+            .fetchone()
+        )
 
     def legacy_observation_allowed(self, provider: str) -> bool:
-        return self.store._conn().execute(
-            "SELECT 1 FROM quota_policies WHERE provider=?", (provider,),
-        ).fetchone() is None
+        return (
+            self.store._conn()
+            .execute(
+                "SELECT 1 FROM quota_policies WHERE provider=?",
+                (provider,),
+            )
+            .fetchone()
+            is None
+        )
 
-    def _authorized(self, conn: sqlite3.Connection, op: QuotaOperation, node: str) -> QuotaPolicy | None:
-        row = conn.execute("SELECT * FROM quota_policies WHERE provider=?", (op.provider,)).fetchone()
+    def _authorized(
+        self, conn: sqlite3.Connection, op: QuotaOperation, node: str
+    ) -> QuotaPolicy | None:
+        row = conn.execute(
+            "SELECT * FROM quota_policies WHERE provider=?", (op.provider,)
+        ).fetchone()
         if row is None or row["revision"] != op.revision:
             return None
         policy = QuotaPolicy.model_validate_json(row["policy"])
         enabled = (
-            policy.observation_enabled if op.kind == "observe" else policy.prewarm_enabled
-        ) if op.kind not in ("settle", "verify") else True
+            (policy.observation_enabled if op.kind == "observe" else policy.prewarm_enabled)
+            if op.kind not in ("settle", "verify")
+            else True
+        )
         if enabled and policy.node_id == node and policy.principal_hash == op.principal_hash:
             return policy
         return None
@@ -248,18 +331,28 @@ class QuotaPolicyStore:
         at = now.timestamp()
         with self.store._write() as conn:
             row = conn.execute("SELECT * FROM quota_operations WHERE id=?", (run_id,)).fetchone()
-            if row is None or row["phase"] != "queued" or row["node"] != node or row["expires"] <= at:
+            if (
+                row is None
+                or row["phase"] != "queued"
+                or row["node"] != node
+                or row["expires"] <= at
+            ):
                 return False
             op = QuotaOperation.model_validate_json(row["request"])
             policy = self._authorized(conn, op, node)
             if policy is None:
                 return False
             if op.kind == "activate":
-                if conn.execute(
-                    "SELECT count(*) FROM quota_attempts WHERE ended IS NULL",
-                ).fetchone()[0] >= 2 or conn.execute(
-                    "SELECT 1 FROM quota_attempts WHERE provider=? AND ended IS NULL", (op.provider,),
-                ).fetchone():
+                if (
+                    conn.execute(
+                        "SELECT count(*) FROM quota_attempts WHERE ended IS NULL",
+                    ).fetchone()[0]
+                    >= 2
+                    or conn.execute(
+                        "SELECT 1 FROM quota_attempts WHERE provider=? AND ended IS NULL",
+                        (op.provider,),
+                    ).fetchone()
+                ):
                     return False
                 context = json.loads(row["context"])
                 warm = self.prewarmer(op.provider, policy, now)
@@ -283,12 +376,20 @@ class QuotaPolicyStore:
             return True
 
     def record(
-        self, run_id: str, node: str, receipt: QuotaReceipt, now: datetime, *, incarnation: str = "",
+        self,
+        run_id: str,
+        node: str,
+        receipt: QuotaReceipt,
+        now: datetime,
+        *,
+        incarnation: str = "",
     ) -> bool:
         encoded = receipt.model_dump_json()
         with self.store._write() as conn:
-            row = conn.execute("SELECT phase,node,receipt,request,incarnation FROM quota_operations WHERE id=?",
-                               (run_id,)).fetchone()
+            row = conn.execute(
+                "SELECT phase,node,receipt,request,incarnation FROM quota_operations WHERE id=?",
+                (run_id,),
+            ).fetchone()
             if row is None or row["node"] != node or row["incarnation"] != incarnation:
                 return False
             if row["receipt"] is not None:
@@ -303,12 +404,17 @@ class QuotaPolicyStore:
                 principal = evidence.principal
                 pairs = {(b.provider, b.principal_hash, b.bucket_id) for b in evidence.buckets}
                 readings = {(s.provider, s.principal_hash, s.bucket_id) for s in evidence.snapshots}
-                if (op.kind == "activate" or principal.provider != op.provider
-                        or evidence.capability.provider != op.provider
-                        or op.principal_hash and principal.principal_hash != op.principal_hash
-                        or pairs != readings or len(pairs) != len(evidence.buckets)
-                        or len(readings) != len(evidence.snapshots)
-                        or any(p != op.provider or k != principal.principal_hash for p, k, _ in pairs)):
+                if (
+                    op.kind == "activate"
+                    or principal.provider != op.provider
+                    or evidence.capability.provider != op.provider
+                    or op.principal_hash
+                    and principal.principal_hash != op.principal_hash
+                    or pairs != readings
+                    or len(pairs) != len(evidence.buckets)
+                    or len(readings) != len(evidence.snapshots)
+                    or any(p != op.provider or k != principal.principal_hash for p, k, _ in pairs)
+                ):
                     return False
             conn.execute(
                 """UPDATE quota_operations SET phase=CASE WHEN phase='uncertain' THEN phase ELSE 'received' END,
@@ -318,31 +424,50 @@ class QuotaPolicyStore:
             return True
 
     def transport_outcomes(self) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.store._conn().execute(
-            """SELECT id,node,receipt FROM quota_operations
+        return [
+            dict(row)
+            for row in self.store._conn().execute(
+                """SELECT id,node,receipt FROM quota_operations
                WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')
                ORDER BY finished LIMIT 16""",
-        )]
+            )
+        ]
 
     def acknowledge_transport(self, run_id: str, receipt: str | None) -> None:
         with self.store._write() as conn:
-            conn.execute("UPDATE quota_operations SET mirrored=1 WHERE id=? AND receipt IS ?", (run_id, receipt))
+            conn.execute(
+                "UPDATE quota_operations SET mirrored=1 WHERE id=? AND receipt IS ?",
+                (run_id, receipt),
+            )
 
     def prewarmer(self, provider: str, policy: QuotaPolicy, now: datetime) -> QuotaWindowPrewarmer:
         warm = QuotaWindowPrewarmer(
-            coordinator=None, provider=provider, enabled=policy.prewarm_enabled,
-            min_interval_sec=policy.min_interval_sec, max_per_day=policy.max_per_day,
-            delay_after_reset_sec=policy.delay_after_reset_sec, poll_interval_sec=policy.observe_interval_sec,
-            verify_delay_sec=policy.verify_delay_sec, max_consecutive_failures=policy.max_consecutive_failures,
-            max_activation_percent=policy.max_activation_percent, circuit_cooldown_sec=policy.circuit_cooldown_sec,
-            circuit_cooldown_max_sec=policy.circuit_cooldown_max_sec, now=lambda: now,
+            coordinator=None,
+            provider=provider,
+            enabled=policy.prewarm_enabled,
+            min_interval_sec=policy.min_interval_sec,
+            max_per_day=policy.max_per_day,
+            delay_after_reset_sec=policy.delay_after_reset_sec,
+            poll_interval_sec=policy.observe_interval_sec,
+            verify_delay_sec=policy.verify_delay_sec,
+            max_consecutive_failures=policy.max_consecutive_failures,
+            max_activation_percent=policy.max_activation_percent,
+            circuit_cooldown_sec=policy.circuit_cooldown_sec,
+            circuit_cooldown_max_sec=policy.circuit_cooldown_max_sec,
+            now=lambda: now,
         )
         warm.state = _STATE.validate_json(self.schedule(provider, policy)["state"])
         return warm
 
     def save_schedule(
-        self, conn: sqlite3.Connection, provider: str, principal: str, warm: QuotaWindowPrewarmer,
-        *, observe_due: float | None = None, prewarm_due: float | None = None,
+        self,
+        conn: sqlite3.Connection,
+        provider: str,
+        principal: str,
+        warm: QuotaWindowPrewarmer,
+        *,
+        observe_due: float | None = None,
+        prewarm_due: float | None = None,
         reason: str | None = None,
     ) -> None:
         conn.execute(
@@ -353,7 +478,15 @@ class QuotaPolicyStore:
             """UPDATE quota_schedule SET state=?, next_observe=COALESCE(?,next_observe),
                next_prewarm=COALESCE(?,next_prewarm), reason=COALESCE(?,reason)
                WHERE provider=? AND principal=?""",
-            (_STATE.dump_json(warm.state).decode(), observe_due, prewarm_due, reason, provider, principal),
+            (
+                _STATE.dump_json(warm.state).decode(),
+                observe_due,
+                prewarm_due,
+                reason,
+                provider,
+                principal,
+            ),
         )
+
 
 _STATE = TypeAdapter(PrewarmState)

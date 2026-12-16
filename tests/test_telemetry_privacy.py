@@ -6,7 +6,6 @@ from src.control.telemetry_store import TelemetryStore
 from src.core.telemetry import TelemetryContext
 from src.core.telemetry_adapters.codex import CodexTelemetryAdapter
 
-
 SENTINELS = (
     "PROMPT_SECRET_123",
     "SOURCE_SECRET_123",
@@ -24,9 +23,7 @@ def test_backend_payload_sentinels_never_reach_db_or_spool(tmp_path, monkeypatch
         node_id="worker-private",
         backend="codex",
     )
-    adapter = CodexTelemetryAdapter(
-        context, emitter_process_instance_id="worker_process"
-    )
+    adapter = CodexTelemetryAdapter(context, emitter_process_instance_id="worker_process")
     lines = [
         json.dumps(
             {

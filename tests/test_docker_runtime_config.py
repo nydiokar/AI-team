@@ -1,4 +1,5 @@
 """Tests for Docker-safe runtime configuration boundaries."""
+
 from __future__ import annotations
 
 import pytest

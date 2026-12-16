@@ -1,11 +1,21 @@
 """Move G′ Box 1 — pure task lifecycle derivation. No I/O, no CLI."""
+
 from src.core.task_lifecycle import (
+    CANCELLED,
+    CONNECTION_UNKNOWN,
+    DISPATCHING,
+    FAILED,
+    QUEUED,
+    RUNNING,
+    SECTION_ATTENTION,
+    SECTION_FAILED,
+    SECTION_QUEUED,
+    SECTION_RECENT,
+    SECTION_RUNNING,
+    SUCCEEDED,
+    WAITING_FOR_INPUT,
     derive_task_state,
     section_for_state,
-    QUEUED, DISPATCHING, RUNNING, WAITING_FOR_INPUT,
-    SUCCEEDED, FAILED, CANCELLED, CONNECTION_UNKNOWN,
-    SECTION_ATTENTION, SECTION_RUNNING, SECTION_QUEUED, SECTION_FAILED,
-    SECTION_RECENT,
 )
 
 

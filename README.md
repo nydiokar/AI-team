@@ -137,7 +137,8 @@ SQLite (WAL, versioned migrations), MCP over stdio, PM2.
 
 **Web UI** — React 19, TypeScript, Vite, Tailwind v4, TanStack Query, Zustand, Radix, Vitest.
 
-**Quality** — pytest, Vitest, ruff / black / mypy, pre-commit, GitHub Actions CI. End-to-end
+**Quality** — pytest, Vitest, Ruff, mypy, pre-commit, GitHub Actions CI. See
+[Python quality](docs/PYTHON_QUALITY.md). End-to-end
 tests that invoke a paid CLI are opt-in behind an explicit flag — never run automatically.
 
 ## Documentation

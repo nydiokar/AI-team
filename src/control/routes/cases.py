@@ -5,6 +5,7 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 Manager / Case surface". Module-level helpers are looked up as ``core.<name>`` so tests that
 monkeypatch ``control_api`` keep reaching these handlers.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +13,8 @@ import hashlib
 import json
 import sqlite3
 import threading
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
@@ -21,9 +23,6 @@ from starlette.requests import ClientDisconnect
 
 from config import config
 from src.control import control_api as core
-from src.control.routes._responses import CommandResult
-from src.control.turn_queue import TurnQueueError
-from src.control.turn_scheduler import notify_turn_queue_changed
 from src.control.control_api import (
     _REASON_STATUS,
     CaseCloseBody,
@@ -42,7 +41,15 @@ from src.control.control_api import (
     ManagerInvokeBody,
     logger,
 )
-from src.control.db import CaseCapabilityRecord, CaseClaimInput, CaseObligationInput, ScopeForbiddenError
+from src.control.db import (
+    CaseCapabilityRecord,
+    CaseClaimInput,
+    CaseObligationInput,
+    ScopeForbiddenError,
+)
+from src.control.routes._responses import CommandResult
+from src.control.turn_queue import TurnQueueError
+from src.control.turn_scheduler import notify_turn_queue_changed
 
 
 # --- OpenAPI response models (documentation only) ----------------------------
@@ -58,9 +65,10 @@ class CloseCaseOut(BaseModel):
     """Structured close decision. ``ok:false`` with a ``reason`` is a refusal
     (unmet criteria, open child work, pending approval) — a normal 200 signal,
     not an HTTP error."""
+
     ok: bool
     closed: bool
-    reason: Optional[str] = None
+    reason: str | None = None
 
 
 class RecordReviewOut(BaseModel):
@@ -149,7 +157,7 @@ class WatchedJobWait(BaseModel):
 
 class ReviewSummary(BaseModel):
     verdict: str
-    reason: Optional[str]
+    reason: str | None
     event_type: str
 
 
@@ -180,7 +188,7 @@ class AgentInboxOut(CommandResult):
 
 
 class ArmWaitGroupOut(CommandResult):
-    event_id: Optional[int] = None
+    event_id: int | None = None
 
 
 class JobWatchOut(CommandResult):
@@ -222,14 +230,14 @@ class RecordSpecReviewOut(CommandResult):
 class DecomposeCaseOut(CommandResult):
     task_keys: list[str]
     order: list[str]
-    link_ids: list[Optional[int]]
+    link_ids: list[int | None]
 
 
 class WorkerBrief(BaseModel):
     task_id: str
     finished: bool
-    outcome: Optional[str]
-    latest_review: Optional[ReviewSummary]
+    outcome: str | None
+    latest_review: ReviewSummary | None
 
 
 class WaitGroupBrief(BaseModel):
@@ -244,15 +252,15 @@ class WaitGroupBrief(BaseModel):
 class CaseBrief(BaseModel):
     case_id: str
     objective: str
-    status: Optional[str]
-    current_stage: Optional[str]
+    status: str | None
+    current_stage: str | None
     completion_criteria: list[dict]
     round_cap: int
     rounds_used: int
     rounds_remaining: int
     workers: list[WorkerBrief]
     worker_session_ids: list[str]
-    latest_review: Optional[ReviewSummary]
+    latest_review: ReviewSummary | None
     open_waits: list[str]
     ready_waits: list[str]
     wait_groups: list[WaitGroupBrief]
@@ -270,8 +278,8 @@ class InterruptCaseOut(CommandResult):
 
 class OrphanCandidate(BaseModel):
     case_id: str
-    manager_session_id: Optional[str]
-    manager_status: Optional[str]
+    manager_session_id: str | None
+    manager_status: str | None
     reason: str
     disposition: str
 
@@ -290,22 +298,22 @@ class OrphanSweepOut(CommandResult):
 
 
 class SetCaseStateOut(CommandResult):
-    changed: Optional[bool] = None
+    changed: bool | None = None
     status: str
-    cancelled_tasks: Optional[list[str]] = None
-    already: Optional[bool] = None
+    cancelled_tasks: list[str] | None = None
+    already: bool | None = None
 
 
 class CaseResumeStateOut(BaseModel):
     case_id: str
     paused: bool
-    pause: Optional[dict]
+    pause: dict | None
     quota: dict
-    manager_session_id: Optional[str]
-    manager_session_status: Optional[str]
+    manager_session_id: str | None
+    manager_session_status: str | None
     recommended_mode: str
-    estimate: Optional[dict]
-    pending_approval: Optional[dict]
+    estimate: dict | None
+    pending_approval: dict | None
     auto: bool
     enabled: bool
     modes: list[str]
@@ -367,9 +375,16 @@ def build_router(
             # Cases, whose authority comes only from the claim capability.
             session_id = request.query_params.get("session_id")
             return CaseCapabilityRecord(
-                capability_id="legacy-bearer", case_id=case_id, session_id=session_id,
-                principal_id=session_id or "manager", role="manager", actions=[action],
-                assignment_id=None, submission_id=None, revision=None, expires_at="",
+                capability_id="legacy-bearer",
+                case_id=case_id,
+                session_id=session_id,
+                principal_id=session_id or "manager",
+                role="manager",
+                actions=[action],
+                assignment_id=None,
+                submission_id=None,
+                revision=None,
+                expires_at="",
             )
         capability = getattr(request.state, "case_capability", None)
         if (
@@ -383,13 +398,17 @@ def build_router(
 
     @router.post(
         "/api/manager",
-        responses={200: {"model": ManagerInvokeOut,
-                         "description": "The invoked Manager session + its first Case/task."}},
+        responses={
+            200: {
+                "model": ManagerInvokeOut,
+                "description": "The invoked Manager session + its first Case/task.",
+            }
+        },
     )
     async def api_manager(
         body: ManagerInvokeBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """[A38] Invoke a Manager: create a Case-owning session, open one Case, and
         deliver the objective as its first assignment. Translates an admission block
@@ -397,7 +416,7 @@ def build_router(
         from src.control.turn_queue import TurnQueueError
         from src.orchestrator import HarnessAdmissionBlocked
 
-        manager_cache_key: Optional[str] = idempotency_key
+        manager_cache_key: str | None = idempotency_key
         if config.mesh.protected_cases_enabled:
             if not body.objective.strip() or len(body.objective.encode("utf-8")) > 8192:
                 raise HTTPException(
@@ -422,13 +441,15 @@ def build_router(
                 )
             body_digest: str = hashlib.sha256(
                 json.dumps(
-                    body.model_dump(mode="json"), ensure_ascii=False,
-                    separators=(",", ":"), sort_keys=True,
+                    body.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
                 ).encode("utf-8"),
             ).hexdigest()
             credential_digest: str = hashlib.sha256(authorization.encode("utf-8")).hexdigest()
             manager_cache_key = hashlib.sha256(
-                f"{credential_digest}:{idempotency_key}:{body_digest}".encode("utf-8"),
+                f"{credential_digest}:{idempotency_key}:{body_digest}".encode(),
             ).hexdigest()
 
         async with idem_guard_async("manager", manager_cache_key) as cached:
@@ -450,9 +471,12 @@ def build_router(
                     continues=body.continues,
                 )
                 if config.mesh.protected_cases_enabled:
-                    operator_identity: str = "operator:web:" + hashlib.sha256(
-                        authorization.encode("utf-8"),
-                    ).hexdigest()[:24]
+                    operator_identity: str = (
+                        "operator:web:"
+                        + hashlib.sha256(
+                            authorization.encode("utf-8"),
+                        ).hexdigest()[:24]
+                    )
                     invoke_args["protected_owner"] = {
                         "actor_identity": operator_identity,
                         "source_kind": "web",
@@ -469,7 +493,10 @@ def build_router(
 
             if not result.get("ok"):
                 reason = result.get("reason") or "manager_invoke_failed"
-                raise HTTPException(status_code=_REASON_STATUS.get(reason, 400), detail={"ok": False, "reason": reason})
+                raise HTTPException(
+                    status_code=_REASON_STATUS.get(reason, 400),
+                    detail={"ok": False, "reason": reason},
+                )
 
             idem_put("manager", manager_cache_key, result)
             return JSONResponse(result)
@@ -486,8 +513,11 @@ def build_router(
         if config.mesh.protected_cases_enabled:
             capability = getattr(request.state, "case_birth_capability", None)
             if (
-                capability is None or capability.role != "manager" or "open" not in capability.actions
-                or capability.session_id != body.session_id or body.role != "manager"
+                capability is None
+                or capability.role != "manager"
+                or "open" not in capability.actions
+                or capability.session_id != body.session_id
+                or body.role != "manager"
             ):
                 raise HTTPException(
                     status_code=403,
@@ -515,7 +545,9 @@ def build_router(
             return JSONResponse({"ok": True, "case_id": case_id})
         session = orchestrator.session_service.store.get(body.session_id)
         if session is None:
-            raise HTTPException(status_code=404, detail={"ok": False, "reason": "session_not_found"})
+            raise HTTPException(
+                status_code=404, detail={"ok": False, "reason": "session_not_found"}
+            )
         case_id = orchestrator.open_case(
             body.objective,
             body.session_id,
@@ -529,9 +561,12 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/close",
-        responses={200: {"model": CloseCaseOut,
-                         "description": "Structured close decision (ok:false is a "
-                                        "refusal, not an error)."}},
+        responses={
+            200: {
+                "model": CloseCaseOut,
+                "description": "Structured close decision (ok:false is a refusal, not an error).",
+            }
+        },
     )
     def api_close_case(case_id: str, body: CaseCloseBody, request: Request) -> JSONResponse:
         """[A38] Authoritative Case closure (A37 ``close_case``) — the Manager's
@@ -564,19 +599,21 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/review",
-        responses={200: {"model": RecordReviewOut,
-                         "description": "The recorded review flow-event."}},
+        responses={
+            200: {"model": RecordReviewOut, "description": "The recorded review flow-event."}
+        },
     )
     def api_record_review(
         case_id: str,
         body: CaseReviewBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """[M3.2] Record a Manager review verdict (accepted|rework_requested|waived)
         as the canonical ``review.*`` flow_event on the Case audit trail. Mirrors
         ``api_close_case``."""
         from src.control.db import REVIEW_VERDICT_EVENT_TYPES
+
         if body.verdict not in REVIEW_VERDICT_EVENT_TYPES:
             raise HTTPException(
                 status_code=422,
@@ -595,8 +632,11 @@ def build_router(
                 return JSONResponse(cached)
             try:
                 result = orchestrator.record_review(
-                    case_id, verdict=body.verdict, reason=body.reason,
-                    task_id=body.task_id, actor=actor,
+                    case_id,
+                    verdict=body.verdict,
+                    reason=body.reason,
+                    task_id=body.task_id,
+                    actor=actor,
                 )
             except TurnQueueError as exc:
                 raise core._turn_queue_http(exc) from exc
@@ -627,14 +667,18 @@ def build_router(
         case_id: str,
         body: ProtectedSubmissionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """Record one immutable worker result against its assigned obligation."""
         capability = require_case_capability(request, case_id, "worker", "submit")
         if not capability.assignment_id or not capability.session_id or capability.revision is None:
-            raise HTTPException(status_code=403, detail="Submission capability lacks assignment scope")
+            raise HTTPException(
+                status_code=403, detail="Submission capability lacks assignment scope"
+            )
         if not idempotency_key or len(idempotency_key) > 256:
-            raise HTTPException(status_code=422, detail="Submission requires a bounded Idempotency-Key")
+            raise HTTPException(
+                status_code=422, detail="Submission requires a bounded Idempotency-Key"
+            )
         if not case_write_slots.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Protected Case write capacity reached")
         try:
@@ -649,7 +693,9 @@ def build_router(
                 submitter_id=capability.session_id,
                 claims=body.claims,
             )
-            return JSONResponse({"ok": True, "submission_id": submission_id, "revision": capability.revision})
+            return JSONResponse(
+                {"ok": True, "submission_id": submission_id, "revision": capability.revision}
+            )
         except ScopeForbiddenError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except TurnQueueError as exc:
@@ -666,8 +712,10 @@ def build_router(
     def api_get_case_submission(case_id: str, submission_id: str, request: Request) -> JSONResponse:
         capability = getattr(request.state, "case_capability", None)
         if (
-            capability is None or capability.case_id != case_id
-            or capability.role not in {"manager", "reviewer"} or "read" not in capability.actions
+            capability is None
+            or capability.case_id != case_id
+            or capability.role not in {"manager", "reviewer"}
+            or "read" not in capability.actions
         ):
             raise HTTPException(status_code=403, detail="Protected Case read capability required")
         db = protected_case_db(case_id)
@@ -695,11 +743,12 @@ def build_router(
         revision: int = Query(..., ge=1),
     ) -> JSONResponse:
         capability = require_case_capability(request, case_id, "reviewer", "read_evidence")
-        if (
-            capability.revision != revision
-            or (capability.submission_id and capability.submission_id != submission_id)
+        if capability.revision != revision or (
+            capability.submission_id and capability.submission_id != submission_id
         ):
-            raise HTTPException(status_code=403, detail="Evidence read is outside reviewer capability scope")
+            raise HTTPException(
+                status_code=403, detail="Evidence read is outside reviewer capability scope"
+            )
         if not case_evidence_slots.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Evidence inspection capacity reached")
         try:
@@ -711,17 +760,19 @@ def build_router(
                 session_id=capability.session_id,
                 ref_id=ref_id,
             )
-            return JSONResponse({
-                "case_id": case_id,
-                "submission_id": submission_id,
-                "revision": revision,
-                "reference_id": source.reference_id,
-                "kind": source.kind,
-                "source_id": source.source_id,
-                "content": source.content,
-                "digest": source.digest,
-                "read_id": read_id,
-            })
+            return JSONResponse(
+                {
+                    "case_id": case_id,
+                    "submission_id": submission_id,
+                    "revision": revision,
+                    "reference_id": source.reference_id,
+                    "kind": source.kind,
+                    "source_id": source.source_id,
+                    "content": source.content,
+                    "digest": source.digest,
+                    "read_id": read_id,
+                }
+            )
         except ScopeForbiddenError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -745,7 +796,9 @@ def build_router(
             or capability.revision is None
             or not capability.session_id
         ):
-            raise HTTPException(status_code=403, detail="Review capability does not name this submission")
+            raise HTTPException(
+                status_code=403, detail="Review capability does not name this submission"
+            )
         if not case_review_slots.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Independent review capacity reached")
         try:
@@ -760,7 +813,9 @@ def build_router(
                 inspected_digests=body.inspected_digests,
                 challenge=body.challenge,
             )
-            return JSONResponse({"ok": True, "receipt_id": receipt_id, "revision": capability.revision})
+            return JSONResponse(
+                {"ok": True, "receipt_id": receipt_id, "revision": capability.revision}
+            )
         except ScopeForbiddenError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -779,7 +834,9 @@ def build_router(
     ) -> JSONResponse:
         capability = require_case_capability(request, case_id, "reviewer", "review_closure")
         if capability.revision is None or not capability.session_id:
-            raise HTTPException(status_code=403, detail="Closure review capability lacks revision scope")
+            raise HTTPException(
+                status_code=403, detail="Closure review capability lacks revision scope"
+            )
         if not case_review_slots.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Independent review capacity reached")
         try:
@@ -792,7 +849,9 @@ def build_router(
                 verdict=body.verdict,
                 challenge=body.challenge,
             )
-            return JSONResponse({"ok": True, "receipt_id": receipt_id, "revision": capability.revision})
+            return JSONResponse(
+                {"ok": True, "receipt_id": receipt_id, "revision": capability.revision}
+            )
         except ScopeForbiddenError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -808,7 +867,7 @@ def build_router(
         case_id: str,
         body: ProtectedContractRevisionBody,
         request: Request,
-        idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         capability = getattr(request.state, "case_capability", None)
         operator_identity: str = ""
@@ -826,13 +885,20 @@ def build_router(
             else:
                 raise HTTPException(status_code=403, detail="Contract revision capability required")
         elif core._is_explicit_dashboard_credential(request.headers.get("authorization")):
-            operator_identity = "operator:web:" + hashlib.sha256(
-                request.headers.get("authorization", "").encode("utf-8"),
-            ).hexdigest()[:24]
+            operator_identity = (
+                "operator:web:"
+                + hashlib.sha256(
+                    request.headers.get("authorization", "").encode("utf-8"),
+                ).hexdigest()[:24]
+            )
         else:
-            raise HTTPException(status_code=403, detail="Contract revision requires an attributable operator")
+            raise HTTPException(
+                status_code=403, detail="Contract revision requires an attributable operator"
+            )
         if not idempotency_key or len(idempotency_key) > 256:
-            raise HTTPException(status_code=422, detail="Contract revision requires a bounded Idempotency-Key")
+            raise HTTPException(
+                status_code=422, detail="Contract revision requires a bounded Idempotency-Key"
+            )
         if not case_write_slots.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Protected Case write capacity reached")
         try:
@@ -858,8 +924,12 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/waits/reconcile",
-        responses={200: {"model": ReconcileWorkerWaitsOut,
-                         "description": "The Case's inbox: resolved (finished) + pending (running)."}},
+        responses={
+            200: {
+                "model": ReconcileWorkerWaitsOut,
+                "description": "The Case's inbox: resolved (finished) + pending (running).",
+            }
+        },
     )
     def api_reconcile_worker_waits(case_id: str, request: Request) -> JSONResponse:
         """[A46 → A104 shim, D5] What the agent inbox holds for this Case, in the
@@ -871,8 +941,12 @@ def build_router(
 
     @router.get(
         "/api/agent/inbox",
-        responses={200: {"model": AgentInboxOut,
-                         "description": "One session's inbox: resolved child completions + pending requests."}},
+        responses={
+            200: {
+                "model": AgentInboxOut,
+                "description": "One session's inbox: resolved child completions + pending requests.",
+            }
+        },
     )
     def api_agent_inbox(
         session_id: str = Query(..., min_length=1, max_length=128),
@@ -886,8 +960,9 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/wait-group",
-        responses={200: {"model": ArmWaitGroupOut,
-                         "description": "The armed wait-group acknowledgement."}},
+        responses={
+            200: {"model": ArmWaitGroupOut, "description": "The armed wait-group acknowledgement."}
+        },
     )
     def api_arm_wait_group(case_id: str, body: CaseWaitGroupBody, request: Request) -> JSONResponse:
         """[M3.4] Arm a Manager wait-group so the Wake-Dispatcher autonomously
@@ -911,7 +986,11 @@ def build_router(
             )
         capability = require_case_capability(request, case_id, "manager", "wait")
         result = orchestrator.arm_wait_group(
-            case_id, body.wait_group_id, cond, body.member_task_ids, actor=capability.principal_id,
+            case_id,
+            body.wait_group_id,
+            cond,
+            body.member_task_ids,
+            actor=capability.principal_id,
         )
         return JSONResponse(result)
 
@@ -927,7 +1006,9 @@ def build_router(
 
         capability = require_case_capability(request, case_id, "manager", "watch")
         if capability.session_id != session_id:
-            raise HTTPException(status_code=403, detail="Job watch session is outside Manager capability scope")
+            raise HTTPException(
+                status_code=403, detail="Job watch session is outside Manager capability scope"
+            )
 
         if config.mesh.jobs_read_mode != "controller":
             raise HTTPException(status_code=503, detail="job_watch_requires_shared_controller")
@@ -974,62 +1055,97 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/artifacts",
-        responses={200: {"model": PublishArtifactOut,
-                         "description": "The published artifact link + event."}},
+        responses={
+            200: {
+                "model": PublishArtifactOut,
+                "description": "The published artifact link + event.",
+            }
+        },
     )
-    def api_publish_artifact(case_id: str, body: CasePublishArtifactBody, request: Request) -> JSONResponse:
+    def api_publish_artifact(
+        case_id: str, body: CasePublishArtifactBody, request: Request
+    ) -> JSONResponse:
         """[A56/M4] Publish a durable artifact onto a Case (``artifact`` flow_link +
         ``artifact.published`` event)."""
         capability = getattr(request.state, "case_capability", None)
         if is_protected_case(case_id) and (
-            capability is None or capability.case_id != case_id
-            or capability.role != "manager" or "publish_artifact" not in capability.actions
+            capability is None
+            or capability.case_id != case_id
+            or capability.role != "manager"
+            or "publish_artifact" not in capability.actions
         ):
-            raise HTTPException(status_code=403, detail="Protected Case artifact publication requires Manager authority")
+            raise HTTPException(
+                status_code=403,
+                detail="Protected Case artifact publication requires Manager authority",
+            )
         result = orchestrator.publish_artifact(
-            case_id, body.artifact_id, kind=body.kind, title=body.title,
-            uri=body.uri, actor=capability.principal_id if capability is not None else "manager",
+            case_id,
+            body.artifact_id,
+            kind=body.kind,
+            title=body.title,
+            uri=body.uri,
+            actor=capability.principal_id if capability is not None else "manager",
             metadata=body.metadata,
         )
         return JSONResponse(result)
 
     @router.post(
         "/api/cases/{case_id}/spec",
-        responses={200: {"model": PublishSpecOut,
-                         "description": "The authored spec link + event."}},
+        responses={
+            200: {"model": PublishSpecOut, "description": "The authored spec link + event."}
+        },
     )
     def api_publish_spec(case_id: str, body: CaseSpecBody, request: Request) -> JSONResponse:
         """[A56/M4] Author a spec onto a Case as durable evidence (``spec.authored``)."""
         capability = getattr(request.state, "case_capability", None)
         if is_protected_case(case_id) and (
-            capability is None or capability.case_id != case_id
-            or capability.role != "manager" or "plan" not in capability.actions
+            capability is None
+            or capability.case_id != case_id
+            or capability.role != "manager"
+            or "plan" not in capability.actions
         ):
-            raise HTTPException(status_code=403, detail="Protected Case planning requires Manager authority")
+            raise HTTPException(
+                status_code=403, detail="Protected Case planning requires Manager authority"
+            )
         result = orchestrator.publish_spec(
-            case_id, body.spec_id, body.body, title=body.title,
+            case_id,
+            body.spec_id,
+            body.body,
+            title=body.title,
             actor=capability.principal_id if capability is not None else "manager",
         )
         return JSONResponse(result)
 
     @router.post(
         "/api/cases/{case_id}/spec-review",
-        responses={200: {"model": RecordSpecReviewOut,
-                         "description": "The scored spec verdict + the review event."}},
+        responses={
+            200: {
+                "model": RecordSpecReviewOut,
+                "description": "The scored spec verdict + the review event.",
+            }
+        },
     )
     def api_record_spec_review(case_id: str, body: CaseSpecReviewBody) -> JSONResponse:
         """[A56/M4] Score a spec against R1 by a SEPARATE plan-reviewer seat; the
         verdict (accepted|rework_requested) is computed from the scores, not trusted.
         Records ``spec.review_scored`` + the canonical ``review.*`` event."""
         result = orchestrator.record_spec_review(
-            case_id, body.spec_id, body.scores, reviewer=body.reviewer, reason=body.reason,
+            case_id,
+            body.spec_id,
+            body.scores,
+            reviewer=body.reviewer,
+            reason=body.reason,
         )
         return JSONResponse(result)
 
     @router.post(
         "/api/cases/{case_id}/decompose",
-        responses={200: {"model": DecomposeCaseOut,
-                         "description": "The expanded task-DAG (keys, order, link ids)."}},
+        responses={
+            200: {
+                "model": DecomposeCaseOut,
+                "description": "The expanded task-DAG (keys, order, link ids).",
+            }
+        },
     )
     def api_decompose_case(case_id: str, body: CaseDecomposeBody, request: Request) -> JSONResponse:
         """[A56/M4] Expand an APPROVED objective into a task-DAG of N ``task_attached``
@@ -1037,12 +1153,18 @@ def build_router(
         unless the spec's latest scored review PASSED and the DAG is acyclic/well-formed."""
         capability = getattr(request.state, "case_capability", None)
         if is_protected_case(case_id) and (
-            capability is None or capability.case_id != case_id
-            or capability.role != "manager" or "plan" not in capability.actions
+            capability is None
+            or capability.case_id != case_id
+            or capability.role != "manager"
+            or "plan" not in capability.actions
         ):
-            raise HTTPException(status_code=403, detail="Protected Case planning requires Manager authority")
+            raise HTTPException(
+                status_code=403, detail="Protected Case planning requires Manager authority"
+            )
         result = orchestrator.decompose_case(
-            case_id, body.spec_id, body.tasks,
+            case_id,
+            body.spec_id,
+            body.tasks,
             actor=capability.principal_id if capability is not None else "manager",
         )
         if not result.get("ok"):
@@ -1065,13 +1187,18 @@ def build_router(
 
         capability = require_case_capability(request, case_id, "manager", "resume_assignment")
         if capability.session_id != session_id:
-            raise HTTPException(status_code=403, detail="Assignment recovery session is outside Manager capability scope")
+            raise HTTPException(
+                status_code=403,
+                detail="Assignment recovery session is outside Manager capability scope",
+            )
 
         try:
             async with asyncio.timeout(1):
                 async for chunk in request.stream():
                     if chunk:
-                        raise HTTPException(status_code=413, detail="assignment_resume_body_not_empty")
+                        raise HTTPException(
+                            status_code=413, detail="assignment_resume_body_not_empty"
+                        )
 
             def resume() -> JSONResponse:
                 db = core._db()
@@ -1083,7 +1210,9 @@ def build_router(
 
             return await run_turn_mutation_async(resume)
         except (TimeoutError, ClientDisconnect):
-            raise HTTPException(status_code=408, detail="assignment_resume_body_incomplete") from None
+            raise HTTPException(
+                status_code=408, detail="assignment_resume_body_incomplete"
+            ) from None
         except TurnQueueError as exc:
             raise core._turn_queue_http(exc) from exc
         except sqlite3.Error:
@@ -1091,8 +1220,12 @@ def build_router(
 
     @router.get(
         "/api/cases/{case_id}/brief",
-        responses={200: {"model": CaseBriefOut,
-                         "description": "The full working state of a Case from the DB alone."}},
+        responses={
+            200: {
+                "model": CaseBriefOut,
+                "description": "The full working state of a Case from the DB alone.",
+            }
+        },
     )
     def api_get_case_brief(case_id: str, request: Request) -> JSONResponse:
         """[A54/M3.4 Job 2] The full working state of a Case from the DB ALONE — the
@@ -1106,11 +1239,15 @@ def build_router(
         if case_row and case_row.get("protected_case"):
             capability = getattr(request.state, "case_capability", None)
             if capability is not None and "read" not in capability.actions:
-                raise HTTPException(status_code=403, detail="Protected Case read capability required")
+                raise HTTPException(
+                    status_code=403, detail="Protected Case read capability required"
+                )
             if capability is None and not core._is_explicit_dashboard_credential(
                 request.headers.get("authorization"),
             ):
-                raise HTTPException(status_code=403, detail="Protected Case read capability required")
+                raise HTTPException(
+                    status_code=403, detail="Protected Case read capability required"
+                )
         result = orchestrator.get_case_brief(case_id)
         if not result.get("ok"):
             raise HTTPException(status_code=404, detail=result.get("reason") or "case_not_found")
@@ -1118,8 +1255,12 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/interrupt",
-        responses={200: {"model": InterruptCaseOut,
-                         "description": "Interrupt result: cancelled tasks + resulting status."}},
+        responses={
+            200: {
+                "model": InterruptCaseOut,
+                "description": "Interrupt result: cancelled tasks + resulting status.",
+            }
+        },
     )
     async def api_interrupt_case(case_id: str, body: CaseInterruptBody) -> JSONResponse:
         """[A53] KILL path: cancel a Case's in-flight worker task(s), mark it
@@ -1135,8 +1276,12 @@ def build_router(
 
     @router.post(
         "/api/cases/orphans/sweep",
-        responses={200: {"model": OrphanSweepOut,
-                         "description": "Orphan-sweep result: scanned/candidates/cleaned counts."}},
+        responses={
+            200: {
+                "model": OrphanSweepOut,
+                "description": "Orphan-sweep result: scanned/candidates/cleaned counts.",
+            }
+        },
     )
     async def api_sweep_orphaned_cases(body: CaseOrphanSweepBody) -> JSONResponse:
         """Block stale open Cases that have no active Manager session.
@@ -1158,8 +1303,12 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/state",
-        responses={200: {"model": SetCaseStateOut,
-                         "description": "Case state-change result (branch-specific fields optional)."}},
+        responses={
+            200: {
+                "model": SetCaseStateOut,
+                "description": "Case state-change result (branch-specific fields optional).",
+            }
+        },
     )
     async def api_set_case_state(case_id: str, body: CaseStateBody) -> JSONResponse:
         """Operator Case state control for non-terminal Cases.
@@ -1184,8 +1333,12 @@ def build_router(
 
     @router.get(
         "/api/cases/{case_id}/resume-state",
-        responses={200: {"model": CaseResumeStateOut,
-                         "description": "Quota-pause status, resume cost estimate, pending decision."}},
+        responses={
+            200: {
+                "model": CaseResumeStateOut,
+                "description": "Quota-pause status, resume cost estimate, pending decision.",
+            }
+        },
     )
     def api_case_resume_state(case_id: str) -> JSONResponse:
         """[quota-resume] Is this Case quota-paused, when does quota return, what
@@ -1201,8 +1354,12 @@ def build_router(
 
     @router.post(
         "/api/cases/{case_id}/resume",
-        responses={200: {"model": CaseResumeOut,
-                         "description": "The resumed Case: mode + the (re)entered Manager session."}},
+        responses={
+            200: {
+                "model": CaseResumeOut,
+                "description": "The resumed Case: mode + the (re)entered Manager session.",
+            }
+        },
     )
     async def api_case_resume(case_id: str, body: CaseResumeBody) -> JSONResponse:
         """[quota-resume] Resume a Case NOW — the operator's manual equivalent of
@@ -1214,24 +1371,35 @@ def build_router(
         a resume already in flight, a terminal Case), 404 on an unknown Case.
         """
         result = await orchestrator.resume_case(
-            case_id, mode=body.mode, actor="operator",
+            case_id,
+            mode=body.mode,
+            actor="operator",
         )
         if not result.get("ok"):
             code = {
-                "case_not_found": 404, "db_unavailable": 503,
-                "no_manager_link": 409, "manager_busy": 409,
-                "resume_in_flight": 409, "case_terminal": 409,
+                "case_not_found": 404,
+                "db_unavailable": 503,
+                "no_manager_link": 409,
+                "manager_busy": 409,
+                "resume_in_flight": 409,
+                "case_terminal": 409,
             }.get(str(result.get("reason") or ""), 500)
             raise HTTPException(status_code=code, detail=result)
         return JSONResponse(result)
 
     @router.post(
         "/api/cases/{case_id}/operator-close",
-        responses={200: {"model": OperatorCloseOut,
-                         "description": "Structured operator-close decision (ok:false is a refusal)."}},
+        responses={
+            200: {
+                "model": OperatorCloseOut,
+                "description": "Structured operator-close decision (ok:false is a refusal).",
+            }
+        },
     )
     def api_operator_close_case(
-        case_id: str, body: CaseOperatorCloseBody, request: Request,
+        case_id: str,
+        body: CaseOperatorCloseBody,
+        request: Request,
     ) -> JSONResponse:
         """Manual operator close for stale/non-terminal Cases.
 
@@ -1262,18 +1430,23 @@ def build_router(
             ):
                 actor = capability.principal_id
             elif core._is_explicit_dashboard_credential(request.headers.get("authorization")):
-                actor = "operator:web:" + hashlib.sha256(
-                    request.headers.get("authorization", "").encode("utf-8"),
-                ).hexdigest()[:24]
+                actor = (
+                    "operator:web:"
+                    + hashlib.sha256(
+                        request.headers.get("authorization", "").encode("utf-8"),
+                    ).hexdigest()[:24]
+                )
             else:
-                raise HTTPException(status_code=403, detail="Protected Case cancellation requires operator authority")
+                raise HTTPException(
+                    status_code=403,
+                    detail="Protected Case cancellation requires operator authority",
+                )
         if body.waive_completion_criteria:
             row = db.get_flow_run(case_id)
             criteria = _parse_completion_criteria(row.get("completion_criteria")) if row else []
             if criteria:
                 reconciliation = [
-                    {"criterion": c, "status": "waived", "reason": note}
-                    for c in criteria
+                    {"criterion": c, "status": "waived", "reason": note} for c in criteria
                 ]
         result = orchestrator.close_case(
             case_id,
