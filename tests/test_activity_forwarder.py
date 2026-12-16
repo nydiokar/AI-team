@@ -13,11 +13,12 @@ working code — reverting is the riskier move). These tests lock its contract:
 
 All offline — no real HTTP, no WorkerAgent, no gateway.
 """
+
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 
@@ -88,9 +89,9 @@ def test_forwards_wellformed_task_activity():
     "payload",
     [
         {"event": "something_else", "session_id": "s", "label": "x"},  # wrong event type
-        _activity(session_id=None, task_id=None),                      # no id at all
-        _activity(label=None),                                         # no label
-        _activity(label=""),                                           # empty label
+        _activity(session_id=None, task_id=None),  # no id at all
+        _activity(label=None),  # no label
+        _activity(label=""),  # empty label
     ],
 )
 def test_ignores_non_activity_and_malformed(payload):

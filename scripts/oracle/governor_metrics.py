@@ -8,11 +8,12 @@ Wired minimally and deliberately: this is a self-contained recorder with no gate
 dependency, so it is unit-testable offline and can be called from either a harness
 seam or a manual review. Pydantic (per project rules); no ``@staticmethod``; typed.
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -53,9 +54,7 @@ class GovernorReviewMetric(BaseModel):
     escaped_defects_found_postclosure: int = 0
 
 
-def append_metric(
-    metric: GovernorReviewMetric, ledger_path: Path | None = None
-) -> Path:
+def append_metric(metric: GovernorReviewMetric, ledger_path: Path | None = None) -> Path:
     """Append one metric as a JSON line. Creates the ledger (and parents) if absent.
 
     Returns the ledger path written to. Append-only: never reads or rewrites prior

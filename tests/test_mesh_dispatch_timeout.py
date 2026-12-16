@@ -69,7 +69,8 @@ async def test_reattached_claimed_task_is_not_failed_by_pickup_timeout(tmp_path,
         def __init__(self):
             self.session_store = self
             self.notifier = SimpleNamespace(
-                notify_task_outcome=AsyncMock(), notify_error=AsyncMock(),
+                notify_task_outcome=AsyncMock(),
+                notify_error=AsyncMock(),
             )
 
         def save(self, saved_session):

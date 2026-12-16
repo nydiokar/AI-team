@@ -5,18 +5,16 @@ configured, that config env-parsing yields None when unset/non-positive (⇒
 byte-identical legacy boot), and that /health surfaces the effective cap. Pure —
 no SDK boot, no paid CLI.
 """
-import os
 
-import pytest
 from fastapi.testclient import TestClient
 
 from src.backends.claude_driver import _governor_option_kwargs, _SDKSession
 from src.control import control_api
 
-
 # --------------------------------------------------------------------------- #
 # Pure governor kwargs — the enforcement wiring                                #
 # --------------------------------------------------------------------------- #
+
 
 def test_governor_kwargs_absent_when_unset():
     assert _governor_option_kwargs(None, None) == {}
@@ -41,7 +39,8 @@ def test_sdk_session_stores_and_would_pass_ceilings():
     assert sess.max_turns == 9
     assert sess.max_budget_usd == 2.0
     assert _governor_option_kwargs(sess.max_turns, sess.max_budget_usd) == {
-        "max_turns": 9, "max_budget_usd": 2.0,
+        "max_turns": 9,
+        "max_budget_usd": 2.0,
     }
 
 
@@ -55,6 +54,7 @@ def test_sdk_session_default_is_uncapped():
 # Config env parsing                                                           #
 # --------------------------------------------------------------------------- #
 
+
 def _fresh_config(monkeypatch, **env):
     monkeypatch.setenv("AI_TEAM_ENV_FILE", "/nonexistent/governor_test.env")
     for k in ("CLAUDE_SDK_MAX_TURNS", "CLAUDE_SDK_MAX_BUDGET_USD"):
@@ -62,6 +62,7 @@ def _fresh_config(monkeypatch, **env):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     from config.settings import Config
+
     return Config()
 
 
@@ -87,12 +88,14 @@ def test_config_absent_is_none(monkeypatch):
 # /health surfacing                                                           #
 # --------------------------------------------------------------------------- #
 
+
 class _StubOrch:
     pass
 
 
 def test_health_surfaces_governor(monkeypatch):
     import config as _config_pkg
+
     monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 20, raising=False)
     monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 5.0, raising=False)
     client = TestClient(control_api.build_control_api(_StubOrch()))

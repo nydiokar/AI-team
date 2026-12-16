@@ -5,6 +5,7 @@ consistent, verified, compressed, checksummed and published atomically; a
 corrupt source fails loudly without publishing a bad copy; retention keeps the
 newest N runs plus one per day for M days.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +37,9 @@ def _run(src: Path, dest: Path, **extra: str) -> subprocess.CompletedProcess[str
         "AI_TEAM_BACKUP_DIR": str(dest),
         **extra,
     }
-    return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+    return subprocess.run(
+        ["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60
+    )
 
 
 @pytest.fixture
@@ -57,7 +60,11 @@ def test_snapshot_round_trips_and_is_checksummed(src: Path, tmp_path: Path) -> N
     assert dest.stat().st_mode & 0o777 == 0o700
     latest: str = (dest / "LATEST").read_text().strip()
     snap: Path = dest / "snapshots" / latest
-    assert sorted(p.name for p in snap.iterdir()) == ["SHA256SUMS", "mesh.db.zst", "quota_windows.db.zst"]
+    assert sorted(p.name for p in snap.iterdir()) == [
+        "SHA256SUMS",
+        "mesh.db.zst",
+        "quota_windows.db.zst",
+    ]
 
     sums: dict[str, str] = {
         line.split()[1]: line.split()[0] for line in (snap / "SHA256SUMS").read_text().splitlines()
@@ -114,8 +121,15 @@ def test_pin_goes_to_archive_and_survives_retention(src: Path, tmp_path: Path) -
     env: dict[str, str] = {"AI_TEAM_BACKUP_KEEP_RECENT": "1", "AI_TEAM_BACKUP_KEEP_DAILY": "1"}
     pin = subprocess.run(
         ["bash", str(SCRIPT), "--pin", "pre-prune"],
-        env={**os.environ, "AI_TEAM_DB_SOURCE_DIR": str(src), "AI_TEAM_BACKUP_DIR": str(dest), **env},
-        capture_output=True, text=True, timeout=60,
+        env={
+            **os.environ,
+            "AI_TEAM_DB_SOURCE_DIR": str(src),
+            "AI_TEAM_BACKUP_DIR": str(dest),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert pin.returncode == 0, pin.stderr
     archived: list[Path] = list((dest / "archive").iterdir())
@@ -139,13 +153,21 @@ def test_raw_copy_staged_in_scratch_and_cleaned(src: Path, tmp_path: Path) -> No
 def test_bad_label_rejected(src: Path, tmp_path: Path) -> None:
     res = subprocess.run(
         ["bash", str(SCRIPT), "--pin", "../evil"],
-        env={**os.environ, "AI_TEAM_DB_SOURCE_DIR": str(src), "AI_TEAM_BACKUP_DIR": str(tmp_path / "b")},
-        capture_output=True, text=True, timeout=60,
+        env={
+            **os.environ,
+            "AI_TEAM_DB_SOURCE_DIR": str(src),
+            "AI_TEAM_BACKUP_DIR": str(tmp_path / "b"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert res.returncode == 2
 
 
-def test_optional_db_skipped_when_absent_and_included_when_present(src: Path, tmp_path: Path) -> None:
+def test_optional_db_skipped_when_absent_and_included_when_present(
+    src: Path, tmp_path: Path
+) -> None:
     dest: Path = tmp_path / "backups"
     res = _run(src, dest)
     assert res.returncode == 0, res.stderr

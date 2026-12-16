@@ -17,15 +17,16 @@ Scope (per packet §5): the COMPATIBILITY subset only.
 
 No network/paid backend: stub orchestrator + FastAPI TestClient.
 """
+
+from datetime import UTC
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
-from src.services.session_store import SessionStore
-from src.services.session_service import SessionService
 from src.control.turn_queue import BackingStoreError, TurnAdmission
-from datetime import UTC
-
+from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 
 TOKEN = "test-turnqueue-token"
 
@@ -38,15 +39,27 @@ class _StubOrchestrator:
         self._next_task_id = "task_web_1"
         self.commit_fails = False  # when True, admission raises a DB failure
 
-    async def submit_instruction(self, description, session_id=None, cwd=None,
-                                 target_files=None, source="runtime",
-                                 parent_flow_run_id=None, **_):
+    async def submit_instruction(
+        self,
+        description,
+        session_id=None,
+        cwd=None,
+        target_files=None,
+        source="runtime",
+        parent_flow_run_id=None,
+        **_,
+    ):
         if self.commit_fails:
             raise BackingStoreError("durable commit failed (simulated DB unavailable)")
         self.submitted.append((description, session_id, cwd, source))
         if _.get("turn_queue_enrolled"):
-            return TurnAdmission(self._next_task_id, status="queued", revision=1,
-                                 queue_sequence=1, idempotent_replay=False)
+            return TurnAdmission(
+                self._next_task_id,
+                status="queued",
+                revision=1,
+                queue_sequence=1,
+                idempotent_replay=False,
+            )
         return self._next_task_id
 
 
@@ -100,8 +113,10 @@ def test_API_new_turn_request_route_returns_202_after_commit(client, orch, monke
     durable admission (design §9). RED: route not implemented yet → 404.
     """
     _save_test_session(orch)
+
     async def enrolled(_session_id):
         return True
+
     monkeypatch.setattr(control_api, "_session_turn_queue_enrolled", enrolled)
     r = client.post(
         "/api/sessions/sess-1/turn-requests",
@@ -117,7 +132,9 @@ def test_API_new_turn_request_route_returns_202_after_commit(client, orch, monke
 
 
 def test_API_operator_manager_turn_request_carries_protected_owner_identity(
-    client, orch, monkeypatch,
+    client,
+    orch,
+    monkeypatch,
 ):
     """The canonical queue route preserves the trusted Web owner actor on Manager turns."""
     import hashlib
@@ -136,12 +153,16 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
     )
     monkeypatch.setattr(app_config.mesh, "protected_cases_enabled", True)
     monkeypatch.setattr(
-        control_api, "_is_explicit_dashboard_credential",
+        control_api,
+        "_is_explicit_dashboard_credential",
         lambda candidate: candidate == f"Bearer {TOKEN}",
     )
-    expected_actor = "operator:web:" + hashlib.sha256(
-        f"Bearer {TOKEN}".encode(),
-    ).hexdigest()[:24]
+    expected_actor = (
+        "operator:web:"
+        + hashlib.sha256(
+            f"Bearer {TOKEN}".encode(),
+        ).hexdigest()[:24]
+    )
 
     async def enrolled(_session_id):
         return True
@@ -150,8 +171,9 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
 
     async def submit(_orchestrator, _body, _session, _operation_id, **kwargs):
         admitted_actor.append(kwargs.get("protected_actor_identity"))
-        return TurnAdmission("task_web_1", status="queued", revision=1,
-                             queue_sequence=1, idempotent_replay=False)
+        return TurnAdmission(
+            "task_web_1", status="queued", revision=1, queue_sequence=1, idempotent_replay=False
+        )
 
     monkeypatch.setattr(control_api, "_session_turn_queue_enrolled", enrolled)
     monkeypatch.setattr(control_api, "_submit_managed_instruction", submit)
@@ -169,8 +191,9 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
 
 def _save_test_session(orch, *, case_role: str | None = None) -> None:
     """Create a session so the route reaches the managed admission seam."""
+    from datetime import datetime
+
     from src.core.interfaces import Session, SessionStatus
-    from datetime import datetime, timezone
 
     now = datetime.now(tz=UTC).isoformat()
     orch.session_service.store.save(
@@ -186,14 +209,19 @@ def _save_test_session(orch, *, case_role: str | None = None) -> None:
         )
     )
 
+
 def test_API_commit_failure_does_not_acknowledge(client, orch, monkeypatch):
     """A failed managed commit returns 503 without an acceptance envelope."""
     _save_test_session(orch)
+
     async def enrolled(_session_id):
         return True
+
     monkeypatch.setattr(control_api, "_session_turn_queue_enrolled", enrolled)
     orch.commit_fails = True
-    r = client.post("/api/instructions", headers=_auth(), json={"description": "x", "session_id": "sess-1"})
+    r = client.post(
+        "/api/instructions", headers=_auth(), json={"description": "x", "session_id": "sess-1"}
+    )
     assert r.status_code == 503, (
         f"failed durable commit returned {r.status_code}, not a fail-closed 503; "
         "acceptance must not be emitted on a failed commit (design §6/§8)"
@@ -211,8 +239,9 @@ def test_queue_read_edit_withdraw_and_pause_routes(client, orch, monkeypatch, tm
     session = orch.session_service.store.get("sess-1")
     db.upsert_session(session)
     db.enroll_session("sess-1")
-    db.enqueue_turn("turn-a", "sess-1", body="original", turn_source="human",
-                    turn_kind="instruction")
+    db.enqueue_turn(
+        "turn-a", "sess-1", body="original", turn_source="human", turn_kind="instruction"
+    )
     monkeypatch.setattr(control_api, "_db", lambda: db)
 
     listing = client.get("/api/sessions/sess-1/turn-requests", headers=_auth())
@@ -228,15 +257,18 @@ def test_queue_read_edit_withdraw_and_pause_routes(client, orch, monkeypatch, tm
     resumed = client.post("/api/sessions/sess-1/turn-requests/resume", headers=_auth())
     assert resumed.status_code == 200 and resumed.json()["paused"] is False
 
-    edited = client.patch("/api/turn-requests/turn-a", headers={**_auth(), "If-Match": "1"},
-                          json={"body": "revised"})
+    edited = client.patch(
+        "/api/turn-requests/turn-a", headers={**_auth(), "If-Match": "1"}, json={"body": "revised"}
+    )
     assert edited.status_code == 200 and edited.json()["revision"] == 2
     assert db.get_turn_request("turn-a")["body"] == "revised"
-    stale = client.patch("/api/turn-requests/turn-a", headers={**_auth(), "If-Match": "1"},
-                         json={"body": "stale"})
+    stale = client.patch(
+        "/api/turn-requests/turn-a", headers={**_auth(), "If-Match": "1"}, json={"body": "stale"}
+    )
     assert stale.status_code == 409
-    withdrawn = client.post("/api/turn-requests/turn-a/withdraw",
-                            headers={**_auth(), "If-Match": "2"})
+    withdrawn = client.post(
+        "/api/turn-requests/turn-a/withdraw", headers={**_auth(), "If-Match": "2"}
+    )
     assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "withdrawn"
     assert db.get_task("turn-a")["status"] == "withdrawn"
     assert client.get("/api/sessions/sess-1/turn-requests", headers=_auth()).json()["turns"] == []

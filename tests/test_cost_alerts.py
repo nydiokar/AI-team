@@ -2,17 +2,17 @@
 never kill anything.
 Pure SQL/math over the isolated MeshDB (conftest) — no paid backend, so it is
 cheap and safe under the TEST COST GUARD."""
-from datetime import datetime, timezone, UTC
+
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from test_cost_read_model import TOKEN, _auth, _seed, _StubOrchestrator
 
 from src.control import control_api
 from src.control.db import get_db
 from src.services import cost_alerts
 from src.services.cost_alerts import check_cost_alerts
-
-from test_cost_read_model import _auth, _seed, _StubOrchestrator, TOKEN
 
 NOW = datetime(2026, 8, 3, 15, 0, tzinfo=UTC)
 
@@ -48,6 +48,7 @@ def _rules(alerts):
 
 
 # --- pure check ---------------------------------------------------------------
+
 
 def test_daily_budget_fires_when_crossed(seeded_db, monkeypatch):
     _knobs(monkeypatch, daily=1)
@@ -101,15 +102,14 @@ def test_malformed_knob_treated_as_off(seeded_db, monkeypatch):
 
 # --- Control API surface ------------------------------------------------------
 
+
 def test_alerts_endpoint_requires_auth(client):
     assert client.get("/api/cost/alerts").status_code in (401, 403)
 
 
 def test_alerts_endpoint_fires(client, seeded_db, monkeypatch):
     _knobs(monkeypatch, daily=1)
-    monkeypatch.setattr(
-        cost_alerts, "check_cost_alerts", lambda db: check_cost_alerts(db, now=NOW)
-    )
+    monkeypatch.setattr(cost_alerts, "check_cost_alerts", lambda db: check_cost_alerts(db, now=NOW))
     r = client.get("/api/cost/alerts", headers=_auth())
     assert r.status_code == 200
     body = r.json()

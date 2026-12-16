@@ -20,6 +20,7 @@ calls (``submit_instruction`` / ``SessionService`` / ``cancel_task`` /
 All ``/api/*`` endpoints require ``Authorization: Bearer {DASHBOARD_TOKEN}``
 (falls back to ``WORKER_TOKEN``).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -33,21 +34,30 @@ import socket
 import threading
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
-from typing import Any, Dict, List, Optional, Union
+from datetime import UTC
+from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Security
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
-from src.core import observability
-from src.control.app_metrics import RequestTimingMiddleware
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
-from datetime import UTC
-
+from src.control.app_metrics import RequestTimingMiddleware
+from src.core import observability
 
 
 def _scrub_surrogates(obj: Any) -> Any:
@@ -65,6 +75,7 @@ def _scrub_surrogates(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_scrub_surrogates(v) for v in obj]
     return obj
+
 
 # Map a CommandResult.reason (stable machine code) to an HTTP status. The body
 # always still carries {ok, reason} so the client owns the wording (no prose here).
@@ -143,14 +154,12 @@ _INSTRUCTIONS_MAX_REQUEST_BYTES = (
 # Case intake permits two independently bounded instruction-sized text fields
 # (objective and completion criteria), so its raw JSON cap must cover both.
 _CASE_INTAKE_MAX_REQUEST_BYTES = (
-    2 * _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
-    + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
+    2 * _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
 )
 # Case spec authoring reuses the bounded instruction-sized text field, so its
 # route needs the matching serialized JSON allowance before schema validation.
 _CASE_SPEC_MAX_REQUEST_BYTES = (
-    _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS
-    + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
+    _JSON_MAX_BYTES_PER_CHAR * _MAX_INSTRUCTION_CHARS + _INSTRUCTIONS_ENVELOPE_ALLOWANCE
 )
 # New turn-request route (Stage 6) whole-request cap (design §8: 256 KiB).
 _TURN_REQUESTS_MAX_REQUEST_BYTES = 256 * 1024
@@ -197,7 +206,10 @@ AUTOMATION_PRINCIPAL = "automation"
 
 
 async def _submit_managed_instruction(
-    orchestrator: Any, body: Any, session: Any, idempotency_key: str | None,
+    orchestrator: Any,
+    body: Any,
+    session: Any,
+    idempotency_key: str | None,
     principal: str | None = None,
     protected_actor_identity: str | None = None,
 ) -> str:
@@ -216,7 +228,9 @@ async def _submit_managed_instruction(
         brief = await asyncio.to_thread(db.get_case_brief, body.case_id)
         acceptance = (brief or {}).get("acceptance")
         if not isinstance(acceptance, dict):
-            raise HTTPException(status_code=409, detail="Protected Case contract context is unavailable")
+            raise HTTPException(
+                status_code=409, detail="Protected Case contract context is unavailable"
+            )
         obligations: list[dict[str, Any]] = list(acceptance.get("obligations") or [])
         inherited_context: dict[str, Any] = {
             "case_id": body.case_id,
@@ -227,7 +241,8 @@ async def _submit_managed_instruction(
             "criteria": acceptance.get("criteria") or [],
             "parent_obligations": obligations,
             "remaining_required_obligations": [
-                item.get("obligation_id") for item in obligations
+                item.get("obligation_id")
+                for item in obligations
                 if item.get("required") and item.get("state") != "accepted"
             ],
             "subtask": {
@@ -241,14 +256,19 @@ async def _submit_managed_instruction(
             ),
         }
         context_json: str = json.dumps(
-            inherited_context, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+            inherited_context,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
         )
         if len(context_json.encode("utf-8")) > 65536:
             raise HTTPException(
                 status_code=413,
                 detail="Protected Case binding context exceeds 64 KiB; revise the contract or evidence references",
             )
-        description += "\n\nController-bound protected Case dispatch context (JSON):\n" + context_json
+        description += (
+            "\n\nController-bound protected Case dispatch context (JSON):\n" + context_json
+        )
     try:
         return await orchestrator.submit_instruction(
             description=description,
@@ -345,10 +365,16 @@ def _parse_turn_request_body(raw: bytes, content_type: str | None = None) -> Tur
     including FastAPI's strict content-type rule: a non-JSON (or missing)
     media type is never decoded as JSON ⇒ 422, as on every declared body."""
     if not _is_json_content_type(content_type):
-        raise RequestValidationError([{
-            "type": "content_type", "loc": ("body",),
-            "msg": "Content-Type must be application/json", "input": content_type,
-        }])
+        raise RequestValidationError(
+            [
+                {
+                    "type": "content_type",
+                    "loc": ("body",),
+                    "msg": "Content-Type must be application/json",
+                    "input": content_type,
+                }
+            ]
+        )
     try:
         return TurnRequestCreateBody.model_validate_json(raw)
     except ValidationError as e:
@@ -391,6 +417,8 @@ def _preparse_byte_guard(app: Any) -> None:
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
     )
+
+
 # [A72 review] Smaller semantic fields on the case write surface. The MCP client
 # already bounds spec body ≤ 8k / title ≤ 512 / uri ≤ 1000 / reviewer ≤ 64, so the
 # server bounds below sit at-or-above every legit caller and only reject bulk that
@@ -592,6 +620,7 @@ class KeepSessionBody(BaseModel):
 
 class ManagerInvokeBody(BaseModel):
     """[A38] Boot a Manager session bound to one new Case (M3 Phase 3.1)."""
+
     objective: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
     repo_path: str
     backend: str = "claude"
@@ -617,6 +646,7 @@ class CaseCloseBody(BaseModel):
     terminal status; ``criteria_reconciliation`` records each completion_criterion
     as met or waived-with-reason so an honest close can proceed.
     ``continuation_plan`` records the Manager's next-priority handoff."""
+
     outcome: str = "closed"
     criteria_reconciliation: list[dict[str, Any]] | None = None
     continuation_plan: str | None = Field(default=None, max_length=8000)
@@ -632,6 +662,7 @@ class CaseReviewBody(BaseModel):
     ``task_id`` optionally TAGS the verdict to a specific worker task — richer audit,
     and the Wake-Dispatcher reads it as a consumption signal so an out-of-band review
     is not re-surfaced as a redundant continuation wake."""
+
     verdict: str
     reason: str | None = Field(default=None, max_length=_REASON_MAX)
     task_id: str | None = Field(default=None, max_length=_ID_STR_MAX)
@@ -642,6 +673,7 @@ class CaseWaitGroupBody(BaseModel):
     re-enters the Case when it is satisfied. ``wait_group_id`` names the group;
     ``condition`` ∈ ANY|ALL|NAMED; ``member_task_ids`` are the group's dispatched
     worker tasks. A single-worker default is ANY over one member."""
+
     wait_group_id: str
     condition: str = "ANY"
     member_task_ids: list[str]
@@ -651,6 +683,7 @@ class CasePublishArtifactBody(BaseModel):
     """[A56/M4] Publish a durable artifact onto a Case. ``artifact_id`` names the
     artifact; ``kind`` is a free label (defaults to 'artifact'); ``title``/``uri`` are
     optional; ``metadata`` is verbatim JSON evidence."""
+
     artifact_id: str = Field(max_length=_ID_STR_MAX)
     kind: str = Field(default="artifact", max_length=_ID_STR_MAX)
     title: str | None = Field(default=None, max_length=_TITLE_MAX)
@@ -661,6 +694,7 @@ class CasePublishArtifactBody(BaseModel):
 class CaseSpecBody(BaseModel):
     """[A56/M4] Author a spec onto a Case (durable evidence). ``spec_id`` names it;
     ``body`` is the authored spec text; ``title`` is an optional short label."""
+
     spec_id: str = Field(max_length=_ID_STR_MAX)
     body: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
     title: str | None = Field(default=None, max_length=_TITLE_MAX)
@@ -670,6 +704,7 @@ class CaseSpecReviewBody(BaseModel):
     """[A56/M4] Score a spec against R1 by a SEPARATE plan-reviewer seat. ``spec_id``
     is the spec being scored; ``scores`` maps each rubric dimension to 0–2; ``reason``
     is an optional note; ``reviewer`` names the (separate) reviewing seat."""
+
     spec_id: str = Field(max_length=_ID_STR_MAX)
     scores: dict[str, Any]
     reason: str | None = Field(default=None, max_length=_REASON_MAX)
@@ -680,6 +715,7 @@ class CaseDecomposeBody(BaseModel):
     """[A56/M4] Decompose an APPROVED objective into a task-DAG on ONE Case.
     ``spec_id`` is the approved spec; ``tasks`` is the list of task nodes, each
     ``{task_key, objective, depends_on: [...], ...hints}``."""
+
     spec_id: str
     tasks: list[dict[str, Any]]
 
@@ -688,6 +724,7 @@ class CaseInterruptBody(BaseModel):
     """[A53] Kill a Case: cancel its in-flight worker task(s), mark it blocked
     (resumable), record flow.interrupted, escalate once. ``reason`` is an optional
     short label for the interruption (defaults to 'operator_kill')."""
+
     reason: str | None = Field(default=None, max_length=_REASON_MAX)
 
 
@@ -699,6 +736,7 @@ class CaseOrphanSweepBody(BaseModel):
     when ``close_terminal_orphans`` (default True), and marks resumable ones
     (pinned-node-offline) blocked through the interrupt path.
     """
+
     dry_run: bool = False
     limit: int = Field(default=200, ge=1, le=500)
     reason: str | None = Field(default="manager_session_unavailable", max_length=64)
@@ -709,6 +747,7 @@ class CaseStateBody(BaseModel):
     """Operator Case state control. Non-terminal Cases can be moved between
     ``open`` and ``blocked``. Terminal close/cancel semantics stay on their
     dedicated paths."""
+
     state: str = Field(max_length=32)
     reason: str | None = Field(default="operator_state_change", max_length=256)
 
@@ -720,6 +759,7 @@ class CaseResumeBody(BaseModel):
     (``_recommended_resume_mode``). Bounded tiny body — the resume itself is
     single-flight leased server-side, so a double-click cannot start two
     Managers."""
+
     mode: str | None = Field(default=None, max_length=32)
 
 
@@ -730,6 +770,7 @@ class CaseOperatorCloseBody(BaseModel):
     waived by default so cleanup can terminate stale work without marking it as
     objective success or weakening the Manager close contract.
     """
+
     reason: str | None = Field(default="operator_manual_cancel", max_length=256)
     waive_completion_criteria: bool = True
 
@@ -740,6 +781,7 @@ class CaseOpenBody(BaseModel):
     session per Case (the token-inflation the operator flagged). ``session_id`` is
     the Manager's own session; ``completion_criteria`` is the checkable done-gate
     that ``close_case`` later demands."""
+
     objective: str = Field(max_length=_MAX_INSTRUCTION_CHARS)
     session_id: str
     completion_criteria: str | None = Field(default=None, max_length=_MAX_INSTRUCTION_CHARS)
@@ -848,9 +890,11 @@ def _session_payload(session, *, with_queue: bool = False) -> dict[str, Any] | N
     if session is None:
         return None
     from src.core.view_models import SessionView
+
     view = SessionView.from_session(session)
     if with_queue:
         from src.services.session_service import session_turn_queue_overlay
+
         view = view.with_turn_queue(
             session_turn_queue_overlay(_db(), [session.session_id]).get(session.session_id),
         )
@@ -880,6 +924,7 @@ def _command_envelope(result) -> dict[str, Any]:
         env["detail"] = detail
     return env
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -887,14 +932,17 @@ logger = logging.getLogger(__name__)
 # Auth — reuse the mesh secret; dashboard-specific override allowed
 # ---------------------------------------------------------------------------
 
+
 def _dashboard_token() -> str:
     """The web-UI credential — injected into the served HTML so the browser can
     authenticate. This is the dashboard token when set, else the mesh secret."""
     try:
         from config import config as _cfg
+
         return _cfg.mesh.dashboard_token or _cfg.mesh.worker_token
     except Exception:
         import os
+
         return os.getenv("DASHBOARD_TOKEN", "") or os.getenv("WORKER_TOKEN", "")
 
 
@@ -912,9 +960,11 @@ def _worker_token() -> str:
     unconfigured, in which case only the dashboard token is accepted."""
     try:
         from config import config as _cfg
+
         return _cfg.mesh.worker_token or ""
     except Exception:
         import os
+
         return os.getenv("WORKER_TOKEN", "")
 
 
@@ -922,9 +972,11 @@ def _explicit_dashboard_token() -> str:
     """Return the separately configured operator token, without mesh fallback."""
     try:
         from config import config as _cfg
+
         return _cfg.mesh.dashboard_token or ""
     except Exception:
         import os
+
         return os.getenv("DASHBOARD_TOKEN", "")
 
 
@@ -946,7 +998,9 @@ def _web_owner_actor_identity(authorization: str) -> str | None:
     """Attribute a Web owner turn only to the explicit dashboard credential."""
     from config import config as app_config
 
-    if not app_config.mesh.protected_cases_enabled or not _is_explicit_dashboard_credential(authorization):
+    if not app_config.mesh.protected_cases_enabled or not _is_explicit_dashboard_credential(
+        authorization
+    ):
         return None
     return "operator:web:" + hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:24]
 
@@ -983,7 +1037,11 @@ def _protected_case_request_scope(request: Request) -> tuple[str, str, str] | No
         return case_id, "wait", "manager"
     if request.method == "POST" and suffix.startswith("job-watches/"):
         return case_id, "watch", "manager"
-    if request.method == "POST" and suffix.startswith("assignments/") and suffix.endswith("/resume"):
+    if (
+        request.method == "POST"
+        and suffix.startswith("assignments/")
+        and suffix.endswith("/resume")
+    ):
         return case_id, "resume_assignment", "manager"
     if request.method == "POST" and suffix == "artifacts":
         return case_id, "publish_artifact", "manager"
@@ -996,14 +1054,16 @@ def _control_api_bind_host() -> str:
     """The configured tailnet bind host (CONTROL_API_HOST), empty when unset."""
     try:
         from config import config as _cfg
+
         return _cfg.mesh.control_api_host or ""
     except Exception:
         import os
+
         return os.getenv("CONTROL_API_HOST", "")
 
 
 _TAILNET_NETS = (
-    ipaddress.ip_network("100.64.0.0/10"),        # Tailscale CGNAT range
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale CGNAT range
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),  # Tailscale IPv6 ULA range
 )
 
@@ -1085,6 +1145,7 @@ def _control_api_docs_enabled() -> bool:
     shape. Set CONTROL_API_DOCS=true to re-enable them for local development.
     """
     from src.control.db import control_api_docs_enabled
+
     return control_api_docs_enabled()
 
 
@@ -1107,8 +1168,10 @@ async def event_stream_frames(
     import asyncio as _asyncio
 
     if is_disconnected is None:
+
         async def is_disconnected():  # pragma: no cover - default never disconnects
             return False
+
     if sleep is None:
         sleep = lambda: _asyncio.sleep(1.0)  # noqa: E731
 
@@ -1154,13 +1217,14 @@ def _bearer_from_header(request) -> str | None:
     """Extract a Bearer token from the Authorization header, if present."""
     auth = request.headers.get("Authorization") or ""
     if auth.startswith("Bearer "):
-        return auth[len("Bearer "):].strip()
+        return auth[len("Bearer ") :].strip()
     return None
 
 
 def _heartbeat_timeout_sec() -> int:
     try:
         from config import config as _cfg
+
         return int(_cfg.mesh.node_heartbeat_timeout_sec)
     except Exception:
         return 90
@@ -1175,7 +1239,7 @@ def _annotate_node_liveness(node: dict[str, Any]) -> None:
     this is never called — the whole reason it existed (separate-process staleness)
     is gone in the embedded path.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     node["live"] = False
     node["heartbeat_age_sec"] = None
@@ -1197,6 +1261,7 @@ def _annotate_node_liveness(node: dict[str, Any]) -> None:
 def _db():
     try:
         from src.control.db import get_db
+
         return get_db()
     except Exception:
         return None
@@ -1207,14 +1272,17 @@ def _telemetry_store():
     if db is None:
         return None
     from src.control.telemetry_store import TelemetryStore
+
     return TelemetryStore(db)
 
 
 def _results_dir() -> Path:
     """The artifact directory (config.system.results_dir), as a Path."""
     from pathlib import Path
+
     try:
         from config import config as _cfg
+
         return Path(_cfg.system.results_dir)
     except Exception:
         return Path("results")
@@ -1223,6 +1291,7 @@ def _results_dir() -> Path:
 def _upload_staging_root() -> Path:
     """Gateway staging directory for files that must be pulled by remote workers."""
     from pathlib import Path
+
     return Path(__file__).resolve().parents[2] / "state" / "uploads"
 
 
@@ -1264,6 +1333,7 @@ async def _store_session_upload(
     import shutil as _shutil
     import uuid as _uuid
     from pathlib import Path as _Path
+
     from src.control.node_inspector import session_node
 
     # [A82 pre-cutover P2] Producer 8: an ENROLLED session's file is always
@@ -1274,15 +1344,33 @@ async def _store_session_upload(
 
     ext = _os.path.splitext(raw_name)[1].lower()
     blocked_exts: set[str] = {
-        ".exe", ".bat", ".cmd", ".com", ".msi", ".msp", ".scr", ".pif",
-        ".vbs", ".vbe", ".ps1", ".psm1", ".psd1", ".wsf", ".wsh", ".hta",
-        ".jar", ".dll", ".reg", ".lnk",
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".com",
+        ".msi",
+        ".msp",
+        ".scr",
+        ".pif",
+        ".vbs",
+        ".vbe",
+        ".ps1",
+        ".psm1",
+        ".psd1",
+        ".wsf",
+        ".wsh",
+        ".hta",
+        ".jar",
+        ".dll",
+        ".reg",
+        ".lnk",
     }
     if ext in blocked_exts:
         raise _upload_error(400, "dangerous_extension")
 
     try:
         from config import config as _cfg
+
         max_mb: int = getattr(_cfg.telegram, "upload_max_mb", 0)
     except Exception:
         max_mb = 0
@@ -1310,10 +1398,14 @@ async def _store_session_upload(
         except OSError as exc:
             logger.error(
                 "event=web_upload_stage_failed session=%s file=%s node=%s error=%s",
-                session.session_id, safe_name, remote_node, exc,
+                session.session_id,
+                safe_name,
+                remote_node,
+                exc,
             )
             raise _upload_error(
-                503, "upload_staging_unavailable",
+                503,
+                "upload_staging_unavailable",
                 "Gateway could not stage the file for the remote worker.",
             ) from exc
         staged_file_meta: dict[str, str] = {"file_id": stage_id, "filename": safe_name}
@@ -1355,7 +1447,9 @@ async def _store_session_upload(
                     raise _harness_blocked_http(exc) from exc
                 logger.error(
                     "event=web_upload_attached_enqueue_failed session=%s file=%s error=%s",
-                    session.session_id, safe_name, exc,
+                    session.session_id,
+                    safe_name,
+                    exc,
                 )
                 raise _upload_error(500, "delivery_enqueue_failed") from exc
             return {
@@ -1370,7 +1464,8 @@ async def _store_session_upload(
             }
 
         orchestrator.session_service.mark_busy(
-            session.session_id, last_user_message=attached_instruction)
+            session.session_id, last_user_message=attached_instruction
+        )
         session = orchestrator.session_service.store.get(session.session_id) or session
         try:
             task_id: str = await orchestrator.submit_instruction(
@@ -1441,7 +1536,10 @@ async def _store_session_upload(
         pinned: bool = bool(getattr(session, "machine_id", ""))
         logger.error(
             "event=web_upload_local_write_failed session=%s machine_id=%s repo=%s error=%s",
-            session.session_id, getattr(session, "machine_id", ""), session.repo_path, exc,
+            session.session_id,
+            getattr(session, "machine_id", ""),
+            session.repo_path,
+            exc,
         )
         raise _upload_error(
             409 if pinned else 500,
@@ -1454,7 +1552,8 @@ async def _store_session_upload(
     )
     if attached_instruction:
         orchestrator.session_service.mark_busy(
-            session.session_id, last_user_message=attached_instruction)
+            session.session_id, last_user_message=attached_instruction
+        )
         session = orchestrator.session_service.store.get(session.session_id) or session
         try:
             task_id = await orchestrator.submit_instruction(
@@ -1502,6 +1601,7 @@ def _sessions_dir() -> Path:
     the full per-turn user_message + result_summary the transcript reader serves.
     """
     from pathlib import Path
+
     project_root = Path(__file__).resolve().parent.parent.parent
     return project_root / "state" / "sessions"
 
@@ -1515,17 +1615,16 @@ def _list_projects_for_node(node_id: str, limit: int = 20) -> list:
     """
     if node_id == "__local__":
         try:
-            from src.services.path_resolver import PathResolver
             from pathlib import Path as _Path
+
+            from src.services.path_resolver import PathResolver
+
             resolver = PathResolver.from_config()
             root = resolver.base_cwd or resolver.allowed_root
             if not root:
                 return []
             root_path = _Path(root).resolve()
-            children = [
-                c for c in root_path.iterdir()
-                if c.is_dir() and not c.name.startswith(".")
-            ]
+            children = [c for c in root_path.iterdir() if c.is_dir() and not c.name.startswith(".")]
             children.sort(key=lambda c: c.stat().st_mtime, reverse=True)
             repos = [c for c in children if (c / ".git").exists()]
             if len(repos) < limit:
@@ -1543,6 +1642,7 @@ def _list_projects_for_node(node_id: str, limit: int = 20) -> list:
     else:
         try:
             import json as _json
+
             db = _db()
             if db is None:
                 return []
@@ -1633,7 +1733,8 @@ def build_control_api(orchestrator) -> FastAPI:
                 db = get_db()
                 case = await asyncio.to_thread(db.get_flow_run, case_id) if db is not None else None
                 if (
-                    case is not None and case.get("protected_case")
+                    case is not None
+                    and case.get("protected_case")
                     and not _is_explicit_dashboard_credential(request.headers.get("authorization"))
                 ):
                     raise HTTPException(
@@ -1643,7 +1744,9 @@ def build_control_api(orchestrator) -> FastAPI:
             return
         if creds.scheme.casefold() == "aiteamcasebirth":
             if request.url.path != "/api/cases" or request.method != "POST":
-                raise HTTPException(status_code=401, detail="Case birth capability is not valid for this endpoint")
+                raise HTTPException(
+                    status_code=401, detail="Case birth capability is not valid for this endpoint"
+                )
             from src.control.db import get_db
 
             db = get_db()
@@ -1658,17 +1761,25 @@ def build_control_api(orchestrator) -> FastAPI:
                 )
             except Exception as exc:
                 from src.control.turn_queue import ScopeForbiddenError
+
                 if isinstance(exc, ScopeForbiddenError):
-                    raise HTTPException(status_code=403, detail="Case birth authority denied") from exc
-                raise HTTPException(status_code=503, detail="Case authority store unavailable") from exc
+                    raise HTTPException(
+                        status_code=403, detail="Case birth authority denied"
+                    ) from exc
+                raise HTTPException(
+                    status_code=503, detail="Case authority store unavailable"
+                ) from exc
             return
         if creds.scheme.casefold() != "aiteamcase":
             raise HTTPException(status_code=401, detail="Invalid authorization scheme")
         scope = _protected_case_request_scope(request)
         if scope is None:
-            raise HTTPException(status_code=401, detail="Case capability is not valid for this endpoint")
+            raise HTTPException(
+                status_code=401, detail="Case capability is not valid for this endpoint"
+            )
         case_id, action, required_role = scope
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             raise HTTPException(status_code=503, detail="Case authority store unavailable")
@@ -1676,7 +1787,9 @@ def build_control_api(orchestrator) -> FastAPI:
         try:
             case = await asyncio.to_thread(db.get_flow_run, case_id)
             if case is None or not case.get("protected_case"):
-                raise HTTPException(status_code=403, detail="Case capability is not valid for this Case")
+                raise HTTPException(
+                    status_code=403, detail="Case capability is not valid for this Case"
+                )
             capability = await asyncio.to_thread(
                 db.validate_case_capability,
                 creds.credentials,
@@ -1689,6 +1802,7 @@ def build_control_api(orchestrator) -> FastAPI:
             raise
         except Exception as exc:
             from src.control.turn_queue import ScopeForbiddenError
+
             if isinstance(exc, ScopeForbiddenError):
                 raise HTTPException(status_code=403, detail="Case capability scope denied") from exc
             raise HTTPException(status_code=503, detail="Case authority store unavailable") from exc
@@ -1790,7 +1904,16 @@ def build_control_api(orchestrator) -> FastAPI:
             yield cached
 
     # --- route areas: one APIRouter per area (src/control/routes/) -----------
-    from src.control.routes import admin, cases, cost, internal, monitoring, sessions, turn_requests, work
+    from src.control.routes import (
+        admin,
+        cases,
+        cost,
+        internal,
+        monitoring,
+        sessions,
+        turn_requests,
+        work,
+    )
 
     auth = {"require_auth": _require_auth}
     app.include_router(internal.build_router(**auth))
@@ -1816,6 +1939,7 @@ def build_control_api(orchestrator) -> FastAPI:
 def _web_dist_dir() -> Path:
     """Path to the built Web UI (web/dist), relative to the repo root."""
     from pathlib import Path
+
     # control_api.py is src/control/control_api.py → repo root is parents[2].
     return Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -1832,8 +1956,7 @@ def _mount_web_ui(app: FastAPI) -> None:
     A built UI is optional: if web/dist is absent (dev — vite serves the UI and
     proxies /api here), the mount is skipped silently.
     """
-    from pathlib import Path
-    from fastapi.responses import HTMLResponse, FileResponse
+    from fastapi.responses import FileResponse, HTMLResponse
     from fastapi.staticfiles import StaticFiles
 
     dist = _web_dist_dir()
@@ -1890,8 +2013,9 @@ def _mount_web_ui(app: FastAPI) -> None:
         # to the SPA index rather than serving the file.
         if full_path:
             candidate = (dist / full_path).resolve()
-            if (candidate == dist_resolved or dist_resolved in candidate.parents) \
-                    and candidate.is_file():
+            if (
+                candidate == dist_resolved or dist_resolved in candidate.parents
+            ) and candidate.is_file():
                 return FileResponse(str(candidate))  # type: ignore[return-value]
         return _index_response(request)
 
@@ -1915,6 +2039,7 @@ def _live_nodes() -> list[dict[str, Any]]:
 
     try:
         from src.control.node_registry import get_registry
+
         reg = get_registry()
         if not reg.is_empty():
             out: list[dict[str, Any]] = []

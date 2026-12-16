@@ -31,6 +31,7 @@ Commands:
               created_at ONCE from the file's first git-commit date, then --render
   --selftest  teeth: round-trip, gap detection, canonical created_at immutability
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,6 +49,7 @@ import yaml
 # Retain a graceful Markdown-only fallback for intentionally trimmed/custom environments.
 try:
     import pandas as pd  # noqa: F401
+
     _HAVE_PANDAS = True
 except ImportError:
     pd = None  # type: ignore[assignment]
@@ -65,9 +67,13 @@ except (AttributeError, ValueError):
 # folder, set DISPATCH_DIR env var (absolute or repo-relative).
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _env_dir = __import__("os").environ.get("DISPATCH_DIR")
-DISPATCH_DIR = (Path(_env_dir) if _env_dir and Path(_env_dir).is_absolute()
-                else (REPO_ROOT / _env_dir) if _env_dir
-                else REPO_ROOT / ".ai" / "dispatch")
+DISPATCH_DIR = (
+    Path(_env_dir)
+    if _env_dir and Path(_env_dir).is_absolute()
+    else (REPO_ROOT / _env_dir)
+    if _env_dir
+    else REPO_ROOT / ".ai" / "dispatch"
+)
 STATE_MD = DISPATCH_DIR / "_DISPATCH_STATE.md"
 STATE_PARQUET = DISPATCH_DIR / "_dispatch.parquet"
 
@@ -77,9 +83,12 @@ STATE_PARQUET = DISPATCH_DIR / "_dispatch.parquet"
 NOT_A_JOB = {
     "DISPATCH_LOG.md",
     "_DISPATCH_STATE.md",
-    "CLAUDE.md",             # the dispatch protocol doc (auto-loaded), not a job
-    "AGENTS.md", "AGENT.md", "README.md",  # common non-job docs that may live here
+    "CLAUDE.md",  # the dispatch protocol doc (auto-loaded), not a job
+    "AGENTS.md",
+    "AGENT.md",
+    "README.md",  # common non-job docs that may live here
 }
+
 
 def _load_sidecar_exclusions() -> set[str]:
     """Project-specific non-job filenames, one per line, in `.dispatch_not_a_job`
@@ -87,8 +96,11 @@ def _load_sidecar_exclusions() -> set[str]:
     sidecar = DISPATCH_DIR / ".dispatch_not_a_job"
     if not sidecar.exists():
         return set()
-    return {ln.strip() for ln in sidecar.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.startswith("#")}
+    return {
+        ln.strip()
+        for ln in sidecar.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    }
 
 
 NOT_A_JOB |= _load_sidecar_exclusions()
@@ -97,7 +109,14 @@ VALID_STATUS = {"ready", "active", "blocked", "done", "dead"}
 FENCE = "```"
 YAML_BLOCK_RE = re.compile(r"^```yaml\s*\n(.*?)\n```", re.DOTALL)
 ARCH_CONTRACT_RE = re.compile(r"^```arch-contract[ \t]*$", re.MULTILINE)
-CONTRACT_CHECK = REPO_ROOT / ".claude" / "skills" / "architecture-pathway-audit" / "scripts" / "contract_check.py"
+CONTRACT_CHECK = (
+    REPO_ROOT
+    / ".claude"
+    / "skills"
+    / "architecture-pathway-audit"
+    / "scripts"
+    / "contract_check.py"
+)
 
 
 @dataclass
@@ -117,6 +136,7 @@ class JobState:
 
 
 # ─────────────────────────────── scan ────────────────────────────────────────
+
 
 def _job_files() -> list[Path]:
     return sorted(p for p in DISPATCH_DIR.glob("*.md") if p.name not in NOT_A_JOB)
@@ -159,10 +179,16 @@ def scan() -> list[JobState]:
     for path in _job_files():
         data = _read_yaml_block(path)
         if data is None:
-            jobs.append(JobState(
-                job_id=path.stem, file=path.name, status="unknown",
-                created_at="", updated_at="", flags=["MISSING_STATE"],
-            ))
+            jobs.append(
+                JobState(
+                    job_id=path.stem,
+                    file=path.name,
+                    status="unknown",
+                    created_at="",
+                    updated_at="",
+                    flags=["MISSING_STATE"],
+                )
+            )
             continue
         js = JobState(
             job_id=str(data.get("job_id") or path.stem),
@@ -220,13 +246,23 @@ def _age_days(iso: str) -> int | None:
 
 # ─────────────────────────────── render ──────────────────────────────────────
 
+
 def to_frame(jobs: list[JobState]) -> pd.DataFrame:
-    rows = [{
-        "job_id": j.job_id, "file": j.file, "status": j.status,
-        "created_at": j.created_at, "updated_at": j.updated_at, "owner": j.owner,
-        "depends_on": ",".join(j.depends_on), "results_ref": j.results_ref or "",
-        "evidence": ",".join(j.evidence), "flags": ",".join(j.flags),
-    } for j in jobs]
+    rows = [
+        {
+            "job_id": j.job_id,
+            "file": j.file,
+            "status": j.status,
+            "created_at": j.created_at,
+            "updated_at": j.updated_at,
+            "owner": j.owner,
+            "depends_on": ",".join(j.depends_on),
+            "results_ref": j.results_ref or "",
+            "evidence": ",".join(j.evidence),
+            "flags": ",".join(j.flags),
+        }
+        for j in jobs
+    ]
     df = pd.DataFrame(rows).sort_values(["status", "job_id"]).reset_index(drop=True)
     return df
 
@@ -267,6 +303,7 @@ def render(jobs: list[JobState]) -> None:
 
 # ─────────────────────────────── audit ───────────────────────────────────────
 
+
 def audit(jobs: list[JobState], strict: bool = False) -> int:
     n = len(jobs)
     with_state = sum(1 for j in jobs if "MISSING_STATE" not in j.flags)
@@ -284,13 +321,16 @@ def audit(jobs: list[JobState], strict: bool = False) -> int:
             extra = f"  ⚠ {' '.join(j.flags)}" if j.flags else ""
             dep = f"  dep: {','.join(j.depends_on)}" if j.depends_on else ""
             print(f"      {j.job_id:34} created {j.created_at[:10] or '?'}{dep}{extra}")
-    print(f"  DONE ({len(by_status.get('done', []))}) · "
-          f"DEAD ({len(by_status.get('dead', []))})")
+    print(f"  DONE ({len(by_status.get('done', []))}) · DEAD ({len(by_status.get('dead', []))})")
     print()
 
-    problems = [(j, f) for j in jobs for f in j.flags
-                if f in {"MISSING_STATE", "CLAIMED_DONE_NO_PROOF", "BAD_STATUS", "READY_TO_UNBLOCK"}
-                or f.startswith("STALE_")]
+    problems = [
+        (j, f)
+        for j in jobs
+        for f in j.flags
+        if f in {"MISSING_STATE", "CLAIMED_DONE_NO_PROOF", "BAD_STATUS", "READY_TO_UNBLOCK"}
+        or f.startswith("STALE_")
+    ]
     if problems:
         print("  ⚠ ATTENTION:")
         for j, f in problems:
@@ -310,13 +350,21 @@ def resolve_blocks(jobs: list[JobState]) -> list[str]:
 
 # ─────────────────────────────── migrate ─────────────────────────────────────
 
+
 def _first_commit_iso(path: Path) -> str:
     """Canonical created_at seed: the file's FIRST commit date (once)."""
     try:
-        out = subprocess.run(
-            ["git", "log", "--diff-filter=A", "--follow", "--format=%aI", "--", str(path)],
-            cwd=REPO_ROOT, capture_output=True, text=True, timeout=15,
-        ).stdout.strip().splitlines()
+        out = (
+            subprocess.run(
+                ["git", "log", "--diff-filter=A", "--follow", "--format=%aI", "--", str(path)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            .stdout.strip()
+            .splitlines()
+        )
         if out:
             return out[-1]  # oldest add
     except (subprocess.SubprocessError, OSError):
@@ -353,12 +401,21 @@ def _infer_status(path: Path, log_section: dict[str, str]) -> tuple[str, str]:
 
 def _log_sections() -> dict[str, str]:
     t = (DISPATCH_DIR / "DISPATCH_LOG.md").read_text(encoding="utf-8")
+
     def pos(name: str) -> int:
         m = re.search(r"## .*?" + re.escape(name), t)
         return m.start() if m else -1
-    bounds = [(n, pos(k)) for n, k in
-              [("active", "Active + ready"), ("completed", "Completed"),
-               ("dead", "Dead"), ("notopen", "Not-yet-open"), ("how", "How to update")]]
+
+    bounds = [
+        (n, pos(k))
+        for n, k in [
+            ("active", "Active + ready"),
+            ("completed", "Completed"),
+            ("dead", "Dead"),
+            ("notopen", "Not-yet-open"),
+            ("how", "How to update"),
+        ]
+    ]
     bounds = sorted([b for b in bounds if b[1] >= 0], key=lambda x: x[1])
     out: dict[str, str] = {}
     for m in re.finditer(r"`([A-Za-z0-9_]+\.md)`", t):
@@ -397,7 +454,7 @@ def set_field(job_id: str, field_name: str, value: str) -> None:
     new_block = replace_line(block, field_name, value)
     now = dt.datetime.now(dt.UTC).isoformat()
     new_block = replace_line(new_block, "updated_at", f'"{now}"')
-    text = text[:m.start(1)] + new_block + text[m.end(1):]
+    text = text[: m.start(1)] + new_block + text[m.end(1) :]
     path.write_text(text, encoding="utf-8")
     # verify it still parses (catch corruption immediately)
     if _read_yaml_block(path) is None:
@@ -410,13 +467,30 @@ def _arch_contract_gate(path: Path) -> None:
     HEAD matches it. Fails closed: no checker, a bad contract, or any violation refuses the transition.
     The only way past a violation is a reasoned waiver inside the contract itself (visible in git)."""
     if not CONTRACT_CHECK.is_file():
-        raise SystemExit(f"REFUSED {path.name}: has an arch-contract but {CONTRACT_CHECK} is missing")
-    run = subprocess.run([sys.executable, str(CONTRACT_CHECK), "--contract", str(path), "--repo", str(REPO_ROOT),
-                          "--rev", "HEAD"], capture_output=True, text=True, encoding="utf-8")
+        raise SystemExit(
+            f"REFUSED {path.name}: has an arch-contract but {CONTRACT_CHECK} is missing"
+        )
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(CONTRACT_CHECK),
+            "--contract",
+            str(path),
+            "--repo",
+            str(REPO_ROOT),
+            "--rev",
+            "HEAD",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     print(run.stdout, end="")
     if run.returncode != 0:
-        raise SystemExit(f"REFUSED {path.name}: arch-contract not met at HEAD - status NOT changed to done."
-                         f"\n{run.stderr.strip()}".rstrip())
+        raise SystemExit(
+            f"REFUSED {path.name}: arch-contract not met at HEAD - status NOT changed to done."
+            f"\n{run.stderr.strip()}".rstrip()
+        )
 
 
 def _inject_block(path: Path, block: str) -> None:
@@ -431,13 +505,13 @@ def _state_block(job_id: str, created: str, status: str = "ready") -> str:
     return (
         f"{FENCE}yaml\n"
         f"job_id: {job_id}\n"
-        f"created_at: \"{created}\"        # CANONICAL — set once at dispatch, never derive again\n"
+        f'created_at: "{created}"        # CANONICAL — set once at dispatch, never derive again\n'
         f"status: {status}              # ready | active | blocked | done | dead\n"
-        f"owner: \"\"\n"
+        f'owner: ""\n'
         f"depends_on: []\n"
         f"results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose\n"
         f"evidence: []                  # artifact paths that PROVE it ran (checked to exist)\n"
-        f"updated_at: \"{now}\"\n"
+        f'updated_at: "{now}"\n'
         f"{FENCE}"
     )
 
@@ -464,8 +538,10 @@ def new_job(job_id: str) -> None:
     )
     path.write_text(body, encoding="utf-8")
     print(f"created {path.name} (status: ready, created_at stamped now).")
-    print("  → fill the brief, then work it. When done: uv run --locked python scripts/dispatch/dispatch_state.py --set "
-          f"{job_id} status done  (and add evidence: paths).")
+    print(
+        "  → fill the brief, then work it. When done: uv run --locked python scripts/dispatch/dispatch_state.py --set "
+        f"{job_id} status done  (and add evidence: paths)."
+    )
 
 
 GIT_HOOK_MARKER = "# >>> dispatch-state pre-commit (managed, idempotent) >>>"
@@ -483,16 +559,20 @@ def install_git_hook() -> int:
     block = (
         f"{GIT_HOOK_MARKER}\n"
         "# Renders the dispatch state views + warns on gaps. Warn-only: never blocks.\n"
-        "python \"$(git rev-parse --show-toplevel)/scripts/dispatch/dispatch_state.py\" --stop-hook || true\n"
-        "git add \"$(git rev-parse --show-toplevel)/.ai/dispatch/_DISPATCH_STATE.md\" "
-        "\"$(git rev-parse --show-toplevel)/.ai/dispatch/_dispatch.parquet\" 2>/dev/null || true\n"
+        'python "$(git rev-parse --show-toplevel)/scripts/dispatch/dispatch_state.py" --stop-hook || true\n'
+        'git add "$(git rev-parse --show-toplevel)/.ai/dispatch/_DISPATCH_STATE.md" '
+        '"$(git rev-parse --show-toplevel)/.ai/dispatch/_dispatch.parquet" 2>/dev/null || true\n'
         f"{GIT_HOOK_END}\n"
     )
     if hook.exists():
         text = hook.read_text(encoding="utf-8")
         if GIT_HOOK_MARKER in text:  # replace the managed block (idempotent)
-            text = re.sub(re.escape(GIT_HOOK_MARKER) + r".*?" + re.escape(GIT_HOOK_END) + r"\n?",
-                          block, text, flags=re.DOTALL)
+            text = re.sub(
+                re.escape(GIT_HOOK_MARKER) + r".*?" + re.escape(GIT_HOOK_END) + r"\n?",
+                block,
+                text,
+                flags=re.DOTALL,
+            )
         else:  # append after the existing hook body
             text = text.rstrip("\n") + "\n\n" + block
     else:
@@ -511,8 +591,13 @@ def repo_lifecycle_hint() -> None:
     """
     script = REPO_ROOT / "scripts" / "repo_lifecycle.py"
     try:
-        proc = subprocess.run([sys.executable, str(script), "--json"], cwd=REPO_ROOT,
-                              capture_output=True, text=True, timeout=90)
+        proc = subprocess.run(
+            [sys.executable, str(script), "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
         if proc.returncode != 0:
             return
         entries = json.loads(proc.stdout).get("entries", [])
@@ -521,8 +606,11 @@ def repo_lifecycle_hint() -> None:
     clean = [e["name"] for e in entries if e.get("safe")]
     unique = [e["name"] for e in entries if e.get("status") in {"unique", "review"}]
     if clean:
-        print("repo lifecycle: safe to clean: " + ", ".join(clean)
-              + " → uv run --locked python scripts/repo_lifecycle.py --apply")
+        print(
+            "repo lifecycle: safe to clean: "
+            + ", ".join(clean)
+            + " → uv run --locked python scripts/repo_lifecycle.py --apply"
+        )
     if unique:
         print("repo lifecycle: classify (owner/retention): " + ", ".join(unique))
 
@@ -536,9 +624,13 @@ def stop_hook() -> int:
     except Exception as e:  # noqa: BLE001 — fail-open is the whole point
         print(f"[dispatch] render skipped ({type(e).__name__}) — state views may be stale.")
         return 0
-    gaps = [(j, f) for j in jobs for f in j.flags
-            if f in {"MISSING_STATE", "CLAIMED_DONE_NO_PROOF", "BAD_STATUS", "READY_TO_UNBLOCK"}
-            or f.startswith("STALE_")]
+    gaps = [
+        (j, f)
+        for j in jobs
+        for f in j.flags
+        if f in {"MISSING_STATE", "CLAIMED_DONE_NO_PROOF", "BAD_STATUS", "READY_TO_UNBLOCK"}
+        or f.startswith("STALE_")
+    ]
     if not gaps:
         return 0
     print("⚠ [dispatch] state has gaps — resolve on the go (does NOT block this session):")
@@ -547,7 +639,7 @@ def stop_hook() -> int:
             "MISSING_STATE": f"restore the canonical yaml state block in {j.file}; --set requires an existing block",
             "CLAIMED_DONE_NO_PROOF": f"add real evidence: paths in {j.file}, or set status back",
             "BAD_STATUS": f"uv run --locked python scripts/dispatch/dispatch_state.py --set {j.job_id} status ready|active|blocked|done|dead",
-            "READY_TO_UNBLOCK": f"review then run: uv run --locked python scripts/dispatch/dispatch_state.py --resolve-blocks",
+            "READY_TO_UNBLOCK": "review then run: uv run --locked python scripts/dispatch/dispatch_state.py --resolve-blocks",
         }.get(f, f"review {j.file} — {f}")
         print(f"    {f:22} {j.job_id:34} → {fix}")
     return 0
@@ -566,13 +658,13 @@ def migrate() -> None:
         block = (
             f"{FENCE}yaml\n"
             f"job_id: {path.stem}\n"
-            f"created_at: \"{created}\"        # CANONICAL — set once at dispatch, never derive again\n"
+            f'created_at: "{created}"        # CANONICAL — set once at dispatch, never derive again\n'
             f"status: {status}              # ready | active | blocked | done | dead\n"
-            f"owner: \"\"\n"
+            f'owner: ""\n'
             f"depends_on: []\n"
             f"results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose\n"
             f"evidence: []                  # artifact paths that PROVE it ran (checked to exist)\n"
-            f"updated_at: \"{now}\"\n"
+            f'updated_at: "{now}"\n'
             f"{FENCE}"
         )
         _inject_block(path, block)
@@ -583,21 +675,28 @@ def migrate() -> None:
         print(f"  {mark}{status:9} {jid:38} {reason}")
     print("\nrendering views…")
     render(scan())
-    _views = STATE_MD.name + (f" + {STATE_PARQUET.name}" if _HAVE_PANDAS
-                              else " (md-view-only: pandas absent, parquet skipped)")
+    _views = STATE_MD.name + (
+        f" + {STATE_PARQUET.name}"
+        if _HAVE_PANDAS
+        else " (md-view-only: pandas absent, parquet skipped)"
+    )
     print(f"wrote {_views}. SPOT-CHECK the 'unknown'/⚠ rows.")
 
 
 # ─────────────────────────────── selftest ────────────────────────────────────
 
+
 def selftest() -> int:
     import tempfile
+
     ok = True
 
     # 1) round-trip: a yaml block scans back to identical values
-    blk = ("```yaml\njob_id: TEST_1\ncreated_at: 2026-01-01T00:00:00Z\n"
-           "status: active\nowner: me\ndepends_on: [X]\nresults_ref: null\n"
-           "evidence: []\nupdated_at: 2026-01-02T00:00:00Z\n```\n# brief\n")
+    blk = (
+        "```yaml\njob_id: TEST_1\ncreated_at: 2026-01-01T00:00:00Z\n"
+        "status: active\nowner: me\ndepends_on: [X]\nresults_ref: null\n"
+        "evidence: []\nupdated_at: 2026-01-02T00:00:00Z\n```\n# brief\n"
+    )
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "TEST_1.md"
         p.write_text(blk, encoding="utf-8")
@@ -613,8 +712,9 @@ def selftest() -> int:
     print("  ✓ gap detection: bare file yields no block (→ MISSING_STATE)")
 
     # 3) CLAIMED_DONE_NO_PROOF fires unless a done job names existing proof
-    js = JobState("J", "J.md", "done", "2026-01-01", "2026-01-01",
-                  evidence=["does/not/exist.parquet"])
+    js = JobState(
+        "J", "J.md", "done", "2026-01-01", "2026-01-01", evidence=["does/not/exist.parquet"]
+    )
     assert "CLAIMED_DONE_NO_PROOF" in _derive_flags(js)
     js2 = JobState("J", "J.md", "done", "2026-01-01", "2026-01-01", evidence=[])
     assert "CLAIMED_DONE_NO_PROOF" in _derive_flags(js2)
@@ -638,10 +738,13 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as d:
         DISPATCH_DIR = Path(d)
         p = Path(d) / "SETME.md"
-        p.write_text("```yaml\njob_id: SETME\ncreated_at: \"2026-01-01T00:00:00Z\"\n"
-                     "status: ready              # ready | active | ...\nowner: \"\"\n"
-                     "depends_on: []\nresults_ref: null\nevidence: []\n"
-                     "updated_at: \"2026-01-01T00:00:00Z\"\n```\n# brief\n", encoding="utf-8")
+        p.write_text(
+            '```yaml\njob_id: SETME\ncreated_at: "2026-01-01T00:00:00Z"\n'
+            'status: ready              # ready | active | ...\nowner: ""\n'
+            "depends_on: []\nresults_ref: null\nevidence: []\n"
+            'updated_at: "2026-01-01T00:00:00Z"\n```\n# brief\n',
+            encoding="utf-8",
+        )
         set_field("SETME", "status", "done")
         d2 = _read_yaml_block(p)
         assert d2 and d2["status"] == "done", d2
@@ -664,9 +767,13 @@ def selftest() -> int:
     # 9) dependency completion alone never changes an operator-gated job
     prerequisite = JobState("PRE", "PRE.md", "done", "", "", evidence=["pyproject.toml"])
     gated = JobState("GATED", "GATED.md", "blocked", "", "", depends_on=["PRE"])
-    opted_in = JobState("OPTED", "OPTED.md", "blocked", "", "", depends_on=["PRE"], auto_unblock=True)
+    opted_in = JobState(
+        "OPTED", "OPTED.md", "blocked", "", "", depends_on=["PRE"], auto_unblock=True
+    )
     unproven = JobState("UNPROVEN", "UNPROVEN.md", "done", "", "", evidence=[])
-    unsafe = JobState("UNSAFE", "UNSAFE.md", "blocked", "", "", depends_on=["UNPROVEN"], auto_unblock=True)
+    unsafe = JobState(
+        "UNSAFE", "UNSAFE.md", "blocked", "", "", depends_on=["UNPROVEN"], auto_unblock=True
+    )
     jobs = [prerequisite, gated, opted_in]
     assert "READY_TO_UNBLOCK" not in _derive_flags(gated, jobs)
     assert "READY_TO_UNBLOCK" in _derive_flags(opted_in, jobs)
@@ -680,18 +787,43 @@ def selftest() -> int:
 
 # ─────────────────────────────── cli ─────────────────────────────────────────
 
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Dispatch state manager (folder-is-the-registry).")
     ap.add_argument("--audit", action="store_true", help="scan + print the honest board (default)")
     ap.add_argument("--strict", action="store_true", help="with --audit, fail when gaps exist")
-    ap.add_argument("--resolve-blocks", action="store_true", help="manually unblock explicit auto_unblock jobs")
-    ap.add_argument("--render", action="store_true", help="(re)write _DISPATCH_STATE.md + _dispatch.parquet")
-    ap.add_argument("--migrate", action="store_true", help="one-time: inject yaml blocks + seed created_at, then render")
-    ap.add_argument("--set", nargs=3, metavar=("JOB_ID", "FIELD", "VALUE"),
-                    help="safely edit one field in a job's yaml block (e.g. --set AGENT_15 status done); bumps updated_at + re-renders")
-    ap.add_argument("--new", metavar="JOB_ID", help="create a new dispatch stub with a canonical created_at, then render")
-    ap.add_argument("--stop-hook", action="store_true", help="session-end: auto-render + warn on gaps (fail-open, never blocks)")
-    ap.add_argument("--install-git-hook", action="store_true", help="idempotently add a warn-only dispatch check to .git/hooks/pre-commit (any backend)")
+    ap.add_argument(
+        "--resolve-blocks", action="store_true", help="manually unblock explicit auto_unblock jobs"
+    )
+    ap.add_argument(
+        "--render", action="store_true", help="(re)write _DISPATCH_STATE.md + _dispatch.parquet"
+    )
+    ap.add_argument(
+        "--migrate",
+        action="store_true",
+        help="one-time: inject yaml blocks + seed created_at, then render",
+    )
+    ap.add_argument(
+        "--set",
+        nargs=3,
+        metavar=("JOB_ID", "FIELD", "VALUE"),
+        help="safely edit one field in a job's yaml block (e.g. --set AGENT_15 status done); bumps updated_at + re-renders",
+    )
+    ap.add_argument(
+        "--new",
+        metavar="JOB_ID",
+        help="create a new dispatch stub with a canonical created_at, then render",
+    )
+    ap.add_argument(
+        "--stop-hook",
+        action="store_true",
+        help="session-end: auto-render + warn on gaps (fail-open, never blocks)",
+    )
+    ap.add_argument(
+        "--install-git-hook",
+        action="store_true",
+        help="idempotently add a warn-only dispatch check to .git/hooks/pre-commit (any backend)",
+    )
     ap.add_argument("--selftest", action="store_true", help="teeth")
     args = ap.parse_args()
 
@@ -704,7 +836,9 @@ def main() -> int:
     if args.resolve_blocks:
         flipped = resolve_blocks(scan())
         render(scan())
-        print("resolved: " + ", ".join(flipped) if flipped else "no explicitly auto-unblockable jobs")
+        print(
+            "resolved: " + ", ".join(flipped) if flipped else "no explicitly auto-unblockable jobs"
+        )
         return 0
     if args.new:
         new_job(args.new)
@@ -721,8 +855,11 @@ def main() -> int:
         return 0
     if args.render:
         render(scan())
-        wrote = STATE_MD.name + (f" + {STATE_PARQUET.name}" if _HAVE_PANDAS
-                                 else " (md-view-only: pandas absent, parquet skipped)")
+        wrote = STATE_MD.name + (
+            f" + {STATE_PARQUET.name}"
+            if _HAVE_PANDAS
+            else " (md-view-only: pandas absent, parquet skipped)"
+        )
         print(f"wrote {wrote}")
         return 0
     return audit(scan(), strict=args.strict)  # default

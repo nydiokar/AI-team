@@ -27,7 +27,7 @@ trip and reaches the Telegram handler unchanged.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 # Closed set of inspection operations. Adding one requires adding it here first.
 INSPECT_OPS = ("list_dirs", "git_status", "commit", "commit_all")
@@ -58,6 +58,7 @@ def run_inspect_op(op: str, repo_path: str, params: dict[str, Any] | None = None
 
 def _list_dirs(repo_path: str, params: dict[str, Any]) -> dict[str, Any]:
     import os
+
     from src.services.path_resolver import PathResolver
 
     limit = int(params.get("limit", 12))

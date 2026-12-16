@@ -8,6 +8,7 @@ Usage:
   python scripts/analyze_sessions.py          # dry run
   python scripts/analyze_sessions.py --apply  # delete
 """
+
 import sqlite3
 import sys
 
@@ -26,10 +27,14 @@ print(f"keep (have tasks):   {len(keep)}")
 print(f"drop (zero tasks):   {len(drop)}")
 
 # Orphaned task_events pointing at to-be-dropped sessions
-ev_orphans = db.execute(
-    f"SELECT COUNT(*) FROM task_events WHERE session_id IN ({','.join('?' * len(drop))})",
-    list(drop),
-).fetchone()[0] if drop else 0
+ev_orphans = (
+    db.execute(
+        f"SELECT COUNT(*) FROM task_events WHERE session_id IN ({','.join('?' * len(drop))})",
+        list(drop),
+    ).fetchone()[0]
+    if drop
+    else 0
+)
 print(f"task_events to drop: {ev_orphans}")
 
 if not APPLY:

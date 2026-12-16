@@ -5,6 +5,7 @@ pin the invariant the consolidation must hold: the built {name: backend} map,
 the valid-names tuple, and the default backend all agree, and every built value
 is a real CodingBackend.
 """
+
 from src.backends.registry import (
     DEFAULT_BACKEND,
     build_backends,

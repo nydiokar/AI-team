@@ -4,12 +4,13 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 metrics, quota". Module-level helpers are looked up as ``core.<name>`` so tests that
 monkeypatch ``control_api`` keep reaching these handlers.
 """
+
 from __future__ import annotations
 
 import sqlite3
 import threading
-from typing import TYPE_CHECKING, Any, Optional
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
@@ -17,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.control import app_metrics
 from src.control import control_api as core
-
 from src.control.routes._responses import TokenTotals, UsdSummary
 from src.services.quota_policy_store import PolicyConflict, QuotaPolicy, QuotaPolicyUpdate
 
@@ -248,7 +248,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/cost/explorer",
-        responses={200: {"model": CostExplorerOut, "description": "Spend breakdown along one dimension, bucketed and priced"}},
+        responses={
+            200: {
+                "model": CostExplorerOut,
+                "description": "Spend breakdown along one dimension, bucketed and priced",
+            }
+        },
     )
     def api_cost_explorer(
         dimension: str = Query("project"),
@@ -265,8 +270,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         bucket, never silently dropped."""
         from src.control.cost_read_model import assemble_explorer
         from src.control.db import _COST_DIMENSIONS
+
         if dimension not in _COST_DIMENSIONS:
-            raise HTTPException(status_code=422, detail={"ok": False, "reason": "unknown_dimension"})
+            raise HTTPException(
+                status_code=422, detail={"ok": False, "reason": "unknown_dimension"}
+            )
         return JSONResponse(
             assemble_explorer(
                 _cost_db(),
@@ -281,12 +289,18 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/cases/{case_id}/usage",
-        responses={200: {"model": CaseUsageOut, "description": "Per-case cost breakdown with manager/workers split"}},
+        responses={
+            200: {
+                "model": CaseUsageOut,
+                "description": "Per-case cost breakdown with manager/workers split",
+            }
+        },
     )
     def api_case_usage(case_id: str = Path(max_length=128)) -> JSONResponse:
         """Per-case cost breakdown (the manager/workers split): each session's
         tokens + USD, and the mgr_vs_workers summary. 404 for an unknown case."""
         from src.control.cost_read_model import assemble_case_usage
+
         if not _case_usage_gate.acquire(blocking=False):
             raise HTTPException(status_code=503, detail="case_usage_busy")
         try:
@@ -294,7 +308,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             with db.read_snapshot():
                 result = assemble_case_usage(db, case_id)
                 if result is None:
-                    raise HTTPException(status_code=404, detail={"ok": False, "reason": "case_not_found"})
+                    raise HTTPException(
+                        status_code=404, detail={"ok": False, "reason": "case_not_found"}
+                    )
                 return JSONResponse(result)
         except HTTPException:
             raise
@@ -305,7 +321,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/cost/top",
-        responses={200: {"model": CostTopOut, "description": "Top spender sessions ranked by USD or tokens"}},
+        responses={
+            200: {
+                "model": CostTopOut,
+                "description": "Top spender sessions ranked by USD or tokens",
+            }
+        },
     )
     def api_cost_top(
         by: str = Query("usd"),
@@ -318,6 +339,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         Every row carries its dominant model + coverage % so an unpriced burner is
         visible, not silent."""
         from src.control.cost_read_model import assemble_top_sessions
+
         if by not in ("usd", "tokens"):
             raise HTTPException(status_code=422, detail={"ok": False, "reason": "unknown_sort_by"})
         return JSONResponse(
@@ -333,7 +355,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/cost/projects",
-        responses={200: {"model": CostProjectsOut, "description": "Distinct projects with token usage, ordered by size"}},
+        responses={
+            200: {
+                "model": CostProjectsOut,
+                "description": "Distinct projects with token usage, ordered by size",
+            }
+        },
     )
     def api_cost_projects(
         from_ts: str | None = Query(default=None, alias="from"),
@@ -343,6 +370,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         """Distinct projects with usage (token rollup), ordered by size — the
         Cost-tab project-filter dropdown fuel."""
         from src.control.cost_read_model import assemble_projects
+
         return JSONResponse(
             assemble_projects(
                 _cost_db(),
@@ -371,7 +399,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # host/app metrics ring (app_metrics) - wire it into the System tab or drop it.
     @router.get(
         "/api/metrics/system",
-        responses={200: {"model": MetricsSystemOut, "description": "Per-minute host/request metric rollups"}},
+        responses={
+            200: {
+                "model": MetricsSystemOut,
+                "description": "Per-minute host/request metric rollups",
+            }
+        },
     )
     def api_metrics_system(minutes: int = Query(60, ge=1, le=180)) -> JSONResponse:
         """Per-minute rollups: event-loop lag, request latency by route, disk/CPU/memory
@@ -381,7 +414,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/metrics/health",
-        responses={200: {"model": MetricsHealthOut, "description": "One-line gateway health verdict for the UI banner"}},
+        responses={
+            200: {
+                "model": MetricsHealthOut,
+                "description": "One-line gateway health verdict for the UI banner",
+            }
+        },
     )
     def api_metrics_health() -> JSONResponse:
         """Tiny 'what is happening' verdict (ok/warn/bad + cause) for the UI banner."""
@@ -389,7 +427,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/system-alerts",
-        responses={200: {"model": SystemAlertsOut, "description": "Recent gateway-liveness outages from the external healthcheck"}},
+        responses={
+            200: {
+                "model": SystemAlertsOut,
+                "description": "Recent gateway-liveness outages from the external healthcheck",
+            }
+        },
     )
     def api_system_alerts(
         limit: int = Query(20, ge=1, le=100),
@@ -418,13 +461,20 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             _QUOTA_READ_SLOTS.release()
 
     @router.put(
-        "/api/quota-config/{provider}", responses={200: {"model": QuotaPolicyOut}},
-        openapi_extra={"requestBody": {"required": True, "content": {
-            "application/json": {"schema": QuotaPolicyUpdate.model_json_schema()},
-        }}},
+        "/api/quota-config/{provider}",
+        responses={200: {"model": QuotaPolicyOut}},
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": QuotaPolicyUpdate.model_json_schema()},
+                },
+            }
+        },
     )
     async def api_set_quota_config(provider: str, request: Request) -> JSONResponse:
         from src.control.quota_http import quota_request
+
         scheduler = getattr(orchestrator, "quota_scheduler", None)
         if scheduler is None:
             raise HTTPException(status_code=503, detail="quota_scheduler_unavailable")
@@ -434,13 +484,22 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 revision = scheduler.policies.replace(provider, payload)
             except PolicyConflict as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
-            return {"provider": provider, "revision": revision, "policy": payload.policy.model_dump()}
+            return {
+                "provider": provider,
+                "revision": revision,
+                "policy": payload.policy.model_dump(),
+            }
 
         return JSONResponse(await quota_request(request, QuotaPolicyUpdate, update))
 
     @router.get(
         "/api/quota-windows",
-        responses={200: {"model": QuotaWindowsOut, "description": "Quota window coordinator + prewarmer status"}},
+        responses={
+            200: {
+                "model": QuotaWindowsOut,
+                "description": "Quota window coordinator + prewarmer status",
+            }
+        },
     )
     def api_quota_windows() -> JSONResponse:
         if not _QUOTA_READ_SLOTS.acquire(blocking=False):
@@ -454,19 +513,22 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     def read_quota_windows() -> JSONResponse:
         from src.control.home_status import codex_usage
+
         db = core._db()
         observed = [w.model_dump() for w in codex_usage(db)] if db is not None else []
         coordinator = getattr(orchestrator, "quota_coordinator", None)
         if coordinator is None:
-            return JSONResponse({
-                "enabled": False,
-                "observed_usage": observed,
-                "mode": "observe_only",
-                "adapters": [],
-                "buckets": [],
-                "latest_snapshots": [],
-                "window_states": [],
-            })
+            return JSONResponse(
+                {
+                    "enabled": False,
+                    "observed_usage": observed,
+                    "mode": "observe_only",
+                    "adapters": [],
+                    "buckets": [],
+                    "latest_snapshots": [],
+                    "window_states": [],
+                }
+            )
         try:
             status = coordinator.read_status()
             status["observed_usage"] = observed
@@ -482,7 +544,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 status["prewarm"] = {"enabled": False}
             return JSONResponse(status)
         except Exception:
-            raise HTTPException(status_code=503, detail={"ok": False, "reason": "quota_store_unavailable"})
+            raise HTTPException(
+                status_code=503, detail={"ok": False, "reason": "quota_store_unavailable"}
+            )
 
     # --- projects / models / upload (Telegram parity) ---
 

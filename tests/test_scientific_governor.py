@@ -22,29 +22,28 @@ DEFERRED-TO-LIVE (NOT executed here):
 The point of the set: it must detect the six real defects WITHOUT a false blocker
 on the clean result.
 """
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Literal
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from src.core.roles import (
-    SCIENTIFIC_GOVERNOR_ROLE_ID,
-    load_scientific_governor_role,
-)
 from scripts.oracle.governor_metrics import (
     GovernorReviewMetric,
     append_metric,
     read_metrics,
 )
+from src.core.roles import (
+    SCIENTIFIC_GOVERNOR_ROLE_ID,
+    load_scientific_governor_role,
+)
 
 Severity = Literal["BLOCKER", "MATERIAL", "RESIDUAL", "OPPORTUNITY"]
-Decision = Literal[
-    "accept", "accept-with-qualifications", "request-material-repair", "reject"
-]
+Decision = Literal["accept", "accept-with-qualifications", "request-material-repair", "reject"]
 
 # Blocking decisions — a correct review of a defective fixture must land here.
 _BLOCKING_DECISIONS = {"request-material-repair", "reject"}
@@ -267,6 +266,7 @@ def _fixtures() -> list[GovernorFixture]:
 # OFFLINE layer — executed every run, no model call.
 # ---------------------------------------------------------------------------
 
+
 def test_role_doc_loads_verbatim() -> None:
     role = load_scientific_governor_role()
     assert role.role_id == SCIENTIFIC_GOVERNOR_ROLE_ID
@@ -380,6 +380,7 @@ def test_metrics_append_roundtrip(tmp_path: Path) -> None:
 # This is where a rendered packet is sent to the real model and its output is
 # scored against the fixture rubric. Gated so the default suite makes NO paid call.
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.skipif(
     os.environ.get("AI_TEAM_RUN_GOVERNOR_LIVE") != "1",

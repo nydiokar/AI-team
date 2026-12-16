@@ -16,7 +16,7 @@ Module-level singleton::
 
 import logging
 from collections import deque
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ class MeshHealth:
         event_name = "mesh_degraded" if self._degraded else "mesh_restored"
         try:
             from src.core.observability import emit_event
+
             emit_event(
                 event_name,
                 consecutive_failures=self._consecutive_failures,
@@ -127,6 +128,7 @@ def get_mesh_health() -> MeshHealth:
     if _health is None:
         try:
             from config import config as _cfg
+
             ws = int(getattr(_cfg.mesh, "mesh_health_window_size", 6) or 6)
             ft = int(getattr(_cfg.mesh, "mesh_health_failure_threshold", 3) or 3)
         except Exception:

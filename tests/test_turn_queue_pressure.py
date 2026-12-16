@@ -10,6 +10,7 @@ pre-parse byte gate, and `enqueue_task` swallows failures (no phantom-ack guard)
 These fail red by asserting the missing bounded-admission contract; the SQLite
 lock-contention case uses real connections so it exercises actual behavior.
 """
+
 import sqlite3
 import time
 from datetime import datetime
@@ -19,7 +20,6 @@ import pytest
 from config import config
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
-
 
 NOW = datetime(2026, 9, 25, 12, 0, 0)
 
@@ -197,4 +197,6 @@ def test_LOAD04_swallowed_write_is_not_reported_as_accepted(tmp_path):
             acks.append(tid)
     # Every acknowledged id must correspond to a durable row (no phantom acks).
     for tid in acks:
-        assert db.get_task(tid) is not None, f"acknowledged id {tid} has no durable row (phantom ack)"
+        assert db.get_task(tid) is not None, (
+            f"acknowledged id {tid} has no durable row (phantom ack)"
+        )

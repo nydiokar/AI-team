@@ -3,7 +3,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 SCRIPT = """
 import os
 from config import config
@@ -23,7 +22,10 @@ assert config.telegram.notification_chat_id == 456
 
 
 def _run_settings_import(
-    script: str, env_file: Path, *, extra_env: dict[str, str] | None = None,
+    script: str,
+    env_file: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env: dict[str, str] = os.environ.copy()
     env.update(
@@ -91,14 +93,13 @@ def test_explicit_env_file_overrides_stale_managed_env_values(tmp_path: Path) ->
 def test_explicit_env_file_preserves_quoted_values_and_interpolation(tmp_path: Path) -> None:
     env_file: Path = tmp_path / "gateway.env"
     env_file.write_text(
-        'AUDIT_BASE=sample\n'
+        "AUDIT_BASE=sample\n"
         'GATEWAY_TELEGRAM_BOT_TOKEN="${AUDIT_BASE} # literal"\n'
-        'MESH_ENABLED=false\n',
+        "MESH_ENABLED=false\n",
         encoding="utf-8",
     )
     result: subprocess.CompletedProcess[str] = _run_settings_import(
-        'from config import config; '
-        'assert config.telegram.bot_token == "sample # literal"',
+        'from config import config; assert config.telegram.bot_token == "sample # literal"',
         env_file,
         extra_env={"AUDIT_BASE": "stale"},
     )
@@ -108,10 +109,11 @@ def test_explicit_env_file_preserves_quoted_values_and_interpolation(tmp_path: P
 def test_explicit_env_file_empty_token_with_comment(tmp_path: Path) -> None:
     env_file: Path = tmp_path / "gateway.env"
     env_file.write_text(
-        'GATEWAY_TELEGRAM_BOT_TOKEN= # intentionally disabled\nMESH_ENABLED=false\n',
+        "GATEWAY_TELEGRAM_BOT_TOKEN= # intentionally disabled\nMESH_ENABLED=false\n",
         encoding="utf-8",
     )
     result: subprocess.CompletedProcess[str] = _run_settings_import(
-        'from config import config; assert config.telegram.bot_token == ""', env_file,
+        'from config import config; assert config.telegram.bot_token == ""',
+        env_file,
     )
     assert result.returncode == 0, result.stderr

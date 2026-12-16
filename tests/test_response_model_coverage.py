@@ -23,9 +23,10 @@ Define ``ThingOut`` as a Pydantic model (reuse the shared primitives in
 with ``-> Dict[str, Any]`` / an empty model — the test rejects schemas with no
 properties precisely so the contract cannot be gamed.
 """
+
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest

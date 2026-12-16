@@ -40,8 +40,12 @@ def _event(event_id_suffix="1"):
 
 def test_live_snapshots_are_coalesced_and_never_upload_on_sdk_thread(tmp_path, monkeypatch):
     sink = BufferedHttpTelemetrySink(
-        "http://controller", "token", node_id="worker-a", spool_dir=tmp_path,
-        batch_size=1, flush_interval_ms=60_000,
+        "http://controller",
+        "token",
+        node_id="worker-a",
+        spool_dir=tmp_path,
+        batch_size=1,
+        flush_interval_ms=60_000,
     )
     calls = []
     monkeypatch.setattr(sink, "_post_batch", lambda body: calls.append(body) or True)
@@ -62,7 +66,10 @@ def test_slow_live_uploads_remain_single_flight(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     sink = BufferedHttpTelemetrySink(
-        "http://controller", "token", node_id="worker-a", spool_dir=tmp_path,
+        "http://controller",
+        "token",
+        node_id="worker-a",
+        spool_dir=tmp_path,
         flush_interval_ms=60_000,
     )
     started, release = threading.Event(), threading.Event()
@@ -96,6 +103,7 @@ def test_slow_live_uploads_remain_single_flight(tmp_path, monkeypatch):
 
 def test_live_fanout_uses_authority_and_preserves_final_shadow_delivery():
     from unittest.mock import MagicMock
+
     from src.control.telemetry_sink import DatabaseTelemetrySink
 
     store = MagicMock()
@@ -173,10 +181,7 @@ def test_batches_are_split_below_encoded_byte_limit(tmp_path):
         batch_size=200,
         upload_max_bytes=65_536,
     )
-    events = [
-        _event(f"{index:03d}_" + "x" * 70)
-        for index in range(200)
-    ]
+    events = [_event(f"{index:03d}_" + "x" * 70) for index in range(200)]
 
     batches = sink._split_batches(events)
 
@@ -216,9 +221,7 @@ def test_retryable_upload_failure_uses_bounded_backoff(tmp_path, monkeypatch):
     def urlopen(request, timeout):
         attempts.append((request, timeout))
         if len(attempts) < 3:
-            raise urllib.error.HTTPError(
-                request.full_url, 503, "unavailable", {}, None
-            )
+            raise urllib.error.HTTPError(request.full_url, 503, "unavailable", {}, None)
         return Response()
 
     monkeypatch.setattr("src.control.telemetry_sink.urllib.request.urlopen", urlopen)
@@ -314,6 +317,7 @@ def test_colocated_worker_drops_redundant_local_db_mirror(monkeypatch):
 
 def test_http_target_colocation_detection(monkeypatch):
     from config import config
+
     monkeypatch.setattr(config.mesh, "tailscale_ip", "100.64.0.10")
     assert sink_mod._http_target_is_colocated("http://127.0.0.1:9002")
     assert sink_mod._http_target_is_colocated("http://localhost:9002")
@@ -361,9 +365,7 @@ def test_expired_spool_files_are_removed_before_replay(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sink,
         "_post_batch",
-        lambda _body: (_ for _ in ()).throw(
-            AssertionError("expired batches must not be uploaded")
-        ),
+        lambda _body: (_ for _ in ()).throw(AssertionError("expired batches must not be uploaded")),
     )
 
     assert sink.replay_spool() == 0
@@ -372,9 +374,15 @@ def test_expired_spool_files_are_removed_before_replay(tmp_path, monkeypatch):
 
 def _deferred_event(name: str, turn_id: str = "covered", **attributes):
     return build_event(
-        name, turn_id=turn_id, session_id="coverage", invocation_id=f"inv-{turn_id}",
-        node_id="worker", emitter_process_instance_id="test", source="worker",
-        backend="claude", attributes=attributes,
+        name,
+        turn_id=turn_id,
+        session_id="coverage",
+        invocation_id=f"inv-{turn_id}",
+        node_id="worker",
+        emitter_process_instance_id="test",
+        source="worker",
+        backend="claude",
+        attributes=attributes,
     )
 
 
@@ -383,8 +391,12 @@ def test_slow_live_upload_does_not_block_ordinary_delivery(tmp_path, monkeypatch
     from concurrent.futures import ThreadPoolExecutor
 
     sink = BufferedHttpTelemetrySink(
-        "http://controller", "test", node_id="worker", spool_dir=tmp_path,
-        batch_size=1, flush_interval_ms=60_000,
+        "http://controller",
+        "test",
+        node_id="worker",
+        spool_dir=tmp_path,
+        batch_size=1,
+        flush_interval_ms=60_000,
     )
     entered, release, ordinary_done = threading.Event(), threading.Event(), threading.Event()
 

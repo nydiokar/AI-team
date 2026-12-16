@@ -5,6 +5,7 @@ only an explicit false value (0/false/no/off) opts a worker back out. A split
 between the two readers would leave a worker's config-level ``managed_turns``
 and its driver-level echo-replay disagreeing, so they are asserted together.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -25,11 +26,11 @@ def _min_env(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "value, expected",
     [
-        (None, True),      # unset  -> ON (cutover default)
-        ("", True),        # empty  -> ON
-        ("1", True),       # explicit truthy -> ON
+        (None, True),  # unset  -> ON (cutover default)
+        ("", True),  # empty  -> ON
+        ("1", True),  # explicit truthy -> ON
         ("true", True),
-        ("0", False),      # explicit false -> OFF
+        ("0", False),  # explicit false -> OFF
         ("false", False),
         ("no", False),
         ("off", False),

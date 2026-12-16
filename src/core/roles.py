@@ -9,10 +9,11 @@ Dynamic per-invocation data (the current objective, Case id, branch, trigger) li
 :class:`ManagerInvocation` and is delivered as the first assignment turn — it is NEVER
 folded into ``system_instructions``.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -106,8 +107,7 @@ SCIENTIFIC_GOVERNOR_TOOL_PROFILE: str = WORKER_TOOL_PROFILE
 SCIENTIFIC_GOVERNOR_SKILLS: list[str] = []
 
 _SCIENTIFIC_GOVERNOR_ROLE_DOC: Path = (
-    Path(__file__).resolve().parents[2]
-    / "docs" / "harness" / "roles" / "scientific_governor.md"
+    Path(__file__).resolve().parents[2] / "docs" / "harness" / "roles" / "scientific_governor.md"
 )
 
 
@@ -279,9 +279,7 @@ def render_first_assignment(inv: ManagerInvocation) -> str:
         lines.append("Context references: " + ", ".join(inv.context_refs))
     lines.append(f"Trigger: {inv.trigger}")
     lines.append("Allowed decisions: " + ", ".join(inv.allowed_decisions))
-    lines.append(
-        "Ground the objective in code and git first, then decide your first move."
-    )
+    lines.append("Ground the objective in code and git first, then decide your first move.")
     if inv.session_id:
         lines.append(
             "This session is persistent: it stays alive after you close a Case. When this "

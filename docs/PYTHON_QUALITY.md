@@ -1,0 +1,150 @@
+# Python quality
+
+The supported floor is Python 3.12. The project metadata, Ruff target, mypy
+target, CI runners and runtime image use 3.12. uv resolves the development and
+test groups in `uv.lock`. This change keeps the runtime package versions from
+PR #353 and uses the existing locked Ruff 0.17.7, mypy 2.5.0 and pytest 9.2.0.
+Ruff handles lint and formatting at the existing 100-column setting. Black
+and its hook were removed after converting the Python tree to Ruff's format.
+Document examples and generated web assets are outside the Python formatter's
+file types.
+
+## Operator and contributor commands
+
+Run from the repository root with uv 0.13.16.
+
+```bash
+uv sync --locked --extra telegram
+uv run --locked ruff check .
+uv run --locked ruff check . --fix --no-unsafe-fixes
+uv run --locked ruff format .
+uv run --locked ruff format --check .
+uv run --locked python scripts/quality/check_types.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
+uv run --locked pytest --tb=short tests/test_python_quality.py agents/skills/architecture-pathway-audit/tests/test_contract.py
+uv run --locked pre-commit install
+uv run --locked pre-commit run --all-files
+```
+
+The hooks apply safe fixes and format staged Python files. Review and re-stage
+their edits. The CI `test` job runs check-only lint, formatting, type and
+architecture checks before its full safe test collection. The
+`isolated-docker` job runs the suite without external network access and
+exercises the native agents against local fixtures. Use both PR checks for
+complete verification. Keep local pytest invocations targeted under the
+project test-cost guard.
+
+## Baseline and remediation
+
+At `0f149e9`, Ruff had a Python target and line length but used its default
+lint selection, which omits UP. The uv migration preserved optional local
+Ruff, Black and mypy hooks. GitHub CI checked tests and isolated Docker
+without checking lint, formatting or type diagnostics. The local dispatch
+hook renders the dispatch index on a best-effort basis and has no quality
+enforcement role.
+
+| Check | Base | Candidate |
+|---|---:|---:|
+| Ruff UP | 3,973 | 0 active, one documented UP036 guard |
+| Ruff default selection on base | 6,123 | Replaced by the selected rule set |
+| All proposed Ruff families combined | 23,494 before exceptions | Evaluated as individual rules |
+| Configured Ruff lint and format | Previously unenforced | 0 diagnostics, format check passes |
+| mypy, src and config | 1,023 | 1,013 inherited, 0 new |
+
+`ruff check . --select UP --fix` fixed 3,791 diagnostics in commit
+`396729a`. The existing GitHub workflow ran against that commit before
+the remaining changes were published.
+
+| Residual after safe fixes | Resolution |
+|---|---|
+| 174 UP035 | Removed unused typing aliases left after annotation modernization. The counts were Dict 79, List 76, Tuple 17, Set 1 and Deque 1. The replacement annotation types are `dict`, `list`, `tuple`, `set` and `collections.deque`. Ruff had already migrated 39 imports of Callable, Awaitable, Iterable, Iterator, Generator, Mapping and Sequence from `typing` to `collections.abc`. Consumers include Pydantic models, gateway and worker interfaces, adapters, scripts and tests. Python 3.12 supports these types directly. |
+| 5 UP031 | Converted SQL placeholder construction, the Windows process-query argument and test strings. SQL values still use bound parameters. |
+| 1 UP047 | Used 3.12 type parameters on the internal quota request helper. Its model bound and request execution stay the same. |
+| 1 UP022 | Used `capture_output=True` for the process-query call with both pipes and the existing timeout. |
+| 1 UP036 | Retained the direct-launch runtime version check in `src/__init__.py`. The version-guard test exercises the user-facing failure on older interpreters. |
+
+The mypy gate fingerprints inherited diagnostics by file, rule and message,
+including occurrence counts. New diagnostics fail CI. The baseline may be
+reduced when errors are fixed. It does not change mypy's source coverage or
+match arbitrary messages on opted-out files. Remove entries when addressing
+type debt. The gate covers the historical `src` and `config` targets.
+
+## Rule selection
+
+| Rules in the initial gate | Why |
+|---|---|
+| UP, selected F and E/W, I | Modernization, undefined names and invalid exports, unused imports, syntax and whitespace, consistent import groups |
+| Selected B, RUF, PLE and PLW | Mutable defaults, invalid exceptions, likely ineffective expressions, invalid loop/mapping constructs and other correctness errors |
+| DTZ003/004/006 | Deprecated UTC calls and implicit local conversion. Legacy UTC arithmetic retains its existing timestamp representation. |
+| ASYNC210/221/222 | Blocking HTTP and process operations Ruff can recognize in async bodies |
+| Selected S | Hardcoded credential patterns, insecure TLS options, dangerous execution APIs and shell-related calls |
+| Selected PERF, SIM, A, T20, RET and TRY | High-signal iteration, boolean simplification, selected name shadowing, accidental pprint, and trivial return and re-raise cleanup |
+
+Ruff's exact selectors and exceptions live in `pyproject.toml`.
+E501 is deferred because the formatter handles suitable lines and long
+strings or comments often need individual edits. E402 and several F rules
+remain deferred because the repository deliberately configures imports in
+some entry points, and the remaining redefinitions and unused values need
+review for test coverage and import side effects. BLE001 and S110/S112
+produced hundreds of hits, including intentional best-effort recovery
+boundaries. Tightening them globally requires auditing what must propagate
+at each boundary. T201 would flag intended CLI and operational output.
+Full DTZ, ASYNC, SIM, PERF, TRY and RET contain findings that need separate
+review of timestamp representations, thread and process ownership, or
+control flow. Deferred S rules include dynamic SQL, temporary paths and
+executable resolution where syntax alone cannot distinguish the contract
+from a genuine defect.
+
+S105–S107 are waived for synthetic credentials in tests and individually
+named local test scripts. The SQL token scanner uses grammar tokens that
+match the same heuristic. Inline exceptions cover literal accounting modes,
+the direct Python version guard, the SDK and Ollama import probes, local
+wall-time retention in the CLI and the watched-job shell command contract.
+The shell exception retains support for intentional pipelines.
+
+Pyright's `reportDeprecated` recognizes symbols marked deprecated. The
+existing mypy checker supports PEP 702 through its `deprecated` error code,
+so the gate uses that capability. It found two watcher uses of
+`asyncio.iscoroutinefunction`, replaced by `inspect.iscoroutinefunction`.
+Pylint's deprecated-module and deprecated-method diagnostics overlap with
+this combination of Ruff, mypy and runtime warnings. No second analyzer is
+required for the verified coverage.
+[Pyright configuration](https://github.com/microsoft/pyright/blob/main/docs/configuration.md)
+[Pylint diagnostics](https://pylint.readthedocs.io/en/stable/user_guide/messages/messages_overview.html)
+[Mypy deprecated diagnostics](https://mypy.readthedocs.io/en/stable/error_code_list2.html#check-that-imported-or-used-feature-is-deprecated-deprecated)
+
+## Deterministic boundaries and evidence
+
+- The architecture checker enforces inbox reader and writer ownership and
+  prevents worker code from referencing or importing the controller's MeshDB
+  entry points. Tests exercise authorized ownership, prohibited access and
+  the worker import rule using temporary repositories. Static SQL analysis
+  reports unresolved sites. The existing database authority process tests
+  exercise the runtime owner boundary.
+- The Python quality tests require explicit socket timeouts in direct
+  urllib calls under `src/`. Fixtures cover accepted bounded calls and
+  rejected missing, zero and None values, including import aliases. The
+  check covers direct syntax and cannot prove that a dynamic timeout is
+  positive, or bound an entire response or retry sequence.
+- Existing transition, recovery and quota-boundary tests exercise the
+  actual service contracts. The new rules leave request concurrency, body
+  size, timeouts, malformed input handling and backing-resource failure
+  semantics in the existing quota helper and API implementation. Ruff
+  can flag the selected hardcoded credential and blocking operation forms.
+  Dynamic credentials in logs, swallowed exceptions, indirect blocking
+  calls and runtime-generated SQL still need review and behavioral tests.
+- Pytest treats DeprecationWarning and PendingDeprecationWarning as errors.
+  The clean-base four-file selection passed 31 tests and emitted one
+  application warning from stale-claim cleanup. The replacement preserves
+  the legacy UTC comparison. No dependency warning filter is configured.
+- Failure-injection fixtures check that the configured Ruff command rejects
+  a legacy annotation, that format check rejects bad formatting, that mypy
+  rejects a new assignment error, and that pytest rejects a runtime
+  deprecation. The same fixtures verify safe remediation and rerun lint and
+  format on the corrected file.
+
+GitHub branch settings were unprotected at baseline and the effective rules
+endpoint returned no rules. A repository administrator must protect
+`main` and require both `CI / test` and `CI / isolated-docker` to prevent
+merging or direct pushes around the checks. The workflow itself propagates
+a failure from every quality step.

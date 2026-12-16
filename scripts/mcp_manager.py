@@ -28,6 +28,7 @@ LINEAGE (A32): POST /api/instructions now accepts an optional parent_flow_run_id
    via /api/flows rather than assume it, and always review the child's committed
    git diff (never a self-reported summary).
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -39,12 +40,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Bootstrap: load the project .env the same way the worker / mcp_jobs does
 # ---------------------------------------------------------------------------
+
 
 def _bootstrap() -> None:
     """Load project .env into os.environ before anything else runs."""
@@ -67,6 +68,7 @@ def _bootstrap() -> None:
 
     try:
         from dotenv import load_dotenv
+
         load_dotenv(env_path, override=False)
     except ImportError:
         with open(env_path, encoding="utf-8", errors="replace") as f:
@@ -86,6 +88,7 @@ _bootstrap()
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
+
 
 def _base_url() -> str:
     """Control API base URL.
@@ -149,11 +152,28 @@ def _self_session_id() -> str:
 
 # Terminal vocab mirrors src/control/work_read_model.py so we agree with the
 # server on what "done" / "needs attention" means (kept in sync deliberately).
-_DONE_STATUSES = {"closed", "superseded", "done", "complete", "completed",
-                  "failed", "error", "cancelled", "canceled"}
-_ATTENTION_STATUSES = {"blocked", "rework", "rework_requested", "needs_decision",
-                       "awaiting_operator", "awaiting_approval", "review",
-                       "in_review", "review_requested"}
+_DONE_STATUSES = {
+    "closed",
+    "superseded",
+    "done",
+    "complete",
+    "completed",
+    "failed",
+    "error",
+    "cancelled",
+    "canceled",
+}
+_ATTENTION_STATUSES = {
+    "blocked",
+    "rework",
+    "rework_requested",
+    "needs_decision",
+    "awaiting_operator",
+    "awaiting_approval",
+    "review",
+    "in_review",
+    "review_requested",
+}
 
 _MAX_OBJECTIVE_CHARS = 8000
 _MAX_PATH_CHARS = 1000
@@ -183,9 +203,14 @@ _MAX_CONSECUTIVE_POLL_ERRORS = 5
 # HTTP  (single choke point — tests monkeypatch this)
 # ---------------------------------------------------------------------------
 
-def _api_request(method: str, path: str, payload: dict[str, Any] | None = None,
-                 timeout: float = 20.0,
-                 headers: dict[str, str] | None = None) -> dict[str, Any]:
+
+def _api_request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 20.0,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """One bearer-authenticated JSON request to the control API.
 
     Raises RuntimeError with a clean message on any failure (never leaks a bare
@@ -205,10 +230,13 @@ def _api_request(method: str, path: str, payload: dict[str, Any] | None = None,
     case_capability: str = os.environ.get("AI_TEAM_CASE_CAPABILITY", "").strip()
     case_birth_capability: str = os.environ.get("AI_TEAM_CASE_BIRTH_CAPABILITY", "").strip()
     case_path: bool = path.startswith("/api/cases/")
-    case_birth_call: bool = method == "POST" and path == "/api/cases" and bool(case_birth_capability)
+    case_birth_call: bool = (
+        method == "POST" and path == "/api/cases" and bool(case_birth_capability)
+    )
     payload_case_id: str = (
         str(payload.get("case_id") or "").strip()
-        if path in {"/api/instructions", "/api/sessions"} and isinstance(payload, dict) else ""
+        if path in {"/api/instructions", "/api/sessions"} and isinstance(payload, dict)
+        else ""
     )
     case_scoped_call: bool = case_path or bool(payload_case_id)
     if case_birth_call or (case_capability and case_scoped_call):
@@ -217,7 +245,8 @@ def _api_request(method: str, path: str, payload: dict[str, Any] | None = None,
             raise RuntimeError("protected Case API call requires this Manager session identity")
         req_headers["Authorization"] = (
             f"AITeamCaseBirth {case_birth_capability}"
-            if case_birth_call else f"AITeamCase {case_capability}"
+            if case_birth_call
+            else f"AITeamCase {case_capability}"
         )
         req_headers["X-AI-Team-Session-ID"] = session_id
         if payload_case_id:
@@ -268,6 +297,7 @@ def _api_request(method: str, path: str, payload: dict[str, Any] | None = None,
 # ---------------------------------------------------------------------------
 # Validation helpers (pure — unit-tested directly)
 # ---------------------------------------------------------------------------
+
 
 def _bounded_text(value: Any, name: str, max_chars: int, *, required: bool = True) -> str | None:
     if value is None:
@@ -429,7 +459,10 @@ def _local_identity() -> dict[str, Any]:
     tailscale_ip = ""
     try:
         proc = subprocess.run(
-            ["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5,
+            ["tailscale", "ip", "-4"],
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         if proc.returncode == 0:
             tailscale_ip = (proc.stdout.splitlines() or [""])[0].strip()
@@ -466,24 +499,37 @@ def _resolve_local_carrier(backend: str) -> dict[str, Any]:
     #    online managed-capable set (a stale env must not mis-route).
     for env_id in ident["env_ids"]:
         if env_id in by_id:
-            return {"node_id": env_id, "how": f"carrier-id env ({env_id})",
-                    "candidates": candidate_ids}
+            return {
+                "node_id": env_id,
+                "how": f"carrier-id env ({env_id})",
+                "candidates": candidate_ids,
+            }
 
     # 2) This host's tailscale IP → the node registered under it. Only unambiguous.
     if ident["tailscale_ip"]:
-        ip_matches = [c.get("node_id") for c in carriers
-                      if c.get("tailscale_ip") == ident["tailscale_ip"]]
+        ip_matches = [
+            c.get("node_id") for c in carriers if c.get("tailscale_ip") == ident["tailscale_ip"]
+        ]
         if len(ip_matches) == 1:
-            return {"node_id": ip_matches[0], "how": f"tailscale IP {ident['tailscale_ip']}",
-                    "candidates": candidate_ids}
+            return {
+                "node_id": ip_matches[0],
+                "how": f"tailscale IP {ident['tailscale_ip']}",
+                "candidates": candidate_ids,
+            }
         if len(ip_matches) > 1:
-            return {"node_id": None, "how": f"ambiguous tailscale IP {ident['tailscale_ip']}",
-                    "candidates": ip_matches}
+            return {
+                "node_id": None,
+                "how": f"ambiguous tailscale IP {ident['tailscale_ip']}",
+                "candidates": ip_matches,
+            }
 
     # 3) OS hostname → node_id (last resort; usually fails — hostname != carrier id).
     if ident["hostname"] and ident["hostname"] in by_id:
-        return {"node_id": ident["hostname"], "how": f"hostname {ident['hostname']}",
-                "candidates": candidate_ids}
+        return {
+            "node_id": ident["hostname"],
+            "how": f"hostname {ident['hostname']}",
+            "candidates": candidate_ids,
+        }
 
     return {"node_id": None, "how": "unresolved", "candidates": candidate_ids}
 
@@ -498,23 +544,35 @@ def _carrier_unavailable_hint(backend: str, attempted: str | None) -> str:
     except Exception:
         return ""
     if not carriers:
-        return (f" No carrier is currently online AND managed-capable for backend "
-                f"{backend!r}. Check `list_nodes` / GET /api/nodes, or dispatch on a "
-                f"backend that has an online carrier.")
+        return (
+            f" No carrier is currently online AND managed-capable for backend "
+            f"{backend!r}. Check `list_nodes` / GET /api/nodes, or dispatch on a "
+            f"backend that has an online carrier."
+        )
     listing = ", ".join(
         f"{c.get('node_id')} ({c.get('tailscale_ip') or 'no-ip'})" for c in carriers
     )
-    lead = (f" {attempted!r} is not an online managed-capable carrier for backend "
-            f"{backend!r}." if attempted else
-            f" No local carrier resolved for backend {backend!r}.")
-    return (f"{lead} Online carriers for {backend!r}: {listing}. "
-            f"Pass one as node_id, or pass node_id='local' to auto-resolve the carrier "
-            f"for the node you are on. (See `list_nodes`.)")
+    lead = (
+        f" {attempted!r} is not an online managed-capable carrier for backend {backend!r}."
+        if attempted
+        else f" No local carrier resolved for backend {backend!r}."
+    )
+    return (
+        f"{lead} Online carriers for {backend!r}: {listing}. "
+        f"Pass one as node_id, or pass node_id='local' to auto-resolve the carrier "
+        f"for the node you are on. (See `list_nodes`.)"
+    )
 
 
-def _dispatch_api_request(method: str, path: str, payload: dict[str, Any] | None,
-                          *, backend: str, attempted_node: str | None,
-                          headers: dict[str, str] | None = None) -> dict[str, Any]:
+def _dispatch_api_request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None,
+    *,
+    backend: str,
+    attempted_node: str | None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """_api_request, but a `carrier_unavailable` 503 is REWRITTEN into an actionable
     error listing the online managed-capable carriers for `backend`.
 
@@ -537,6 +595,7 @@ def _dispatch_api_request(method: str, path: str, payload: dict[str, Any] | None
 # ---------------------------------------------------------------------------
 # Tool: list_nodes  (cheap carrier discovery — no reverse-engineering the mesh)
 # ---------------------------------------------------------------------------
+
 
 def _list_nodes_tool(args: dict[str, Any]) -> str:
     """List registered mesh carriers so a Manager can pick a valid dispatch_worker
@@ -578,15 +637,19 @@ def _list_nodes_tool(args: dict[str, Any]) -> str:
 # Tool: dispatch_worker
 # ---------------------------------------------------------------------------
 
+
 def _dispatch_worker(args: dict[str, Any]) -> str:
     objective = _bounded_text(args.get("objective"), "objective", _MAX_OBJECTIVE_CHARS)
     session_id = _bounded_text(args.get("session_id"), "session_id", _MAX_ID_CHARS, required=False)
     cwd = _bounded_text(args.get("cwd"), "cwd", _MAX_PATH_CHARS, required=False)
     files = _bounded_files(args.get("files"))
     parent_flow_run_id = _bounded_text(
-        args.get("parent_flow_run_id"), "parent_flow_run_id", _MAX_ID_CHARS, required=False)
+        args.get("parent_flow_run_id"), "parent_flow_run_id", _MAX_ID_CHARS, required=False
+    )
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=False)
-    expected = _bounded_text(args.get("expected_deliverable"), "expected_deliverable", 2000, required=False)
+    expected = _bounded_text(
+        args.get("expected_deliverable"), "expected_deliverable", 2000, required=False
+    )
     operation_id = _bounded_text(args.get("operation_id"), "operation_id", 128, required=False)
     requester = _self_session_id()
     protected_case_dispatch: bool = bool(
@@ -601,11 +664,15 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
     dispatch_headers = {"X-AI-Team-Principal": "automation"}
     create_headers = {}
     if expected and operation_id:
-        identity = hashlib.sha256(json.dumps([requester, case_id, operation_id]).encode()).hexdigest()
+        identity = hashlib.sha256(
+            json.dumps([requester, case_id, operation_id]).encode()
+        ).hexdigest()
         dispatch_headers["Idempotency-Key"] = f"assignment:{identity}"
         create_headers["Idempotency-Key"] = f"assignment-session:{identity}"
     node_id = _bounded_text(args.get("node_id"), "node_id", _MAX_ID_CHARS, required=False)
-    backend = _bounded_text(args.get("backend"), "backend", _MAX_ID_CHARS, required=False) or "claude"
+    backend = (
+        _bounded_text(args.get("backend"), "backend", _MAX_ID_CHARS, required=False) or "claude"
+    )
 
     # [Dispatch UX] Machine-agnostic local-node resolution. A Manager that wants
     # "dispatch on the node I'm on" must NOT have to hand-pass the exact registered
@@ -621,12 +688,10 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
         if not resolved["node_id"]:
             raise ValueError(
                 f"dispatch_worker could not resolve the local carrier for backend "
-                f"{backend!r} ({resolved['how']})."
-                + _carrier_unavailable_hint(backend, None)
+                f"{backend!r} ({resolved['how']})." + _carrier_unavailable_hint(backend, None)
             )
         node_resolution_note = (
-            f"node_id={node_id!r} resolved to carrier {resolved['node_id']!r} "
-            f"via {resolved['how']}"
+            f"node_id={node_id!r} resolved to carrier {resolved['node_id']!r} via {resolved['how']}"
         )
         node_id = resolved["node_id"]
     # [Worker role] Explicit, opt-in role signal. When 'worker', the NEW observable
@@ -705,8 +770,13 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
             # reusing an existing session_id cannot retro-stamp it.
             sess_body["role_boot"] = "worker"
         sess_result = _dispatch_api_request(
-            "POST", "/api/sessions", sess_body, backend=backend, attempted_node=node_id,
-            **({"headers": create_headers} if create_headers else {}))
+            "POST",
+            "/api/sessions",
+            sess_body,
+            backend=backend,
+            attempted_node=node_id,
+            **({"headers": create_headers} if create_headers else {}),
+        )
         new_sess = sess_result.get("session") if isinstance(sess_result, dict) else None
         new_sid = new_sess.get("session_id") if isinstance(new_sess, dict) else None
         if not isinstance(new_sid, str) or not new_sid.strip() or len(new_sid) > _MAX_ID_CHARS:
@@ -748,12 +818,19 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
     # [A82 Stage 4b rework 2] Declare this caller as automation: for a session
     # enrolled in the managed turn queue the dispatched turn is non-human and
     # never releases an operator stop hold (a label, not authentication).
-    result = _dispatch_api_request("POST", "/api/instructions", body,
-                                   backend=backend, attempted_node=node_id,
-                                   headers=dispatch_headers)
+    result = _dispatch_api_request(
+        "POST",
+        "/api/instructions",
+        body,
+        backend=backend,
+        attempted_node=node_id,
+        headers=dispatch_headers,
+    )
     task_id = result.get("task_id", "?")
     if expected and result.get("assignment_id") != task_id:
-        raise RuntimeError("Controller did not confirm durable assignment support. Inspect the dispatched turn before retrying.")
+        raise RuntimeError(
+            "Controller did not confirm durable assignment support. Inspect the dispatched turn before retrying."
+        )
     session = result.get("session") or {}
     sess_id = session.get("session_id") if isinstance(session, dict) else None
 
@@ -763,7 +840,9 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
 
     resolved_sid = sess_id or session_id
     if opened_session:
-        session_line = f"{resolved_sid} (NEW observable worker session — openable/resumable in the UI)"
+        session_line = (
+            f"{resolved_sid} (NEW observable worker session — openable/resumable in the UI)"
+        )
     elif resolved_sid:
         session_line = f"{resolved_sid} (reused existing session)"
     else:
@@ -830,6 +909,7 @@ def _dispatch_worker(args: dict[str, Any]) -> str:
 # Tool: wait_for_worker
 # ---------------------------------------------------------------------------
 
+
 def _resolve_flow_run_id(task_id: str) -> str | None:
     """Find the newest flow_run for a task via GET /api/flows?task_id=."""
     result = _api_request("GET", f"/api/flows?task_id={urllib.parse.quote(task_id)}&limit=1")
@@ -840,7 +920,8 @@ def _resolve_flow_run_id(task_id: str) -> str | None:
 
 
 def _terminal_task_event(
-    flow_run_id: str, task_id: str | None,
+    flow_run_id: str,
+    task_id: str | None,
 ) -> dict[str, Any] | None:
     """[A37] Detect a dispatched worker's completion from the `task.finished` event.
 
@@ -852,13 +933,14 @@ def _terminal_task_event(
     Read-only; a transport failure propagates as RuntimeError so the poll loop's
     blip tolerance handles it uniformly."""
     detail = _api_request(
-        "GET", f"/api/work/{urllib.parse.quote(flow_run_id)}/timeline",
+        "GET",
+        f"/api/work/{urllib.parse.quote(flow_run_id)}/timeline",
     )
     events = detail.get("events") or []
     matches = [
-        e for e in events
-        if e.get("event_type") == "task.finished"
-        and (not task_id or e.get("entity_id") == task_id)
+        e
+        for e in events
+        if e.get("event_type") == "task.finished" and (not task_id or e.get("entity_id") == task_id)
     ]
     if not matches:
         return None
@@ -870,18 +952,28 @@ def _terminal_task_event(
             payload = None
     if isinstance(payload, dict) and payload.get("assignment_id"):
         return {"kind": "delegated", "assignment_id": payload["assignment_id"]}
-    outcome = str(payload.get("outcome")) if isinstance(payload, dict) and payload.get("outcome") else "success"
+    outcome = (
+        str(payload.get("outcome"))
+        if isinstance(payload, dict) and payload.get("outcome")
+        else "success"
+    )
     return {"kind": "done" if outcome == "success" else "attention", "outcome": outcome}
 
 
 def _wait_for_worker(args: dict[str, Any]) -> str:
     task_id = _bounded_text(args.get("task_id"), "task_id", _MAX_ID_CHARS, required=False)
-    flow_run_id = _bounded_text(args.get("flow_run_id"), "flow_run_id", _MAX_ID_CHARS, required=False)
+    flow_run_id = _bounded_text(
+        args.get("flow_run_id"), "flow_run_id", _MAX_ID_CHARS, required=False
+    )
     if not task_id and not flow_run_id:
         raise ValueError("wait_for_worker requires task_id or flow_run_id")
 
-    timeout = _clamp_float(args.get("timeout"), _WAIT_TIMEOUT_DEFAULT, _POLL_INTERVAL_MIN, _WAIT_TIMEOUT_MAX)
-    poll_interval = _clamp_float(args.get("poll_interval"), _POLL_INTERVAL_DEFAULT, _POLL_INTERVAL_MIN, 60.0)
+    timeout = _clamp_float(
+        args.get("timeout"), _WAIT_TIMEOUT_DEFAULT, _POLL_INTERVAL_MIN, _WAIT_TIMEOUT_MAX
+    )
+    poll_interval = _clamp_float(
+        args.get("poll_interval"), _POLL_INTERVAL_DEFAULT, _POLL_INTERVAL_MIN, 60.0
+    )
 
     deadline = time.monotonic() + timeout
     resolved_id = flow_run_id
@@ -910,11 +1002,13 @@ def _wait_for_worker(args: dict[str, Any]) -> str:
                         f"Worker flow {resolved_id} reached: {kind.upper()}\n"
                         f"status={last_status!r} current_stage={stage!r}\n"
                         f"task_id={task_id or '(unknown)'} polls={polls}\n"
-                        + ("\nNeeds attention (blocked/review/decision) — not a clean completion; "
-                           "the Manager should inspect the case before continuing."
-                           if kind == "attention" else
-                           "\nTerminal. Review the worker's committed diff in git before closing "
-                           "the case (do NOT trust a self-reported summary).")
+                        + (
+                            "\nNeeds attention (blocked/review/decision) — not a clean completion; "
+                            "the Manager should inspect the case before continuing."
+                            if kind == "attention"
+                            else "\nTerminal. Review the worker's committed diff in git before closing "
+                            "the case (do NOT trust a self-reported summary)."
+                        )
                     )
                 # [A37] Honest closure: task-end no longer flips flow_runs.status
                 # (a Case closes only via close_case). A plain worker dispatch
@@ -933,13 +1027,15 @@ def _wait_for_worker(args: dict[str, Any]) -> str:
                         f"Worker flow {resolved_id} reached: {ekind.upper()} (task.finished)\n"
                         f"task_outcome={tev['outcome']!r} current_stage={stage!r}\n"
                         f"task_id={task_id or '(unknown)'} polls={polls}\n"
-                        + ("\nWorker turn finished cleanly; the Case remains OPEN "
-                           "(Task finished != Case completed). Review the committed diff "
-                           "in git, then close the Case authoritatively via close_case "
-                           "once the objective is truly met."
-                           if ekind == "done" else
-                           "\nWorker turn FAILED; the Case remains open for the Manager to "
-                           "inspect and decide (rework / close).")
+                        + (
+                            "\nWorker turn finished cleanly; the Case remains OPEN "
+                            "(Task finished != Case completed). Review the committed diff "
+                            "in git, then close the Case authoritatively via close_case "
+                            "once the objective is truly met."
+                            if ekind == "done"
+                            else "\nWorker turn FAILED; the Case remains open for the Manager to "
+                            "inspect and decide (rework / close)."
+                        )
                     )
             consecutive_errors = 0  # a clean poll resets the streak
         except RuntimeError as exc:
@@ -954,7 +1050,9 @@ def _wait_for_worker(args: dict[str, Any]) -> str:
             # Otherwise fall through: sleep and retry until the deadline.
 
         if time.monotonic() >= deadline:
-            where = resolved_id or (f"(unresolved flow for task {task_id})" if task_id else "(no id)")
+            where = resolved_id or (
+                f"(unresolved flow for task {task_id})" if task_id else "(no id)"
+            )
             err_note = f" last poll error={last_error!r}." if last_error else ""
             return (
                 f"TIMEOUT after {timeout:.0f}s ({polls} polls). "
@@ -974,6 +1072,7 @@ def _wait_for_worker(args: dict[str, Any]) -> str:
 # Tool: reconcile_waits  (A46 — recover outstanding worker waits after a restart)
 # ---------------------------------------------------------------------------
 
+
 def _reconcile_waits(args: dict[str, Any]) -> str:
     """[A46 → A104] What is waiting for this Case, read from the agent inbox:
     finished workers whose completion you have not consumed yet ("ready") and
@@ -982,9 +1081,7 @@ def _reconcile_waits(args: dict[str, Any]) -> str:
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
     result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/waits/reconcile")
     if not result.get("ok"):
-        return (
-            f"reconcile_waits did NOT run on Case {case_id}: {result.get('reason')}."
-        )
+        return f"reconcile_waits did NOT run on Case {case_id}: {result.get('reason')}."
     resolved = result.get("resolved") or []
     pending = result.get("pending") or []
     lines = [
@@ -993,9 +1090,13 @@ def _reconcile_waits(args: dict[str, Any]) -> str:
         f"  running (requested, not finished):  {len(pending)}",
     ]
     for r in resolved:
-        lines.append(f"    ✓ {r.get('task_id')} → outcome={r.get('outcome')!r} — review it (record_review task_id=…)")
+        lines.append(
+            f"    ✓ {r.get('task_id')} → outcome={r.get('outcome')!r} — review it (record_review task_id=…)"
+        )
     for p in pending:
-        lines.append(f"    … {p.get('task_id')} still running — its completion will wake you; just return control")
+        lines.append(
+            f"    … {p.get('task_id')} still running — its completion will wake you; just return control"
+        )
     jobs = result.get("watched_jobs") or []
     lines.extend(_watched_job_wait_lines(jobs))
     if not resolved and not pending and not jobs:
@@ -1006,6 +1107,7 @@ def _reconcile_waits(args: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Tool: arm_wait_group  (M3.4 — autonomous Case continuation)
 # ---------------------------------------------------------------------------
+
 
 def _arm_wait_group(args: dict[str, Any]) -> str:
     """[M3.4 → A104 D2] OPTIONAL delivery filter. Every worker completion already
@@ -1022,7 +1124,8 @@ def _arm_wait_group(args: dict[str, Any]) -> str:
         if not caller:
             return "arm_wait_group: could not resolve your Manager session identity."
         result = _api_request(
-            "POST", f"/api/cases/{urllib.parse.quote(case_id, safe='')}/job-watches/"
+            "POST",
+            f"/api/cases/{urllib.parse.quote(case_id, safe='')}/job-watches/"
             f"{urllib.parse.quote(job_id, safe='')}?{urllib.parse.urlencode({'session_id': caller})}",
         )
         if not result.get("ok"):
@@ -1036,8 +1139,12 @@ def _arm_wait_group(args: dict[str, Any]) -> str:
             "dead": "Inbox delivery ended. Inspect System > Jobs for the result.",
         }.get(state, "")
         return f"Watched job {job_id} on Case {case_id} is {state}. {detail}".strip()
-    group_id = _bounded_text(args.get("wait_group_id"), "wait_group_id", _MAX_ID_CHARS, required=True)
-    condition = (_bounded_text(args.get("condition"), "condition", 16, required=False) or "ANY").upper()
+    group_id = _bounded_text(
+        args.get("wait_group_id"), "wait_group_id", _MAX_ID_CHARS, required=True
+    )
+    condition = (
+        _bounded_text(args.get("condition"), "condition", 16, required=False) or "ANY"
+    ).upper()
     if condition not in ("ANY", "ALL", "NAMED"):
         return f"arm_wait_group: condition must be ANY|ALL|NAMED, got {condition!r}."
     members = args.get("member_task_ids") or []
@@ -1047,9 +1154,7 @@ def _arm_wait_group(args: dict[str, Any]) -> str:
     body = {"wait_group_id": group_id, "condition": condition, "member_task_ids": members}
     result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/wait-group", body)
     if not result.get("ok"):
-        return (
-            f"arm_wait_group did NOT arm on Case {case_id}: {result.get('reason')}."
-        )
+        return f"arm_wait_group did NOT arm on Case {case_id}: {result.get('reason')}."
     if condition == "ANY":
         return (
             f"Recorded wait-group {group_id!r} (ANY) on Case {case_id}: that is already the "
@@ -1065,6 +1170,7 @@ def _arm_wait_group(args: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Tool: get_case  (minimal Case-aware read for the M3.1 vertical slice)
 # ---------------------------------------------------------------------------
+
 
 def _get_case(args: dict[str, Any]) -> str:
     """Read the Manager's Case: status + completion_criteria + current stage.
@@ -1110,6 +1216,7 @@ def _get_case(args: dict[str, Any]) -> str:
 # Tool: get_case_brief  (A54 — durable single-call Case reconstruction)
 # ---------------------------------------------------------------------------
 
+
 def _resume_assignment(args: dict[str, Any]) -> str:
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS)
     assignment_id = _bounded_text(args.get("assignment_id"), "assignment_id", _MAX_ID_CHARS)
@@ -1117,7 +1224,8 @@ def _resume_assignment(args: dict[str, Any]) -> str:
     if not session_id:
         raise ValueError("resume_assignment requires your current Manager identity")
     result = _api_request(
-        "POST", f"/api/cases/{urllib.parse.quote(case_id)}/assignments/"
+        "POST",
+        f"/api/cases/{urllib.parse.quote(case_id)}/assignments/"
         f"{urllib.parse.quote(assignment_id)}/resume?session_id={urllib.parse.quote(session_id)}",
     )
     return f"Assignment {assignment_id} recovery request is {result['status']} in the owning worker's inbox."
@@ -1162,7 +1270,7 @@ def _get_case_brief(args: dict[str, Any]) -> str:
         lines.append(
             f"  • task {w.get('task_id')} — "
             f"{'finished' if w.get('finished') else 'in-flight'}"
-            + (f" outcome={w.get('outcome')!r}" if w.get('finished') else "")
+            + (f" outcome={w.get('outcome')!r}" if w.get("finished") else "")
             + (f" review={rev.get('verdict')!r}" if rev else "")
         )
     if not workers:
@@ -1172,7 +1280,9 @@ def _get_case_brief(args: dict[str, Any]) -> str:
         if assignment.get("job_id"):
             lines.append(f"    Job {assignment['job_id']} ({assignment.get('job_status')})")
         if assignment.get("issue"):
-            lines.append(f"    Recovery: {assignment['issue']}. Use resume_assignment to re-enter the owning worker.")
+            lines.append(
+                f"    Recovery: {assignment['issue']}. Use resume_assignment to re-enter the owning worker."
+            )
         if assignment.get("checkpoint"):
             lines.append(f"    Worker checkpoint: {assignment['checkpoint']}")
         if assignment.get("report"):
@@ -1188,7 +1298,7 @@ def _get_case_brief(args: dict[str, Any]) -> str:
             f"  • {g.get('wait_group_id')} ({g.get('condition')}) over "
             f"{len(g.get('members') or [])} member(s) — "
             f"{'SATISFIED' if g.get('satisfied') else 'waiting'}"
-            + (f", present={g.get('presented_task_ids')}" if g.get('satisfied') else "")
+            + (f", present={g.get('presented_task_ids')}" if g.get("satisfied") else "")
         )
     if not groups:
         lines.append("  (no delivery filters.)")
@@ -1249,13 +1359,14 @@ def _read_session_history(args: dict[str, Any]) -> str:
     if len(out) > _HISTORY_OUTPUT_MAX_CHARS:
         # Keep the most recent tail; tell the Manager to page with a smaller limit.
         marker = "…(older turns omitted to fit — request fewer turns via `limit`)…\n"
-        out = marker + out[-(_HISTORY_OUTPUT_MAX_CHARS - len(marker)):]
+        out = marker + out[-(_HISTORY_OUTPUT_MAX_CHARS - len(marker)) :]
     return out
 
 
 # ---------------------------------------------------------------------------
 # Tool: open_case  (M3.3 — let ONE Manager session own many Cases sequentially)
 # ---------------------------------------------------------------------------
+
 
 def _open_case(args: dict[str, Any]) -> str:
     """Open a NEW Case on the Manager's OWN session (POST /api/cases).
@@ -1295,7 +1406,8 @@ def _open_case(args: dict[str, Any]) -> str:
             "session your identity is always present; call whoami to see it."
         )
     completion_criteria = _bounded_text(
-        args.get("completion_criteria"), "completion_criteria", _MAX_OBJECTIVE_CHARS, required=False)
+        args.get("completion_criteria"), "completion_criteria", _MAX_OBJECTIVE_CHARS, required=False
+    )
 
     body: dict[str, Any] = {"objective": objective, "session_id": session_id}
     if completion_criteria:
@@ -1333,6 +1445,7 @@ def _open_case(args: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Tool: whoami  (caller-only identity — never arbitrary)
 # ---------------------------------------------------------------------------
+
 
 def _whoami(args: dict[str, Any]) -> str:
     """Report the CALLER'S OWN identity and current Case — nothing else.
@@ -1379,9 +1492,13 @@ def _whoami(args: dict[str, Any]) -> str:
         lines.append(f"current_case: (could not resolve: {exc})")
         mine = "_skip_"
     if mine is None:
-        lines.append("current_case: (none — you are not affiliated to any Case yet; open_case to start one)")
+        lines.append(
+            "current_case: (none — you are not affiliated to any Case yet; open_case to start one)"
+        )
     elif mine != "_skip_":
-        lines.append(f"current_case: {mine.get('flow_run_id')} (role={mine.get('role')}, status={mine.get('case_status')})")
+        lines.append(
+            f"current_case: {mine.get('flow_run_id')} (role={mine.get('role')}, status={mine.get('case_status')})"
+        )
     lines.append("Call check_inbox to see what worker completions are waiting for you.")
     return "\n".join(lines)
 
@@ -1389,6 +1506,7 @@ def _whoami(args: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Tool: check_inbox  (the caller's outbox/inbox — what is waiting for ME)
 # ---------------------------------------------------------------------------
+
 
 def _watched_job_wait_lines(jobs: list[dict[str, Any]]) -> list[str]:
     return [
@@ -1440,6 +1558,7 @@ def _check_inbox(args: dict[str, Any]) -> str:
 # Tool: revise_case_contract (owner-attributable interpretation update)
 # ---------------------------------------------------------------------------
 
+
 def _revise_case_contract(args: dict[str, Any]) -> str:
     """Submit an owner-attributable clarification to the active Case contract."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS)
@@ -1454,16 +1573,22 @@ def _revise_case_contract(args: dict[str, Any]) -> str:
     for index, item in enumerate(raw_obligations):
         if not isinstance(item, dict):
             raise ValueError(f"obligations[{index}] must be an object")
-        obligation_id = _bounded_text(item.get("obligation_id"), f"obligations[{index}].obligation_id", 128)
-        requirement = _bounded_text(item.get("requirement"), f"obligations[{index}].requirement", 4096)
+        obligation_id = _bounded_text(
+            item.get("obligation_id"), f"obligations[{index}].obligation_id", 128
+        )
+        requirement = _bounded_text(
+            item.get("requirement"), f"obligations[{index}].requirement", 4096
+        )
         required = item.get("required", True)
         if not isinstance(required, bool):
             raise ValueError(f"obligations[{index}].required must be a boolean")
-        obligations.append({
-            "obligation_id": obligation_id,
-            "requirement": requirement,
-            "required": required,
-        })
+        obligations.append(
+            {
+                "obligation_id": obligation_id,
+                "requirement": requirement,
+                "required": required,
+            }
+        )
     criteria_raw = args.get("completion_criteria", [])
     if not isinstance(criteria_raw, list) or len(criteria_raw) > 32:
         raise ValueError("completion_criteria must contain at most 32 strings")
@@ -1479,7 +1604,10 @@ def _revise_case_contract(args: dict[str, Any]) -> str:
     }
     key_digest = hashlib.sha256(
         json.dumps(
-            {"case_id": case_id, **payload}, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            {"case_id": case_id, **payload},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
         ).encode("utf-8"),
     ).hexdigest()
     response = _api_request(
@@ -1498,6 +1626,7 @@ def _revise_case_contract(args: dict[str, Any]) -> str:
 # Tool: close_case  (the Manager's Decision surface — A37 authoritative close)
 # ---------------------------------------------------------------------------
 
+
 def _close_case(args: dict[str, Any]) -> str:
     """Authoritatively close the Manager's Case via A37 ``close_case``.
 
@@ -1508,7 +1637,9 @@ def _close_case(args: dict[str, Any]) -> str:
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
     outcome = _bounded_text(args.get("outcome"), "outcome", 32, required=False) or "closed"
     continuation_plan = _bounded_text(
-        args.get("continuation_plan"), "continuation_plan", _MAX_OBJECTIVE_CHARS,
+        args.get("continuation_plan"),
+        "continuation_plan",
+        _MAX_OBJECTIVE_CHARS,
         required=True,
     )
     reconciliation = args.get("criteria_reconciliation")
@@ -1553,9 +1684,7 @@ def _record_review(args: dict[str, Any]) -> str:
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
     verdict = _bounded_text(args.get("verdict"), "verdict", 32, required=True)
     if verdict not in _REVIEW_VERDICTS:
-        raise ValueError(
-            f"verdict must be one of {', '.join(_REVIEW_VERDICTS)} (got {verdict!r})"
-        )
+        raise ValueError(f"verdict must be one of {', '.join(_REVIEW_VERDICTS)} (got {verdict!r})")
     reason = _bounded_text(args.get("reason"), "reason", _MAX_OBJECTIVE_CHARS, required=False)
     task_id = _bounded_text(args.get("task_id"), "task_id", _MAX_ID_CHARS, required=False)
 
@@ -1656,9 +1785,7 @@ def _publish_spec(args: dict[str, Any]) -> str:
     body = {"spec_id": spec_id, "body": body_text, "title": title}
     result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/spec", body)
     if not result.get("ok"):
-        return (
-            f"publish_spec did NOT record on Case {case_id}: {result.get('reason')}."
-        )
+        return f"publish_spec did NOT record on Case {case_id}: {result.get('reason')}."
     return (
         f"Authored spec {spec_id!r} on Case {case_id} (durable artifact + spec.authored "
         "event). Next: have a SEPARATE reviewer score it via record_spec_review before decomposing."
@@ -1669,16 +1796,16 @@ def _publish_artifact(args: dict[str, Any]) -> str:
     """[A56/M4] Publish an arbitrary durable artifact (kind/title/uri) onto your Case
     as evidence (an ``artifact`` link + ``artifact.published`` event)."""
     case_id = _bounded_text(args.get("case_id"), "case_id", _MAX_ID_CHARS, required=True)
-    artifact_id = _bounded_text(args.get("artifact_id"), "artifact_id", _MAX_ID_CHARS, required=True)
+    artifact_id = _bounded_text(
+        args.get("artifact_id"), "artifact_id", _MAX_ID_CHARS, required=True
+    )
     kind = _bounded_text(args.get("kind"), "kind", 64, required=False) or "artifact"
     title = _bounded_text(args.get("title"), "title", 512, required=False)
     uri = _bounded_text(args.get("uri"), "uri", _MAX_PATH_CHARS, required=False)
     body = {"artifact_id": artifact_id, "kind": kind, "title": title, "uri": uri}
     result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/artifacts", body)
     if not result.get("ok"):
-        return (
-            f"publish_artifact did NOT record on Case {case_id}: {result.get('reason')}."
-        )
+        return f"publish_artifact did NOT record on Case {case_id}: {result.get('reason')}."
     return f"Published artifact {artifact_id!r} (kind={kind}) on Case {case_id}."
 
 
@@ -1702,11 +1829,13 @@ def _record_spec_review(args: dict[str, Any]) -> str:
     body = {"spec_id": spec_id, "scores": scores, "reason": reason, "reviewer": reviewer}
     result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/spec-review", body)
     if not result.get("ok"):
-        return (
-            f"record_spec_review did NOT record on Case {case_id}: {result.get('reason')}."
-        )
+        return f"record_spec_review did NOT record on Case {case_id}: {result.get('reason')}."
     verdict = result.get("verdict")
-    gate = "UNLOCKS decomposition" if result.get("passed") else "BLOCKS decomposition (fix the spec + re-score)"
+    gate = (
+        "UNLOCKS decomposition"
+        if result.get("passed")
+        else "BLOCKS decomposition (fix the spec + re-score)"
+    )
     return (
         f"Scored spec {spec_id!r} on Case {case_id}: {result.get('total')}/{result.get('max')} "
         f"(threshold {result.get('threshold')}), verdict={verdict!r} — {gate}. "
@@ -1726,7 +1855,9 @@ def _decompose_case(args: dict[str, Any]) -> str:
     spec_id = _bounded_text(args.get("spec_id"), "spec_id", _MAX_ID_CHARS, required=True)
     tasks = args.get("tasks")
     if not isinstance(tasks, list) or not tasks:
-        return "decompose_case requires a non-empty `tasks` list ({task_key, objective, depends_on})."
+        return (
+            "decompose_case requires a non-empty `tasks` list ({task_key, objective, depends_on})."
+        )
     if len(tasks) > 256:
         return "decompose_case: too many tasks (max 256). Under-decompose over over-decompose."
     body = {"spec_id": spec_id, "tasks": tasks}
@@ -1752,6 +1883,7 @@ def _decompose_case(args: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Tool: release_worker  (A48 — the Manager's explicit worker-close decision)
 # ---------------------------------------------------------------------------
+
 
 def _release_worker(args: dict[str, Any]) -> str:
     """Close exactly ONE named worker session when the Manager decides it is done.
@@ -1841,17 +1973,53 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "objective": {"type": "string", "description": "The bounded task for the worker (becomes the instruction description). Ground it; do not overstate scope."},
-                "expected_deliverable": {"type": "string", "maxLength": 2000, "description": "Required for work that yields across turns or detached jobs. Describe the final findings or artifact expected. Requires case_id."},
-                "operation_id": {"type": "string", "maxLength": 128, "description": "Stable identifier for this durable dispatch. Reuse it when retrying the same dispatch."},
-                "session_id": {"type": "string", "description": "Existing worker session to run in. Omit to open a NEW observable worker session (when cwd is given)."},
-                "cwd": {"type": "string", "description": "Working directory / repo path. Pass it (typically your Case's repo) so a real, openable worker session can be opened; without it the dispatch falls back to a sessionless one-off. RESOLVED ON THE TARGET NODE'S filesystem (see node_id) — a path that exists on your node but not on the gateway host requires node_id set to the node that actually holds the repo."},
-                "files": {"type": "array", "items": {"type": "string"}, "description": "Target files to focus the worker on (optional)."},
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id. Pass it to make the worker JOIN this Case (member task, shared membership) instead of spawning a child Case — the M3.1 default. Worker completion leaves the Case OPEN."},
-                "node_id": {"type": "string", "description": "Node to pin the NEW worker session to: the worker boots on THIS node and cwd is resolved on ITS filesystem, so pin the node that actually holds the repo (e.g. a node worker so the session survives a gateway restart). Pass the node's EXACT registered node_id — use `list_nodes` to discover valid online carriers (the OS hostname is NOT the carrier id). SHORTCUT: pass 'local' (or 'here'/'this'/'self') to auto-resolve the registered carrier for the node you are on — no need to hand-pass the mesh id. If you pass an id that is not an online managed-capable carrier, the error now LISTS the valid online carriers for your backend. OMIT ONLY if the repo lives on the gateway host itself: omitting routes the worker to the gateway host (__local__ — NOT the Manager's own node), where the gateway validates cwd against its own allowed_root and rejects a missing/outside path up front with invalid_repo_path. (A pinned remote node skips that up-front check — a bad cwd there surfaces at the worker's first turn instead.)"},
-                "role": {"type": "string", "description": "Set to 'worker' to boot the NEW worker session with the canonical Worker role (worker.md identity + worker tools). Omit for a legacy tier-0 worker. Only applies when a new session is opened (with cwd); it cannot retro-stamp a reused session_id."},
-                "model": {"type": "string", "description": "REQUIRED when opening a NEW worker session (cwd with no session_id): explicitly choose the task-fit boot model. Use 'haiku' for narrow/easy-to-verify work, 'sonnet' for most bounded implementation and fixes, and 'opus' for architecture, high-risk, security-sensitive, or ambiguous work. The choice is sent only to session creation. Ignored when a session_id is reused because that worker keeps its boot model."},
-                "parent_flow_run_id": {"type": "string", "description": "Use ONLY for a genuine child-CASE lineage edge (child→parent in /api/flows). To keep the worker inside the Manager's Case, use case_id instead."},
+                "objective": {
+                    "type": "string",
+                    "description": "The bounded task for the worker (becomes the instruction description). Ground it; do not overstate scope.",
+                },
+                "expected_deliverable": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "description": "Required for work that yields across turns or detached jobs. Describe the final findings or artifact expected. Requires case_id.",
+                },
+                "operation_id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Stable identifier for this durable dispatch. Reuse it when retrying the same dispatch.",
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Existing worker session to run in. Omit to open a NEW observable worker session (when cwd is given).",
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Working directory / repo path. Pass it (typically your Case's repo) so a real, openable worker session can be opened; without it the dispatch falls back to a sessionless one-off. RESOLVED ON THE TARGET NODE'S filesystem (see node_id) — a path that exists on your node but not on the gateway host requires node_id set to the node that actually holds the repo.",
+                },
+                "files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Target files to focus the worker on (optional).",
+                },
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id. Pass it to make the worker JOIN this Case (member task, shared membership) instead of spawning a child Case — the M3.1 default. Worker completion leaves the Case OPEN.",
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Node to pin the NEW worker session to: the worker boots on THIS node and cwd is resolved on ITS filesystem, so pin the node that actually holds the repo (e.g. a node worker so the session survives a gateway restart). Pass the node's EXACT registered node_id — use `list_nodes` to discover valid online carriers (the OS hostname is NOT the carrier id). SHORTCUT: pass 'local' (or 'here'/'this'/'self') to auto-resolve the registered carrier for the node you are on — no need to hand-pass the mesh id. If you pass an id that is not an online managed-capable carrier, the error now LISTS the valid online carriers for your backend. OMIT ONLY if the repo lives on the gateway host itself: omitting routes the worker to the gateway host (__local__ — NOT the Manager's own node), where the gateway validates cwd against its own allowed_root and rejects a missing/outside path up front with invalid_repo_path. (A pinned remote node skips that up-front check — a bad cwd there surfaces at the worker's first turn instead.)",
+                },
+                "role": {
+                    "type": "string",
+                    "description": "Set to 'worker' to boot the NEW worker session with the canonical Worker role (worker.md identity + worker tools). Omit for a legacy tier-0 worker. Only applies when a new session is opened (with cwd); it cannot retro-stamp a reused session_id.",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "REQUIRED when opening a NEW worker session (cwd with no session_id): explicitly choose the task-fit boot model. Use 'haiku' for narrow/easy-to-verify work, 'sonnet' for most bounded implementation and fixes, and 'opus' for architecture, high-risk, security-sensitive, or ambiguous work. The choice is sent only to session creation. Ignored when a session_id is reused because that worker keeps its boot model.",
+                },
+                "parent_flow_run_id": {
+                    "type": "string",
+                    "description": "Use ONLY for a genuine child-CASE lineage edge (child→parent in /api/flows). To keep the worker inside the Manager's Case, use case_id instead.",
+                },
             },
             "required": ["objective"],
         },
@@ -1870,7 +2038,10 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "description": "Optional backend (e.g. 'claude') to filter to carriers that registered it as managed-capable."},
+                "backend": {
+                    "type": "string",
+                    "description": "Optional backend (e.g. 'claude') to filter to carriers that registered it as managed-capable.",
+                },
             },
         },
     },
@@ -1890,10 +2061,22 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "objective": {"type": "string", "description": "The objective for the new Case. Ground it; do not overstate scope."},
-                "session_id": {"type": "string", "description": "OPTIONAL and normally omitted: your Case is opened on YOUR OWN session, resolved automatically from your identity. If passed it MUST equal your own session id — any other id is refused (a Case can never be opened on another agent's session)."},
-                "completion_criteria": {"type": "string", "description": "The checkable done-gate close_case will require (e.g. 'tests green; diff reviewed; PR opened')."},
-                "round_cap": {"type": "integer", "description": "Optional autonomous-continuation backstop: the MAX number of Wake-Dispatcher re-entries (completion wakes) before the Case escalates instead of looping. A safety bound, not a tuning knob — set a small value (e.g. 6-10) for a live autonomous run. Omit to use the engine default (50)."},
+                "objective": {
+                    "type": "string",
+                    "description": "The objective for the new Case. Ground it; do not overstate scope.",
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "OPTIONAL and normally omitted: your Case is opened on YOUR OWN session, resolved automatically from your identity. If passed it MUST equal your own session id — any other id is refused (a Case can never be opened on another agent's session).",
+                },
+                "completion_criteria": {
+                    "type": "string",
+                    "description": "The checkable done-gate close_case will require (e.g. 'tests green; diff reviewed; PR opened').",
+                },
+                "round_cap": {
+                    "type": "integer",
+                    "description": "Optional autonomous-continuation backstop: the MAX number of Wake-Dispatcher re-entries (completion wakes) before the Case escalates instead of looping. A safety bound, not a tuning knob — set a small value (e.g. 6-10) for a live autonomous run. Omit to use the engine default (50).",
+                },
             },
             "required": ["objective"],
         },
@@ -1915,9 +2098,12 @@ _TOOLS = [
                 "expected_revision": {"type": "integer", "minimum": 1},
                 "interpretation": {"type": "string", "minLength": 1, "maxLength": 65536},
                 "obligations": {
-                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
                     "items": {
-                        "type": "object", "additionalProperties": False,
+                        "type": "object",
+                        "additionalProperties": False,
                         "properties": {
                             "obligation_id": {"type": "string", "minLength": 1, "maxLength": 128},
                             "requirement": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -1927,7 +2113,9 @@ _TOOLS = [
                     },
                 },
                 "completion_criteria": {
-                    "type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 4096},
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {"type": "string", "maxLength": 4096},
                 },
             },
             "required": ["case_id", "expected_revision", "interpretation", "obligations"],
@@ -1968,7 +2156,10 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Case (flow_run) id to inspect — the Manager's own case."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Case (flow_run) id to inspect — the Manager's own case.",
+                },
             },
             "required": ["case_id"],
         },
@@ -1998,7 +2189,10 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Case (flow_run) id to reconstruct — the Manager's own case."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Case (flow_run) id to reconstruct — the Manager's own case.",
+                },
             },
             "required": ["case_id"],
         },
@@ -2016,8 +2210,14 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "session_id": {"type": "string", "description": "The session whose conversation to read (e.g. the session you were forked from)."},
-                "limit": {"type": "number", "description": f"Most recent N turns to return (default {_HISTORY_TURNS_DEFAULT}, max {_HISTORY_TURNS_MAX})."},
+                "session_id": {
+                    "type": "string",
+                    "description": "The session whose conversation to read (e.g. the session you were forked from).",
+                },
+                "limit": {
+                    "type": "number",
+                    "description": f"Most recent N turns to return (default {_HISTORY_TURNS_DEFAULT}, max {_HISTORY_TURNS_MAX}).",
+                },
             },
             "required": ["session_id"],
         },
@@ -2036,15 +2236,21 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Case (flow_run) id to close — the Manager's own case."},
-                "outcome": {"type": "string", "description": "Terminal status: 'closed' (default) or 'cancelled'."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Case (flow_run) id to close — the Manager's own case.",
+                },
+                "outcome": {
+                    "type": "string",
+                    "description": "Terminal status: 'closed' (default) or 'cancelled'.",
+                },
                 "continuation_plan": {
                     "type": "string",
                     "description": "Required closeout handoff: next jobs to dispatch, monitoring/follow-up, research forks/hypotheses, or named existing jobs that remain the priority, with a short reason.",
                 },
                 "criteria_reconciliation": {
                     "type": "array",
-                    "description": "Optional list reconciling each completion criterion. Each entry needs a \"status\": e.g. [{\"criterion\":\"tests green\",\"status\":\"met\"}] or [{\"criterion\":\"docs updated\",\"status\":\"waived\",\"reason\":\"out of scope\"}]. A boolean \"met\" is NOT accepted — the Case will refuse to close.",
+                    "description": 'Optional list reconciling each completion criterion. Each entry needs a "status": e.g. [{"criterion":"tests green","status":"met"}] or [{"criterion":"docs updated","status":"waived","reason":"out of scope"}]. A boolean "met" is NOT accepted — the Case will refuse to close.',
                     "items": {"type": "object"},
                 },
             },
@@ -2067,10 +2273,23 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Case (flow_run) id being reviewed — the Manager's own case."},
-                "verdict": {"type": "string", "enum": list(_REVIEW_VERDICTS), "description": "The review verdict: accepted | rework_requested | waived."},
-                "reason": {"type": "string", "description": "Optional short note explaining the verdict (required in spirit for a waive)."},
-                "task_id": {"type": "string", "description": "The worker task_id this verdict is about (from dispatch_worker / the wake's 'Finished since your last turn' list). Tag it so the harness treats this finish as consumed and won't re-surface it as a redundant wake."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Case (flow_run) id being reviewed — the Manager's own case.",
+                },
+                "verdict": {
+                    "type": "string",
+                    "enum": list(_REVIEW_VERDICTS),
+                    "description": "The review verdict: accepted | rework_requested | waived.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional short note explaining the verdict (required in spirit for a waive).",
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "The worker task_id this verdict is about (from dispatch_worker / the wake's 'Finished since your last turn' list). Tag it so the harness treats this finish as consumed and won't re-surface it as a redundant wake.",
+                },
             },
             "required": ["case_id", "verdict"],
         },
@@ -2090,15 +2309,24 @@ _TOOLS = [
                 "case_id": {"type": "string"},
                 "submission_id": {"type": "string", "maxLength": 128},
                 "obligation_id": {"type": "string", "maxLength": 128},
-                "task_id": {"type": "string", "maxLength": 128, "description": "The current turn_id from the durable assignment context."},
+                "task_id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "The current turn_id from the durable assignment context.",
+                },
                 "claims": {
-                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
                     "items": {
-                        "type": "object", "additionalProperties": False,
+                        "type": "object",
+                        "additionalProperties": False,
                         "properties": {
                             "claim": {"type": "string", "minLength": 1, "maxLength": 4096},
                             "evidence_refs": {
-                                "type": "array", "minItems": 1, "maxItems": 64,
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 64,
                                 "items": {"type": "string", "minLength": 1, "maxLength": 500},
                             },
                         },
@@ -2131,10 +2359,22 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "The task_id returned by dispatch_worker."},
-                "flow_run_id": {"type": "string", "description": "The flow_run id. REQUIRED (alongside task_id) for a worker joined into your Case — pass your own case_id. Optional otherwise (skips task->flow resolution)."},
-                "timeout": {"type": "number", "description": f"Max seconds to wait (default {int(_WAIT_TIMEOUT_DEFAULT)}, max {int(_WAIT_TIMEOUT_MAX)})."},
-                "poll_interval": {"type": "number", "description": f"Seconds between polls (default {int(_POLL_INTERVAL_DEFAULT)}, min {int(_POLL_INTERVAL_MIN)})."},
+                "task_id": {
+                    "type": "string",
+                    "description": "The task_id returned by dispatch_worker.",
+                },
+                "flow_run_id": {
+                    "type": "string",
+                    "description": "The flow_run id. REQUIRED (alongside task_id) for a worker joined into your Case — pass your own case_id. Optional otherwise (skips task->flow resolution).",
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": f"Max seconds to wait (default {int(_WAIT_TIMEOUT_DEFAULT)}, max {int(_WAIT_TIMEOUT_MAX)}).",
+                },
+                "poll_interval": {
+                    "type": "number",
+                    "description": f"Seconds between polls (default {int(_POLL_INTERVAL_DEFAULT)}, min {int(_POLL_INTERVAL_MIN)}).",
+                },
             },
         },
     },
@@ -2149,7 +2389,10 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id whose outstanding worker waits to reconcile."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id whose outstanding worker waits to reconcile.",
+                },
             },
             "required": ["case_id"],
         },
@@ -2166,11 +2409,27 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id the group belongs to."},
-                "job_id": {"type": "string", "description": "The detached job ID returned by watch_job. Supply only case_id with this field."},
-                "wait_group_id": {"type": "string", "description": "A name for this group (e.g. 'batch-1'). Arming the same group id again is idempotent."},
-                "condition": {"type": "string", "description": "ANY | ALL | NAMED. Default ANY (good for a single worker or 'wake me on each completion')."},
-                "member_task_ids": {"type": "array", "items": {"type": "string"}, "description": "The dispatched worker task_ids that make up the group."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id the group belongs to.",
+                },
+                "job_id": {
+                    "type": "string",
+                    "description": "The detached job ID returned by watch_job. Supply only case_id with this field.",
+                },
+                "wait_group_id": {
+                    "type": "string",
+                    "description": "A name for this group (e.g. 'batch-1'). Arming the same group id again is idempotent.",
+                },
+                "condition": {
+                    "type": "string",
+                    "description": "ANY | ALL | NAMED. Default ANY (good for a single worker or 'wake me on each completion').",
+                },
+                "member_task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The dispatched worker task_ids that make up the group.",
+                },
             },
             "required": ["case_id"],
         },
@@ -2187,9 +2446,18 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id the spec belongs to."},
-                "spec_id": {"type": "string", "description": "A stable id for this spec (e.g. 'spec-feature-x')."},
-                "body": {"type": "string", "description": "The authored spec text (draft_packet structure)."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id the spec belongs to.",
+                },
+                "spec_id": {
+                    "type": "string",
+                    "description": "A stable id for this spec (e.g. 'spec-feature-x').",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "The authored spec text (draft_packet structure).",
+                },
                 "title": {"type": "string", "description": "Optional short title for the spec."},
             },
             "required": ["case_id", "spec_id", "body"],
@@ -2206,9 +2474,15 @@ _TOOLS = [
             "properties": {
                 "case_id": {"type": "string", "description": "The Manager's OWN Case id."},
                 "artifact_id": {"type": "string", "description": "A stable id for the artifact."},
-                "kind": {"type": "string", "description": "Free label for the artifact kind (default 'artifact')."},
+                "kind": {
+                    "type": "string",
+                    "description": "Free label for the artifact kind (default 'artifact').",
+                },
                 "title": {"type": "string", "description": "Optional short title."},
-                "uri": {"type": "string", "description": "Optional pointer (path/URL) to the artifact body."},
+                "uri": {
+                    "type": "string",
+                    "description": "Optional pointer (path/URL) to the artifact body.",
+                },
             },
             "required": ["case_id", "artifact_id"],
         },
@@ -2226,15 +2500,24 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Case id whose spec is being scored."},
-                "spec_id": {"type": "string", "description": "The spec id being scored (from publish_spec)."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Case id whose spec is being scored.",
+                },
+                "spec_id": {
+                    "type": "string",
+                    "description": "The spec id being scored (from publish_spec).",
+                },
                 "scores": {
                     "type": "object",
                     "description": "Map each rubric dimension to an integer 0-2.",
                     "properties": {d: {"type": "integer"} for d in _SPEC_REVIEW_DIMENSIONS},
                 },
                 "reason": {"type": "string", "description": "Optional note explaining the score."},
-                "reviewer": {"type": "string", "description": "The reviewing seat (should differ from the author)."},
+                "reviewer": {
+                    "type": "string",
+                    "description": "The reviewing seat (should differ from the author).",
+                },
             },
             "required": ["case_id", "spec_id", "scores"],
         },
@@ -2252,8 +2535,14 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id to decompose."},
-                "spec_id": {"type": "string", "description": "The APPROVED spec id (must have a passing spec-review)."},
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id to decompose.",
+                },
+                "spec_id": {
+                    "type": "string",
+                    "description": "The APPROVED spec id (must have a passing spec-review).",
+                },
                 "tasks": {
                     "type": "array",
                     "description": "The DAG nodes.",
@@ -2279,8 +2568,14 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "session_id": {"type": "string", "description": "The worker session id to close (from dispatch_worker). Exactly this session is closed — nothing else."},
-                "case_id": {"type": "string", "description": "The Manager's OWN Case id. Used to verify the target is a worker session joined to YOUR Case before closing — a session that is unknown, not a worker, or a member of a different Case is refused."},
+                "session_id": {
+                    "type": "string",
+                    "description": "The worker session id to close (from dispatch_worker). Exactly this session is closed — nothing else.",
+                },
+                "case_id": {
+                    "type": "string",
+                    "description": "The Manager's OWN Case id. Used to verify the target is a worker session joined to YOUR Case before closing — a session that is unknown, not a worker, or a member of a different Case is refused.",
+                },
             },
             "required": ["session_id", "case_id"],
         },
@@ -2315,6 +2610,7 @@ _TOOL_IMPLS = {
 # MCP protocol — JSON-RPC 2.0 over stdio  (identical shape to mcp_jobs.py)
 # ---------------------------------------------------------------------------
 
+
 def _send(obj: dict[str, Any]) -> None:
     print(json.dumps(obj), flush=True)
 
@@ -2332,11 +2628,14 @@ def _dispatch(req: dict[str, Any]) -> None:
     id_: Any | None = req.get("id")
 
     if method == "initialize":
-        _reply(id_, {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "manager", "version": "1.0.0"},
-        })
+        _reply(
+            id_,
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "manager", "version": "1.0.0"},
+            },
+        )
 
     elif method in ("notifications/initialized", "notifications/cancelled"):
         pass  # fire-and-forget
@@ -2357,10 +2656,13 @@ def _dispatch(req: dict[str, Any]) -> None:
             _reply(id_, {"content": [{"type": "text", "text": text}]})
         except Exception as exc:  # noqa: BLE001 — surface as an MCP tool error, never crash
             print(f"[mcp_manager] {name} failed: {exc}", file=sys.stderr, flush=True)
-            _reply(id_, {
-                "content": [{"type": "text", "text": f"Error in {name}: {exc}"}],
-                "isError": True,
-            })
+            _reply(
+                id_,
+                {
+                    "content": [{"type": "text", "text": f"Error in {name}: {exc}"}],
+                    "isError": True,
+                },
+            )
 
     else:
         if id_ is not None:

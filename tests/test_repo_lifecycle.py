@@ -1,4 +1,5 @@
 """Regression coverage for the deterministic repo lifecycle audit."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -20,7 +21,9 @@ def _module():
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(("git", *args), cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ("git", *args), cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -117,7 +120,9 @@ def test_missing_worktree_registration_is_pruned(tmp_path: Path) -> None:
     _git(repo, "worktree", "add", "-q", "--detach", str(gone), "main")
     _git(repo, "worktree", "remove", str(gone))
     (repo / ".git" / "worktrees" / "wt-gone").mkdir(parents=True, exist_ok=True)
-    (repo / ".git" / "worktrees" / "wt-gone" / "gitdir").write_text(str(gone / ".git"), encoding="utf-8")
+    (repo / ".git" / "worktrees" / "wt-gone" / "gitdir").write_text(
+        str(gone / ".git"), encoding="utf-8"
+    )
     module = _module_for(repo, {})
 
     report = module.collect()

@@ -43,22 +43,25 @@ Orchestrator reaper (``_reap_lost_carriers``) + delivery:
 Deleted with A104: R20 (reaper inert when CASE_COMPLETION_OUTBOX_ENABLED is OFF) —
 the reaper is no longer flag- or mode-gated (requested children, any Case).
 """
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone, UTC
-from typing import Any, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
-
 from tests.inbox_seed import seed_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401 — autouse fixtures
-    _drive, _env, _fresh_allowance, _wakes,
+    _drive,
+    _env,
+    _fresh_allowance,
+    _wakes,
 )
-from tests.test_case_continuation import _FakeOrch, _FakeStore, _FakeSession
+from tests.test_case_continuation import _FakeOrch, _FakeSession, _FakeStore
 from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401
 
 
@@ -96,7 +99,12 @@ def _seed_lost_child(
     ``claimed_at`` is ``age_sec`` in the past and ``claimed_by`` is (by default) a
     node that does not exist ⇒ 'node_missing'."""
     seed_child(
-        db, case_id, task_id, requester=requester, status=status, token=token,
+        db,
+        case_id,
+        task_id,
+        requester=requester,
+        status=status,
+        token=token,
         link=link_as_child,
     )
     conn = db._conn()
@@ -109,15 +117,23 @@ def _seed_lost_child(
 
 
 def _inbox_rows(db: MeshDB, case_id: str) -> list[dict[str, Any]]:
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM agent_inbox WHERE case_id = ? ORDER BY about_task_id",
-        (case_id,),
-    ).fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute(
+            "SELECT * FROM agent_inbox WHERE case_id = ? ORDER BY about_task_id",
+            (case_id,),
+        )
+        .fetchall()
+    ]
 
 
 def _status(db: MeshDB, task_id: str) -> str:
-    return db._conn().execute(
-        "SELECT status FROM mesh_tasks WHERE id = ?", (task_id,)).fetchone()["status"]
+    return (
+        db._conn()
+        .execute("SELECT status FROM mesh_tasks WHERE id = ?", (task_id,))
+        .fetchone()["status"]
+    )
 
 
 def _reap(orch, db) -> int:
@@ -199,8 +215,11 @@ def test_R10_synth_writes_exactly_one_inbox_message(tmp_path, monkeypatch):
     assert rows[0]["recipient_session_id"] == "mgr-sess"
     assert rows[0]["outcome"] == "failed"
     assert rows[0]["state"] == "pending"
-    t = db._conn().execute(
-        "SELECT status, error_class, effects_state FROM mesh_tasks WHERE id='w1'").fetchone()
+    t = (
+        db._conn()
+        .execute("SELECT status, error_class, effects_state FROM mesh_tasks WHERE id='w1'")
+        .fetchone()
+    )
     assert t["status"] == "failed"
     assert t["error_class"] == "carrier_lost"
     assert t["effects_state"] == "pending"
@@ -267,8 +286,10 @@ def test_R20b_long_running_child_of_a_live_carrier_is_never_reaped(tmp_path, mon
     _seed_lost_child(db, "w1", case_id, claimed_by="node-A", claimer_incarnation=inc, age_sec=7200)
     live = {"active_tasks": ["w1"], "active_task_details": {"w1": {"started_at": _stale_ts(7200)}}}
     conn = db._conn()
-    conn.execute("UPDATE nodes SET live_state = ?, live_state_updated_at = ? WHERE node_id = 'node-A'",
-                 (json.dumps(live), _stale_ts(0)))
+    conn.execute(
+        "UPDATE nodes SET live_state = ?, live_state_updated_at = ? WHERE node_id = 'node-A'",
+        (json.dumps(live), _stale_ts(0)),
+    )
     conn.commit()
     orch = _FakeOrch(_FakeStore(_FakeSession("mgr-sess")))
     assert _reap(orch, db) == 0
@@ -284,7 +305,11 @@ def test_R21_reaper_synthesizes_then_drain_wakes_once_and_fences_late(tmp_path, 
     assert _reap(o, db) == 1
     assert "case_worker_carrier_reaped" in o.events
     (msg,) = _inbox_rows(db, case_id)
-    assert (msg["recipient_session_id"], msg["outcome"], msg["state"]) == ("sess-1", "failed", "pending")
+    assert (msg["recipient_session_id"], msg["outcome"], msg["state"]) == (
+        "sess-1",
+        "failed",
+        "pending",
+    )
 
     # The real Wake-Dispatcher wakes the requester EXACTLY ONCE, presenting the
     # reaped child; the wake's completion acks the message.

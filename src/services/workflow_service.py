@@ -20,9 +20,8 @@ to record a workflow step; consumers render the resulting events from the stream
 to the existing ``<backend>_finished`` events already emitted by the orchestrator
 (§2); re-emitting them would duplicate the stream.
 """
-from __future__ import annotations
 
-from typing import Optional
+from __future__ import annotations
 
 from src.core import observability
 from src.services.session_service import CommandResult
@@ -35,11 +34,15 @@ EVENT_HANDOFF_CREATED = "handoff.created"
 EVENT_APPROVAL_REQUESTED = "approval.requested"
 EVENT_APPROVAL_GRANTED = "approval.granted"
 
-WORKFLOW_EVENTS = frozenset({
-    EVENT_REVIEW_REQUESTED, EVENT_REVIEW_COMPLETED,
-    EVENT_HANDOFF_CREATED,
-    EVENT_APPROVAL_REQUESTED, EVENT_APPROVAL_GRANTED,
-})
+WORKFLOW_EVENTS = frozenset(
+    {
+        EVENT_REVIEW_REQUESTED,
+        EVENT_REVIEW_COMPLETED,
+        EVENT_HANDOFF_CREATED,
+        EVENT_APPROVAL_REQUESTED,
+        EVENT_APPROVAL_GRANTED,
+    }
+)
 
 # Approval outcomes carried as a field on approval.granted (granted=False = denied).
 _VALID_REVIEW_VERDICTS = frozenset({"approved", "changes_requested", "rejected"})
@@ -54,78 +57,109 @@ class WorkflowService:
     ``CommandResult`` whose ``reason`` is a stable code on rejection.
     """
 
-    def review_requested(self, *, session_id: str,
-                         task_id: str | None = None,
-                         reviewer: str = "", note: str = "") -> CommandResult:
+    def review_requested(
+        self, *, session_id: str, task_id: str | None = None, reviewer: str = "", note: str = ""
+    ) -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
-        self._emit(EVENT_REVIEW_REQUESTED, session_id=session_id, task_id=task_id,
-                   reviewer=reviewer, note=note)
+        self._emit(
+            EVENT_REVIEW_REQUESTED,
+            session_id=session_id,
+            task_id=task_id,
+            reviewer=reviewer,
+            note=note,
+        )
         return CommandResult(True)
 
-    def review_completed(self, *, session_id: str,
-                        verdict: str,
-                        task_id: str | None = None,
-                        reviewer: str = "", note: str = "") -> CommandResult:
+    def review_completed(
+        self,
+        *,
+        session_id: str,
+        verdict: str,
+        task_id: str | None = None,
+        reviewer: str = "",
+        note: str = "",
+    ) -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
         if verdict not in _VALID_REVIEW_VERDICTS:
             return CommandResult(False, reason="invalid_verdict")
-        self._emit(EVENT_REVIEW_COMPLETED, session_id=session_id, task_id=task_id,
-                   verdict=verdict, reviewer=reviewer, note=note)
+        self._emit(
+            EVENT_REVIEW_COMPLETED,
+            session_id=session_id,
+            task_id=task_id,
+            verdict=verdict,
+            reviewer=reviewer,
+            note=note,
+        )
         return CommandResult(True)
 
-    def handoff_created(self, *, session_id: str,
-                       to: str,
-                       task_id: str | None = None,
-                       reason: str = "") -> CommandResult:
+    def handoff_created(
+        self, *, session_id: str, to: str, task_id: str | None = None, reason: str = ""
+    ) -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
         if not to:
             return CommandResult(False, reason="missing_handoff_target")
-        self._emit(EVENT_HANDOFF_CREATED, session_id=session_id, task_id=task_id,
-                   to=to, handoff_reason=reason)
+        self._emit(
+            EVENT_HANDOFF_CREATED,
+            session_id=session_id,
+            task_id=task_id,
+            to=to,
+            handoff_reason=reason,
+        )
         return CommandResult(True)
 
-    def approval_requested(self, *, session_id: str,
-                          action: str,
-                          task_id: str | None = None,
-                          requested_by: str = "") -> CommandResult:
+    def approval_requested(
+        self, *, session_id: str, action: str, task_id: str | None = None, requested_by: str = ""
+    ) -> CommandResult:
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
         if not action:
             return CommandResult(False, reason="missing_action")
-        self._emit(EVENT_APPROVAL_REQUESTED, session_id=session_id, task_id=task_id,
-                   action=action, requested_by=requested_by)
+        self._emit(
+            EVENT_APPROVAL_REQUESTED,
+            session_id=session_id,
+            task_id=task_id,
+            action=action,
+            requested_by=requested_by,
+        )
         return CommandResult(True)
 
-    def approval_granted(self, *, session_id: str,
-                        action: str,
-                        granted: bool = True,
-                        task_id: str | None = None,
-                        approver: str = "") -> CommandResult:
+    def approval_granted(
+        self,
+        *,
+        session_id: str,
+        action: str,
+        granted: bool = True,
+        task_id: str | None = None,
+        approver: str = "",
+    ) -> CommandResult:
         """Record an approval decision. ``granted=False`` records a denial on the
         same event (with ``granted: false``) so both outcomes share one name."""
         if not session_id:
             return CommandResult(False, reason="missing_session_id")
         if not action:
             return CommandResult(False, reason="missing_action")
-        self._emit(EVENT_APPROVAL_GRANTED, session_id=session_id, task_id=task_id,
-                   action=action, granted=bool(granted), approver=approver)
+        self._emit(
+            EVENT_APPROVAL_GRANTED,
+            session_id=session_id,
+            task_id=task_id,
+            action=action,
+            granted=bool(granted),
+            approver=approver,
+        )
         return CommandResult(True)
 
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _emit(name: str, *, session_id: str, task_id: str | None,
-              **fields) -> None:
+    def _emit(name: str, *, session_id: str, task_id: str | None, **fields) -> None:
         """Emit one workflow event correlated to the session/task.
 
         Uses log_context so the envelope carries session_id/task_id even though
         emit_event also takes them explicitly — keeping the correlation discipline
         identical to the orchestrator's emitters.
         """
-        with observability.log_context(session_id=session_id,
-                                       task_id=task_id or ""):
-            observability.emit_event(name, session_id=session_id,
-                                     task_id=task_id, **fields)
+        with observability.log_context(session_id=session_id, task_id=task_id or ""):
+            observability.emit_event(name, session_id=session_id, task_id=task_id, **fields)

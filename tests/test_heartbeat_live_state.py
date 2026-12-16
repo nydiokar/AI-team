@@ -8,10 +8,8 @@ NodeInfo.to_dict() and GET /nodes.
 import json
 import uuid
 
-import pytest
-
 from src.control.db import MeshDB
-from src.control.node_registry import NodeInfo, NodeCapabilities, NodeRegistry
+from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
 
 
 def _node_id() -> str:
@@ -119,14 +117,17 @@ def test_node_info_to_dict_includes_live_state():
 
 def test_heartbeat_endpoint_accepts_live_state(tmp_path):
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "hb_live.db")
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old:
         old.close()
 
     try:
+        import src.control.node_registry as reg_mod
         from src.control.task_server import (
             HeartbeatPayload,
             LiveStatePayload,
@@ -135,28 +136,32 @@ def test_heartbeat_endpoint_accepts_live_state(tmp_path):
             node_heartbeat,
             register_node,
         )
-        import src.control.node_registry as reg_mod
+
         reg_mod._registry = None  # fresh registry for this test
 
         nid = _node_id()
-        register_node(NodeRegisterPayload(
-            node_id=nid,
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
-        ))
+        register_node(
+            NodeRegisterPayload(
+                node_id=nid,
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
+            )
+        )
 
-        resp = node_heartbeat(HeartbeatPayload(
-            node_id=nid,
-            live_state=LiveStatePayload(
-                active_tasks=["task_abc"],
-                active_task_details={"task_abc": {"session_id": "session_abc"}},
-                slots_used=1,
-                slots_total=2,
-                canary=True,
-                queue_depth=3,
-            ),
-        ))
+        resp = node_heartbeat(
+            HeartbeatPayload(
+                node_id=nid,
+                live_state=LiveStatePayload(
+                    active_tasks=["task_abc"],
+                    active_task_details={"task_abc": {"session_id": "session_abc"}},
+                    slots_used=1,
+                    slots_total=2,
+                    canary=True,
+                    queue_depth=3,
+                ),
+            )
+        )
         assert resp["status"] == "ok"
 
         node = reg_mod.get_registry().get(nid)
@@ -177,14 +182,17 @@ def test_heartbeat_endpoint_accepts_live_state(tmp_path):
 def test_heartbeat_endpoint_backward_compatible(tmp_path):
     """Old workers sending only node_id still work — live_state defaults to None."""
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "hb_compat.db")
     import src.control.db as db_mod
+
     old = db_mod._db_instance
     db_mod._db_instance = None
     if old:
         old.close()
 
     try:
+        import src.control.node_registry as reg_mod
         from src.control.task_server import (
             HeartbeatPayload,
             NodeRegisterPayload,
@@ -192,16 +200,18 @@ def test_heartbeat_endpoint_backward_compatible(tmp_path):
             node_heartbeat,
             register_node,
         )
-        import src.control.node_registry as reg_mod
+
         reg_mod._registry = None
 
         nid = _node_id()
-        register_node(NodeRegisterPayload(
-            node_id=nid,
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
-        ))
+        register_node(
+            NodeRegisterPayload(
+                node_id=nid,
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
+            )
+        )
 
         # Old-style heartbeat with only node_id
         resp = node_heartbeat(HeartbeatPayload(node_id=nid))
@@ -218,6 +228,7 @@ def test_heartbeat_endpoint_backward_compatible(tmp_path):
 def test_heartbeat_does_not_run_mesh_health_aggregation(tmp_path, monkeypatch):
     """Liveness acknowledgement must not wait on aggregate telemetry work."""
     from config import config as cfg
+
     cfg.mesh.db_path = str(tmp_path / "hb_no_aggregation.db")
     import src.control.db as db_mod
     import src.control.node_registry as reg_mod
@@ -236,12 +247,14 @@ def test_heartbeat_does_not_run_mesh_health_aggregation(tmp_path, monkeypatch):
     reg_mod._registry = None
     try:
         node_id = _node_id()
-        register_node(NodeRegisterPayload(
-            node_id=node_id,
-            tailscale_ip="127.0.0.1",
-            api_port=9001,
-            capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
-        ))
+        register_node(
+            NodeRegisterPayload(
+                node_id=node_id,
+                tailscale_ip="127.0.0.1",
+                api_port=9001,
+                capabilities=_Capabilities(backends=["claude"], max_concurrent=2),
+            )
+        )
         db = db_mod.get_db()
         assert db is not None
         monkeypatch.setattr(

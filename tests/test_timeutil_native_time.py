@@ -10,8 +10,9 @@ These lock the invariants:
   * `parse_iso()` tolerates legacy naive rows (reads them as local, returns aware).
   * the Telegram "time ago"/render helpers no longer raise on a UTC-aware value.
 """
+
 import time
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 from src.core.timeutil import now_iso, parse_iso
 

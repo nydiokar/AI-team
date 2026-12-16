@@ -10,6 +10,7 @@ malformed refresh keeps the previous snapshot; a worker that never fetched one
 has no registry rows, so callers fall back to env → default (the same contract
 as a process without a DB).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +58,8 @@ def _index(snapshot: RuntimeFlagSnapshot) -> dict[str, RuntimeFlagRow]:
 
 def _changed_flags(old: dict[str, RuntimeFlagRow], new: dict[str, RuntimeFlagRow]) -> list[str]:
     return sorted(
-        name for name in set(old) | set(new)
+        name
+        for name in set(old) | set(new)
         if (old.get(name) and old[name].value) != (new.get(name) and new[name].value)
     )
 
@@ -117,7 +119,8 @@ class RemoteControllerState:
         except ValidationError as exc:
             logger.warning(
                 "event=controller_flags_malformed errors=%d kept_revision=%s",
-                exc.error_count(), self.revision,
+                exc.error_count(),
+                self.revision,
             )
             return False
         except Exception as exc:  # noqa: BLE001 — a refresh failure must never kill the loop; LKG is kept
@@ -129,12 +132,15 @@ class RemoteControllerState:
         if previous is None:
             logger.info(
                 "event=controller_flags_refreshed revision=%s rows=%d",
-                snapshot.revision, len(rows),
+                snapshot.revision,
+                len(rows),
             )
         elif snapshot.revision != previous.revision:
             logger.info(
                 "event=controller_flags_changed revision=%s previous=%s changed=%s",
-                snapshot.revision, previous.revision, ",".join(_changed_flags(self._rows, rows)),
+                snapshot.revision,
+                previous.revision,
+                ",".join(_changed_flags(self._rows, rows)),
             )
         if self._stale_reported:
             logger.info("event=controller_state_recovered revision=%s", snapshot.revision)
@@ -167,7 +173,8 @@ class RemoteControllerState:
         self._stale_reported = True
         logger.warning(
             "event=controller_state_stale age_sec=%d revision=%s",
-            int(age), self.revision or "none",
+            int(age),
+            self.revision or "none",
         )
 
     def next_delay(self) -> float:

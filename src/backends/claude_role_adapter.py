@@ -9,15 +9,14 @@ Design (operator directive 2026-07-12): **preserve the Claude Code preset and
 append** the role's stable instructions — do NOT replace the preset with the full
 manual invocation prompt.
 """
+
 from __future__ import annotations
 
-from typing import Dict, List
-
 from src.core.roles import (
-    AgentRoleDefinition,
     BASE_TOOL_PROFILE,
     MANAGER_TOOL_PROFILE,
     WORKER_TOOL_PROFILE,
+    AgentRoleDefinition,
 )
 
 # Concrete Claude Code MCP tool names granted by each declared tool profile. This

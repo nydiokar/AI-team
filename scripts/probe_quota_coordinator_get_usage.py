@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Probe canonical Claude quota through the quota coordinator path."""
+
 from __future__ import annotations
 
 import argparse
@@ -29,7 +30,10 @@ def _sanitize(value: Any) -> Any:
         out: dict[str, Any] = {}
         for key, item in value.items():
             lowered = str(key).lower()
-            if any(marker in lowered for marker in ("token", "secret", "authorization", "credential", "email")):
+            if any(
+                marker in lowered
+                for marker in ("token", "secret", "authorization", "credential", "email")
+            ):
                 out[str(key)] = "<redacted>"
             else:
                 out[str(key)] = _sanitize(item)

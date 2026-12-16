@@ -7,17 +7,37 @@ Blocks (exit 2, reason on stderr → shown to the agent):
     (full suite) — run the touched modules only.
 Everything else passes through untouched. Operators can still run anything via `! <cmd>`.
 """
+
 import json
 import re
 import shlex
 import sys
 
 # pytest options that consume the following token as their value
-VALUE_OPTS: frozenset[str] = frozenset({
-    "-k", "-m", "-c", "-p", "-o", "-n", "-W", "--deselect", "--ignore", "--ignore-glob",
-    "--rootdir", "--maxfail", "--tb", "--junitxml", "--basetemp", "--durations",
-    "--confcutdir", "--override-ini", "--log-level", "--timeout",
-})
+VALUE_OPTS: frozenset[str] = frozenset(
+    {
+        "-k",
+        "-m",
+        "-c",
+        "-p",
+        "-o",
+        "-n",
+        "-W",
+        "--deselect",
+        "--ignore",
+        "--ignore-glob",
+        "--rootdir",
+        "--maxfail",
+        "--tb",
+        "--junitxml",
+        "--basetemp",
+        "--durations",
+        "--confcutdir",
+        "--override-ini",
+        "--log-level",
+        "--timeout",
+    }
+)
 WRAPPERS: frozenset[str] = frozenset({"env", "time", "timeout", "nice", "export", "exec"})
 WHOLE_SUITE: frozenset[str] = frozenset({"tests", "tests/", ".", "./", "./tests", "./tests/"})
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh"})
@@ -25,15 +45,30 @@ SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh"})
 
 def _skip_uv_run_options(tokens: list[str], index: int) -> int:
     """Skip uv run options and their values, returning the wrapped command index."""
-    value_options: frozenset[str] = frozenset({
-        "--active", "--all-extras", "--config-file", "--directory", "--env-file",
-        "--extra", "--group", "--index", "--isolated", "--no-project", "--package",
-        "--project", "--python", "--script", "--with", "--with-editable",
-        "--with-requirements",
-    })
+    value_options: frozenset[str] = frozenset(
+        {
+            "--active",
+            "--all-extras",
+            "--config-file",
+            "--directory",
+            "--env-file",
+            "--extra",
+            "--group",
+            "--index",
+            "--isolated",
+            "--no-project",
+            "--package",
+            "--project",
+            "--python",
+            "--script",
+            "--with",
+            "--with-editable",
+            "--with-requirements",
+        }
+    )
     while index < len(tokens):
         token: str = tokens[index]
-        if token == "--":
+        if token == "--":  # noqa: S105 — end-of-options marker
             return index + 1
         if not token.startswith("-"):
             return index
@@ -65,8 +100,11 @@ def pytest_args(segment: str) -> list[str] | None:
         return pytest_args(nested)
     # Skip env assignments and transparent wrappers to reach the command word.
     i: int = 0
-    while i < len(tokens) and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])
-                               or tokens[i] in WRAPPERS or tokens[i].lstrip("-").isdigit()):
+    while i < len(tokens) and (
+        re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])
+        or tokens[i] in WRAPPERS
+        or tokens[i].lstrip("-").isdigit()
+    ):
         i += 1
     if i >= len(tokens):
         return None
@@ -92,9 +130,9 @@ def pytest_args(segment: str) -> list[str] | None:
             return None
     command = tokens[i].rsplit("/", 1)[-1]
     if command in ("pytest", "py.test"):
-        return tokens[i + 1:]
-    if command.startswith("python") and tokens[i + 1:i + 3] == ["-m", "pytest"]:
-        return tokens[i + 3:]
+        return tokens[i + 1 :]
+    if command.startswith("python") and tokens[i + 1 : i + 3] == ["-m", "pytest"]:
+        return tokens[i + 3 :]
     return None
 
 

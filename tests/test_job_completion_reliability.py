@@ -1,4 +1,5 @@
 """Durable watched-job discovery/effect recovery. Real SQLite, no paid backend."""
+
 from __future__ import annotations
 
 import asyncio
@@ -25,8 +26,14 @@ def isolated_allowance(monkeypatch) -> None:
 
 
 def _register(db: MeshDB, job_id: str, *, agent: bool = False) -> None:
-    db.register_job(job_id=job_id, session_id="sess-1", node_id="worker-a",
-                    label="offline job", notify=True, notify_agent=agent)
+    db.register_job(
+        job_id=job_id,
+        session_id="sess-1",
+        node_id="worker-a",
+        label="offline job",
+        notify=True,
+        notify_agent=agent,
+    )
 
 
 def _expire(db: MeshDB) -> None:
@@ -35,7 +42,9 @@ def _expire(db: MeshDB) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delayed_commit_is_missed_by_timestamp_but_durably_discovered(tmp_path, monkeypatch) -> None:
+async def test_delayed_commit_is_missed_by_timestamp_but_durably_discovered(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     _register(db, "delayed")
     _register(db, "other")
@@ -68,7 +77,10 @@ async def test_delayed_commit_is_missed_by_timestamp_but_durably_discovered(tmp_
     assert db.get_terminal_jobs_since("2026-10-28T00:00:12Z") == []
     orch.notifier.notify_task_outcome = AsyncMock()
     await orch._poll_job_completions_once()
-    assert {c.args[0] for c in orch.notifier.notify_task_outcome.call_args_list} == {"delayed", "other"}
+    assert {c.args[0] for c in orch.notifier.notify_task_outcome.call_args_list} == {
+        "delayed",
+        "other",
+    }
 
 
 @pytest.mark.asyncio
@@ -98,7 +110,9 @@ async def test_notification_retry_does_not_duplicate_admission(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_admission_failure_retries_without_repeating_successful_notice(tmp_path, monkeypatch) -> None:
+async def test_admission_failure_retries_without_repeating_successful_notice(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     submit = orch.submit_instruction
     orch.submit_instruction = AsyncMock(side_effect=RuntimeError("carrier read failed"))
@@ -115,7 +129,9 @@ async def test_admission_failure_retries_without_repeating_successful_notice(tmp
 
 
 @pytest.mark.asyncio
-async def test_commit_before_ack_replays_one_turn_across_real_db_reopen(tmp_path, monkeypatch) -> None:
+async def test_commit_before_ack_replays_one_turn_across_real_db_reopen(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     original = db.finish_job_effect
 
@@ -143,7 +159,9 @@ async def test_commit_before_ack_replays_one_turn_across_real_db_reopen(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_send_before_ack_crash_can_repeat_notice_but_not_action(tmp_path, monkeypatch) -> None:
+async def test_send_before_ack_crash_can_repeat_notice_but_not_action(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     original = db.finish_job_effect
     orch.notifier.notify_task_outcome = AsyncMock()
@@ -165,7 +183,9 @@ async def test_send_before_ack_crash_can_repeat_notice_but_not_action(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_failed_notice_is_bounded_and_does_not_starve_later_jobs(tmp_path, monkeypatch) -> None:
+async def test_failed_notice_is_bounded_and_does_not_starve_later_jobs(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     orch.notifier.notify_task_outcome = AsyncMock(side_effect=RuntimeError("offline"))
     for _ in range(8):
@@ -191,7 +211,9 @@ async def test_active_lease_excludes_second_consumer_and_stale_ack(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_completion_before_gateway_start_is_found_without_wall_clock(tmp_path, monkeypatch) -> None:
+async def test_completion_before_gateway_start_is_found_without_wall_clock(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     _register(db, "pre-start", agent=True)
     db.complete_job("pre-start", exit_code=0)
@@ -201,11 +223,15 @@ async def test_completion_before_gateway_start_is_found_without_wall_clock(tmp_p
     await restarted._poll_job_completions_once()
     await restarted._poll_job_completions_once()
     assert restarted.notifier.calls == ["pre-start"]
-    assert [r["id"] for r in _kind(db, "watched_job")] == [producer_turn_id("watched:pre-start", "sess-1", 1, prefix="jturn")]
+    assert [r["id"] for r in _kind(db, "watched_job")] == [
+        producer_turn_id("watched:pre-start", "sess-1", 1, prefix="jturn")
+    ]
 
 
 @pytest.mark.asyncio
-async def test_actual_notification_layers_propagate_only_opt_in_errors(tmp_path, monkeypatch) -> None:
+async def test_actual_notification_layers_propagate_only_opt_in_errors(
+    tmp_path, monkeypatch
+) -> None:
     from src.services.notification_service import NotificationService
     from src.telegram.interface import TelegramInterface
 
@@ -242,7 +268,9 @@ def _restart_with_notifier(orch: TaskOrchestrator) -> TaskOrchestrator:
 
 
 @pytest.mark.asyncio
-async def test_cancelled_send_recovers_from_durable_intent_after_restart(tmp_path, monkeypatch) -> None:
+async def test_cancelled_send_recovers_from_durable_intent_after_restart(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     orch.notifier.notify_task_outcome = AsyncMock(side_effect=asyncio.CancelledError())
     with pytest.raises(asyncio.CancelledError):
@@ -257,7 +285,9 @@ async def test_cancelled_send_recovers_from_durable_intent_after_restart(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_notice_timeout_is_unknown_and_retryable_without_duplicate_admission(tmp_path, monkeypatch) -> None:
+async def test_notice_timeout_is_unknown_and_retryable_without_duplicate_admission(
+    tmp_path, monkeypatch
+) -> None:
     from src.control import job_completion
 
     db, orch = _env(tmp_path, monkeypatch)
@@ -292,7 +322,9 @@ async def test_storage_failure_does_not_spend_admission_retry_budget(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_last_attempt_committed_before_crash_is_reconciled_before_exhaustion(tmp_path, monkeypatch) -> None:
+async def test_last_attempt_committed_before_crash_is_reconciled_before_exhaustion(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     original = db.finish_job_effect
 
@@ -335,7 +367,9 @@ async def test_two_live_consumers_cannot_send_or_admit_twice(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_permanent_closed_session_refusal_is_honest_and_not_retried(tmp_path, monkeypatch) -> None:
+async def test_permanent_closed_session_refusal_is_honest_and_not_retried(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     assert orch.session_service.close_session("sess-1", backends=orch._backends).ok
     await orch._process_terminal_job(_job())
@@ -351,7 +385,9 @@ async def test_permanent_closed_session_refusal_is_honest_and_not_retried(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_full_poll_to_durable_turn_execution_replay_preserves_one_identity(tmp_path, monkeypatch) -> None:
+async def test_full_poll_to_durable_turn_execution_replay_preserves_one_identity(
+    tmp_path, monkeypatch
+) -> None:
     from tests.test_turn_queue_4b import _pass, _run
 
     db, orch = _env(tmp_path, monkeypatch)
@@ -371,7 +407,9 @@ async def test_full_poll_to_durable_turn_execution_replay_preserves_one_identity
 
 
 @pytest.mark.asyncio
-async def test_spent_uncertain_notice_budget_stops_sending_after_restart(tmp_path, monkeypatch) -> None:
+async def test_spent_uncertain_notice_budget_stops_sending_after_restart(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     db.stage_job_completion(_job())
     with db._write() as conn:
@@ -383,7 +421,9 @@ async def test_spent_uncertain_notice_budget_stops_sending_after_restart(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_soft_pass_budget_leaves_unattempted_jobs_durably_pending(tmp_path, monkeypatch) -> None:
+async def test_soft_pass_budget_leaves_unattempted_jobs_durably_pending(
+    tmp_path, monkeypatch
+) -> None:
     from src.control import job_completion
 
     db, orch = _env(tmp_path, monkeypatch)
@@ -399,7 +439,9 @@ async def test_soft_pass_budget_leaves_unattempted_jobs_durably_pending(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_invalid_legacy_owner_cannot_poison_discovery_or_be_truncated(tmp_path, monkeypatch) -> None:
+async def test_invalid_legacy_owner_cannot_poison_discovery_or_be_truncated(
+    tmp_path, monkeypatch
+) -> None:
     db, orch = _env(tmp_path, monkeypatch)
     db.register_job(job_id="bad-owner", node_id="worker-a", label="bad", session_id="s" * 129)
     db.complete_job("bad-owner", 0)

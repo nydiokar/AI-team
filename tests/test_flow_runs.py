@@ -12,7 +12,7 @@ current_stage to drive behavior.
 
 import types
 
-from src.control.db import MeshDB, _CURRENT_VERSION
+from src.control.db import _CURRENT_VERSION, MeshDB
 from src.orchestrator import TaskOrchestrator
 
 
@@ -25,6 +25,7 @@ def _fresh_db(tmp_path) -> MeshDB:
 #     A21 promoted the record to the full §11 model, so the 5 A19 columns
 #     remain (byte-identical writes) alongside the new NULLable columns.
 # ---------------------------------------------------------------------------
+
 
 def test_migration_version_and_table(tmp_path):
     db = _fresh_db(tmp_path)
@@ -54,6 +55,7 @@ def test_migration_version_and_table(tmp_path):
 # ---------------------------------------------------------------------------
 # (b) create / update / list round-trip incl. task_id filter.
 # ---------------------------------------------------------------------------
+
 
 def test_create_update_list_round_trip(tmp_path):
     db = _fresh_db(tmp_path)
@@ -86,6 +88,7 @@ def test_create_update_list_round_trip(tmp_path):
 # (c) The orchestrator hook swallows a DB write failure.
 # ---------------------------------------------------------------------------
 
+
 def test_orchestrator_hook_swallows_failure(monkeypatch):
     """Monkeypatch create_flow_run to raise → the best-effort hook must NOT
     propagate the exception (task path unaffected) and must return None."""
@@ -98,6 +101,7 @@ def test_orchestrator_hook_swallows_failure(monkeypatch):
             raise RuntimeError("db write boom")
 
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: _BoomDB())
 
     # Call the helpers as unbound methods with a lightweight stub self — this

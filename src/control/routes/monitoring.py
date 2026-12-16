@@ -5,6 +5,7 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 "Monitoring — tasks, turns, events, mesh". Module-level helpers are looked up as
 ``core.<name>`` so tests that monkeypatch ``control_api`` keep reaching these handlers.
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -13,8 +14,8 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -24,14 +25,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from config import config
 from src.control import control_api as core
 from src.control.backend_auth_cache import BackendAuthCache
-from src.control.jobs_read_model import JobsUnavailableError, list_controller_jobs
 from src.control.control_api import (
     _ID_STR_MAX,
     logger,
 )
+from src.control.jobs_read_model import JobsUnavailableError, list_controller_jobs
 from src.core import observability
 from src.core.build_info import build_info
-
 
 _HOME_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOBS_READ_SLOTS = threading.BoundedSemaphore(4)
@@ -40,6 +40,7 @@ _BACKEND_USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
 
 class _BoundedAuthRoute(APIRoute):
     """Bound simultaneous auth requests, including parsing and worker waits."""
+
     _slots = threading.BoundedSemaphore(8)
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
@@ -263,7 +264,14 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     claude_auth_rpc_slots = threading.BoundedSemaphore(8)
     auth_cache = BackendAuthCache()
 
-    def claude_auth_rpc(node_id: str, action: str, payload: dict[str, object], backend: str = "claude", legacy: bool = True, refresh: bool = False) -> dict[str, object]:
+    def claude_auth_rpc(
+        node_id: str,
+        action: str,
+        payload: dict[str, object],
+        backend: str = "claude",
+        legacy: bool = True,
+        refresh: bool = False,
+    ) -> dict[str, object]:
         """Proxy the fixed Claude auth RPC to one registered tailnet worker."""
         if backend not in ("claude", "codex"):
             raise HTTPException(status_code=422, detail="backend_unsupported")
@@ -297,11 +305,15 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
         def send() -> dict[str, object]:
             request = urllib.request.Request(
-                url, data=None if action == "status" else body, method="GET" if action == "status" else "POST",
+                url,
+                data=None if action == "status" else body,
+                method="GET" if action == "status" else "POST",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             )
             try:
-                with urllib.request.urlopen(request, timeout=6 if action in ("status", "poll") else 3) as response:
+                with urllib.request.urlopen(
+                    request, timeout=6 if action in ("status", "poll") else 3
+                ) as response:
                     raw = response.read(524_289)
                     if len(raw) > 524_288:
                         raise HTTPException(status_code=502, detail="worker_response_too_large")
@@ -317,21 +329,44 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                         error = json.loads(exc.read(8193))
                         reason = error.get("reason") if isinstance(error, dict) else None
                         if isinstance(reason, str) and reason in {
-                            "login_in_progress", "login_not_found", "login_expired", "login_finished",
-                            "backend_missing", "pty_unavailable", "backend_start_failed",
-                            "login_input_timeout", "login_unavailable", "input_not_supported",
-                            "invalid_input", "invalid_offset", "backend_mismatch", "backend_unsupported",
+                            "login_in_progress",
+                            "login_not_found",
+                            "login_expired",
+                            "login_finished",
+                            "backend_missing",
+                            "pty_unavailable",
+                            "backend_start_failed",
+                            "login_input_timeout",
+                            "login_unavailable",
+                            "input_not_supported",
+                            "invalid_input",
+                            "invalid_offset",
+                            "backend_mismatch",
+                            "backend_unsupported",
                         }:
                             detail = reason
                     except (ValueError, OSError):
                         pass
                 exc.close()
-                logger.warning("event=backend_auth_rpc_failed node=%s backend=%s action=%s reason=%s status=%s",
-                               node_id, backend, action, detail, exc.code)
-                raise HTTPException(status_code=409 if exc.code in (400, 401, 404) else 502, detail=detail) from exc
+                logger.warning(
+                    "event=backend_auth_rpc_failed node=%s backend=%s action=%s reason=%s status=%s",
+                    node_id,
+                    backend,
+                    action,
+                    detail,
+                    exc.code,
+                )
+                raise HTTPException(
+                    status_code=409 if exc.code in (400, 401, 404) else 502, detail=detail
+                ) from exc
             except (OSError, TimeoutError) as exc:
-                logger.warning("event=backend_auth_rpc_failed node=%s backend=%s action=%s reason=worker_unreachable error=%s",
-                               node_id, backend, action, type(exc).__name__)
+                logger.warning(
+                    "event=backend_auth_rpc_failed node=%s backend=%s action=%s reason=worker_unreachable error=%s",
+                    node_id,
+                    backend,
+                    action,
+                    type(exc).__name__,
+                )
                 raise HTTPException(status_code=502, detail="worker_unreachable") from exc
             try:
                 result = json.loads(raw)
@@ -339,9 +374,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 raise HTTPException(status_code=502, detail="worker_invalid_response") from exc
             if not isinstance(result, dict):
                 raise HTTPException(status_code=502, detail="worker_invalid_response")
-            if action == "status" and result.get("state") not in ("signed_in", "signed_out", "unavailable"):
+            if action == "status" and result.get("state") not in (
+                "signed_in",
+                "signed_out",
+                "unavailable",
+            ):
                 raise HTTPException(status_code=502, detail="worker_invalid_response")
-            if action in ("start", "poll") and (result.get("status") not in ("running", "exited") or not isinstance(result.get("login_id"), str)):
+            if action in ("start", "poll") and (
+                result.get("status") not in ("running", "exited")
+                or not isinstance(result.get("login_id"), str)
+            ):
                 raise HTTPException(status_code=502, detail="worker_invalid_response")
             if action in ("start", "poll"):
                 login_id = result["login_id"]
@@ -351,7 +393,10 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 not isinstance(result.get("output"), str)
                 or type(result.get("offset")) is not int
                 or not 0 <= result["offset"] <= 2**31 - 1
-                or (result.get("authenticated") is not None and type(result["authenticated"]) is not bool)
+                or (
+                    result.get("authenticated") is not None
+                    and type(result["authenticated"]) is not bool
+                )
             ):
                 raise HTTPException(status_code=502, detail="worker_invalid_response")
             return result
@@ -366,14 +411,26 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             result = send()
             if action == "poll" and result.get("status") == "exited":
                 authenticated = result.get("authenticated")
-                result.update(auth_cache.verified(cache_key, authenticated if isinstance(authenticated, bool) else None))
+                result.update(
+                    auth_cache.verified(
+                        cache_key, authenticated if isinstance(authenticated, bool) else None
+                    )
+                )
             return result
         except TimeoutError as exc:
             raise HTTPException(status_code=504, detail="backend_auth_check_busy") from exc
         finally:
             claude_auth_rpc_slots.release()
 
-    @router.get("/health", responses={200: {"model": HealthOut, "description": "Liveness + SDK governor ceilings, carrier-coverage flag, and build identity."}})
+    @router.get(
+        "/health",
+        responses={
+            200: {
+                "model": HealthOut,
+                "description": "Liveness + SDK governor ceilings, carrier-coverage flag, and build identity.",
+            }
+        },
+    )
     def health() -> dict[str, Any]:
         # [A53] Surface the effective SDK-driver governor ceilings so the operator
         # can verify the turn/cost cap is actually configured (read-only). None ⇒
@@ -382,6 +439,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         governor: dict[str, Any] = {"sdk_max_turns": None, "sdk_max_budget_usd": None}
         try:
             from src.control.db import sdk_governor_ceilings
+
             governor.update(sdk_governor_ceilings())
         except Exception:
             pass
@@ -398,7 +456,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             "build": build_info().model_dump(),
         }
 
-    @router.get("/api/turn-queue/coverage", dependencies=[Depends(require_auth)], responses={200: {"model": TurnQueueCoverageOut, "description": "Latest managed-carrier coverage check + open retired-backend session count."}})
+    @router.get(
+        "/api/turn-queue/coverage",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": TurnQueueCoverageOut,
+                "description": "Latest managed-carrier coverage check + open retired-backend session count.",
+            }
+        },
+    )
     def api_turn_queue_coverage() -> dict[str, Any]:
         """[A82 Stage 8a, review F4] The latest managed-carrier coverage check:
         (carrier, pin, backend, sessions) groups no live managed carrier covers
@@ -414,7 +481,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             "retired_backend_sessions": retired if isinstance(retired, int) else None,
         }
 
-    @router.get("/api/tasks", dependencies=[Depends(require_auth)], responses={200: {"model": TasksOut, "description": "Flat {tasks:[...]} by default; {sections:{...}} when sectioned=true."}})
+    @router.get(
+        "/api/tasks",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": TasksOut,
+                "description": "Flat {tasks:[...]} by default; {sections:{...}} when sectioned=true.",
+            }
+        },
+    )
     def api_tasks(
         limit: int = Query(50, ge=1, le=500),
         sectioned: bool = Query(False),
@@ -447,7 +523,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             logger.warning("control_api_tasks_session_overlay_failed err=%s", e)
 
         sections: dict[str, list[dict[str, Any]]] = {
-            "attention": [], "running": [], "queued": [], "failed": [], "recent": [],
+            "attention": [],
+            "running": [],
+            "queued": [],
+            "failed": [],
+            "recent": [],
         }
         for t in tasks:
             sess_status = session_status.get(t.get("session_id")) if t.get("session_id") else None
@@ -457,7 +537,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             sections[section].append(t)
         return JSONResponse({"sections": sections})
 
-    @router.get("/api/nodes", dependencies=[Depends(require_auth)], responses={200: {"model": NodesOut, "description": "Live mesh execution nodes."}})
+    @router.get(
+        "/api/nodes",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": NodesOut, "description": "Live mesh execution nodes."}},
+    )
     def api_nodes(activity: bool = False) -> JSONResponse:
         if not activity:
             return JSONResponse({"nodes": core._live_nodes()})
@@ -465,56 +549,102 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             raise HTTPException(status_code=429, detail="node_activity_busy")
         try:
             from src.control.home_status import node_activity
+
             nodes = core._live_nodes()
             db = core._db()
             if db is None:
                 raise HTTPException(status_code=503, detail="db_unavailable")
             summaries = node_activity(db, [n["node_id"] for n in nodes])
-            return JSONResponse({"nodes": [
-                {**node, "activity": summaries[node["node_id"]].model_dump()} for node in nodes
-            ]})
+            return JSONResponse(
+                {
+                    "nodes": [
+                        {**node, "activity": summaries[node["node_id"]].model_dump()}
+                        for node in nodes
+                    ]
+                }
+            )
         except sqlite3.Error:
             raise HTTPException(status_code=503, detail="node_activity_unavailable")
         finally:
             _HOME_READ_SLOTS.release()
 
-    @router.get("/api/nodes/{node_id}/backend-auth/{backend}/status", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.get(
+        "/api/nodes/{node_id}/backend-auth/{backend}/status",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def backend_auth_status(node_id: str, backend: str, refresh: bool = False) -> dict[str, object]:
         return claude_auth_rpc(node_id, "status", {}, backend, False, refresh)
 
-    @router.post("/api/nodes/{node_id}/backend-auth/{backend}/start", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/backend-auth/{backend}/start",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def backend_auth_start(node_id: str, backend: str) -> dict[str, object]:
         return claude_auth_rpc(node_id, "start", {}, backend, False)
 
-    @router.post("/api/nodes/{node_id}/backend-auth/{backend}/poll", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/backend-auth/{backend}/poll",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def backend_auth_poll(node_id: str, backend: str, body: ClaudeAuthInput) -> dict[str, object]:
-        return claude_auth_rpc(node_id, "poll", {"login_id": body.login_id, "offset": body.offset}, backend, False)
+        return claude_auth_rpc(
+            node_id, "poll", {"login_id": body.login_id, "offset": body.offset}, backend, False
+        )
 
-    @router.post("/api/nodes/{node_id}/backend-auth/{backend}/input", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/backend-auth/{backend}/input",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def backend_auth_input(node_id: str, backend: str, body: ClaudeAuthInput) -> dict[str, object]:
         if not body.input or len(body.input.encode("utf-8")) > 4096:
             raise HTTPException(status_code=422, detail="invalid_input")
-        return claude_auth_rpc(node_id, "input", {"login_id": body.login_id, "input": body.input}, backend, False)
+        return claude_auth_rpc(
+            node_id, "input", {"login_id": body.login_id, "input": body.input}, backend, False
+        )
 
-    @router.post("/api/nodes/{node_id}/backend-auth/{backend}/cancel", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/backend-auth/{backend}/cancel",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def backend_auth_cancel(node_id: str, backend: str, body: ClaudeAuthInput) -> dict[str, object]:
         return claude_auth_rpc(node_id, "cancel", {"login_id": body.login_id}, backend, False)
 
-    @router.post("/api/nodes/{node_id}/claude-auth/start", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/claude-auth/start",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def claude_auth_start(node_id: str) -> dict[str, object]:
         return claude_auth_rpc(node_id, "start", {})
 
-    @router.post("/api/nodes/{node_id}/claude-auth/poll", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/claude-auth/poll",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def claude_auth_poll(node_id: str, body: ClaudeAuthInput) -> dict[str, object]:
         return claude_auth_rpc(node_id, "poll", {"login_id": body.login_id, "offset": body.offset})
 
-    @router.post("/api/nodes/{node_id}/claude-auth/input", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/claude-auth/input",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def claude_auth_input(node_id: str, body: ClaudeAuthInput) -> dict[str, object]:
         if len(body.input.encode("utf-8")) > 4096:
             raise HTTPException(status_code=422, detail="invalid_input")
         return claude_auth_rpc(node_id, "input", {"login_id": body.login_id, "input": body.input})
 
-    @router.post("/api/nodes/{node_id}/claude-auth/cancel", dependencies=[Depends(require_auth)], responses={200: {"model": ClaudeAuthOut}})
+    @router.post(
+        "/api/nodes/{node_id}/claude-auth/cancel",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ClaudeAuthOut}},
+    )
     def claude_auth_cancel(node_id: str, body: ClaudeAuthInput) -> dict[str, object]:
         return claude_auth_rpc(node_id, "cancel", {"login_id": body.login_id})
 
@@ -523,18 +653,32 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # results/<task_id>.json artifacts via the pure src.control.artifacts helpers
     # (confined to results_dir — path-traversal rejected like the SPA resolver).
 
-    @router.get("/api/artifacts", dependencies=[Depends(require_auth)], responses={200: {"model": ArtifactsOut, "description": "Newest-first artifact summaries."}})
+    @router.get(
+        "/api/artifacts",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ArtifactsOut, "description": "Newest-first artifact summaries."}},
+    )
     def api_artifacts(limit: int = Query(50, ge=1, le=500)) -> JSONResponse:
         """Newest-first artifact summaries. Canonical source is mesh_tasks (DB);
         falls back to results/*.json only when the DB is unavailable."""
         from src.control import artifacts as _artifacts
         from src.control.db import get_db
+
         rows = _artifacts.list_artifacts_db(get_db(), limit=limit)
         if rows is None:
             rows = _artifacts.list_artifacts(core._results_dir(), limit=limit)
         return JSONResponse({"artifacts": rows})
 
-    @router.get("/api/artifacts/{task_id}", dependencies=[Depends(require_auth)], responses={200: {"model": ArtifactOut, "description": "One artifact header + normalized changed files."}})
+    @router.get(
+        "/api/artifacts/{task_id}",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": ArtifactOut,
+                "description": "One artifact header + normalized changed files.",
+            }
+        },
+    )
     def api_artifact(task_id: str) -> JSONResponse:
         """One artifact's full header + normalized changed files (RemoteFile rows).
 
@@ -543,17 +687,29 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         path-traversal escape — the confined file read collapses both to None."""
         from src.control import artifacts as _artifacts
         from src.control.db import get_db
+
         artifact = _artifacts.get_artifact_db(get_db(), task_id)
         if artifact is None:
             artifact = _artifacts.get_artifact(core._results_dir(), task_id)
         if artifact is None:
             raise HTTPException(status_code=404, detail="not_found")
-        return JSONResponse({
-            "artifact": artifact,
-            "files": _artifacts.to_remote_files(artifact),
-        })
+        return JSONResponse(
+            {
+                "artifact": artifact,
+                "files": _artifacts.to_remote_files(artifact),
+            }
+        )
 
-    @router.get("/api/events", dependencies=[Depends(require_auth)], responses={200: {"model": EventsOut, "description": "Live event deltas; pass offset back as since."}})
+    @router.get(
+        "/api/events",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": EventsOut,
+                "description": "Live event deltas; pass offset back as since.",
+            }
+        },
+    )
     def api_events(
         since: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=1000),
@@ -566,7 +722,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         data = observability.read_recent_events(limit=limit, since_offset=since)
         return JSONResponse(data)
 
-    @router.get("/api/turns", dependencies=[Depends(require_auth)], responses={200: {"model": TurnsOut, "description": "Turn telemetry rows (filterable)."}})
+    @router.get(
+        "/api/turns",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": TurnsOut, "description": "Turn telemetry rows (filterable)."}},
+    )
     def api_turns(
         session_id: str | None = None,
         status: str | None = None,
@@ -587,7 +747,13 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         return JSONResponse({"turns": turns})
 
     # REVISIT (2026-10-05): no UI caller yet (tests only); meant for worker diagnostics.
-    @router.get("/api/turns/{turn_id}", dependencies=[Depends(require_auth)], responses={200: {"model": TurnOut, "description": "A single decoded turn row (open schema)."}})
+    @router.get(
+        "/api/turns/{turn_id}",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {"model": TurnOut, "description": "A single decoded turn row (open schema)."}
+        },
+    )
     def api_turn_detail(turn_id: str) -> JSONResponse:
         store = core._telemetry_store()
         turn = store.get_turn(turn_id) if store is not None else None
@@ -596,7 +762,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         return JSONResponse(turn)
 
     # REVISIT (2026-10-05): no UI caller yet (tests only); meant for worker diagnostics.
-    @router.get("/api/turns/{turn_id}/diagnostics", dependencies=[Depends(require_auth)], responses={200: {"model": TurnDiagnosticsOut, "description": "Turn + invocations, model requests, and processes."}})
+    @router.get(
+        "/api/turns/{turn_id}/diagnostics",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": TurnDiagnosticsOut,
+                "description": "Turn + invocations, model requests, and processes.",
+            }
+        },
+    )
     def api_turn_diagnostics(turn_id: str) -> JSONResponse:
         store = core._telemetry_store()
         diagnostics = store.diagnostics(turn_id) if store is not None else None
@@ -604,7 +779,13 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             raise HTTPException(status_code=404, detail="turn_not_found")
         return JSONResponse(diagnostics)
 
-    @router.get("/api/turns/{turn_id}/graph", dependencies=[Depends(require_auth)], responses={200: {"model": TurnGraphOut, "description": "Turn execution graph: nodes + edges."}})
+    @router.get(
+        "/api/turns/{turn_id}/graph",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {"model": TurnGraphOut, "description": "Turn execution graph: nodes + edges."}
+        },
+    )
     def api_turn_graph(turn_id: str, expand_tools: bool = False) -> JSONResponse:
         store = core._telemetry_store()
         graph = store.graph(turn_id, expand_tools=expand_tools) if store is not None else None
@@ -612,7 +793,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             raise HTTPException(status_code=404, detail="turn_not_found")
         return JSONResponse(graph)
 
-    @router.get("/api/turns/{turn_id}/events", dependencies=[Depends(require_auth)], responses={200: {"model": TurnEventsOut, "description": "Event rows for a single turn."}})
+    @router.get(
+        "/api/turns/{turn_id}/events",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": TurnEventsOut, "description": "Event rows for a single turn."}},
+    )
     def api_turn_events(
         turn_id: str,
         after: str | None = None,
@@ -661,10 +846,17 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # Write surface (U3) — thin adapters over the same services Telegram calls.
     # ----------------------------------------------------------------------
 
-    @router.get("/api/backends/usage", dependencies=[Depends(require_auth)], responses={
-        200: {"model": BackendsUsageOut, "description": "Honest per-backend account/usage view; null + reason for unprovable limits."},
-        429: {"description": "Concurrent backend-usage reads are at capacity."},
-    })
+    @router.get(
+        "/api/backends/usage",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": BackendsUsageOut,
+                "description": "Honest per-backend account/usage view; null + reason for unprovable limits.",
+            },
+            429: {"description": "Concurrent backend-usage reads are at capacity."},
+        },
+    )
     def api_backends_usage() -> JSONResponse:
         """Honest per-backend account/usage view. Emits ONLY provable facts
         (configured/observed model, recent token usage from telemetry) and returns
@@ -688,7 +880,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     # --- A65 cost monitoring: explorer / case usage / top spenders / projects ---
 
-    @router.get("/api/projects", dependencies=[Depends(require_auth)], responses={200: {"model": ProjectsOut, "description": "Discoverable repos for a node."}})
+    @router.get(
+        "/api/projects",
+        dependencies=[Depends(require_auth)],
+        responses={200: {"model": ProjectsOut, "description": "Discoverable repos for a node."}},
+    )
     def api_projects(
         node_id: str = Query("__local__"),
         limit: int = Query(20, ge=1, le=50),
@@ -699,7 +895,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         projects = core._list_projects_for_node(node_id, limit=limit)
         return JSONResponse({"projects": projects})
 
-    @router.get("/api/models", dependencies=[Depends(require_auth)], responses={200: {"model": ModelsOut, "description": "Model catalog for a node; models is a list (single backend) or dict keyed by backend."}})
+    @router.get(
+        "/api/models",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": ModelsOut,
+                "description": "Model catalog for a node; models is a list (single backend) or dict keyed by backend.",
+            }
+        },
+    )
     def api_models(
         backend: str | None = Query(default=None),
         node_id: str = Query("__local__"),
@@ -707,6 +912,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         """Return the catalog advertised by the selected execution node."""
         from config.models import BACKEND_MODELS
         from config.models import available_options as _options
+
         node_models: dict[str, list[dict[str, Any]]] = {}
         if node_id != "__local__":
             db = core._db()
@@ -745,13 +951,18 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                     is_local_carrier = int(
                         str(row.get("node_id") or "") == config.mesh.local_carrier_node_id
                     )
-                    specialized = int(model_backend in ("opencode", "opencode-server") and "opencode" not in backends)
-                    candidates.append((
-                        -is_local_carrier,
-                        -specialized,
-                        str(row.get("node_id") or ""),
-                        list(rows),
-                    ))
+                    specialized = int(
+                        model_backend in ("opencode", "opencode-server")
+                        and "opencode" not in backends
+                    )
+                    candidates.append(
+                        (
+                            -is_local_carrier,
+                            -specialized,
+                            str(row.get("node_id") or ""),
+                            list(rows),
+                        )
+                    )
             if not candidates:
                 return []
             candidates.sort()
@@ -767,24 +978,40 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             local = _options(model_backend)
             if not local and model_backend in ("opencode", "opencode-server"):
                 return _advertised_by_nodes(model_backend)
-            return [{"name": o.name, "is_default": o.is_default, "efforts": list(o.supported_efforts or [])} for o in local]
+            return [
+                {
+                    "name": o.name,
+                    "is_default": o.is_default,
+                    "efforts": list(o.supported_efforts or []),
+                }
+                for o in local
+            ]
 
         if backend:
-            return JSONResponse({
-                "backend": backend,
-                "node_id": node_id,
-                "models": serialize(backend),
-            })
+            return JSONResponse(
+                {
+                    "backend": backend,
+                    "node_id": node_id,
+                    "models": serialize(backend),
+                }
+            )
         result = {}
         for be in BACKEND_MODELS:
             result[be] = serialize(be)
         return JSONResponse({"node_id": node_id, "models": result})
 
-    @router.get("/api/jobs", dependencies=[Depends(require_auth)], responses={
-        200: {"model": JobsOut, "description": "Watched jobs: running + recent (all statuses)."},
-        429: {"description": "Concurrent jobs-read limit reached (jobs_busy)."},
-        503: {"description": "Selected jobs authority unavailable (jobs_unavailable)."},
-    })
+    @router.get(
+        "/api/jobs",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": JobsOut,
+                "description": "Watched jobs: running + recent (all statuses).",
+            },
+            429: {"description": "Concurrent jobs-read limit reached (jobs_busy)."},
+            503: {"description": "Selected jobs authority unavailable (jobs_unavailable)."},
+        },
+    )
     def api_jobs(
         limit: int = Query(20, ge=1, le=50),
         session_id: str | None = Query(default=None, max_length=_ID_STR_MAX),
@@ -809,15 +1036,26 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 # A compatibility read needs its union/reconciliation facade.
                 # Never silently substitute controller-only results for it.
                 raise JobsUnavailableError("jobs_unavailable")
-            return JSONResponse(list_controller_jobs(
-                core._db(), limit=limit, session_id=session_id, ownership=ownership_filter,
-            ))
+            return JSONResponse(
+                list_controller_jobs(
+                    core._db(),
+                    limit=limit,
+                    session_id=session_id,
+                    ownership=ownership_filter,
+                )
+            )
         except (JobsUnavailableError, sqlite3.Error):
             raise HTTPException(status_code=503, detail="jobs_unavailable") from None
         finally:
             _JOBS_READ_SLOTS.release()
 
-    @router.get("/api/mesh/health", dependencies=[Depends(require_auth)], responses={200: {"model": MeshHealthOut, "description": "Mesh health trend + reconcile backlog."}})
+    @router.get(
+        "/api/mesh/health",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {"model": MeshHealthOut, "description": "Mesh health trend + reconcile backlog."}
+        },
+    )
     def api_mesh_health(request: Request, limit: int = Query(24, ge=1, le=200)) -> JSONResponse:
         """Read-only mesh health trend and reconcile backlog for the Web UI."""
         db = core._db()
@@ -832,8 +1070,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         from src.services.session_metadata import MetadataRuntime, queue_health
 
         runtime = getattr(orchestrator, "session_metadata_runtime", None)
-        if db is not None and isinstance(runtime, MetadataRuntime) and core._is_explicit_dashboard_credential(
-            request.headers.get("authorization"),
+        if (
+            db is not None
+            and isinstance(runtime, MetadataRuntime)
+            and core._is_explicit_dashboard_credential(
+                request.headers.get("authorization"),
+            )
         ):
             try:
                 current["session_metadata"] = {**runtime.model_dump(), **queue_health(db)}
@@ -852,10 +1094,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
                 "latest_reconciled_at": None,
             }
         )
-        return JSONResponse({
-            "current": current,
-            "history": {"recent": recent},
-            "reconcile": reconcile,
-        })
+        return JSONResponse(
+            {
+                "current": current,
+                "history": {"recent": recent},
+                "reconcile": reconcile,
+            }
+        )
 
     return router

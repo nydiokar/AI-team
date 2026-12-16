@@ -1,6 +1,7 @@
 """A65 cost read-model: pricing, DB aggregation, read-model assemblers, and the
 Control API surface. No paid backend — pure SQL + math over an isolated MeshDB
 (conftest), so it is cheap and safe under the TEST COST GUARD."""
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -108,9 +109,15 @@ def seeded_db():
 
 # --- pricing (the A65 table additions) ---------------------------------------
 
+
 def test_gpt56_rates():
-    t = TokenTotals(input=1_000_000, output=1_000_000, cache_read=1_000_000,
-                    cache_creation=1_000_000, total=4_000_000)
+    t = TokenTotals(
+        input=1_000_000,
+        output=1_000_000,
+        cache_read=1_000_000,
+        cache_creation=1_000_000,
+        total=4_000_000,
+    )
     est = estimate_cost("gpt-5.6-terra", t)
     assert est.known is True
     assert (est.usd_input, est.usd_output) == (2.0, 12.0)
@@ -121,8 +128,9 @@ def test_gpt56_rates():
 
 
 def test_gpt55_and_codex_rates():
-    t = TokenTotals(input=1_000_000, output=1_000_000, cache_read=0,
-                    cache_creation=0, total=2_000_000)
+    t = TokenTotals(
+        input=1_000_000, output=1_000_000, cache_read=0, cache_creation=0, total=2_000_000
+    )
     est = estimate_cost("gpt-5.5", t)
     assert est.known is True and est.usd_total == 35.0
     est_codex = estimate_cost("gpt-5.3-codex", t)
@@ -133,13 +141,16 @@ def test_gpt55_and_codex_rates():
 def test_gpt62_sol_cost_model_row_is_priced_and_covered():
     from src.control.cost_read_model import _price, _rollup
 
-    row = _price({
-        "input": 1_000_000,
-        "output": 1_000_000,
-        "cache_read": 1_000_000,
-        "cache_creation": 1_000_000,
-        "total": 4_000_000,
-    }, "gpt-6.2-sol")
+    row = _price(
+        {
+            "input": 1_000_000,
+            "output": 1_000_000,
+            "cache_read": 1_000_000,
+            "cache_creation": 1_000_000,
+            "total": 4_000_000,
+        },
+        "gpt-6.2-sol",
+    )
     totals = _rollup([row])
 
     assert row["usd"]["known"] is True
@@ -149,8 +160,9 @@ def test_gpt62_sol_cost_model_row_is_priced_and_covered():
 
 
 def test_fable_rates():
-    t = TokenTotals(input=1_000_000, output=1_000_000, cache_read=0,
-                    cache_creation=0, total=2_000_000)
+    t = TokenTotals(
+        input=1_000_000, output=1_000_000, cache_read=0, cache_creation=0, total=2_000_000
+    )
     est = estimate_cost("fable", t)
     assert est.known is True
     assert (est.usd_input, est.usd_output) == (10.0, 50.0)
@@ -173,6 +185,7 @@ def test_gpt5_codex_without_5_3_still_unknown():
 
 # --- get_session_token_totals (double-count fix + total definition) ----------
 
+
 def test_session_totals_normalize_inclusive_cache(seeded_db):
     out = seeded_db.get_session_token_totals(["mgr-1"])
     d = out["mgr-1"]
@@ -193,16 +206,29 @@ def test_session_totals_leave_exclusive_cache_untouched(seeded_db):
 
 # --- read-model assemblers ----------------------------------------------------
 
+
 def test_aggregate_coverage_uses_total_once() -> None:
     from src.control.cost_read_model import _sum_aggregates
 
     rows: list[dict[str, dict[str, int | float]]] = [
         {
-            "tokens": {"input": 60, "output": 40, "cache_read": 0, "cache_creation": 0, "total": 100},
+            "tokens": {
+                "input": 60,
+                "output": 40,
+                "cache_read": 0,
+                "cache_creation": 0,
+                "total": 100,
+            },
             "usd": {"known": 1.0, "unpriced_tokens": 0, "coverage_pct": 100.0},
         },
         {
-            "tokens": {"input": 200, "output": 100, "cache_read": 0, "cache_creation": 0, "total": 300},
+            "tokens": {
+                "input": 200,
+                "output": 100,
+                "cache_read": 0,
+                "cache_creation": 0,
+                "total": 300,
+            },
             "usd": {"known": 0.0, "unpriced_tokens": 300, "coverage_pct": 0.0},
         },
     ]
@@ -216,6 +242,7 @@ def test_aggregate_coverage_uses_total_once() -> None:
 
 def test_explorer_model_dimension_prices_per_model(seeded_db):
     from src.control.cost_read_model import assemble_explorer
+
     out = assemble_explorer(seeded_db, dimension="model", granularity="", limit=10)
     by_model = {s["dim"]: s for s in out["series"]}
     assert by_model["opus"]["usd"]["coverage_pct"] == 100.0
@@ -227,6 +254,7 @@ def test_explorer_model_dimension_prices_per_model(seeded_db):
 
 def test_explorer_unattributed_surfaced_honestly(seeded_db):
     from src.control.cost_read_model import assemble_explorer
+
     out = assemble_explorer(seeded_db, dimension="model", granularity="", limit=10)
     assert out["unattributed"]["tokens"]["total"] == 110_000
     assert out["unattributed"]["usd"]["known"] == pytest.approx(0.8)
@@ -234,24 +262,33 @@ def test_explorer_unattributed_surfaced_honestly(seeded_db):
 
 def test_explorer_day_buckets_and_window_filter(seeded_db):
     from src.control.cost_read_model import assemble_explorer
+
     out = assemble_explorer(seeded_db, dimension="model", granularity="day", limit=10)
     buckets = {s["bucket"] for s in out["series"]}
     assert buckets == {"2026-08-03", "2026-07-01"}
-    out2 = assemble_explorer(seeded_db, dimension="model", granularity="day",
-                             from_ts="2026-08-03T11:00:00+00:00", to_ts="2026-08-03T23:00:00+00:00")
+    out2 = assemble_explorer(
+        seeded_db,
+        dimension="model",
+        granularity="day",
+        from_ts="2026-08-03T11:00:00+00:00",
+        to_ts="2026-08-03T23:00:00+00:00",
+    )
     assert {s["bucket"] for s in out2["series"]} == {"2026-08-03"}
     assert {s["dim"] for s in out2["series"]} == {"opus"}
 
 
 def test_explorer_repo_path_filter(seeded_db):
     from src.control.cost_read_model import assemble_explorer
-    out = assemble_explorer(seeded_db, dimension="model", granularity="",
-                            repo_path="/proj/a", limit=10)
+
+    out = assemble_explorer(
+        seeded_db, dimension="model", granularity="", repo_path="/proj/a", limit=10
+    )
     assert {s["dim"] for s in out["series"]} == {"gpt-5.6-terra", "opus"}
 
 
 def test_case_usage_manager_workers_split(seeded_db):
     from src.control.cost_read_model import assemble_case_usage
+
     out = assemble_case_usage(seeded_db, "case-0000000000000001")
     assert out["ok"] is True
     m = out["mgr_vs_workers"]
@@ -267,11 +304,13 @@ def test_case_usage_manager_workers_split(seeded_db):
 
 def test_case_usage_unknown_case_is_none(seeded_db):
     from src.control.cost_read_model import assemble_case_usage
+
     assert assemble_case_usage(seeded_db, "no-such-case") is None
 
 
 def test_top_sessions_ranked_by_usd(seeded_db):
     from src.control.cost_read_model import assemble_top_sessions
+
     out = assemble_top_sessions(seeded_db, by="usd", limit=10)
     usds = [r["usd"]["known"] for r in out["rows"]]
     assert usds == sorted(usds, reverse=True)
@@ -283,6 +322,7 @@ def test_top_sessions_ranked_by_usd(seeded_db):
 
 def test_top_sessions_tokens_sort(seeded_db):
     from src.control.cost_read_model import assemble_top_sessions
+
     out = assemble_top_sessions(seeded_db, by="tokens", limit=10)
     toks = [r["tokens"]["total"] for r in out["rows"]]
     assert toks == sorted(toks, reverse=True)
@@ -290,6 +330,7 @@ def test_top_sessions_tokens_sort(seeded_db):
 
 def test_projects_list(seeded_db):
     from src.control.cost_read_model import assemble_projects
+
     out = assemble_projects(seeded_db, limit=10)
     by_path = {p["repo_path"]: p for p in out["projects"]}
     assert set(by_path) == {"/proj/a", "/proj/b"}
@@ -298,6 +339,7 @@ def test_projects_list(seeded_db):
 
 
 # --- Control API surface ------------------------------------------------------
+
 
 @pytest.fixture
 def client(monkeypatch):
@@ -316,8 +358,7 @@ def _auth(token=TOKEN):
 
 
 def test_cost_endpoints_require_auth(client):
-    for path in ("/api/cost/explorer", "/api/cost/top", "/api/cost/projects",
-                 "/api/cases/x/usage"):
+    for path in ("/api/cost/explorer", "/api/cost/top", "/api/cost/projects", "/api/cases/x/usage"):
         assert client.get(path).status_code in (401, 403)
 
 
@@ -371,7 +412,9 @@ def test_case_usage_attributes_members_past_display_window_without_role_double_c
     db = seeded_db
     cid = "case-0000000000000001"
     original = assemble_case_usage(db, cid)
-    db._conn().execute("DELETE FROM flow_links WHERE flow_run_id = ? AND entity_id = ?", (cid, "wk-1"))
+    db._conn().execute(
+        "DELETE FROM flow_links WHERE flow_run_id = ? AND entity_id = ?", (cid, "wk-1")
+    )
     db._conn().executemany(
         """INSERT INTO flow_links (flow_run_id, entity_type, entity_id, role, created_at)
            VALUES (?, 'session', ?, 'worker', 'now')""",

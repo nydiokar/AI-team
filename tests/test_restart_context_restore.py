@@ -19,22 +19,20 @@ Covers `_maybe_inject_restart_recovery_context` and the DB helper
 
 All tests are hermetic — no real DB, no paid CLI, no filesystem writes.
 """
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, timedelta, UTC
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
-import pytest
-
-from src.core.interfaces import Task, TaskType, TaskPriority, TaskStatus
-from src.core.interfaces import Session, SessionStatus
+from src.core.interfaces import Session, SessionStatus, Task, TaskPriority, TaskStatus, TaskType
 from src.orchestrator import TaskOrchestrator
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _task(
     prompt: str = "continue the work",
@@ -113,6 +111,7 @@ def _orch(session: Session | None = None, turns: list[dict] | None = None) -> Ta
 # Guard conditions
 # ---------------------------------------------------------------------------
 
+
 def test_live_session_not_injected():
     """Healthy session (driver_status='live') must never be injected."""
     sess = _session(driver_status="live", backend_session_id="bsid")
@@ -178,6 +177,7 @@ def test_no_prior_turns_not_injected():
 # Happy path — injection fires
 # ---------------------------------------------------------------------------
 
+
 def test_injection_fires_on_lost_session_with_turns():
     """Core case: lost driver + prior turns → context block prepended."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -228,6 +228,7 @@ def test_turn_limit_respected():
 # ---------------------------------------------------------------------------
 # Character caps
 # ---------------------------------------------------------------------------
+
 
 def test_per_turn_char_cap():
     """Excessively long assistant reply is truncated at PER_TURN_CHARS."""
@@ -281,6 +282,7 @@ def test_total_chars_cap_adds_omission_marker():
 # Age gate
 # ---------------------------------------------------------------------------
 
+
 def test_stale_session_not_injected():
     """Most-recent turn older than MAX_AGE_HOURS → skip."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -306,6 +308,7 @@ def test_stale_session_not_injected():
 # Idempotency
 # ---------------------------------------------------------------------------
 
+
 def test_double_call_does_not_double_inject():
     """Calling the injector twice on the same task.id injects exactly once."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -324,6 +327,7 @@ def test_double_call_does_not_double_inject():
 # Error resilience
 # ---------------------------------------------------------------------------
 
+
 def test_db_error_is_swallowed():
     """If the DB turn fetch raises, the original prompt is left intact."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
@@ -339,6 +343,7 @@ def test_db_error_is_swallowed():
 # ---------------------------------------------------------------------------
 # DB helper unit test
 # ---------------------------------------------------------------------------
+
 
 def _insert_session(db, sid: str, ts: str) -> None:
     """Insert a minimal sessions row so mesh_tasks FK constraint passes."""
@@ -403,9 +408,9 @@ def test_get_session_turns_tail_excludes_incomplete(tmp_path):
         VALUES (?, ?, 'claude', 'resume_session', '{}', ?, ?, ?, ?, ?)
         """,
         [
-            ("ok",   sid, "p1", "reply", "completed", ts, ts),
-            ("fail", sid, "p2", None,    "failed",    ts, ts),
-            ("wip",  sid, "p3", None,    "claimed",   ts, ts),
+            ("ok", sid, "p1", "reply", "completed", ts, ts),
+            ("fail", sid, "p2", None, "failed", ts, ts),
+            ("wip", sid, "p3", None, "claimed", ts, ts),
         ],
     )
     db._conn().commit()

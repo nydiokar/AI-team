@@ -17,12 +17,13 @@ an agent identity. No capability ⇒ the tool reports "not provisioned".
 Same stdio JSON-RPC conventions as ``mcp_manager.py``; the request/validation
 logic is shared with the Claude in-process server (``src/control/agent_sender``).
 """
+
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 # Repo root importable regardless of the launching interpreter / cwd (same
 # reason as mcp_manager._bootstrap) — but NO .env loading here.
@@ -32,11 +33,13 @@ if _ROOT not in sys.path:
 
 from src.control import agent_sender  # noqa: E402
 
-_TOOLS = [{
-    "name": agent_sender.SEND_TOOL_NAME,
-    "description": agent_sender.TOOL_DESCRIPTION,
-    "inputSchema": agent_sender.TOOL_INPUT_SCHEMA,
-}]
+_TOOLS = [
+    {
+        "name": agent_sender.SEND_TOOL_NAME,
+        "description": agent_sender.TOOL_DESCRIPTION,
+        "inputSchema": agent_sender.TOOL_INPUT_SCHEMA,
+    }
+]
 
 
 def _send(obj: dict[str, Any]) -> None:
@@ -62,11 +65,14 @@ def _dispatch(req: dict[str, Any]) -> None:
     method: str = req.get("method", "")
     id_: Any | None = req.get("id")
     if method == "initialize":
-        _reply(id_, {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": agent_sender.SENDER_SERVER_NAME, "version": "1.0.0"},
-        })
+        _reply(
+            id_,
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": agent_sender.SENDER_SERVER_NAME, "version": "1.0.0"},
+            },
+        )
     elif method in ("notifications/initialized", "notifications/cancelled"):
         pass
     elif method == "tools/list":

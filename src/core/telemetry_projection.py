@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
-from typing import Any, Dict, List, Optional
 from collections.abc import Iterable
+from datetime import datetime
+from typing import Any
 
 from src.core.telemetry import TelemetryEvent
 
@@ -29,9 +29,7 @@ def _timestamp(value: Any) -> datetime | None:
         return None
 
 
-def _duration_ms(
-    start: Any, end: Any, *, flags: list[str] | None = None
-) -> int | None:
+def _duration_ms(start: Any, end: Any, *, flags: list[str] | None = None) -> int | None:
     start_dt = _timestamp(start)
     end_dt = _timestamp(end)
     if start_dt is None or end_dt is None:
@@ -68,9 +66,9 @@ def normalize_context_tokens(
     """Normalize provider input semantics without double-counting cache tokens."""
     if input_tokens is None:
         return None
-    if input_token_semantics == "includes_cache":
+    if input_token_semantics == "includes_cache":  # noqa: S105 — accounting mode
         return input_tokens
-    if input_token_semantics == "excludes_cache":
+    if input_token_semantics == "excludes_cache":  # noqa: S105 — accounting mode
         return input_tokens + (cache_read_tokens or 0) + (cache_creation_tokens or 0)
     return None
 
@@ -81,8 +79,10 @@ def _input_work(row: dict[str, Any]) -> int | None:
     else:
         semantics = row.get("input_token_semantics") or "unknown"
     return normalize_context_tokens(
-        input_tokens=row.get("input_tokens"), cache_read_tokens=row.get("cache_read_tokens"),
-        cache_creation_tokens=row.get("cache_creation_tokens"), input_token_semantics=semantics,
+        input_tokens=row.get("input_tokens"),
+        cache_read_tokens=row.get("cache_read_tokens"),
+        cache_creation_tokens=row.get("cache_creation_tokens"),
+        input_token_semantics=semantics,
     )
 
 
@@ -158,17 +158,18 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
             turn["task_id"] = attrs.get("task_id") or turn_id
         elif name == "turn.started" and turn["started_at"] is None:
             turn["started_at"] = event_time
-            turn["backend_session_id_start"] = attrs.get(
-                "backend_session_id_start"
-            )
+            turn["backend_session_id_start"] = attrs.get("backend_session_id_start")
         elif name == "turn.timeout_requested":
             timeout_kinds.append(str(attrs.get("timeout_kind") or "gateway_timeout"))
         elif name == "turn.completed":
             turn["ended_at"] = event_time
             turn["final_status"] = attrs.get("status") or "unknown"
             turn["timeout_status"] = attrs.get("timeout_status") or (
-                next(iter(timeout_kinds)) if len(timeout_kinds) == 1 else
-                "multiple" if timeout_kinds else "none"
+                next(iter(timeout_kinds))
+                if len(timeout_kinds) == 1
+                else "multiple"
+                if timeout_kinds
+                else "none"
             )
             turn["final_exit_code"] = attrs.get("exit_code")
             turn["final_invocation_id"] = invocation_id
@@ -242,9 +243,7 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
             elif name == "invocation.retry_scheduled":
                 invocation["retry_reason"] = attrs.get("retry_reason")
             elif name == "invocation.duplicate_detected":
-                invocation["duplicate_of_invocation_id"] = attrs.get(
-                    "duplicate_of_invocation_id"
-                )
+                invocation["duplicate_of_invocation_id"] = attrs.get("duplicate_of_invocation_id")
             elif name == "invocation.completed":
                 invocation["ended_at"] = event_time
                 invocation["status"] = attrs.get("status") or "unknown"
@@ -261,9 +260,7 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
                         "process_instance_id": process_instance_id,
                         "node_id": event.get("node_id"),
                         "pid": event.get("pid"),
-                        "parent_process_instance_id": attrs.get(
-                            "parent_process_instance_id"
-                        ),
+                        "parent_process_instance_id": attrs.get("parent_process_instance_id"),
                         "process_role": attrs.get("process_role") or "unknown",
                         "backend": event.get("backend"),
                         "executable_name": attrs.get("executable_name"),
@@ -322,12 +319,16 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
         if name.startswith("subagent.") and invocation_id and event.get("subagent_id"):
             subagent_ids.setdefault(invocation_id, set()).add(str(event["subagent_id"]))
 
-        if name in (
-            "model.request.started",
-            "model.request.usage",
-            "model.request.completed",
-            "model.request.failed",
-        ) and invocation_id:
+        if (
+            name
+            in (
+                "model.request.started",
+                "model.request.usage",
+                "model.request.completed",
+                "model.request.failed",
+            )
+            and invocation_id
+        ):
             granularity = attrs.get("usage_granularity") or "request"
             model_request_id = event.get("model_request_id")
             if not model_request_id and granularity != "request":
@@ -356,8 +357,7 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
                     "reasoning_tokens": None,
                     "context_tokens": None,
                     "context_window_tokens": None,
-                    "input_token_semantics": attrs.get("input_token_semantics")
-                    or "unknown",
+                    "input_token_semantics": attrs.get("input_token_semantics") or "unknown",
                     "usage_granularity": granularity,
                     "usage_source": attrs.get("usage_source"),
                     "usage_coverage": attrs.get("usage_coverage") or "partial",
@@ -370,8 +370,11 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
                 request["started_at"] = event_time
                 request["status"] = "running"
             elif name == "model.request.usage":
-                if attrs.get("usage_source") == "claude.assistant.live" and request["usage_source"] in (
-                    "claude.result.usage", "claude.assistant.message.usage",
+                if attrs.get("usage_source") == "claude.assistant.live" and request[
+                    "usage_source"
+                ] in (
+                    "claude.result.usage",
+                    "claude.assistant.message.usage",
                 ):
                     # Buffered live usage has lower authority, even with a later timestamp.
                     continue
@@ -388,16 +391,21 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
                     "context_window_tokens",
                 ):
                     request[field] = _non_negative_int(attrs.get(field), flags, field)
-                request["input_token_semantics"] = attrs.get(
-                    "input_token_semantics"
-                ) or request["input_token_semantics"]
-                claude_aggregate = str(attrs.get("usage_source") or "").startswith("claude.") and granularity != "request"
+                request["input_token_semantics"] = (
+                    attrs.get("input_token_semantics") or request["input_token_semantics"]
+                )
+                claude_aggregate = (
+                    str(attrs.get("usage_source") or "").startswith("claude.")
+                    and granularity != "request"
+                )
                 if claude_aggregate:
                     # v1 labels are wrong, and invocation sums cannot recover a
                     # request context. Never promote legacy aggregates to context.
                     if attrs.get("adapter_version") != "claude-stream-json-v2":
                         request["context_tokens"] = None
-                    request["context_entry_tokens"] = _non_negative_int(attrs.get("context_entry_tokens"), flags, "context_entry_tokens")
+                    request["context_entry_tokens"] = _non_negative_int(
+                        attrs.get("context_entry_tokens"), flags, "context_entry_tokens"
+                    )
                 if request["context_tokens"] is None and not claude_aggregate:
                     request["context_tokens"] = normalize_context_tokens(
                         input_tokens=request["input_tokens"],
@@ -407,13 +415,19 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
                     )
                 reported_cost = attrs.get("provider_reported_cost_usd")
                 request["provider_reported_cost_usd"] = (
-                    float(reported_cost) if type(reported_cost) in (int, float)
-                    and 0 <= reported_cost <= 2**63 - 1 and math.isfinite(reported_cost) else None
+                    float(reported_cost)
+                    if type(reported_cost) in (int, float)
+                    and 0 <= reported_cost <= 2**63 - 1
+                    and math.isfinite(reported_cost)
+                    else None
                 )
                 cumulative = attrs.get("sdk_cumulative_cost_usd")
                 request["sdk_cumulative_cost_usd"] = (
-                    float(cumulative) if type(cumulative) in (int, float)
-                    and 0 <= cumulative <= 2**63 - 1 and math.isfinite(cumulative) else None
+                    float(cumulative)
+                    if type(cumulative) in (int, float)
+                    and 0 <= cumulative <= 2**63 - 1
+                    and math.isfinite(cumulative)
+                    else None
                 )
                 request["usage_granularity"] = granularity
                 request["usage_source"] = attrs.get("usage_source")
@@ -438,8 +452,11 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
             timeout_kinds.append(str(attrs.get("timeout_kind") or "backend_timeout"))
 
     if turn["started_at"] is None:
-        starts = [e.get("event_time") for e in ordered
-                  if e.get("event_name") in ("invocation.started", "process.spawned")]
+        starts = [
+            e.get("event_time")
+            for e in ordered
+            if e.get("event_name") in ("invocation.started", "process.spawned")
+        ]
         if starts:
             turn["started_at"] = starts[0]
             turn_flags.append("turn_start_inferred")
@@ -448,7 +465,11 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
     if turn["ended_at"] is None and turn["final_status"] not in ("queued", "running"):
         turn["ended_at"] = ordered[-1].get("event_time")
         turn_flags.append("turn_end_inferred")
-    if turn["final_status"] not in ("queued", "running") and not turn["final_invocation_id"] and invocations:
+    if (
+        turn["final_status"] not in ("queued", "running")
+        and not turn["final_invocation_id"]
+        and invocations
+    ):
         latest = max(
             invocations.values(),
             key=lambda row: (
@@ -470,24 +491,22 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
     all_usage_rows = [row for row in model_requests.values() if not row["is_duplicate"]]
     usage_rows = request_rows if request_rows else all_usage_rows
     if all_usage_rows:
-        turn["observed_models"] = sorted({row["model"] for row in all_usage_rows if row.get("model")})
+        turn["observed_models"] = sorted(
+            {row["model"] for row in all_usage_rows if row.get("model")}
+        )
     for invocation_id, invocation in invocations.items():
         _duration_ms(
             invocation.get("started_at"),
             invocation.get("ended_at"),
             flags=invocation["data_quality"],
         )
-        request_count = sum(
-            1 for row in request_rows if row["invocation_id"] == invocation_id
-        )
+        request_count = sum(1 for row in request_rows if row["invocation_id"] == invocation_id)
         invocation["model_request_count"] = request_count if request_count else None
         if invocation_id in tool_ids:
             invocation["tool_call_count"] = len(tool_ids[invocation_id])
         if invocation_id in subagent_ids:
             invocation["subagent_count"] = len(subagent_ids[invocation_id])
-        invocation_usage = [
-            row for row in usage_rows if row["invocation_id"] == invocation_id
-        ]
+        invocation_usage = [row for row in usage_rows if row["invocation_id"] == invocation_id]
         invocation["usage"] = _usage_totals(invocation_usage)
 
     metrics = _turn_metrics(
@@ -511,15 +530,23 @@ def project_turn(events: Iterable[TelemetryEvent | dict[str, Any]]) -> dict[str,
             continue
         attrs = event.get("attributes") or {}
         before, after = attrs.get("before_tokens"), attrs.get("after_tokens")
-        if (type(before) is not int or not 0 <= before <= 2**63 - 1
-                or (after is not None and (type(after) is not int or not 0 <= after <= 2**63 - 1))):
+        if (
+            type(before) is not int
+            or not 0 <= before <= 2**63 - 1
+            or (after is not None and (type(after) is not int or not 0 <= after <= 2**63 - 1))
+        ):
             turn_flags.append("invalid_compaction_context")
             continue
         trigger = attrs.get("trigger")
-        metrics["compactions"].append({"event_id": event.get("event_id"),
-            "before_tokens": before, "after_tokens": after,
-            "trigger": trigger if trigger in ("auto", "manual") else "unknown",
-            "observed_at": event.get("event_time")})
+        metrics["compactions"].append(
+            {
+                "event_id": event.get("event_id"),
+                "before_tokens": before,
+                "after_tokens": after,
+                "trigger": trigger if trigger in ("auto", "manual") else "unknown",
+                "observed_at": event.get("event_time"),
+            }
+        )
     metrics["compactions"] = metrics["compactions"][-32:]
     turn["metrics"] = metrics
     turn["data_quality"] = sorted(set(turn_flags))
@@ -580,9 +607,7 @@ def _turn_metrics(
     flags: list[str],
 ) -> dict[str, Any]:
     usage = _usage_totals(usage_rows)
-    aggregate_rows = [
-        row for row in all_usage_rows if row["usage_granularity"] != "request"
-    ]
+    aggregate_rows = [row for row in all_usage_rows if row["usage_granularity"] != "request"]
     aggregate_usage = _usage_totals(aggregate_rows)
     request_work: list[int] = []
     all_work_known = bool(usage_rows)
@@ -591,9 +616,7 @@ def _turn_metrics(
             all_work_known = False
             continue
         request_work.append(
-            (_input_work(row) or 0)
-            + (row["output_tokens"] or 0)
-            + (row["reasoning_tokens"] or 0)
+            (_input_work(row) or 0) + (row["output_tokens"] or 0) + (row["reasoning_tokens"] or 0)
         )
     total_token_work = sum(request_work) if all_work_known else None
     duplicate_invocation_ids = {
@@ -610,9 +633,7 @@ def _turn_metrics(
             deduplicated_work_known = False
             continue
         deduplicated_work_values.append(
-            (_input_work(row) or 0)
-            + (row["output_tokens"] or 0)
-            + (row["reasoning_tokens"] or 0)
+            (_input_work(row) or 0) + (row["output_tokens"] or 0) + (row["reasoning_tokens"] or 0)
         )
     deduplicated_total_token_work = (
         sum(deduplicated_work_values) if deduplicated_work_known else None
@@ -622,16 +643,23 @@ def _turn_metrics(
         largest = max(request_work)
         work_amplification = round(total_token_work / largest, 4) if largest else None
 
-    request_contexts = [row["context_tokens"] for row in request_rows if row.get("context_tokens") is not None]
-    ordered_usage = sorted(all_usage_rows, key=lambda row: (row["started_at"] or "", row["sequence"]))
+    request_contexts = [
+        row["context_tokens"] for row in request_rows if row.get("context_tokens") is not None
+    ]
+    ordered_usage = sorted(
+        all_usage_rows, key=lambda row: (row["started_at"] or "", row["sequence"])
+    )
     entry_context = None
     if ordered_usage:
         entry_context = ordered_usage[0].get("context_entry_tokens")
         if entry_context is None:
             entry_context = ordered_usage[0]["context_tokens"]
     final_invocation = turn.get("final_invocation_id")
-    final_requests = ([row for row in ordered_usage if row["invocation_id"] == final_invocation]
-                      if final_invocation else ordered_usage)
+    final_requests = (
+        [row for row in ordered_usage if row["invocation_id"] == final_invocation]
+        if final_invocation
+        else ordered_usage
+    )
     exit_context = final_requests[-1]["context_tokens"] if final_requests else None
     context_window = final_requests[-1].get("context_window_tokens") if final_requests else None
 
@@ -645,14 +673,10 @@ def _turn_metrics(
             cache_ratio = None
 
     retry_reasons: dict[str, int] = {}
-    invocations_by_id = {
-        invocation["invocation_id"]: invocation for invocation in invocations
-    }
+    invocations_by_id = {invocation["invocation_id"]: invocation for invocation in invocations}
     for invocation in invocations:
         if invocation["spawn_reason"] in ("retry", "session_recreate"):
-            retry_source = invocations_by_id.get(
-                invocation.get("retry_of_invocation_id") or ""
-            )
+            retry_source = invocations_by_id.get(invocation.get("retry_of_invocation_id") or "")
             reason = (
                 invocation.get("retry_reason")
                 or (retry_source or {}).get("retry_reason")
@@ -669,12 +693,8 @@ def _turn_metrics(
         )
         if duration is not None:
             invocation_durations.append(duration)
-    active_invocation_time_ms = (
-        sum(invocation_durations) if invocation_durations else None
-    )
-    wall_time_ms = _duration_ms(
-        turn.get("started_at"), turn.get("ended_at"), flags=flags
-    )
+    active_invocation_time_ms = sum(invocation_durations) if invocation_durations else None
+    wall_time_ms = _duration_ms(turn.get("started_at"), turn.get("ended_at"), flags=flags)
     parallelism_factor = (
         round(active_invocation_time_ms / wall_time_ms, 6)
         if active_invocation_time_ms is not None and wall_time_ms
@@ -703,9 +723,7 @@ def _turn_metrics(
     for request in request_rows:
         timestamp = _timestamp(request.get("started_at"))
         if timestamp is not None:
-            request_times_by_invocation.setdefault(
-                request["invocation_id"], []
-            ).append(timestamp)
+            request_times_by_invocation.setdefault(request["invocation_id"], []).append(timestamp)
     tool_times_by_invocation: dict[str, list[datetime]] = {}
     seen_tool_starts: set[tuple[str, str]] = set()
     for tool_event in tool_events:
@@ -716,9 +734,7 @@ def _turn_metrics(
             continue
         timestamp = _timestamp(tool_event.get("event_time"))
         if timestamp is not None:
-            tool_times_by_invocation.setdefault(
-                tool_event["invocation_id"], []
-            ).append(timestamp)
+            tool_times_by_invocation.setdefault(tool_event["invocation_id"], []).append(timestamp)
     tool_loop_rounds = 0
     for invocation_id, request_times in request_times_by_invocation.items():
         ordered_times = sorted(request_times)
@@ -731,14 +747,16 @@ def _turn_metrics(
     tool_call_count = (
         len(set().union(*tool_ids.values()))
         if tool_ids
-        else 0 if tools_coverage == "complete"
+        else 0
+        if tools_coverage == "complete"
         else None
     )
     subagents_coverage = (coverage.get("subagents") or {}).get("coverage")
     subagent_count = (
         len(set().union(*subagent_ids.values()))
         if subagent_ids
-        else 0 if subagents_coverage == "complete"
+        else 0
+        if subagents_coverage == "complete"
         else None
     )
     tokens_per_tool_call = (
@@ -756,11 +774,7 @@ def _turn_metrics(
         cache_creation_ratio = None
 
     unattributed_token_count = sum(
-        (
-            (_input_work(row) or 0)
-            + (row["output_tokens"] or 0)
-            + (row["reasoning_tokens"] or 0)
-        )
+        ((_input_work(row) or 0) + (row["output_tokens"] or 0) + (row["reasoning_tokens"] or 0))
         for row in aggregate_rows
         if any(
             row[field] is not None
@@ -791,19 +805,29 @@ def _turn_metrics(
         uncached_input_tokens = max(
             0,
             sum(
-                max(0, row["input_tokens"] - (row.get("cache_read_tokens") or 0) - (row.get("cache_creation_tokens") or 0))
-                if row.get("input_token_semantics") == "includes_cache" and not str(row.get("usage_source") or "").startswith("claude.")
+                max(
+                    0,
+                    row["input_tokens"]
+                    - (row.get("cache_read_tokens") or 0)
+                    - (row.get("cache_creation_tokens") or 0),
+                )
+                if row.get("input_token_semantics") == "includes_cache"
+                and not str(row.get("usage_source") or "").startswith("claude.")
                 else (row.get("input_tokens") or 0)
-                for row in usage_rows if row.get("input_tokens") is not None
+                for row in usage_rows
+                if row.get("input_tokens") is not None
             ),
         )
 
     latest_session_usage: dict[str, Any] = {}
     if session_usage_events:
-        latest_session_usage = max(
-            session_usage_events,
-            key=lambda row: (row.get("event_time") or "", row.get("invocation_id") or ""),
-        ).get("attributes") or {}
+        latest_session_usage = (
+            max(
+                session_usage_events,
+                key=lambda row: (row.get("event_time") or "", row.get("invocation_id") or ""),
+            ).get("attributes")
+            or {}
+        )
 
     def _session_int(key: str) -> int | None:
         return _non_negative_int(latest_session_usage.get(key), flags, key)
@@ -836,9 +860,7 @@ def _turn_metrics(
     )
 
     supported_coverage = [
-        details
-        for details in coverage.values()
-        if details.get("coverage") != "unsupported"
+        details for details in coverage.values() if details.get("coverage") != "unsupported"
     ]
     observed_coverage = [
         details
@@ -856,9 +878,13 @@ def _turn_metrics(
         "uncached_input_tokens": uncached_input_tokens,
         "provider_reported_cost_usd": (
             round(sum(row["provider_reported_cost_usd"] for row in usage_rows), 8)
-            if usage_rows and all(row.get("provider_reported_cost_usd") is not None for row in usage_rows) else None
+            if usage_rows
+            and all(row.get("provider_reported_cost_usd") is not None for row in usage_rows)
+            else None
         ),
-        "sdk_cumulative_cost_usd": final_requests[-1].get("sdk_cumulative_cost_usd") if final_requests else None,
+        "sdk_cumulative_cost_usd": final_requests[-1].get("sdk_cumulative_cost_usd")
+        if final_requests
+        else None,
         "aggregate_input_tokens": aggregate_usage.get("input_tokens"),
         "aggregate_output_tokens": aggregate_usage.get("output_tokens"),
         "aggregate_cache_read_tokens": aggregate_usage.get("cache_read_tokens"),
@@ -874,9 +900,7 @@ def _turn_metrics(
         "rate_limit_primary_window_minutes": latest_session_usage.get(
             "rate_limit_primary_window_minutes"
         ),
-        "rate_limit_primary_resets_at": latest_session_usage.get(
-            "rate_limit_primary_resets_at"
-        ),
+        "rate_limit_primary_resets_at": latest_session_usage.get("rate_limit_primary_resets_at"),
         "rate_limit_secondary_used_percent": latest_session_usage.get(
             "rate_limit_secondary_used_percent"
         ),
@@ -909,13 +933,10 @@ def _turn_metrics(
         ),
         "context_growth_between_turns": None,
         "context_discontinuity_reason": (
-            "backend_session_identity_unavailable"
-            if turn.get("session_id")
-            else "no_session"
+            "backend_session_identity_unavailable" if turn.get("session_id") else "no_session"
         ),
         "invocations_per_turn": sum(
-            1 for invocation in invocations
-            if not invocation["duplicate_of_invocation_id"]
+            1 for invocation in invocations if not invocation["duplicate_of_invocation_id"]
         ),
         "model_request_count": len(request_rows) if request_rows else None,
         "tool_call_count": tool_call_count,
@@ -939,9 +960,7 @@ def _turn_metrics(
         ),
         "tokens_per_tool_call": tokens_per_tool_call,
         "cache_creation_ratio": (
-            round(cache_creation_ratio, 6)
-            if cache_creation_ratio is not None
-            else None
+            round(cache_creation_ratio, 6) if cache_creation_ratio is not None else None
         ),
         "unattributed_token_count": unattributed_token_count,
         "token_work_by_category": dict(sorted(token_work_by_category.items())),

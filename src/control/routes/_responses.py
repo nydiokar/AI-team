@@ -18,9 +18,8 @@ Coverage of the whole ``/api/*`` surface is enforced by
 ``tests/test_response_model_coverage.py`` — a new endpoint with no declared
 success schema fails that test, so the docs can no longer silently drift.
 """
-from __future__ import annotations
 
-from typing import Optional
+from __future__ import annotations
 
 from pydantic import BaseModel
 

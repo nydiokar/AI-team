@@ -3,6 +3,7 @@ uvicorn over the isolated test DB). Proves migrate never pins a null governor
 knob — an explicit null row would silently override a cap set in .env later —
 and that typed values still round-trip. No paid backend; needs bash + jq + curl.
 """
+
 from __future__ import annotations
 
 import os
@@ -40,10 +41,14 @@ def gateway(monkeypatch):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(
-        control_api.build_control_api(type("_Orch", (), {})()),
-        host="127.0.0.1", port=port, log_level="warning",
-    ))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            control_api.build_control_api(type("_Orch", (), {})()),
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+        )
+    )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -59,7 +64,10 @@ def _ops_flag(url: str, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "GATEWAY_URL": url, "DASHBOARD_TOKEN": TOKEN}
     return subprocess.run(
         ["bash", str(REPO / "scripts" / "ops_flag.sh"), *args],
-        env=env, capture_output=True, text=True, timeout=120,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
 
 
@@ -81,6 +89,7 @@ def test_migrate_leaves_null_governor_unpinned_and_round_trips_values(gateway, m
 
     # The point of not pinning: a cap set in env later still takes effect.
     import config as _config_pkg
+
     monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 30, raising=False)
     assert db_mod.sdk_governor_ceilings()["sdk_max_turns"] == 30
 

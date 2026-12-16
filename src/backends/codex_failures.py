@@ -1,8 +1,8 @@
 """User-facing reasons derived from the Codex app-server's error fields."""
+
 import re
 
 from src.core.failure_markers import RATE_LIMIT_MARKERS, USAGE_LIMIT_MARKERS, user_failure_message
-
 
 MISSING_TURN_REASON = "Codex reported a failed turn without a provider reason."
 LEGACY_TURN_FAILURE = "codex_turn_failed"
@@ -10,16 +10,25 @@ LEGACY_TURN_FAILURE = "codex_turn_failed"
 # CodexErrorInfo in the app-server v2 protocol. The object variants can carry
 # an upstream status, which takes precedence over a transport symptom.
 _NATIVE_ERRORS: dict[str, tuple[str, str]] = {
-    "contextWindowExceeded": ("context_overflow", "The context window is full. Use /compact or start a new session."),
+    "contextWindowExceeded": (
+        "context_overflow",
+        "The context window is full. Use /compact or start a new session.",
+    ),
     "sessionBudgetExceeded": ("session_budget", "The session budget is exhausted."),
     "usageLimitExceeded": ("usage_limit", "The Codex usage limit was reached."),
     "rateLimitExceeded": ("rate_limit", "Codex requests are being rate limited."),
     "flexUnavailable": ("upstream_error", "The Flex service tier is unavailable."),
     "serverOverloaded": ("upstream_error", "The Codex provider is overloaded."),
     "modelNotFound": ("model_unavailable", "The selected model is unavailable."),
-    "policyCapacityUnavailable": ("upstream_error", "The policy-required provider capacity is unavailable."),
+    "policyCapacityUnavailable": (
+        "upstream_error",
+        "The policy-required provider capacity is unavailable.",
+    ),
     "cyberPolicy": ("permission_block", "The request was blocked by the provider's cyber policy."),
-    "misalignmentPolicyViolation": ("permission_block", "The request was blocked by the provider's misalignment policy."),
+    "misalignmentPolicyViolation": (
+        "permission_block",
+        "The request was blocked by the provider's misalignment policy.",
+    ),
     "tooManyDenials": ("permission_block", "The turn stopped after too many denied operations."),
     "inferenceHookDenied": ("permission_block", "The workspace inference hook denied the request."),
     "internalServerError": ("upstream_error", "The Codex provider encountered an internal error."),
@@ -28,10 +37,22 @@ _NATIVE_ERRORS: dict[str, tuple[str, str]] = {
     "threadRollbackFailed": ("session_error", "Codex could not roll back the session."),
     "sandboxError": ("sandbox_error", "The Codex sandbox failed."),
     "httpConnectionFailed": ("network", "Codex could not connect to the provider."),
-    "responseStreamConnectionFailed": ("network", "Codex could not open the provider's response stream."),
-    "responseStreamDisconnected": ("network", "The provider disconnected before completing the response."),
-    "responseTooManyFailedAttempts": ("network", "The provider request still failed after Codex retried it."),
-    "activeTurnNotSteerable": ("turn_conflict", "The active Codex turn cannot accept this request."),
+    "responseStreamConnectionFailed": (
+        "network",
+        "Codex could not open the provider's response stream.",
+    ),
+    "responseStreamDisconnected": (
+        "network",
+        "The provider disconnected before completing the response.",
+    ),
+    "responseTooManyFailedAttempts": (
+        "network",
+        "The provider request still failed after Codex retried it.",
+    ),
+    "activeTurnNotSteerable": (
+        "turn_conflict",
+        "The active Codex turn cannot accept this request.",
+    ),
 }
 
 _GENERIC_MESSAGES = {"", "failed", "error", "other", LEGACY_TURN_FAILURE}

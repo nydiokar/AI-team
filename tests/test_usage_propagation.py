@@ -15,7 +15,6 @@ from src.core.interfaces import (
 from src.orchestrator import TaskOrchestrator
 from src.worker.agent import _usage_from_execution_result
 
-
 CLAUDE_USAGE_NDJSON = json.dumps(
     {
         "type": "assistant",
@@ -69,8 +68,8 @@ def test_worker_execution_result_includes_usage_from_raw_stdout():
 
 
 def test_task_server_persists_payload_usage_into_mesh_task(tmp_path):
-    from config import config as cfg
     import src.control.db as db_mod
+    from config import config as cfg
 
     cfg.mesh.db_path = str(tmp_path / "mesh_task_server_usage.db")
     old = db_mod._db_instance

@@ -19,8 +19,7 @@ This stays a RECORD: nothing reads any of these fields to drive execution.
 
 import sqlite3
 
-from src.control.db import MeshDB, FLOW_STAGES, _CURRENT_VERSION, _now
-
+from src.control.db import _CURRENT_VERSION, FLOW_STAGES, MeshDB, _now
 
 # Every column migration 22 adds. All TEXT/NULLable.
 _A21_COLUMNS = {
@@ -61,6 +60,7 @@ def _cols(conn) -> set:
 # (1) Fresh DB: migration applies, version 22, all columns present.
 # ---------------------------------------------------------------------------
 
+
 def test_fresh_db_has_full_schema(tmp_path):
     db = _fresh_db(tmp_path)
     conn = db._conn()
@@ -80,13 +80,12 @@ def test_fresh_db_has_full_schema(tmp_path):
 #     with MeshDB, and confirm it migrates to 22 while old rows still read.
 # ---------------------------------------------------------------------------
 
+
 def _build_v21_db(path: str) -> str:
     """Construct a minimal DB pinned at schema_version 21 with the old
     5-column flow_runs table and one pre-existing row. Returns the flow_run_id."""
     conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT)"
-    )
+    conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT)")
     conn.execute(
         """
         CREATE TABLE flow_runs (
@@ -145,6 +144,7 @@ def test_existing_db_migrates_and_legacy_row_reads(tmp_path):
 # (3) Idempotent: re-opening an already-migrated DB is a no-op.
 # ---------------------------------------------------------------------------
 
+
 def test_migration_is_idempotent(tmp_path):
     path = str(tmp_path / "mesh.db")
 
@@ -166,6 +166,7 @@ def test_migration_is_idempotent(tmp_path):
 # ---------------------------------------------------------------------------
 # (4) New fields round-trip through create_flow_run; absent fields stay NULL.
 # ---------------------------------------------------------------------------
+
 
 def test_create_persists_new_fields(tmp_path):
     db = _fresh_db(tmp_path)
@@ -210,6 +211,7 @@ def test_create_persists_new_fields(tmp_path):
 # (5) A19 3-arg create leaves every new field NULL (byte-identical write path).
 # ---------------------------------------------------------------------------
 
+
 def test_a19_create_leaves_new_fields_null(tmp_path):
     db = _fresh_db(tmp_path)
     fid = db.create_flow_run("task-a19", "dispatch_start", objective_lock='{"x":1}')
@@ -224,6 +226,7 @@ def test_a19_create_leaves_new_fields_null(tmp_path):
 # ---------------------------------------------------------------------------
 # (6) update_flow_run persists a subset and stamps updated_at.
 # ---------------------------------------------------------------------------
+
 
 def test_update_flow_run_subset_and_timestamp(tmp_path):
     db = _fresh_db(tmp_path)
@@ -249,6 +252,7 @@ def test_update_flow_run_subset_and_timestamp(tmp_path):
 # (7) update_flow_stage stamps updated_at (A19 path extended).
 # ---------------------------------------------------------------------------
 
+
 def test_update_flow_stage_stamps_updated_at(tmp_path):
     db = _fresh_db(tmp_path)
     fid = db.create_flow_run("task-s", "dispatch_start")
@@ -263,6 +267,7 @@ def test_update_flow_stage_stamps_updated_at(tmp_path):
 # ---------------------------------------------------------------------------
 # (8) Unknown field names are rejected (guards against silent column typos).
 # ---------------------------------------------------------------------------
+
 
 def test_unknown_field_rejected(tmp_path):
     db = _fresh_db(tmp_path)
@@ -284,6 +289,7 @@ def test_unknown_field_rejected(tmp_path):
 # (9) get_flow_run returns None for a missing id.
 # ---------------------------------------------------------------------------
 
+
 def test_get_flow_run_missing(tmp_path):
     db = _fresh_db(tmp_path)
     assert db.get_flow_run("does-not-exist") is None
@@ -292,6 +298,7 @@ def test_get_flow_run_missing(tmp_path):
 # ---------------------------------------------------------------------------
 # (10) Stage vocabulary constant is the canonical ordered §11 sequence.
 # ---------------------------------------------------------------------------
+
 
 def test_flow_stages_vocabulary():
     assert FLOW_STAGES == (

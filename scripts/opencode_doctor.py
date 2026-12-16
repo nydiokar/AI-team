@@ -28,6 +28,7 @@ Usage
 
 Exit codes: 0 = healthy, 1 = problem found (and not fixed), 2 = could not run.
 """
+
 import argparse
 import json
 import os
@@ -60,7 +61,8 @@ def _auth_paths():
 
 def _env_keys():
     return [
-        v for v in ("OPENCODE_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+        v
+        for v in ("OPENCODE_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
         if os.getenv(v)
     ]
 
@@ -92,6 +94,7 @@ def _configured_model():
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from config import config as cfg
+
         return getattr(getattr(cfg, "opencode", None), "default_model", None)
     except Exception:
         return os.getenv("OPENCODE_DEFAULT_MODEL") or "opencode/big-pickle (default)"
@@ -173,8 +176,10 @@ def diagnose():
     elif keys:
         print(f"[ok]   provider API key(s) in env: {', '.join(keys)}")
     else:
-        print(f"[info] auth.json: {status} (also note: opencode can auth via cached "
-              "session in opencode.db, so this is not authoritative)")
+        print(
+            f"[info] auth.json: {status} (also note: opencode can auth via cached "
+            "session in opencode.db, so this is not authoritative)"
+        )
 
     # Cheap structural check: malformed model string.
     if isinstance(model, str) and "/" in model:
@@ -194,8 +199,10 @@ def diagnose():
 
     print(f"[FAIL] probe failed: {detail}")
     if local:
-        print("       Local model — check that the backend (e.g. `ollama serve`) is "
-              "running and the model name exists (`ollama list`).")
+        print(
+            "       Local model — check that the backend (e.g. `ollama serve`) is "
+            "running and the model name exists (`ollama list`)."
+        )
     else:
         print("       Cloud model — check credentials: python scripts/opencode_doctor.py --fix")
     print("\nRESULT: opencode is NOT usable. [PROBLEM]")
@@ -230,7 +237,9 @@ def restart_gateway():
 def main():
     ap = argparse.ArgumentParser(description="Diagnose/recover OpenCode auth.")
     ap.add_argument("--fix", action="store_true", help="run `opencode auth login` if unhealthy")
-    ap.add_argument("--restart", action="store_true", help="restart the gateway via pm2 after a fix")
+    ap.add_argument(
+        "--restart", action="store_true", help="restart the gateway via pm2 after a fix"
+    )
     args = ap.parse_args()
 
     healthy = diagnose()

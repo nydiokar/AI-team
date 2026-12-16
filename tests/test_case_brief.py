@@ -37,13 +37,17 @@ def _filters(db: MeshDB, case_id: str, gid: str) -> list:
 # Acceptance 1 — get_case_brief returns the FULL state from the DB alone       #
 # --------------------------------------------------------------------------- #
 
+
 def _seed_full_case(db: MeshDB) -> str:
     """A Case with 2 requested workers (one finished with its completion still
     unconsumed, one in-flight), a Case-level accepted verdict, and an armed ANY
     wait-group (inbox filter) over both."""
     case_id = db.open_case(
-        "Ship the feature", "sess-mgr", role="manager",
-        completion_criteria="tests green; diff reviewed", round_cap=7,
+        "Ship the feature",
+        "sess-mgr",
+        role="manager",
+        completion_criteria="tests green; diff reviewed",
+        round_cap=7,
     )
     seed_finished_child(db, case_id, "task_done", requester="sess-mgr")
     seed_child(db, case_id, "task_live", requester="sess-mgr", token="tok-live")
@@ -51,7 +55,9 @@ def _seed_full_case(db: MeshDB) -> str:
     db.create_flow_link(case_id, "session", "sess-worker-1", "worker", created_by="manager")
     # A Case-level (untagged) verdict: does NOT consume task_done's message.
     db.append_flow_event(
-        case_id, "review.accepted", "manager",
+        case_id,
+        "review.accepted",
+        "manager",
         payload={"verdict": "accepted", "reason": "diff verified"},
     )
     # Arm an ANY group over both.
@@ -143,6 +149,7 @@ def test_brief_bounded_query_set_no_per_worker_fanout(tmp_path, monkeypatch):
 # Acceptance 3/6 — flag OFF ⇒ byte-identical                                    #
 # --------------------------------------------------------------------------- #
 
+
 def test_brief_is_read_only(tmp_path, monkeypatch):
     """The brief writes NOTHING — the event/link ledger is byte-identical before
     and after."""
@@ -156,4 +163,3 @@ def test_brief_is_read_only(tmp_path, monkeypatch):
     assert brief is not None
     assert db.list_flow_events(case_id) == before_events  # zero writes
     assert db.list_flow_links(flow_run_id=case_id) == before_links
-

@@ -11,39 +11,53 @@ The backing store is MeshDB (src/control/db.py). No SQL lives here.
 """
 
 import asyncio
-import os
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone, UTC
-from functools import lru_cache
-from pathlib import Path
-import threading
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from collections.abc import Iterable, Iterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, Security, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Security,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
-
-from src.services.quota_operations import QUOTA_CLAIM_PREFIX, QUOTA_PROTOCOL, QuotaOperation, QuotaReceipt
 from starlette.requests import ClientDisconnect
+
+from src.services.quota_operations import (
+    QUOTA_CLAIM_PREFIX,
+    QUOTA_PROTOCOL,
+    QuotaOperation,
+    QuotaReceipt,
+)
 
 _STAGING_ROOT = Path(__file__).resolve().parent.parent.parent / "state" / "uploads"
 
 from src.control.app_metrics import RequestTimingMiddleware
 from src.control.db import cache_heartbeat_interval_sec, get_db
-from src.control.job_completion import JobCompletionPage
 from src.control.delegated_assignment import Disposition, Identifier
+from src.control.job_completion import JobCompletionPage
 from src.control.mesh_health import get_mesh_health
-from src.control.node_registry import NodeInfo, NodeCapabilities, get_registry
+from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
 from src.control.telemetry_store import TelemetryStore
 from src.core.build_info import build_info, node_build_skew
 from src.core.telemetry import TelemetryEvent
@@ -138,7 +152,7 @@ async def _telemetry_projection_flusher_loop(
             # control-plane heartbeat/claim can win it. The chunk runs in a worker
             # thread (holds the lock); the pause runs on the loop (lock released).
             for i in range(0, len(turns), _TELEMETRY_PROJECT_CHUNK):
-                chunk = turns[i:i + _TELEMETRY_PROJECT_CHUNK]
+                chunk = turns[i : i + _TELEMETRY_PROJECT_CHUNK]
                 await asyncio.to_thread(store.project_dirty, chunk, [], isolate=True)
                 await asyncio.sleep(_TELEMETRY_PROJECT_CHUNK_PAUSE_SEC)
             if sessions:
@@ -179,7 +193,8 @@ def _looks_like_backend_error(output: str | None) -> str:
     text = (output or "").strip()
     if not text or len(text) > 200:
         return ""
-    from src.backends.claude_driver import classify_error_text, _CONTEXT_OVERFLOW_MARKERS
+    from src.backends.claude_driver import _CONTEXT_OVERFLOW_MARKERS
+
     low = text.lower()
     if any(m in low for m in _CONTEXT_OVERFLOW_MARKERS):
         return "context_overflow"
@@ -206,7 +221,6 @@ def classify_completion_outcome(
     return success, ""
 
 
-
 def _register_local_node() -> None:
     """Register the gateway's OWN host as an online node so its in-process
     self-claims are recognized as LIVE by the stale-claim reaper.
@@ -225,7 +239,9 @@ def _register_local_node() -> None:
     liveness truthfulness.
     """
     import socket
+
     from config import config as _cfg
+
     host = socket.gethostname()
     info = NodeInfo(
         node_id=host,
@@ -247,7 +263,9 @@ async def _local_node_heartbeat_loop() -> None:
     None and leaves local self-claims to the in-process task lifecycle (timeout /
     cancel), never releasing a live one."""
     import socket
+
     from config import config as _cfg
+
     host = socket.gethostname()
     timeout = int(getattr(_cfg.mesh, "node_heartbeat_timeout_sec", 90) or 90)
     interval = max(10, timeout // 3)
@@ -256,7 +274,9 @@ async def _local_node_heartbeat_loop() -> None:
             await asyncio.sleep(interval)
             try:
                 if not await asyncio.to_thread(get_registry().heartbeat, host):
-                    await asyncio.to_thread(_register_local_node)  # re-register if the row was dropped
+                    await asyncio.to_thread(
+                        _register_local_node
+                    )  # re-register if the row was dropped
             except Exception as e:
                 logger.debug("event=local_node_heartbeat_error err=%s", e)
     except asyncio.CancelledError:
@@ -297,7 +317,9 @@ def _parse_claimed_at(value: Any) -> datetime | None:
         return None
 
 
-def _should_release_stale_claim(row: dict[str, Any], *, max_runtime_sec: int, now: datetime | None = None) -> bool:
+def _should_release_stale_claim(
+    row: dict[str, Any], *, max_runtime_sec: int, now: datetime | None = None
+) -> bool:
     """Whether the stale-claim reaper may requeue this row.
 
     `missing_from_live_state` is weak evidence: a heartbeat can overwrite a node's
@@ -315,7 +337,7 @@ def _should_release_stale_claim(row: dict[str, Any], *, max_runtime_sec: int, no
     claimed = _parse_claimed_at(row.get("claimed_at"))
     if claimed is None:
         return False
-    clock = now or datetime.utcnow()
+    clock = now or datetime.now(UTC)
     if clock.tzinfo is not None:
         clock = clock.astimezone(UTC).replace(tzinfo=None)
     return (clock - claimed).total_seconds() >= max_runtime
@@ -324,6 +346,7 @@ def _should_release_stale_claim(row: dict[str, Any], *, max_runtime_sec: int, no
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     from config import config as _cfg
+
     get_registry().start()
     # The self-node only keeps in-process local self-claims live; with local
     # execution disabled there are none, and the row leaks as a phantom node.
@@ -338,10 +361,19 @@ async def _lifespan(app: FastAPI):
     from .turn_signal_transport import forward_turn_changes
 
     signal_url: str = os.getenv("GATEWAY_TURN_SIGNAL_URL", "").strip()
-    signal_task = asyncio.create_task(
-        forward_turn_changes(signal_url, _cfg.mesh.worker_token), name="gateway-turn-signal",
-    ) if signal_url and _cfg.mesh.worker_token else None
-    _bg_tasks = tuple(t for t in (reaper_task, local_hb_task, health_sampler_task, projection_task, signal_task) if t is not None)
+    signal_task = (
+        asyncio.create_task(
+            forward_turn_changes(signal_url, _cfg.mesh.worker_token),
+            name="gateway-turn-signal",
+        )
+        if signal_url and _cfg.mesh.worker_token
+        else None
+    )
+    _bg_tasks = tuple(
+        t
+        for t in (reaper_task, local_hb_task, health_sampler_task, projection_task, signal_task)
+        if t is not None
+    )
     try:
         # Register the sender before accepting the first carrier request.
         await asyncio.sleep(0)
@@ -379,8 +411,10 @@ app.add_middleware(
 )
 app.add_middleware(
     BodyCapMiddleware,
-    rules=[(r"/tasks/[^/]+/enter-recovery", 16 * 1024, 4),
-           (r"/tasks/[^/]+/native-recovery", 64 * 1024, 4)],
+    rules=[
+        (r"/tasks/[^/]+/enter-recovery", 16 * 1024, 4),
+        (r"/tasks/[^/]+/native-recovery", 64 * 1024, 4),
+    ],
     read_deadline_sec=5,
 )
 app.add_middleware(
@@ -423,9 +457,11 @@ _bearer = HTTPBearer()
 def _worker_token() -> str:
     try:
         from config import config as _cfg
+
         return _cfg.mesh.worker_token
     except Exception:
         import os
+
         return os.getenv("WORKER_TOKEN", "")
 
 
@@ -442,6 +478,7 @@ def _require_auth(
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
+
 
 class _Capabilities(BaseModel):
     backends: list[str] = Field(default_factory=list)
@@ -539,6 +576,7 @@ class ActivityPayload(BaseModel):
     "Working…". This is ephemeral live signal only — durable turn/token facts
     still travel via /telemetry/batches, never here.
     """
+
     node_id: str = Field(min_length=1, max_length=128)
     session_id: str | None = Field(default=None, max_length=128)
     task_id: str | None = Field(default=None, max_length=128)
@@ -559,6 +597,7 @@ class QuotaObservationPayload(BaseModel):
     from a valid observation with no open window (never collapse
     transport/harness failure into an empty window).
     """
+
     node_id: str = Field(min_length=1, max_length=128)
     provider: str = Field(default="claude", max_length=32)
     principal_key: str = Field(default="", max_length=200)
@@ -573,6 +612,7 @@ class QuotaObservationPayload(BaseModel):
 # ---------------------------------------------------------------------------
 # Job models (T3)
 # ---------------------------------------------------------------------------
+
 
 class RegisterJobPayload(BaseModel):
     node_id: str = Field(min_length=1, max_length=128)
@@ -609,6 +649,7 @@ class JobResultPayload(BaseModel):
 class ProactiveTurnPayload(BaseModel):
     """A turn the agent produced on its own (a run_in_background job finished and
     it kept going), reported by the worker so the gateway can deliver it."""
+
     node_id: str = Field(min_length=1, max_length=128)
     session_id: str = Field(min_length=1, max_length=128)
     backend: str = Field(default="claude", max_length=64)
@@ -639,6 +680,7 @@ class JobProbePayload(BaseModel):
 # Health
 # ---------------------------------------------------------------------------
 
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     db = get_db()
@@ -650,14 +692,15 @@ def health() -> dict[str, Any]:
         "db": stats,
         "mesh_health": mesh_health.stats(),
         # Counts only — node ids stay behind auth (/nodes).
-        "build": {**build.model_dump(), **node_build_skew(get_registry().list_all(), build.git_sha)},
+        "build": {
+            **build.model_dump(),
+            **node_build_skew(get_registry().list_all(), build.git_sha),
+        },
     }
 
 
 @app.post("/telemetry/batches", dependencies=[Depends(_require_auth)])
-def submit_telemetry_batch(
-    payload: TelemetryBatchPayload, request: Request
-) -> dict[str, Any]:
+def submit_telemetry_batch(payload: TelemetryBatchPayload, request: Request) -> dict[str, Any]:
     """Validate and idempotently persist one gateway/worker telemetry batch."""
     from config import config
 
@@ -678,9 +721,7 @@ def submit_telemetry_batch(
                 raise HTTPException(status_code=413, detail="Telemetry batch too large")
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid Content-Length")
-    encoded_size = len(
-        payload.model_dump_json(exclude_none=False).encode("utf-8")
-    )
+    encoded_size = len(payload.model_dump_json(exclude_none=False).encode("utf-8"))
     if encoded_size > max_bytes:
         raise HTTPException(status_code=413, detail="Telemetry batch too large")
 
@@ -741,10 +782,16 @@ def submit_activity(payload: ActivityPayload) -> dict[str, Any]:
 
 
 @app.post(
-    "/telemetry/quota-observation", dependencies=[Depends(_require_auth)],
-    openapi_extra={"requestBody": {"required": True, "content": {
-        "application/json": {"schema": QuotaObservationPayload.model_json_schema()},
-    }}},
+    "/telemetry/quota-observation",
+    dependencies=[Depends(_require_auth)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": QuotaObservationPayload.model_json_schema()},
+            },
+        }
+    },
 )
 async def submit_quota_observation(request: Request) -> dict[str, Any]:
     """Ingest a worker-originated quota observation into the shared quota store.
@@ -772,10 +819,10 @@ async def submit_quota_observation(request: Request) -> dict[str, Any]:
     return await quota_request(request, QuotaObservationPayload, ingest)
 
 
-
 # ---------------------------------------------------------------------------
 # Metrics — live aggregates for operators and the future project-manager agent
 # ---------------------------------------------------------------------------
+
 
 @app.get("/metrics", dependencies=[Depends(_require_auth)])
 def metrics() -> dict[str, Any]:
@@ -840,6 +887,7 @@ def metrics() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Node endpoints
 # ---------------------------------------------------------------------------
+
 
 @app.post("/nodes/register", dependencies=[Depends(_require_auth)])
 def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
@@ -998,6 +1046,7 @@ def control_runtime_flags() -> RuntimeFlagSnapshotOut:
 # Task endpoints
 # ---------------------------------------------------------------------------
 
+
 @app.get("/tasks/pending", dependencies=[Depends(_require_auth)])
 def get_pending_tasks(
     node_id: str | None = None,
@@ -1071,7 +1120,9 @@ async def quota_worker_operation(task_id: str, request: Request) -> dict[str, An
 
     if not re.fullmatch(r"[a-f0-9]{32}", task_id):
         raise HTTPException(status_code=422, detail="invalid_quota_task_id")
-    return await quota_request(request, QuotaWorkerPayload, lambda payload: _quota_worker(task_id, payload))
+    return await quota_request(
+        request, QuotaWorkerPayload, lambda payload: _quota_worker(task_id, payload)
+    )
 
 
 def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
@@ -1090,10 +1141,15 @@ def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="quota_operation_unavailable")
     now = utc_now()
     if payload.receipt is not None:
-        if not store.record(task_id, payload.node_id, payload.receipt, now, incarnation=payload.incarnation_id):
+        if not store.record(
+            task_id, payload.node_id, payload.receipt, now, incarnation=payload.incarnation_id
+        ):
             raise HTTPException(status_code=409, detail="quota_receipt_refused")
-        return {"status": "accepted", "task_id": task_id,
-                "claim_token": f"{QUOTA_CLAIM_PREFIX}{payload.incarnation_id}"}
+        return {
+            "status": "accepted",
+            "task_id": task_id,
+            "claim_token": f"{QUOTA_CLAIM_PREFIX}{payload.incarnation_id}",
+        }
 
     if row["phase"] != "queued":
         raise HTTPException(status_code=409, detail="quota_operation_unavailable")
@@ -1101,19 +1157,30 @@ def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
     node = db.get_node(payload.node_id)
     capabilities = node_quota_capabilities(node) if node else {}
     spec = QUOTA_PROVIDER_SPECS[op.provider]
-    legacy_handoff = op.kind == "activate" and spec.legacy_prewarm and any(
-        spec.backend in (cap := node_quota_capabilities(other)).get("backends", [])
-        and cap.get("quota_protocol") != QUOTA_PROTOCOL
-        for other in db.list_nodes("online")
+    legacy_handoff = (
+        op.kind == "activate"
+        and spec.legacy_prewarm
+        and any(
+            spec.backend in (cap := node_quota_capabilities(other)).get("backends", [])
+            and cap.get("quota_protocol") != QUOTA_PROTOCOL
+            for other in db.list_nodes("online")
+        )
     )
-    if (node is None or node["incarnation_id"] != payload.incarnation_id or node["status"] != "online"
-            or capabilities.get("quota_protocol") != QUOTA_PROTOCOL or legacy_handoff
-            or (op.kind == "activate" and spec.legacy_prewarm and not store.legacy_prewarm_retired())
-            or spec.backend not in capabilities.get("backends", [])
-            or (op.kind == "activate"
-                and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash)
-            or not db.claim_task(task_id, payload.node_id, quota=True)
-            or not store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)):
+    if (
+        node is None
+        or node["incarnation_id"] != payload.incarnation_id
+        or node["status"] != "online"
+        or capabilities.get("quota_protocol") != QUOTA_PROTOCOL
+        or legacy_handoff
+        or (op.kind == "activate" and spec.legacy_prewarm and not store.legacy_prewarm_retired())
+        or spec.backend not in capabilities.get("backends", [])
+        or (
+            op.kind == "activate"
+            and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash
+        )
+        or not db.claim_task(task_id, payload.node_id, quota=True)
+        or not store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)
+    ):
         raise HTTPException(status_code=409, detail="quota_claim_refused")
     return {"operation": op.model_dump()}
 
@@ -1186,7 +1253,11 @@ def get_pending_managed(
     db = get_db()
     if db is None:
         return []
-    requested = [b.strip() for b in backends.split(",") if b.strip()] if backends else list(managed_backends)
+    requested = (
+        [b.strip() for b in backends.split(",") if b.strip()]
+        if backends
+        else list(managed_backends)
+    )
     backend_list = [b for b in requested if b in managed_backends]
     if not backend_list:
         return []
@@ -1226,7 +1297,9 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
     # [A82 Stage 3 rework] Fail closed on the REGISTERED capability: the node
     # must have registered protocol 1 for this row's backend.
     pre = db.get_task(task_id)
-    if pre is not None and (pre.get("backend") or "") not in _registered_managed_backends(payload.node_id):
+    if pre is not None and (pre.get("backend") or "") not in _registered_managed_backends(
+        payload.node_id
+    ):
         raise HTTPException(
             status_code=409,
             detail="node has not registered a managed execution path for this backend",
@@ -1239,7 +1312,11 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
             incarnation_id=payload.incarnation_id,
         )
     except TurnQueueError as e:
-        if (getattr(e, "context", None) or {}).get("reason") in ("expired", "not_idle", "case_manager_rebound"):
+        if (getattr(e, "context", None) or {}).get("reason") in (
+            "expired",
+            "not_idle",
+            "case_manager_rebound",
+        ):
             _hint_turn_scheduler()  # [A82 Stage 4d] expired optional turn freed the slot
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
     # [A82 Stage 3 rework] The carrier executes THIS response, so it must carry
@@ -1249,7 +1326,10 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
     _emit_managed_change(row.get("session_id"), task_id, "claimed", row.get("status"))
     try:
         case_capability = db.issue_case_capability_for_claim(
-            task_id, str(token), payload.node_id, payload.incarnation_id,
+            task_id,
+            str(token),
+            payload.node_id,
+            payload.incarnation_id,
             presented_capability_id=payload.case_capability_id,
         )
     except Exception as e:
@@ -1257,7 +1337,10 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
         # reach the backend. It is still unstarted, so release it back to queue.
         try:
             db.release_turn(
-                task_id, str(token), backend_not_invoked=True, node_id=payload.node_id,
+                task_id,
+                str(token),
+                backend_not_invoked=True,
+                node_id=payload.node_id,
             )
         except Exception:
             logger.exception("event=case_capability_claim_release_failed task_id=%s", task_id)
@@ -1266,8 +1349,12 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
         if isinstance(e, TurnQueueError):
             raise HTTPException(status_code=e.status_code, detail=str(e)) from e
         logger.exception("event=case_capability_claim_failed task_id=%s", task_id)
-        raise HTTPException(status_code=503, detail="Protected Case capability could not be issued") from e
-    case_capability_payload = case_capability.model_dump(exclude_none=True) if case_capability else None
+        raise HTTPException(
+            status_code=503, detail="Protected Case capability could not be issued"
+        ) from e
+    case_capability_payload = (
+        case_capability.model_dump(exclude_none=True) if case_capability else None
+    )
     if case_capability_payload is not None and not case_capability.birth:
         case_capability_payload.pop("birth", None)
     return {
@@ -1293,7 +1380,10 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
 
 
 def _sender_capability_for_claim(
-    db: Any, task_id: str, claim_token: str, payload: "ManagedClaimPayload",
+    db: Any,
+    task_id: str,
+    claim_token: str,
+    payload: "ManagedClaimPayload",
 ) -> dict[str, Any] | None:
     """[A82 Stage 5] Mint/confirm the claimed session's sender capability for
     the CURRENT owner (design §9). A minting failure never fails the claim:
@@ -1302,12 +1392,18 @@ def _sender_capability_for_claim(
 
     try:
         grant = db.issue_sender_capability(
-            task_id, claim_token, payload.node_id, payload.incarnation_id,
+            task_id,
+            claim_token,
+            payload.node_id,
+            payload.incarnation_id,
             presented_generation=payload.sender_capability_generation,
         )
     except TurnQueueError as e:
-        logger.warning("event=sender_capability_not_issued task_id=%s reason=%s",
-                       task_id, getattr(e, "code", type(e).__name__))
+        logger.warning(
+            "event=sender_capability_not_issued task_id=%s reason=%s",
+            task_id,
+            getattr(e, "code", type(e).__name__),
+        )
         return None
     return grant.model_dump() if grant is not None else None
 
@@ -1351,9 +1447,13 @@ def _guard_managed_body(request: Request) -> None:
         try:
             too_big = int(content_length) > _MANAGED_BODY_MAX_BYTES
         except ValueError:
-            raise HTTPException(status_code=400, detail={"ok": False, "reason": "invalid_content_length"})
+            raise HTTPException(
+                status_code=400, detail={"ok": False, "reason": "invalid_content_length"}
+            )
         if too_big:
-            raise HTTPException(status_code=413, detail={"ok": False, "reason": "payload_too_large"})
+            raise HTTPException(
+                status_code=413, detail={"ok": False, "reason": "payload_too_large"}
+            )
 
 
 @app.post("/tasks/{task_id}/start-managed", dependencies=[Depends(_require_auth)])
@@ -1441,7 +1541,10 @@ def _admit_managed_recovery() -> Iterator[None]:
         _MANAGED_RECOVERY_SLOTS.release()
 
 
-@app.post("/tasks/{task_id}/enter-recovery", dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)])
+@app.post(
+    "/tasks/{task_id}/enter-recovery",
+    dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)],
+)
 def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> dict[str, Any]:
     """[A82 Stage 3 rework] Carrier reports an UNCERTAIN managed outcome
     (uncorrelated result / managed deadline): move its claimed/running attempt
@@ -1463,16 +1566,23 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> dic
         if not current or payload.incarnation_id != current:
             # This claim may still be recoverable by the successor sharing the
             # state directory. A stale carrier must not discard that record.
-            raise HTTPException(status_code=403, detail="native recovery requires the registered worker incarnation")
+            raise HTTPException(
+                status_code=403, detail="native recovery requires the registered worker incarnation"
+            )
         verified["verified_incarnation"] = current
-    if not _token_matches(task.get("claim_token"), payload.claim_token) or str(
-        task.get("claimed_by") or ""
-    ) != payload.node_id:
-        raise HTTPException(status_code=409, detail="recovery request from a superseded or foreign attempt")
+    if (
+        not _token_matches(task.get("claim_token"), payload.claim_token)
+        or str(task.get("claimed_by") or "") != payload.node_id
+    ):
+        raise HTTPException(
+            status_code=409, detail="recovery request from a superseded or foreign attempt"
+        )
     if str(task.get("status")) == "recovery_required":
         return {"status": "recovery_required", "task_id": task_id, **verified}  # idempotent
     try:
-        moved = db.enter_recovery(task_id=task_id, claim_token=payload.claim_token, reason=payload.reason)
+        moved = db.enter_recovery(
+            task_id=task_id, claim_token=payload.claim_token, reason=payload.reason
+        )
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 503), detail=str(e))
     if not moved:
@@ -1481,8 +1591,13 @@ def enter_managed_recovery(task_id: str, payload: ManagedRecoveryPayload) -> dic
     return {"status": "recovery_required", "task_id": task_id, **verified}
 
 
-@app.post("/tasks/{task_id}/native-recovery", dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)])
-def update_native_recovery(task_id: str, payload: NativeRecoveryObservationPayload) -> dict[str, Any]:
+@app.post(
+    "/tasks/{task_id}/native-recovery",
+    dependencies=[Depends(_require_auth), Depends(_admit_managed_recovery)],
+)
+def update_native_recovery(
+    task_id: str, payload: NativeRecoveryObservationPayload
+) -> dict[str, Any]:
     """Reserve or report one OpenCode observation on an existing recovery hold."""
     from .turn_queue import TurnQueueError
 
@@ -1491,29 +1606,53 @@ def update_native_recovery(task_id: str, payload: NativeRecoveryObservationPaylo
         raise HTTPException(status_code=503, detail="Database unavailable")
     current = _registered_incarnation(db, payload.node_id)
     if not current or payload.incarnation_id != current:
-        raise HTTPException(status_code=403, detail="native recovery requires the registered worker incarnation")
+        raise HTTPException(
+            status_code=403, detail="native recovery requires the registered worker incarnation"
+        )
     verified = {"verified_incarnation": current}
     try:
         if payload.observation == "reserve":
             decision = db.reserve_native_recovery(
-                task_id, payload.claim_token, payload.node_id, current, payload.native_id,
-                reason=payload.reason, observe_only=payload.observe_only, partial=payload.partial,
+                task_id,
+                payload.claim_token,
+                payload.node_id,
+                current,
+                payload.native_id,
+                reason=payload.reason,
+                observe_only=payload.observe_only,
+                partial=payload.partial,
             )
             if decision.pop("changed", False):
-                _emit_managed_change(decision.pop("session_id"), task_id, "recovery_required", "recovery_required")
+                _emit_managed_change(
+                    decision.pop("session_id"), task_id, "recovery_required", "recovery_required"
+                )
             return {**decision, **verified}
         observation = db.record_native_recovery(
-            task_id, payload.claim_token, payload.node_id, current, payload.native_id, payload.revision,
-            kind=payload.observation, native_state=payload.native_state,
-            reason=payload.reason, partial=payload.partial,
+            task_id,
+            payload.claim_token,
+            payload.node_id,
+            current,
+            payload.native_id,
+            payload.revision,
+            kind=payload.observation,
+            native_state=payload.native_state,
+            reason=payload.reason,
+            partial=payload.partial,
         )
     except TurnQueueError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
     except sqlite3.Error as exc:
-        raise HTTPException(status_code=503, detail="native recovery backing store unavailable") from exc
+        raise HTTPException(
+            status_code=503, detail="native recovery backing store unavailable"
+        ) from exc
     if observation:
         session_id, status = observation
-        _emit_managed_change(session_id, task_id, "recovery_required" if status == "recovery_required" else "resolved", status)
+        _emit_managed_change(
+            session_id,
+            task_id,
+            "recovery_required" if status == "recovery_required" else "resolved",
+            status,
+        )
         if status != "recovery_required":
             _hint_turn_scheduler()
     return {"recorded": bool(observation), **verified}
@@ -1553,7 +1692,10 @@ class ManagedResultPayload(_ManagedResultFields):
     claim_token: str = Field(min_length=1, max_length=128)
 
 
-@app.post("/tasks/{task_id}/result-managed", dependencies=[Depends(_require_auth), Depends(_guard_managed_body)])
+@app.post(
+    "/tasks/{task_id}/result-managed",
+    dependencies=[Depends(_require_auth), Depends(_guard_managed_body)],
+)
 def submit_managed_result(task_id: str, payload: ManagedResultPayload) -> dict[str, Any]:
     """Atomic managed (protocol-1) result commit (design §6). Verifies the claim
     token + state and commits the terminal outcome, native session id and active
@@ -1572,14 +1714,30 @@ def submit_managed_result(task_id: str, payload: ManagedResultPayload) -> dict[s
     # ONLY when the presented token is the row's recorded token. A superseded or
     # foreign token is refused and never echoed back (m2: no unverified echo).
     task = db.get_task(task_id)
-    if task and str(task.get("status")) in ("completed", "failed", "failed_node_offline", "cancelled", "withdrawn"):
+    if task and str(task.get("status")) in (
+        "completed",
+        "failed",
+        "failed_node_offline",
+        "cancelled",
+        "withdrawn",
+    ):
         if not _token_matches(task.get("claim_token"), payload.claim_token):
-            raise HTTPException(status_code=409, detail="stale result presented a superseded or foreign claim token")
+            raise HTTPException(
+                status_code=409, detail="stale result presented a superseded or foreign claim token"
+            )
         if task.get("error_class") != "outcome_unattributed":
-            return {"status": "accepted (stale)", "task_id": task_id, "claim_token": payload.claim_token}
+            return {
+                "status": "accepted (stale)",
+                "task_id": task_id,
+                "claim_token": payload.claim_token,
+            }
     outcome = _commit_managed_result(
-        db, task_id, payload.claim_token,
-        success=payload.success, output=payload.output, errors=payload.errors,
+        db,
+        task_id,
+        payload.claim_token,
+        success=payload.success,
+        output=payload.output,
+        errors=payload.errors,
         backend_session_id=payload.backend_session_id,
         artifact_path=payload.artifact_path,
         error_class=payload.error_class,
@@ -1634,14 +1792,20 @@ def _commit_managed_result(
     driver_state: dict[str, Any] | None = None
     if envelope is not None:
         result_dict, enrichment, driver_state = _managed_result_projection(
-            envelope, result_dict, effective_success,
+            envelope,
+            result_dict,
+            effective_success,
         )
     if effective_success:
         status, error = "completed", None
     else:
         status = "failed"
-        error = "; ".join(errors) if errors else (
-            f"backend error result ({downgraded})" if downgraded else "worker reported failure"
+        error = (
+            "; ".join(errors)
+            if errors
+            else (
+                f"backend error result ({downgraded})" if downgraded else "worker reported failure"
+            )
         )
     try:
         completion = db.complete_turn(
@@ -1660,12 +1824,16 @@ def _commit_managed_result(
         )
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
-    _emit_managed_change(_turn_session(db, task_id), task_id, str(completion.status), str(completion.status))
+    _emit_managed_change(
+        _turn_session(db, task_id), task_id, str(completion.status), str(completion.status)
+    )
     return completion
 
 
 def _managed_result_projection(
-    envelope: _ManagedResultFields, base: dict[str, Any], effective_success: bool,
+    envelope: _ManagedResultFields,
+    base: dict[str, Any],
+    effective_success: bool,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """[A84] Pure: the legacy-shaped result dict (every field the legacy result
     route persists), the transcript enrichment (``_mesh_complete_task`` reply
@@ -1674,32 +1842,42 @@ def _managed_result_projection(
     from types import SimpleNamespace
 
     from src.services.result_text import (
-        extract_usage_from_ndjson, session_reply_text, short_failure_reason,
+        extract_usage_from_ndjson,
+        session_reply_text,
+        short_failure_reason,
     )
 
     result_dict = dict(base)
-    result_dict.update({
-        "files_modified": list(envelope.files_modified),
-        "execution_time": envelope.execution_time,
-        "timestamp": envelope.timestamp,
-        "return_code": envelope.return_code,
-        "driver_type": envelope.driver_type,
-        "driver_status": envelope.driver_status,
-        "cache_health": envelope.cache_health,
-        "cache_unhealthy_count": envelope.cache_unhealthy_count,
-        "previous_backend_session_ids": list(envelope.previous_backend_session_ids),
-        "usage": envelope.usage,
-        "telemetry_invocation_id": envelope.telemetry_invocation_id,
-        "error_detail": envelope.error_detail or base.get("error_detail"),
-    })
+    result_dict.update(
+        {
+            "files_modified": list(envelope.files_modified),
+            "execution_time": envelope.execution_time,
+            "timestamp": envelope.timestamp,
+            "return_code": envelope.return_code,
+            "driver_type": envelope.driver_type,
+            "driver_status": envelope.driver_status,
+            "cache_health": envelope.cache_health,
+            "cache_unhealthy_count": envelope.cache_unhealthy_count,
+            "previous_backend_session_ids": list(envelope.previous_backend_session_ids),
+            "usage": envelope.usage,
+            "telemetry_invocation_id": envelope.telemetry_invocation_id,
+            "error_detail": envelope.error_detail or base.get("error_detail"),
+        }
+    )
     view = SimpleNamespace(
-        success=effective_success, output=envelope.output, errors=envelope.errors,
-        parsed_output=None, raw_stdout=envelope.raw_stdout, raw_stderr=envelope.raw_stderr,
+        success=effective_success,
+        output=envelope.output,
+        errors=envelope.errors,
+        parsed_output=None,
+        raw_stdout=envelope.raw_stdout,
+        raw_stderr=envelope.raw_stderr,
     )
     if effective_success:
         reply = session_reply_text(view).strip()
     else:
-        reply = (envelope.output or "").strip() or (short_failure_reason(view) or "(failed)").strip()
+        reply = (envelope.output or "").strip() or (
+            short_failure_reason(view) or "(failed)"
+        ).strip()
     usage = envelope.usage
     if usage is None and envelope.raw_stdout:
         try:
@@ -1707,11 +1885,14 @@ def _managed_result_projection(
         except Exception:  # noqa: BLE001 — usage is optional enrichment
             usage = None
     enrichment = {
-        "reply_text": reply, "files_modified": list(envelope.files_modified),
-        "usage": usage, "return_code": envelope.return_code,
+        "reply_text": reply,
+        "files_modified": list(envelope.files_modified),
+        "usage": usage,
+        "return_code": envelope.return_code,
     }
     driver_state = {
-        "driver_type": envelope.driver_type, "driver_status": envelope.driver_status,
+        "driver_type": envelope.driver_type,
+        "driver_status": envelope.driver_status,
         "cache_health": envelope.cache_health,
         "cache_unhealthy_count": envelope.cache_unhealthy_count,
         "previous_backend_session_ids": list(envelope.previous_backend_session_ids),
@@ -1729,7 +1910,10 @@ def _turn_session(db: Any, task_id: str) -> str | None:
 
 
 def _emit_managed_change(
-    session_id: Any, task_id: str, change: str, status: Any = None,
+    session_id: Any,
+    task_id: str,
+    change: str,
+    status: Any = None,
 ) -> None:
     """[A82 Stage 6] Post-commit ``turn_queue_changed`` for a carrier
     transition (claim / start / release / recovery / result / resolution)."""
@@ -1737,7 +1921,9 @@ def _emit_managed_change(
 
     _hint_turn_scheduler()
     emit_turn_queue_changed(
-        str(session_id or ""), change, turn_id=task_id,
+        str(session_id or ""),
+        change,
+        turn_id=task_id,
         status=str(status) if status else None,
     )
 
@@ -1810,7 +1996,10 @@ def _registered_incarnation(db: Any, node_id: str) -> str | None:
     return (row or {}).get("incarnation_id")
 
 
-@app.post("/tasks/{task_id}/quiescence", dependencies=[Depends(_require_auth), Depends(_guard_managed_body)])
+@app.post(
+    "/tasks/{task_id}/quiescence",
+    dependencies=[Depends(_require_auth), Depends(_guard_managed_body)],
+)
 def record_quiescence_observation(
     task_id: str, payload: QuiescenceObservationPayload
 ) -> dict[str, Any]:
@@ -1833,9 +2022,14 @@ def record_quiescence_observation(
     # [A82 Stage 3 rework, m1] Evidence must be bound to THIS attempt: the
     # recorded token and the carrier node that holds the claim.
     if not _token_matches(task.get("claim_token"), payload.claim_token):
-        raise HTTPException(status_code=409, detail="quiescence observation for a superseded or foreign attempt")
+        raise HTTPException(
+            status_code=409, detail="quiescence observation for a superseded or foreign attempt"
+        )
     if str(task.get("claimed_by") or "") != payload.node_id:
-        raise HTTPException(status_code=409, detail="quiescence observation from a carrier that does not hold the claim")
+        raise HTTPException(
+            status_code=409,
+            detail="quiescence observation from a carrier that does not hold the claim",
+        )
     if payload.result is not None:
         # A durable spooled terminal result: validate it is a real result
         # envelope, then reconcile it through the SAME atomic completion as the
@@ -1843,33 +2037,51 @@ def record_quiescence_observation(
         try:
             res = ManagedTerminalResult.model_validate(payload.result)
         except ValidationError:
-            raise HTTPException(status_code=422, detail="result evidence is not a terminal result envelope")
+            raise HTTPException(
+                status_code=422, detail="result evidence is not a terminal result envelope"
+            )
         outcome = _commit_managed_result(
-            db, task_id, payload.claim_token,
-            success=res.success, output=res.output, errors=res.errors,
+            db,
+            task_id,
+            payload.claim_token,
+            success=res.success,
+            output=res.output,
+            errors=res.errors,
             backend_session_id=res.backend_session_id or payload.native_session_id,
             artifact_path=res.artifact_path,
             error_class=res.error_class,
             envelope=res,
         )
-        return {"status": "reconciled", "task_id": outcome.task_id, "resolved_status": outcome.status}
+        return {
+            "status": "reconciled",
+            "task_id": outcome.task_id,
+            "resolved_status": outcome.status,
+        }
     if task.get("backend") == "opencode-server" and task.get("status") == "recovery_required":
         # Old carriers discard their durable native checkpoint on 404/409.
         # This claim is still current, so ask for the new observation protocol
         # without sending a terminal or superseded-attempt signal.
-        raise HTTPException(status_code=428, detail="OpenCode recovery requires a native observation")
+        raise HTTPException(
+            status_code=428, detail="OpenCode recovery requires a native observation"
+        )
     # No result: a quiescence observation must carry an explicit terminal/stop
     # observation bound to a verifiable carrier identity. Without a result the
     # outcome is not success — only failed/cancelled may be recorded.
     if not (payload.quiescent and payload.terminal):
-        raise HTTPException(status_code=409, detail="insufficient quiescence evidence (requires quiescent + terminal)")
+        raise HTTPException(
+            status_code=409,
+            detail="insufficient quiescence evidence (requires quiescent + terminal)",
+        )
     kind = payload.stop_evidence or "backend_terminal"
     registered = _registered_incarnation(db, payload.node_id)
     claim_inc = task.get("claim_incarnation")
     if kind == "backend_terminal":
         ok = bool((payload.native_session_id or "").strip())
     elif kind == "backend_quiescent":
-        ok = bool(payload.observer_incarnation) and payload.observer_incarnation == claim_inc == registered
+        ok = (
+            bool(payload.observer_incarnation)
+            and payload.observer_incarnation == claim_inc == registered
+        )
     elif kind == "carrier_restarted":
         proof = payload.process_proof or {}
         ok = (
@@ -1914,7 +2126,11 @@ def record_quiescence_observation(
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
     _emit_managed_change(task.get("session_id"), task_id, "resolved", str(outcome.resolved_status))
-    return {"status": "reconciled", "task_id": outcome.task_id, "resolved_status": outcome.resolved_status}
+    return {
+        "status": "reconciled",
+        "task_id": outcome.task_id,
+        "resolved_status": outcome.resolved_status,
+    }
 
 
 @app.post("/tasks/{task_id}/release", dependencies=[Depends(_require_auth)])
@@ -1930,7 +2146,9 @@ def release_task(task_id: str, payload: ClaimPayload) -> dict[str, str]:
     _refuse_if_managed(db, task_id)
     ok = db.release_task(task_id, payload.node_id)
     if not ok:
-        raise HTTPException(status_code=409, detail="Task not claimed by this node or not in claimed state")
+        raise HTTPException(
+            status_code=409, detail="Task not claimed by this node or not in claimed state"
+        )
     return {"status": "released", "task_id": task_id}
 
 
@@ -1942,7 +2160,9 @@ def _reconcile_result_telemetry(task_id: str) -> None:
     try:
         TelemetryStore(db).reconcile(turn_id=task_id, since_hours=0)
     except Exception:
-        logger.debug("event=telemetry_reconcile_after_result_failed task_id=%s", task_id, exc_info=True)
+        logger.debug(
+            "event=telemetry_reconcile_after_result_failed task_id=%s", task_id, exc_info=True
+        )
 
 
 @app.post("/tasks/{task_id}/result", dependencies=[Depends(_require_auth)])
@@ -1966,7 +2186,9 @@ def submit_result(
     if task_status in ("completed", "failed", "failed_node_offline"):
         logger.debug(
             "event=submit_result_stale task_id=%s status=%s node=%s — ignoring late result",
-            task_id, task_status, payload.node_id,
+            task_id,
+            task_status,
+            payload.node_id,
         )
         return {"status": "accepted (stale)", "task_id": task_id}
 
@@ -1991,7 +2213,9 @@ def submit_result(
             "event=submit_result_downgraded task_id=%s node=%s error_class=%s "
             "— worker reported success but output is a backend error string "
             "(likely pre-fix driver); recording as failure",
-            task_id, payload.node_id, downgraded_error_class,
+            task_id,
+            payload.node_id,
+            downgraded_error_class,
         )
 
     result_dict = {
@@ -2049,6 +2273,7 @@ def submit_result(
         # worker's local stream). Correlated by task_id/session_id.
         try:
             from src.core.observability import emit_event
+
             emit_event(
                 "task_failed",
                 task_id=task_id,
@@ -2074,6 +2299,7 @@ def submit_result(
 # task server's lifetime.
 # ---------------------------------------------------------------------------
 
+
 def _reap_stale_claims_once() -> None:
     """Synchronously sweep stale claims; callers must keep this off the event loop.
 
@@ -2092,6 +2318,7 @@ def _reap_stale_claims_once() -> None:
     if db is None:
         return
     from config import config as _cfg
+
     lease_sec = getattr(_cfg.mesh, "claim_lease_sec", 300)
     max_runtime_sec = int(getattr(_cfg.mesh, "claim_max_runtime_sec", 1800) or 0)
     if max_runtime_sec <= 0:
@@ -2114,18 +2341,28 @@ def _reap_stale_claims_once() -> None:
             )
             logger.warning(
                 "event=stale_claim_failed task_id=%s claimed_by=%s claimed_at=%s reason=%s",
-                task_id, claimed_by, claimed_at, reason,
+                task_id,
+                claimed_by,
+                claimed_at,
+                reason,
             )
         elif not _should_release_stale_claim(row, max_runtime_sec=max_runtime_sec):
             logger.warning(
                 "event=stale_claim_release_deferred task_id=%s claimed_by=%s claimed_at=%s reason=%s max_runtime_sec=%s",
-                task_id, claimed_by, claimed_at, reason, max_runtime_sec,
+                task_id,
+                claimed_by,
+                claimed_at,
+                reason,
+                max_runtime_sec,
             )
         else:
             db.release_task(task_id, claimed_by)
             logger.info(
                 "event=stale_claim_released task_id=%s claimed_by=%s claimed_at=%s reason=%s",
-                task_id, claimed_by, claimed_at, reason,
+                task_id,
+                claimed_by,
+                claimed_at,
+                reason,
             )
 
 
@@ -2144,6 +2381,7 @@ def _reap_stale_pending_once() -> None:
     if db is None:
         return
     from config import config as _cfg
+
     grace_sec = int(getattr(_cfg.mesh, "pending_reaper_grace_sec", 1800) or 0)
     max_age_sec = int(getattr(_cfg.mesh, "pending_max_age_sec", 604800) or 0)
     stale = db.list_stale_pending_tasks(grace_sec=grace_sec, max_age_sec=max_age_sec)
@@ -2159,7 +2397,10 @@ def _reap_stale_pending_once() -> None:
         ):
             logger.info(
                 "event=stale_pending_cancelled task_id=%s reason=%s machine_id=%s age_sec=%d",
-                task_id, reason, machine_id, age_sec,
+                task_id,
+                reason,
+                machine_id,
+                age_sec,
             )
 
 
@@ -2190,6 +2431,7 @@ async def _stale_claim_reaper_loop(interval_sec: int = 30) -> None:
 # File staging endpoints — server holds files briefly so remote workers can pull
 # ---------------------------------------------------------------------------
 
+
 @app.post("/files", dependencies=[Depends(_require_auth)])
 async def stage_file(file: UploadFile = File(...)) -> dict[str, str]:
     """Accept a file upload and park it in a staging slot.
@@ -2198,6 +2440,7 @@ async def stage_file(file: UploadFile = File(...)) -> dict[str, str]:
     and deletes it via DELETE /files/{file_id} once saved locally.
     """
     import re as _re
+
     file_id = uuid.uuid4().hex[:16]
     dest_dir = _STAGING_ROOT / file_id
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -2215,7 +2458,9 @@ async def stage_file(file: UploadFile = File(...)) -> dict[str, str]:
         raise HTTPException(status_code=400, detail="dangerous_filename")
     content = await file.read()
     dest.write_bytes(content)
-    logger.info("event=file_staged file_id=%s filename=%s size=%d", file_id, safe_name, len(content))
+    logger.info(
+        "event=file_staged file_id=%s filename=%s size=%d", file_id, safe_name, len(content)
+    )
     return {"file_id": file_id, "filename": safe_name}
 
 
@@ -2253,12 +2498,15 @@ def register_job(payload: RegisterJobPayload) -> dict[str, Any]:
     - attach_pid: job is already running; worker monitors the existing PID.
     """
     import uuid
+
     db = get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
     hb_mode = str(payload.cache_heartbeat or "auto").strip().lower()
     if hb_mode not in ("auto", "on", "off"):
-        raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_cache_heartbeat"})
+        raise HTTPException(
+            status_code=422, detail={"ok": False, "reason": "invalid_cache_heartbeat"}
+        )
     job_id = db.register_job(
         job_id=f"job_{uuid.uuid4().hex[:12]}",
         node_id=payload.node_id,
@@ -2331,7 +2579,9 @@ async def _bounded_job_write(request: Request, model: type[BaseModel], run: Any)
     except (TimeoutError, ClientDisconnect):
         raise HTTPException(status_code=408, detail="job_write_body_incomplete") from None
     except TurnQueueError as exc:
-        raise HTTPException(status_code=exc.status_code, detail={"reason": exc.code, "message": exc.detail}) from None
+        raise HTTPException(
+            status_code=exc.status_code, detail={"reason": exc.code, "message": exc.detail}
+        ) from None
     except sqlite3.Error:
         raise HTTPException(status_code=503, detail="job_write_unavailable") from None
     finally:
@@ -2340,10 +2590,16 @@ async def _bounded_job_write(request: Request, model: type[BaseModel], run: Any)
 
 
 @app.post(
-    "/jobs", dependencies=[Depends(_require_auth)],
-    openapi_extra={"requestBody": {"required": True, "content": {
-        "application/json": {"schema": RegisterJobPayload.model_json_schema()},
-    }}},
+    "/jobs",
+    dependencies=[Depends(_require_auth)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": RegisterJobPayload.model_json_schema()},
+            },
+        }
+    },
 )
 async def accept_register_job(request: Request) -> dict[str, Any]:
     return await _bounded_job_write(request, RegisterJobPayload, register_job)
@@ -2359,10 +2615,16 @@ def report_assignment(payload: Disposition) -> dict[str, str]:
 
 
 @app.post(
-    "/assignments/disposition", dependencies=[Depends(_require_auth)],
-    openapi_extra={"requestBody": {"required": True, "content": {
-        "application/json": {"schema": Disposition.model_json_schema()},
-    }}},
+    "/assignments/disposition",
+    dependencies=[Depends(_require_auth)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": Disposition.model_json_schema()},
+            },
+        }
+    },
 )
 async def accept_assignment_disposition(request: Request) -> dict[str, str]:
     return await _bounded_job_write(request, Disposition, report_assignment)
@@ -2370,7 +2632,8 @@ async def accept_assignment_disposition(request: Request) -> dict[str, str]:
 
 @app.post("/jobs/{job_id}/result", dependencies=[Depends(_require_auth)])
 async def consume_job_result(
-    job_id: str, request: Request,
+    job_id: str,
+    request: Request,
 ) -> JSONResponse:
     """Owning agent reads evidence and acknowledges only a terminal job.
 
@@ -2400,7 +2663,11 @@ async def consume_job_result(
             db = get_db()
             if db is None:
                 raise HTTPException(status_code=503, detail="job_result_unavailable")
-            turn = {"turn_id": payload.turn_id, "turn_proof": payload.turn_proof} if payload.turn_id else {}
+            turn = (
+                {"turn_id": payload.turn_id, "turn_proof": payload.turn_proof}
+                if payload.turn_id
+                else {}
+            )
             result = db.consume_job_result(job_id, payload.session_id, payload.node_id, **turn)
             _hint_turn_scheduler()
             return JSONResponse(result)
@@ -2510,10 +2777,16 @@ def report_job_done(job_id: str, payload: JobDonePayload) -> dict[str, str]:
 
 
 @app.post(
-    "/jobs/{job_id}/done", dependencies=[Depends(_require_auth)],
-    openapi_extra={"requestBody": {"required": True, "content": {
-        "application/json": {"schema": JobDonePayload.model_json_schema()},
-    }}},
+    "/jobs/{job_id}/done",
+    dependencies=[Depends(_require_auth)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": JobDonePayload.model_json_schema()},
+            },
+        }
+    },
 )
 async def accept_job_done(job_id: str, request: Request) -> dict[str, str]:
     """Acknowledge after the terminal job and any Manager inbox watch commit."""
@@ -2597,7 +2870,10 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
     )
     logger.info(
         "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
-        session_id, task_id, payload.node_id, len(text),
+        session_id,
+        task_id,
+        payload.node_id,
+        len(text),
     )
 
     hook = _PROACTIVE_HOOK
@@ -2607,22 +2883,32 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
         except Exception:
             logger.warning(
                 "event=proactive_hook_failed session_id=%s task_id=%s",
-                session_id, task_id, exc_info=True,
+                session_id,
+                task_id,
+                exc_info=True,
             )
     return {"status": "accepted", "session_id": session_id, "task_id": task_id}
 
 
 class JobsReadOut(BaseModel):
     """Versioned availability contract, while default /jobs remains an array."""
+
     jobs: list[dict[str, JsonValue]] = Field(max_length=1000)
     format: Literal["verified-v1"] = "verified-v1"
 
 
-@app.get("/jobs", dependencies=[Depends(_require_auth)], responses={
-    200: {"model": list[dict[str, JsonValue]] | JobsReadOut, "description": "Legacy array by default; format=verified-v1 explicitly confirms the availability contract. Limit 1–1000; gateway callers use at most 50."},
-    429: {"description": "Concurrent jobs reads exhausted (jobs_busy)."},
-    503: {"description": "Jobs authority unavailable (jobs_unavailable)."},
-})
+@app.get(
+    "/jobs",
+    dependencies=[Depends(_require_auth)],
+    responses={
+        200: {
+            "model": list[dict[str, JsonValue]] | JobsReadOut,
+            "description": "Legacy array by default; format=verified-v1 explicitly confirms the availability contract. Limit 1–1000; gateway callers use at most 50.",
+        },
+        429: {"description": "Concurrent jobs reads exhausted (jobs_busy)."},
+        503: {"description": "Jobs authority unavailable (jobs_unavailable)."},
+    },
+)
 def list_jobs(
     node_id: Annotated[str | None, Query(max_length=128)] = None,
     status: Annotated[str | None, Query(pattern="^(running|done|failed|lost)$")] = None,
@@ -2645,21 +2931,33 @@ def list_jobs(
             raise RuntimeError("jobs authority unavailable")
         with db.read_snapshot():
             rows = db.list_jobs(
-                node_id=node_id, status=status, session_id=session_id,
-                ownership=ownership_filter, limit=limit,
+                node_id=node_id,
+                status=status,
+                session_id=session_id,
+                ownership=ownership_filter,
+                limit=limit,
             )
-            return JSONResponse({"jobs": rows, "format": "verified-v1"} if format == "verified-v1" else rows)
+            return JSONResponse(
+                {"jobs": rows, "format": "verified-v1"} if format == "verified-v1" else rows
+            )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="jobs_unavailable") from exc
     finally:
         _JOBS_LIST_READ_SLOTS.release()
 
 
-@app.get("/jobs/completions", dependencies=[Depends(_require_auth)], responses={
-    200: {"model": JobCompletionPage, "description": "Bounded eligible terminal snapshot page."},
-    429: {"description": "Concurrent completion reads exhausted."},
-    503: {"description": "Completion authority unavailable."},
-})
+@app.get(
+    "/jobs/completions",
+    dependencies=[Depends(_require_auth)],
+    responses={
+        200: {
+            "model": JobCompletionPage,
+            "description": "Bounded eligible terminal snapshot page.",
+        },
+        429: {"description": "Concurrent completion reads exhausted."},
+        503: {"description": "Completion authority unavailable."},
+    },
+)
 def job_completions(
     after_id: str = Query("", max_length=128, pattern="^[A-Za-z0-9_-]*$"),
     limit: int = Query(25, ge=1, le=25),

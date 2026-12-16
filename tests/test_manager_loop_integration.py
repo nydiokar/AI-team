@@ -29,8 +29,8 @@ It drives the whole §6 Phase 3.1 loop and asserts the invariants that would ACT
 
 Run: `pytest tests/test_manager_loop_integration.py -v`  (plain pytest — no live/paid backend).
 """
+
 import asyncio
-import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -127,6 +127,7 @@ def route_tools_through_client(client, monkeypatch):
     (unlike the enqueue paths, whose asyncio.Queue is bound to the test's own loop). This exercises
     tool logic → HTTP → handler → db/orchestrator end-to-end, faking nothing.
     """
+
     def _shim(method, path, payload=None, timeout=20.0):
         headers = {"Authorization": f"Bearer {TOKEN}"}
         if method == "GET":

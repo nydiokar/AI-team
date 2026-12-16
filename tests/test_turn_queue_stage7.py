@@ -12,18 +12,19 @@ scheduler are the same objects and the correction is direct.
 Real pieces: temp file-backed ``MeshDB``, the real task-server app (TestClient),
 the real ``NodeRegistry`` and the real legacy ``SessionTaskQueue``.
 """
+
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, List
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
-from src.control import turn_admission, turn_scheduler
+from src.control import turn_scheduler
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 
@@ -68,12 +69,21 @@ def hints() -> Any:
 
 
 def _register(client: TestClient, incarnation_id: str) -> None:
-    r = client.post("/nodes/register", json={
-        "node_id": NODE, "tailscale_ip": "127.0.0.1", "api_port": 0,
-        "incarnation_id": incarnation_id,
-        "capabilities": {"backends": ["claude"], "queue_protocols": [0, 1],
-                         "managed_backends": ["claude"]},
-    }, headers=H)
+    r = client.post(
+        "/nodes/register",
+        json={
+            "node_id": NODE,
+            "tailscale_ip": "127.0.0.1",
+            "api_port": 0,
+            "incarnation_id": incarnation_id,
+            "capabilities": {
+                "backends": ["claude"],
+                "queue_protocols": [0, 1],
+                "managed_backends": ["claude"],
+            },
+        },
+        headers=H,
+    )
     assert r.status_code == 200, r.text
 
 
@@ -83,19 +93,34 @@ def _seed_claimed(db: MeshDB, client: TestClient, n: int, incarnation_id: str) -
     tokens: list[str] = []
     for i in range(n):
         sid, tid = f"sess-{i}", f"t-{i}"
-        db.upsert_session(Session(
-            session_id=sid, backend="claude", repo_path="/tmp/repo",
-            status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=NODE,
-        ))
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="claude",
+                repo_path="/tmp/repo",
+                status=SessionStatus.IDLE,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id=NODE,
+            )
+        )
         db.enroll_session(sid)
         db.enqueue_turn(
-            task_id=tid, session_id=sid, backend="claude", action="resume_session",
-            payload={"task_id": tid, "prompt": "p"}, turn_source="human",
-            turn_kind="instruction", machine_id=NODE,
+            task_id=tid,
+            session_id=sid,
+            backend="claude",
+            action="resume_session",
+            payload={"task_id": tid, "prompt": "p"},
+            turn_source="human",
+            turn_kind="instruction",
+            machine_id=NODE,
         )
         db.activate_turn(tid)
-        r = client.post(f"/tasks/{tid}/claim-managed",
-                        json={"node_id": NODE, "incarnation_id": incarnation_id}, headers=H)
+        r = client.post(
+            f"/tasks/{tid}/claim-managed",
+            json={"node_id": NODE, "incarnation_id": incarnation_id},
+            headers=H,
+        )
         assert r.status_code == 200, r.text
         tokens.append(r.json()["claim_token"])
     return tokens
@@ -140,8 +165,9 @@ def test_S7_C1_release_managed_keeps_fleet_cap(db, hints):
     _sync_allowance(db)
     hints.hints = 0
     for i, tok in enumerate(tokens):
-        r = client.post(f"/tasks/t-{i}/release-managed",
-                        json={"node_id": NODE, "claim_token": tok}, headers=H)
+        r = client.post(
+            f"/tasks/t-{i}/release-managed", json={"node_id": NODE, "claim_token": tok}, headers=H
+        )
         assert r.status_code == 200, r.text
     assert db.managed_waiting_totals()["count"] == 2
     # The cache never under-counts committed managed waiting rows …
@@ -176,8 +202,9 @@ def test_S7_C1c_stale_refresh_after_release_cannot_lower_cache(db, hints):
     allowance = turn_scheduler.ALLOWANCE
     gen = allowance.snapshot_generation()
     stale_count = db.managed_waiting_totals()["count"]  # 0: still claimed
-    r = client.post("/tasks/t-0/release-managed",
-                    json={"node_id": NODE, "claim_token": tokens[0]}, headers=H)
+    r = client.post(
+        "/tasks/t-0/release-managed", json={"node_id": NODE, "claim_token": tokens[0]}, headers=H
+    )
     assert r.status_code == 200
     assert allowance.refresh_managed(stale_count, gen) is False
     assert allowance.managed_cached() >= 1
@@ -189,12 +216,14 @@ def test_S7_C1d_pass_refresh_corrects_over_count(db, hints):
     client = TestClient(ts.app)
     _register(client, "inc-1")
     tokens = _seed_claimed(db, client, 1, "inc-1")
-    r = client.post("/tasks/t-0/release-managed",
-                    json={"node_id": NODE, "claim_token": tokens[0]}, headers=H)
+    r = client.post(
+        "/tasks/t-0/release-managed", json={"node_id": NODE, "claim_token": tokens[0]}, headers=H
+    )
     assert r.status_code == 200
     # Re-claim so the DB waiting count is 0 again, then a fresh pass refresh.
-    r = client.post("/tasks/t-0/claim-managed",
-                    json={"node_id": NODE, "incarnation_id": "inc-1"}, headers=H)
+    r = client.post(
+        "/tasks/t-0/claim-managed", json={"node_id": NODE, "incarnation_id": "inc-1"}, headers=H
+    )
     assert r.status_code == 200
     _sync_allowance(db)
     assert turn_scheduler.ALLOWANCE.managed_cached() == 1  # still claimed: counted
@@ -233,8 +262,9 @@ def test_S7_C1f_claimed_rows_keep_a_bounded_refresh_clock(db, hints):
     _seed_claimed(db, client, 1, "inc-1")
     res = _sync_allowance(db)
     assert res.claimed == 1 and res.waiting == 0 and res.pending == 0
-    timeout = turn_scheduler._next_timeout(res, turn_scheduler.ACTIVATION_LIMIT_PER_PASS,
-                                           turn_scheduler.SAFETY_NET_SEC)
+    timeout = turn_scheduler._next_timeout(
+        res, turn_scheduler.ACTIVATION_LIMIT_PER_PASS, turn_scheduler.SAFETY_NET_SEC
+    )
     assert timeout is not None and timeout <= turn_scheduler.FALLBACK_INTERVAL_SEC
 
 
@@ -295,8 +325,14 @@ def test_S7_P1_scheduler_pass_reads_use_the_bounded_managed_indexes(tmp_path, ca
     ``idx_mesh_tasks_session`` (slot-waiting count) — ~109 ms per call at 100k
     rows on the Pi. They must read only the bounded waiting/open subset."""
     plans = _history_plans(tmp_path, lambda d: getattr(d, call)())
-    touching = [p for p in plans if p.startswith(("SCAN", "SEARCH")) and "nodes" not in p
-                and " s " not in f" {p} " and not p.startswith(("SCAN s", "SEARCH s ", "SCAN n", "SEARCH n "))]
+    touching = [
+        p
+        for p in plans
+        if p.startswith(("SCAN", "SEARCH"))
+        and "nodes" not in p
+        and " s " not in f" {p} "
+        and not p.startswith(("SCAN s", "SEARCH s ", "SCAN n", "SEARCH n "))
+    ]
     assert touching, plans
     bad = [p for p in touching if "idx_mesh_turns_" not in p]
     assert not bad, plans

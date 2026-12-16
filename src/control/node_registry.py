@@ -10,8 +10,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, UTC
-from typing import Dict, List, Optional
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +35,12 @@ class NodeInfo:
     tailscale_ip: str
     api_port: int
     capabilities: NodeCapabilities
-    status: str = "online"                  # online | offline
+    status: str = "online"  # online | offline
     last_heartbeat: datetime | None = None
     registered_at: datetime | None = None
-    live_state: dict | None = None       # last heartbeat snapshot: slots, active_tasks
+    live_state: dict | None = None  # last heartbeat snapshot: slots, active_tasks
     live_state_updated_at: datetime | None = None
-    incarnation_id: str | None = None   # minted by DB on every register; used by reaper
+    incarnation_id: str | None = None  # minted by DB on every register; used by reaper
 
     @classmethod
     def from_dict(cls, d: dict) -> "NodeInfo":
@@ -76,7 +75,9 @@ class NodeInfo:
             "last_heartbeat": self.last_heartbeat.isoformat() if self.last_heartbeat else None,
             "registered_at": self.registered_at.isoformat() if self.registered_at else None,
             "live_state": self.live_state,
-            "live_state_updated_at": self.live_state_updated_at.isoformat() if self.live_state_updated_at else None,
+            "live_state_updated_at": self.live_state_updated_at.isoformat()
+            if self.live_state_updated_at
+            else None,
             "incarnation_id": self.incarnation_id,
         }
 
@@ -128,20 +129,30 @@ class NodeRegistry:
             if released:
                 logger.warning(
                     "event=orphaned_claims_released node_id=%s old_incarnation=%s new_incarnation=%s count=%d task_ids=%s",
-                    info.node_id, old_incarnation, new_incarnation, len(released), released,
+                    info.node_id,
+                    old_incarnation,
+                    new_incarnation,
+                    len(released),
+                    released,
                 )
             dead_grants = self._db_release_superseded_managed_grants(info.node_id, new_incarnation)
             if dead_grants:
                 self._note_managed_released(len(dead_grants))
                 logger.warning(
                     "event=superseded_managed_grants_released node_id=%s new_incarnation=%s count=%d task_ids=%s",
-                    info.node_id, new_incarnation, len(dead_grants), dead_grants,
+                    info.node_id,
+                    new_incarnation,
+                    len(dead_grants),
+                    dead_grants,
                 )
             lost_count = self._db_mark_driver_sessions_lost(info.node_id)
             if lost_count:
                 logger.warning(
                     "event=driver_sessions_marked_lost node_id=%s old_incarnation=%s new_incarnation=%s count=%d",
-                    info.node_id, old_incarnation, new_incarnation, lost_count,
+                    info.node_id,
+                    old_incarnation,
+                    new_incarnation,
+                    lost_count,
                 )
         logger.info("event=node_registered node_id=%s ip=%s", info.node_id, info.tailscale_ip)
 
@@ -163,8 +174,11 @@ class NodeRegistry:
             return False
         now = datetime.now(tz=UTC)
         # [A82 pre-cutover rework, F6] offline / heartbeat-stale → online.
-        returned = node.status != "online" or node.last_heartbeat is None \
+        returned = (
+            node.status != "online"
+            or node.last_heartbeat is None
             or (now - node.last_heartbeat).total_seconds() > self._timeout_sec
+        )
         node.last_heartbeat = now
         node.status = "online"
         if live_state is not None:
@@ -295,6 +309,7 @@ class NodeRegistry:
         """Mark claimed tasks for an offline node as failed_node_offline. Returns task ids."""
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return []
@@ -305,7 +320,9 @@ class NodeRegistry:
                 # rows; a managed row it cannot change must not be reported
                 # (or notified) as failed. Offline is not quiescence.
                 if row.get("claimed_by") == node_id and int(row.get("queue_protocol") or 0) == 0:
-                    db.fail_task(row["id"], f"node {node_id} went offline", status="failed_node_offline")
+                    db.fail_task(
+                        row["id"], f"node {node_id} went offline", status="failed_node_offline"
+                    )
                     failed.append(row["id"])
             return failed
         except Exception as e:
@@ -319,6 +336,7 @@ class NodeRegistry:
     def _db_upsert(self, node: NodeInfo) -> tuple[str | None, str | None]:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db:
                 old = db.get_node(node.node_id)
@@ -337,7 +355,8 @@ class NodeRegistry:
                     # [A82 Stage 4a rework] persisted managed capability.
                     managed_backends=(
                         list(node.capabilities.managed_backends or [])
-                        if 1 in set(node.capabilities.queue_protocols or []) else []
+                        if 1 in set(node.capabilities.queue_protocols or [])
+                        else []
                     ),
                 )
                 node.incarnation_id = incarnation_id
@@ -354,6 +373,7 @@ class NodeRegistry:
     ) -> None:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db:
                 db.heartbeat_node(
@@ -373,10 +393,12 @@ class NodeRegistry:
         still bounds activation if this fails."""
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None or not db.release_carrier_offline_holds(node_id):
                 return
             from src.control.turn_scheduler import notify_turn_queue_changed
+
             notify_turn_queue_changed()
             logger.info("event=carrier_offline_holds_released node_id=%s", node_id)
         except Exception as e:
@@ -389,6 +411,7 @@ class NodeRegistry:
         task-server process the gateway scheduler's DB refresh is the backstop."""
         try:
             from src.control.turn_scheduler import notify_managed_released
+
             notify_managed_released(count)
         except Exception as e:
             logger.warning("event=managed_release_note_failed count=%d err=%s", count, e)
@@ -396,6 +419,7 @@ class NodeRegistry:
     def _db_mark_offline(self, node_id: str) -> None:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db:
                 db.mark_node_offline(node_id)
@@ -405,16 +429,22 @@ class NodeRegistry:
     def _db_mark_driver_sessions_lost(self, node_id: str) -> int:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None:
                 return db.mark_driver_sessions_lost_for_node(node_id)
         except Exception:
-            logger.debug("event=node_registry_mark_driver_sessions_lost_failed node_id=%s", node_id, exc_info=True)
+            logger.debug(
+                "event=node_registry_mark_driver_sessions_lost_failed node_id=%s",
+                node_id,
+                exc_info=True,
+            )
         return 0
 
     def _db_release_node_claims(self, node_id: str) -> list:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db:
                 return db.release_node_claims(node_id)
@@ -422,10 +452,10 @@ class NodeRegistry:
             logger.debug("event=db_release_node_claims_err node_id=%s err=%s", node_id, e)
         return []
 
-
     def _db_release_superseded_managed_grants(self, node_id: str, incarnation_id: str) -> list:
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db:
                 return db.release_superseded_managed_grants(node_id, incarnation_id)
@@ -447,6 +477,7 @@ def get_registry() -> NodeRegistry:
     if _registry is None:
         try:
             from config import config as _cfg
+
             timeout = _cfg.mesh.node_heartbeat_timeout_sec
         except Exception:
             timeout = 90

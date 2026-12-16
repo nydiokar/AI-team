@@ -8,41 +8,40 @@ claude process is ever spawned. Fake CLIs and patched SDK are used.
 import asyncio
 import json
 import os
-import sys
-import textwrap
 import threading
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
-from src.core.interfaces import ExecutionResult, Session, SessionStatus
-from src.core.turn_liveness import turn_control
 from src.backends.claude_driver import (
     CacheStats,
     ClaudeSDKClientDriver,
-    _SDKSession,
-    _parse_print_resume,
-    build_driver,
-    parse_cache_stats_from_ndjson,
-    TurnOutcome,
-    classify_error_text,
-    _build_salvaged_reply,
     SDKStreamEndedError,
+    TurnOutcome,
+    _build_salvaged_reply,
+    _parse_print_resume,
+    _SDKSession,
+    build_driver,
+    classify_error_text,
+    parse_cache_stats_from_ndjson,
 )
-
+from src.core.interfaces import ExecutionResult, Session, SessionStatus
+from src.core.turn_liveness import turn_control
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _ok(output: str, sid: str = "sid", raw: str = "") -> TurnOutcome:
     """A successful TurnOutcome (replaces the old (output, sid, raw) tuple)."""
     return TurnOutcome(output=output, backend_session_id=sid, raw_ndjson=raw)
+
 
 def _make_session(*, repo_path: str = "", backend_session_id: str = "") -> Session:
     return Session(
@@ -63,6 +62,7 @@ def _make_ndjson(*events: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # CacheStats
 # ---------------------------------------------------------------------------
+
 
 class TestCacheStats:
     def test_healthy_when_high_hit_ratio(self):
@@ -90,19 +90,23 @@ class TestCacheStats:
 # parse_cache_stats_from_ndjson
 # ---------------------------------------------------------------------------
 
+
 class TestParseCacheStats:
     def test_extracts_from_assistant_message(self):
         ndjson = _make_ndjson(
             {"type": "system", "subtype": "init"},
-            {"type": "assistant", "message": {
-                "content": [{"type": "text", "text": "hello"}],
-                "usage": {
-                    "input_tokens": 1000,
-                    "cache_read_input_tokens": 5000,
-                    "cache_creation_input_tokens": 120_000,
-                    "output_tokens": 50,
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [{"type": "text", "text": "hello"}],
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_read_input_tokens": 5000,
+                        "cache_creation_input_tokens": 120_000,
+                        "output_tokens": 50,
+                    },
                 },
-            }},
+            },
         )
         stats = parse_cache_stats_from_ndjson(ndjson)
         assert stats is not None
@@ -112,12 +116,16 @@ class TestParseCacheStats:
 
     def test_extracts_from_result_message(self):
         ndjson = _make_ndjson(
-            {"type": "result", "session_id": "abc", "usage": {
-                "cache_read_input_tokens": 80_000,
-                "cache_creation_input_tokens": 10_000,
-                "input_tokens": 90_000,
-                "output_tokens": 200,
-            }},
+            {
+                "type": "result",
+                "session_id": "abc",
+                "usage": {
+                    "cache_read_input_tokens": 80_000,
+                    "cache_creation_input_tokens": 10_000,
+                    "input_tokens": 90_000,
+                    "output_tokens": 200,
+                },
+            },
         )
         stats = parse_cache_stats_from_ndjson(ndjson)
         assert stats is not None
@@ -134,6 +142,7 @@ class TestParseCacheStats:
 # ---------------------------------------------------------------------------
 # _parse_print_resume
 # ---------------------------------------------------------------------------
+
 
 class TestParsePrintResume:
     def test_plain_text_stdout(self):
@@ -157,21 +166,27 @@ class TestParsePrintResume:
         assert "something broke" in result.errors[0]
 
     def test_error_envelope_used_when_no_stderr(self):
-        stdout = json.dumps({
-            "type": "result", "is_error": True,
-            "session_id": "err-sess",
-            "errors": ["No conversation found with session ID: stale"],
-        })
+        stdout = json.dumps(
+            {
+                "type": "result",
+                "is_error": True,
+                "session_id": "err-sess",
+                "errors": ["No conversation found with session ID: stale"],
+            }
+        )
         result = _parse_print_resume(stdout, "", 1, 0.5, "known")
         assert not result.success
         assert "No conversation found with session ID: stale" in result.errors
 
     def test_stderr_wins_when_both_stderr_and_error_envelope(self):
-        stdout = json.dumps({
-            "type": "result", "is_error": True,
-            "session_id": "err-sess",
-            "errors": ["envelope error"],
-        })
+        stdout = json.dumps(
+            {
+                "type": "result",
+                "is_error": True,
+                "session_id": "err-sess",
+                "errors": ["envelope error"],
+            }
+        )
         result = _parse_print_resume(stdout, "stderr noise", 1, 0.5, "known")
         assert not result.success
         assert result.errors == ["stderr noise"]
@@ -190,6 +205,7 @@ class TestParsePrintResume:
 # build_driver factory
 # ---------------------------------------------------------------------------
 
+
 class TestBuildDriver:
     def test_explicit_sdk_returns_sdk_driver(self):
         drv = build_driver("sdk")
@@ -204,17 +220,21 @@ class TestBuildDriver:
 # ClaudeSDKClientDriver — mocked SDK
 # ---------------------------------------------------------------------------
 
+
 class _FakeResultMessage:
     def __init__(self, session_id: str):
         self.session_id = session_id
+
 
 class _FakeTextBlock:
     def __init__(self, text: str):
         self.text = text
 
+
 class _FakeAssistantMessage:
     def __init__(self, text: str):
         self.content = [_FakeTextBlock(text)]
+
 
 class _FakeSDKClient:
     """Minimal fake that replaces ClaudeSDKClient for unit tests."""
@@ -266,7 +286,9 @@ class TestSDKClientDriver:
 
         with patch.object(_SDKSession, "send", fake_send):
             with patch.object(_SDKSession, "start", lambda self_inner: None):
-                result = drv.start_session(session, "do turn one", turn=turn_control("u-start-returns-output"))
+                result = drv.start_session(
+                    session, "do turn one", turn=turn_control("u-start-returns-output")
+                )
 
         assert result.success
         assert result.output == "turn one reply"
@@ -315,9 +337,7 @@ class TestSDKClientDriver:
     def test_run_oneoff_uses_transient_sdk_session_and_closes(self, monkeypatch):
         """[ADR-0001 Phase 2] run_oneoff runs on the SDK client via a transient
         session that is torn down after the turn — never `claude -p`."""
-        monkeypatch.setattr(
-            "src.core.test_guard.assert_live_calls_allowed", lambda *a, **k: None
-        )
+        monkeypatch.setattr("src.core.test_guard.assert_live_calls_allowed", lambda *a, **k: None)
         drv = ClaudeSDKClientDriver()
 
         def fake_send(self_inner, message, **_kw):
@@ -419,9 +439,7 @@ class TestSDKClientDriver:
         session = _make_session()
 
         def bad_send(self_inner, message, **_kw):
-            raise CLIConnectionError(
-                "Cannot write to terminated process (exit code: 0)"
-            )
+            raise CLIConnectionError("Cannot write to terminated process (exit code: 0)")
 
         with patch.object(_SDKSession, "send", bad_send):
             with patch.object(_SDKSession, "start", lambda self_inner: None):
@@ -457,6 +475,7 @@ class TestSDKClientDriver:
 # ---------------------------------------------------------------------------
 # Error result handling — the "Prompt is too long" bug
 # ---------------------------------------------------------------------------
+
 
 class TestClassifyErrorText:
     def test_prompt_too_long_is_context_overflow(self):
@@ -678,24 +697,25 @@ class TestStreamClosedTurn:
 # ClaudeCodeBackend integration via driver
 # ---------------------------------------------------------------------------
 
+
 class TestClaudeCodeBackendDriverIntegration:
     """Tests that ClaudeCodeBackend correctly routes to its driver."""
 
     def _make_backend_with_fake_sdk_driver(self):
         from src.backends.claude_code import ClaudeCodeBackend
         from src.backends.claude_driver import ClaudeSDKClientDriver
+
         backend = ClaudeCodeBackend.__new__(ClaudeCodeBackend)
         backend._driver = ClaudeSDKClientDriver()
         backend._exe = "claude"
         backend._session_procs = {}
         backend._oneoff_procs = set()
         import threading
+
         backend._proc_lock = threading.Lock()
         return backend
 
     def test_create_session_routes_to_driver(self, monkeypatch):
-        from src.backends.claude_code import ClaudeCodeBackend
-        from src.core.test_guard import LiveCallBlockedError
 
         backend = self._make_backend_with_fake_sdk_driver()
         session = _make_session(repo_path="")
@@ -709,8 +729,12 @@ class TestClaudeCodeBackendDriverIntegration:
 
         # SDK driver does NOT call assert_live_calls_allowed — only print_resume does.
         # But ClaudeCodeBackend.create_session does check it. Patch it out.
-        monkeypatch.setattr("src.backends.claude_code.ClaudeCodeBackend.create_session",
-                            lambda s, session, **kw: backend._driver.start_session(session, session.last_user_message, turn=turn_control("u-create-routes")))
+        monkeypatch.setattr(
+            "src.backends.claude_code.ClaudeCodeBackend.create_session",
+            lambda s, session, **kw: backend._driver.start_session(
+                session, session.last_user_message, turn=turn_control("u-create-routes")
+            ),
+        )
 
         result = backend.create_session(session, turn=turn_control("u-create"))
         assert result.success
@@ -725,13 +749,22 @@ class TestClaudeCodeBackendDriverIntegration:
 
     def test_observe_cache_health_marks_session_unhealthy(self):
         from src.backends.claude_code import ClaudeCodeBackend
+
         session = _make_session()
-        ndjson = _make_ndjson({"type": "assistant", "message": {"content": [], "usage": {
-            "cache_read_input_tokens": 1000,
-            "cache_creation_input_tokens": 200_000,
-            "input_tokens": 201_000,
-            "output_tokens": 100,
-        }}})
+        ndjson = _make_ndjson(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [],
+                    "usage": {
+                        "cache_read_input_tokens": 1000,
+                        "cache_creation_input_tokens": 200_000,
+                        "input_tokens": 201_000,
+                        "output_tokens": 100,
+                    },
+                },
+            }
+        )
         result = ExecutionResult(success=True, output="ok", raw_stdout=ndjson)
 
         ClaudeCodeBackend._observe_cache_health(session, result)
@@ -740,22 +773,32 @@ class TestClaudeCodeBackendDriverIntegration:
 
     def test_observe_cache_health_marks_session_healthy(self):
         from src.backends.claude_code import ClaudeCodeBackend
+
         session = _make_session()
         session.cache_health = "unhealthy"
         session.cache_unhealthy_count = 1
 
-        ndjson = _make_ndjson({"type": "assistant", "message": {"content": [], "usage": {
-            "cache_read_input_tokens": 90_000,
-            "cache_creation_input_tokens": 10_000,
-            "input_tokens": 100_000,
-            "output_tokens": 200,
-        }}})
+        ndjson = _make_ndjson(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [],
+                    "usage": {
+                        "cache_read_input_tokens": 90_000,
+                        "cache_creation_input_tokens": 10_000,
+                        "input_tokens": 100_000,
+                        "output_tokens": 200,
+                    },
+                },
+            }
+        )
         result = ExecutionResult(success=True, output="ok", raw_stdout=ndjson)
         ClaudeCodeBackend._observe_cache_health(session, result)
         assert session.cache_health == "healthy"
 
     def test_observe_cache_health_no_usage_is_noop(self):
         from src.backends.claude_code import ClaudeCodeBackend
+
         session = _make_session()
         result = ExecutionResult(success=True, output="ok", raw_stdout="not ndjson")
         ClaudeCodeBackend._observe_cache_health(session, result)
@@ -765,6 +808,7 @@ class TestClaudeCodeBackendDriverIntegration:
 # ---------------------------------------------------------------------------
 # Session state model — new driver fields
 # ---------------------------------------------------------------------------
+
 
 class TestSessionDriverFields:
     def test_session_defaults(self):
@@ -795,6 +839,7 @@ class TestSessionDriverFields:
 # ---------------------------------------------------------------------------
 # _SDKSession concurrency: send is serialised
 # ---------------------------------------------------------------------------
+
 
 class TestSDKSessionSendSerialisation:
     def test_concurrent_sends_are_serialised(self):
@@ -887,6 +932,7 @@ class TestDriverStatePersistenceIntegration:
         assert row is not None
         assert row["driver_status"] == "lost"
 
+
 class TestSDKUsageSerialization:
     def test_plain_usage_dict_accepts_dataclass_usage(self):
         from src.backends.claude_driver import _plain_usage_dict
@@ -906,7 +952,6 @@ class TestSDKUsageSerialization:
             "cache_read_input_tokens": 3,
             "output_tokens": 4,
         }
-
 
 
 # ---------------------------------------------------------------------------
@@ -990,27 +1035,33 @@ def test_stream_reader_resyncs_instead_of_dying_on_a_poisoned_buffer():
     # A partial message followed by noise can never parse. The next complete
     # frame must still be delivered — and every frame after it. Before the fix
     # this poisoned buffer ate the rest of the stream and killed the session.
-    msgs = _run(_collect([
-        '{"type": "assistant", "part',        # truncated — never completed
-        'GARBAGE not json\n',                 # poison lands mid-buffer
-        '{"type": "result", "n": 2}\n',
-        '{"type": "result", "n": 3}\n',
-    ]))
+    msgs = _run(
+        _collect(
+            [
+                '{"type": "assistant", "part',  # truncated — never completed
+                "GARBAGE not json\n",  # poison lands mid-buffer
+                '{"type": "result", "n": 2}\n',
+                '{"type": "result", "n": 3}\n',
+            ]
+        )
+    )
     assert msgs == [{"type": "result", "n": 2}, {"type": "result", "n": 3}]
 
 
 def test_stream_reader_discards_at_the_ceiling_and_keeps_the_session_alive():
     # The hard bound stays (memory), but it drops the junk and carries on
     # instead of raising SDKJSONDecodeError out of receive_messages().
-    msgs = _run(_collect(
-        ['{"type": "x", "junk": "' + "A" * 200, "B" * 200, '{"type": "result", "ok": true}\n'],
-        max_buffer_size=100,
-    ))
+    msgs = _run(
+        _collect(
+            ['{"type": "x", "junk": "' + "A" * 200, "B" * 200, '{"type": "result", "ok": true}\n'],
+            max_buffer_size=100,
+        )
+    )
     assert msgs == [{"type": "result", "ok": True}]
 
 
 def test_stream_reader_still_skips_non_json_noise_between_messages():
-    msgs = _run(_collect(['[SandboxDebug] chatter\n', '{"type": "result", "n": 1}\n']))
+    msgs = _run(_collect(["[SandboxDebug] chatter\n", '{"type": "result", "n": 1}\n']))
     assert msgs == [{"type": "result", "n": 1}]
 
 
@@ -1046,6 +1097,7 @@ def test_respawn_after_a_dead_stream_resumes_the_backend_conversation(monkeypatc
 # self.proc_env, regardless of os.environ.
 # ---------------------------------------------------------------------------
 
+
 class _CapturingOptionsSDKSession:
     """Minimal stand-in that records the `env` dict passed to ClaudeAgentOptions."""
 
@@ -1072,15 +1124,18 @@ class _CapturingOptionsSDKSession:
     def _build_options(self):
         """Mirror the real _SDKSession._build_options() to exercise the env build."""
         import src.backends.claude_driver as cd
+
         tools: list = []
         sender: dict = {}
         from claude_agent_sdk import ClaudeAgentOptions  # type: ignore[import]
+
         return ClaudeAgentOptions(
             cwd=self.cwd,
             allowed_tools=tools,
             permission_mode="bypassPermissions",
             env={
-                k: v for k, v in self.proc_env.items()
+                k: v
+                for k, v in self.proc_env.items()
                 if k in cd._AGENT_IDENTITY_KEYS or k not in os.environ
             },
             **({} if not self.cli_path else {"cli_path": self.cli_path}),
@@ -1103,8 +1158,7 @@ def _build_env_from_proc_env(
     os.environ.update(monkeypatch_os_environ)
     try:
         return {
-            k: v for k, v in proc_env.items()
-            if k in cd._AGENT_IDENTITY_KEYS or k not in os.environ
+            k: v for k, v in proc_env.items() if k in cd._AGENT_IDENTITY_KEYS or k not in os.environ
         }
     finally:
         for k, prev in saved.items():
@@ -1156,6 +1210,7 @@ def test_non_identity_key_already_in_os_environ_is_suppressed():
 
 def test_all_four_identity_keys_are_in_agent_identity_keys():
     import src.backends.claude_driver as cd
+
     expected = {"SESSION_ID", "AI_TEAM_SESSION_ID", "AI_TEAM_TURN_ID", "AI_TEAM_INVOCATION_ID"}
     assert expected <= cd._AGENT_IDENTITY_KEYS
 
@@ -1164,6 +1219,7 @@ def test_all_four_identity_keys_are_in_agent_identity_keys():
 # [A102] worker_main.py startup scrub — inherited agent vars must be removed
 # from os.environ before any session is ever served.
 # ---------------------------------------------------------------------------
+
 
 def test_worker_main_startup_scrubs_stale_agent_vars(monkeypatch):
     """
@@ -1216,10 +1272,19 @@ def test_signed_out_is_not_salvaged_agent_work():
 
 def test_synthetic_login_refusal_is_failed_auth_through_driver():
     driver = ClaudeSDKClientDriver()
-    outcome = TurnOutcome(output="", backend_session_id="sid-auth", raw_ndjson="",
-                          is_error=True, error_class="backend_error", error_text="error_during_execution",
-                          salvaged_output="Not logged in · Please run /login\n")
-    with patch.object(_SDKSession, "send", return_value=outcome), patch.object(_SDKSession, "start", lambda self: None):
+    outcome = TurnOutcome(
+        output="",
+        backend_session_id="sid-auth",
+        raw_ndjson="",
+        is_error=True,
+        error_class="backend_error",
+        error_text="error_during_execution",
+        salvaged_output="Not logged in · Please run /login\n",
+    )
+    with (
+        patch.object(_SDKSession, "send", return_value=outcome),
+        patch.object(_SDKSession, "start", lambda self: None),
+    ):
         result = driver.start_session(_make_session(), "work", turn=turn_control("auth-refusal"))
     assert not result.success
     assert result.error_class == "auth"
@@ -1228,7 +1293,9 @@ def test_synthetic_login_refusal_is_failed_auth_through_driver():
 
 
 def test_agent_narration_about_login_is_still_preserved():
-    reply = _build_salvaged_reply("auth", "Not logged in to GitHub; I updated the files first.", "Unauthorized")
+    reply = _build_salvaged_reply(
+        "auth", "Not logged in to GitHub; I updated the files first.", "Unauthorized"
+    )
     assert "I updated the files first" in reply
     assert "No work was completed" not in reply
 
@@ -1236,9 +1303,19 @@ def test_agent_narration_about_login_is_still_preserved():
 def test_auth_failure_restarts_only_the_failed_cli_before_retrying_after_login() -> None:
     driver = ClaudeSDKClientDriver()
     session = _make_session(backend_session_id="sid-auth")
-    failed = TurnOutcome(output="", backend_session_id="sid-auth", raw_ndjson="", is_error=True,
-                         error_class="auth", error_text="Not logged in", salvaged_output="")
-    with patch.object(_SDKSession, "send", side_effect=[failed, _ok("working", "sid-auth")]), patch.object(_SDKSession, "start", lambda self: None):
+    failed = TurnOutcome(
+        output="",
+        backend_session_id="sid-auth",
+        raw_ndjson="",
+        is_error=True,
+        error_class="auth",
+        error_text="Not logged in",
+        salvaged_output="",
+    )
+    with (
+        patch.object(_SDKSession, "send", side_effect=[failed, _ok("working", "sid-auth")]),
+        patch.object(_SDKSession, "start", lambda self: None),
+    ):
         first = driver.start_session(session, "work", turn=turn_control("signed-out"))
         original = driver._sessions[session.session_id]
         assert not first.success

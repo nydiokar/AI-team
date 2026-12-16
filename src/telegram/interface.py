@@ -1,37 +1,47 @@
 """
 Telegram bot interface for the Telegram Coding Gateway.
 """
+
 import asyncio
 import json
 import logging
 import os
 import re
 import shutil
-import socket
 import time
 import uuid
-from datetime import datetime, UTC
-from typing import Dict, Any, Optional
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Optional
 
+from src.backends.registry import retired_backend_reason, valid_backend_names
+from src.control.turn_queue import TurnAdmission, TurnQueueError
+from src.core.interfaces import Session, SessionStatus
 from src.core.process_utils import (
     current_process_create_time,
     pid_exists,
     process_matches_entrypoint,
     terminate_process_tree,
 )
+from src.services.path_resolver import PathResolution, PathResolver
 from src.services.session_store import SessionStore
-from src.core.interfaces import Session, SessionStatus
-from src.services.path_resolver import PathResolver, PathResolution
-from src.backends.registry import retired_backend_reason, valid_backend_names
-from src.control.turn_queue import TurnAdmission, TurnQueueError
 
 try:
+    from telegram.ext import (
+        Application,
+        CallbackQueryHandler,
+        CommandHandler,
+        ContextTypes,
+        MessageHandler,
+        filters,
+    )
+
     from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
-    from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters, ContextTypes
+
     TELEGRAM_AVAILABLE = True
 except ImportError:
     TELEGRAM_AVAILABLE = False
+
     # Mock classes for when telegram is not available
     class BotCommand:
         def __init__(self, command: str, description: str):
@@ -42,12 +52,14 @@ except ImportError:
         def __init__(self):
             self.message = None
             self.effective_user = None
-    
+
     class ContextTypes:
         class Context:
             def __init__(self):
                 self.args = []
+
         DEFAULT_TYPE = Context
+
 
 logger = logging.getLogger(__name__)
 
@@ -118,11 +130,33 @@ def _upload_staging_root() -> Path:
     (same root the control API and task server ``/files`` use)."""
     return Path(__file__).resolve().parent.parent.parent / "state" / "uploads"
 
+
 _DANGEROUS_EXTENSIONS: set[str] = {
-    ".exe", ".bat", ".cmd", ".com", ".msi", ".msp", ".scr", ".pif", ".cpl",
-    ".vbs", ".vbe", ".ps1", ".psm1", ".psd1", ".wsf", ".wsh", ".hta",
-    ".jar", ".dll", ".reg", ".lnk", ".gadget", ".application",
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".com",
+    ".msi",
+    ".msp",
+    ".scr",
+    ".pif",
+    ".cpl",
+    ".vbs",
+    ".vbe",
+    ".ps1",
+    ".psm1",
+    ".psd1",
+    ".wsf",
+    ".wsh",
+    ".hta",
+    ".jar",
+    ".dll",
+    ".reg",
+    ".lnk",
+    ".gadget",
+    ".application",
 }
+
 
 class TelegramInterface:
     """Telegram bot interface for task management and notifications"""
@@ -143,13 +177,15 @@ class TelegramInterface:
         self._message_buffers: dict[int, dict[str, Any]] = {}
 
         if not self.bot_token:
-            logger.info("Telegram bot token not configured. Command interface available without live bot app.")
+            logger.info(
+                "Telegram bot token not configured. Command interface available without live bot app."
+            )
             return
-        
+
         if not TELEGRAM_AVAILABLE:
             logger.warning("python-telegram-bot not available. Telegram interface disabled.")
             return
-            
+
         try:
             self.app = Application.builder().token(bot_token).build()
             self._setup_handlers()
@@ -157,12 +193,14 @@ class TelegramInterface:
         except Exception as e:
             logger.error(f"Failed to initialize Telegram interface: {e}")
             self.app = None
-    
+
     def _setup_handlers(self):
         """Set up command and message handlers"""
         if not self.app:
             return
-        self.app.add_handler(MessageHandler(filters.COMMAND, self._flush_pending_buffer_on_command), group=-1)
+        self.app.add_handler(
+            MessageHandler(filters.COMMAND, self._flush_pending_buffer_on_command), group=-1
+        )
 
         # Command handlers
         self.app.add_handler(CommandHandler("start", self._handle_start))
@@ -189,16 +227,28 @@ class TelegramInterface:
         self.app.add_handler(CommandHandler("commit_all", self._handle_git_commit_all))
         self.app.add_handler(CommandHandler("git_status", self._handle_git_status))
         self.app.add_handler(CommandHandler("jobs", self._handle_jobs_command))
-        self.app.add_handler(CallbackQueryHandler(self._handle_session_picker_callback, pattern=r"^session_use:"))
-        self.app.add_handler(CallbackQueryHandler(self._handle_session_new_callback, pattern=r"^session_new_"))
-        self.app.add_handler(CallbackQueryHandler(self._handle_session_restore_callback, pattern=r"^session_restore:"))
-        self.app.add_handler(CallbackQueryHandler(self._handle_model_set_callback, pattern=r"^model_set:"))
-        
+        self.app.add_handler(
+            CallbackQueryHandler(self._handle_session_picker_callback, pattern=r"^session_use:")
+        )
+        self.app.add_handler(
+            CallbackQueryHandler(self._handle_session_new_callback, pattern=r"^session_new_")
+        )
+        self.app.add_handler(
+            CallbackQueryHandler(
+                self._handle_session_restore_callback, pattern=r"^session_restore:"
+            )
+        )
+        self.app.add_handler(
+            CallbackQueryHandler(self._handle_model_set_callback, pattern=r"^model_set:")
+        )
+
         # Message handler for natural language task creation
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_message))
 
         # Document / photo upload handler
-        self.app.add_handler(MessageHandler(filters.Document.ALL | filters.PHOTO, self._handle_document))
+        self.app.add_handler(
+            MessageHandler(filters.Document.ALL | filters.PHOTO, self._handle_document)
+        )
 
         # Global error handler: without one, a failed reply (e.g. a Markdown
         # parse error) is logged but the user sees nothing — a button "flickers"
@@ -257,7 +307,7 @@ class TelegramInterface:
         """Start the Telegram bot"""
         if not self.app or self.is_running:
             return
-            
+
         try:
             self._acquire_instance_lock()
             await self.app.initialize()
@@ -270,14 +320,14 @@ class TelegramInterface:
             self._release_instance_lock()
             logger.error(f"Failed to start Telegram bot: {e}")
             raise
-    
+
     async def stop(self):
         """Stop the Telegram bot"""
         await self._drop_all_pending_buffers()
         if not self.app or not self.is_running:
             self._release_instance_lock()
             return
-            
+
         try:
             await self.app.updater.stop()
             await self.app.stop()
@@ -289,7 +339,9 @@ class TelegramInterface:
             self._release_instance_lock()
             logger.error(f"Error stopping Telegram bot: {e}")
 
-    async def _flush_pending_buffer_on_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _flush_pending_buffer_on_command(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
         """Ensure pending plain-text intent is submitted before command handling."""
         if not update.effective_chat:
             return
@@ -313,6 +365,7 @@ class TelegramInterface:
 
         try:
             from config import config as app_config
+
             debounce_sec = float(getattr(app_config.system, "telegram_message_buffer_sec", 3.0))
         except Exception:
             debounce_sec = 3.0
@@ -389,7 +442,9 @@ class TelegramInterface:
         active_session = self.session_store.get_active(chat_id)
         if active_session:
             if not self._user_can_access_session(user_id, active_session):
-                await self.app.bot.send_message(chat_id=chat_id, text="❌ You do not own the active session.")
+                await self.app.bot.send_message(
+                    chat_id=chat_id, text="❌ You do not own the active session."
+                )
                 return
             prior = (active_session.last_user_message, active_session.status)
             active_session.last_user_message = message_text
@@ -411,7 +466,9 @@ class TelegramInterface:
                 active_session.last_user_message, active_session.status = prior
                 await self.app.bot.send_message(
                     chat_id=chat_id,
-                    text=_turn_queued_text(task_id, await _session_queue_paused_async(active_session.session_id)),
+                    text=_turn_queued_text(
+                        task_id, await _session_queue_paused_async(active_session.session_id)
+                    ),
                 )
                 return
             active_session.last_task_id = task_id
@@ -430,7 +487,9 @@ class TelegramInterface:
             return
 
         if session_only:
-            await self.app.bot.send_message(chat_id=chat_id, text="❌ No active session. Use /session_new first.")
+            await self.app.bot.send_message(
+                chat_id=chat_id, text="❌ No active session. Use /session_new first."
+            )
             return
 
         task_id = await self.orchestrator.submit_instruction(
@@ -469,7 +528,9 @@ class TelegramInterface:
                 app_root=self._app_root,
                 entrypoint=self._app_root / "main.py",
             ):
-                logger.warning(f"Existing Telegram poller detected (pid={existing_pid}); terminating it before restart")
+                logger.warning(
+                    f"Existing Telegram poller detected (pid={existing_pid}); terminating it before restart"
+                )
                 terminate_process_tree(existing_pid)
             elif existing_pid and pid_exists(existing_pid):
                 lock_age = time.time() - self._lock_path.stat().st_mtime
@@ -522,34 +583,38 @@ class TelegramInterface:
         if not self.allowed_users:
             return True  # No restrictions if no allowed users specified
         return user_id in self.allowed_users
-    
+
     def _check_rate_limit(self, user_id: int) -> bool:
         """Check if user is within rate limits for task creation"""
         import time
+
         try:
             from config import config as app_config
+
             max_requests = app_config.system.telegram_rate_limit_requests
             window_sec = app_config.system.telegram_rate_limit_window_sec
         except Exception:
             max_requests = 5
             window_sec = 60
-        
+
         current_time = time.time()
-        
+
         # Get user's request history
         user_requests = self._rate_limit_state.get(user_id, [])
-        
+
         # Remove old requests outside the time window
-        user_requests = [req_time for req_time in user_requests if current_time - req_time < window_sec]
-        
+        user_requests = [
+            req_time for req_time in user_requests if current_time - req_time < window_sec
+        ]
+
         # Check if user is within limits
         if len(user_requests) >= max_requests:
             return False
-        
+
         # Add current request
         user_requests.append(current_time)
         self._rate_limit_state[user_id] = user_requests
-        
+
         return True
 
     def _path_resolver(self) -> PathResolver:
@@ -616,7 +681,8 @@ class TelegramInterface:
         (local vs. owning remote node) and the offline-node honesty guard live in
         NodeInspector — the gateway is canonical about *where* the repo is.
         """
-        from src.control.node_inspector import get_inspector, InspectError
+        from src.control.node_inspector import InspectError, get_inspector
+
         try:
             return await get_inspector().run(session, op, params or {})
         except InspectError as e:
@@ -668,9 +734,7 @@ class TelegramInterface:
         """
         for chunk in self._split_message(text):
             try:
-                await self.app.bot.send_message(
-                    chat_id=chat_id, text=chunk, parse_mode="Markdown"
-                )
+                await self.app.bot.send_message(chat_id=chat_id, text=chunk, parse_mode="Markdown")
             except Exception:
                 # Strip any partial markdown and send as plain text
                 await self.app.bot.send_message(chat_id=chat_id, text=chunk)
@@ -688,6 +752,7 @@ class TelegramInterface:
             return "unknown"
         try:
             from src.core.timeutil import parse_iso
+
             # Render in the operator's LOCAL zone (astimezone with no arg), never
             # bare UTC — one clock, native time at the display boundary.
             return parse_iso(value).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -699,12 +764,14 @@ class TelegramInterface:
         """Show the node column only when mesh is on and workers exist (D4)."""
         try:
             from config import config as app_config
+
             if not getattr(app_config.mesh, "enabled", False):
                 return False
         except Exception:
             return False
         try:
             from src.control.db import get_db
+
             db = get_db()
             return bool(db and db.list_nodes())
         except Exception:
@@ -714,6 +781,7 @@ class TelegramInterface:
     def _session_node_label(session: Session) -> str:
         """Friendly node label for a session: its machine_id, or 'this server'."""
         import socket
+
         mid = (session.machine_id or "").strip()
         if not mid or mid == socket.gethostname():
             return "this server"
@@ -736,7 +804,9 @@ class TelegramInterface:
 
     @staticmethod
     def _compact_session_note(session: Session, limit: int = 80) -> str:
-        note = (session.last_result_summary or session.last_summary or session.last_user_message or "").strip()
+        note = (
+            session.last_result_summary or session.last_summary or session.last_user_message or ""
+        ).strip()
         note = " ".join(note.split())
         if len(note) > limit:
             return note[: limit - 1].rstrip() + "..."
@@ -754,7 +824,7 @@ class TelegramInterface:
         name = (file_name or fallback).strip()
         name = name.replace("\\", "_").replace("/", "_")
         name = re.sub(r'[<>:"|?*]', "_", name)
-        name = re.sub(r'_+', "_", name)
+        name = re.sub(r"_+", "_", name)
         if len(name) > 200:
             stem, ext = os.path.splitext(name)
             ext = ext[:20]
@@ -776,7 +846,11 @@ class TelegramInterface:
             parts.append(f"Last request: {request}")
         if session.last_files_modified:
             files = ", ".join(session.last_files_modified[:3])
-            more = f" +{len(session.last_files_modified) - 3} more" if len(session.last_files_modified) > 3 else ""
+            more = (
+                f" +{len(session.last_files_modified) - 3} more"
+                if len(session.last_files_modified) > 3
+                else ""
+            )
             parts.append(f"Files: {files}{more}")
         recent = []
         for item in reversed(session.task_history or []):
@@ -855,8 +929,8 @@ class TelegramInterface:
         if not value:
             return "unknown"
         try:
-            from datetime import timezone
             from src.core.timeutil import parse_iso
+
             # One clock: parse_iso returns a tz-AWARE datetime (naive legacy rows
             # are read as local), so subtracting from an aware `now` never raises a
             # naive-vs-aware TypeError.
@@ -896,7 +970,9 @@ class TelegramInterface:
             return f"{head}\n{meta}\n   ↳ {note}"
         return f"{head}\n{meta}"
 
-    def _session_card(self, session: Session, *, header: str = "📍 Active session", show_node: bool = True) -> str:
+    def _session_card(
+        self, session: Session, *, header: str = "📍 Active session", show_node: bool = True
+    ) -> str:
         """Rich card for one session (PLAIN TEXT — see _session_one_liner)."""
         icon = self._backend_icon(session.backend)
         node = f" · {self._session_node_label(session)}" if show_node else ""
@@ -940,7 +1016,9 @@ class TelegramInterface:
             return "\n".join([title, details, f"  Summary: {note}"])
         return "\n".join([title, details])
 
-    def _compact_session_line(self, session: Session, active_id: str | None, show_node: bool) -> str:
+    def _compact_session_line(
+        self, session: Session, active_id: str | None, show_node: bool
+    ) -> str:
         """One-line session summary for /session_list (D4).
 
         Open:   ⭐ `id` — backend — [node —] status — repo
@@ -974,7 +1052,9 @@ class TelegramInterface:
             + "\n\n💬 Just type to continue here."
         )
 
-    def _build_session_picker_markup(self, sessions: list[Session], active_id: str | None) -> Optional["InlineKeyboardMarkup"]:
+    def _build_session_picker_markup(
+        self, sessions: list[Session], active_id: str | None
+    ) -> Optional["InlineKeyboardMarkup"]:
         if not TELEGRAM_AVAILABLE or not sessions:
             return None
         rows = []
@@ -986,15 +1066,19 @@ class TelegramInterface:
             label = f"{icon} {session.backend}{node_part}: {name}"
             if session.session_id == active_id:
                 label = f"⭐ {label}"
-            rows.append([
-                InlineKeyboardButton(
-                    text=label[:64],
-                    callback_data=f"session_use:{session.session_id}",
-                )
-            ])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=label[:64],
+                        callback_data=f"session_use:{session.session_id}",
+                    )
+                ]
+            )
         return InlineKeyboardMarkup(rows)
 
-    def _build_closed_session_picker_markup(self, sessions: list[Session]) -> Optional["InlineKeyboardMarkup"]:
+    def _build_closed_session_picker_markup(
+        self, sessions: list[Session]
+    ) -> Optional["InlineKeyboardMarkup"]:
         """Inline keyboard for restoring closed sessions."""
         if not TELEGRAM_AVAILABLE or not sessions:
             return None
@@ -1006,12 +1090,14 @@ class TelegramInterface:
             node = session.machine_id or ""
             node_part = f" · {node}" if node else ""
             label = f"↩️ {icon} {session.backend}{node_part}: {name} ({updated})"
-            rows.append([
-                InlineKeyboardButton(
-                    text=label[:64],
-                    callback_data=f"session_restore:{session.session_id}",
-                )
-            ])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=label[:64],
+                        callback_data=f"session_restore:{session.session_id}",
+                    )
+                ]
+            )
         return InlineKeyboardMarkup(rows)
 
     def _build_session_backend_markup(self) -> Optional["InlineKeyboardMarkup"]:
@@ -1019,9 +1105,18 @@ class TelegramInterface:
             return None
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton(text="🧠 Claude", callback_data="session_new_backend:claude")],
+                [
+                    InlineKeyboardButton(
+                        text="🧠 Claude", callback_data="session_new_backend:claude"
+                    )
+                ],
                 [InlineKeyboardButton(text="🤖 Codex", callback_data="session_new_backend:codex")],
-                [InlineKeyboardButton(text="🛰 OpenCode (server)", callback_data="session_new_backend:opencode-server")],
+                [
+                    InlineKeyboardButton(
+                        text="🛰 OpenCode (server)",
+                        callback_data="session_new_backend:opencode-server",
+                    )
+                ],
                 # [A82 Stage 8a] The OpenCode CLI backend is retired (no button).
                 [InlineKeyboardButton(text="✖️ Cancel", callback_data="session_new_cancel:")],
             ]
@@ -1036,27 +1131,39 @@ class TelegramInterface:
         if not TELEGRAM_AVAILABLE:
             return None
         from config.models import available_options
+
         backend = session.backend
         sid = session.session_id
         model_options = available_options(backend)
         default = next((opt.name for opt in model_options if opt.is_default), None)
-        rows = [[InlineKeyboardButton(
-            text=f"⚡ Default ({default or 'CLI default'})",
-            callback_data=f"model_set:{sid}:__default__",
-        )]]
+        rows = [
+            [
+                InlineKeyboardButton(
+                    text=f"⚡ Default ({default or 'CLI default'})",
+                    callback_data=f"model_set:{sid}:__default__",
+                )
+            ]
+        ]
         for idx, opt in enumerate(model_options):
             if opt.is_default:
                 continue
-            rows.append([InlineKeyboardButton(
-                text=opt.name, callback_data=f"model_set:{sid}:{idx}",
-            )])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=opt.name,
+                        callback_data=f"model_set:{sid}:{idx}",
+                    )
+                ]
+            )
         return InlineKeyboardMarkup(rows)
 
     def _mesh_online_node_rows(self, backend: str | None = None) -> list[dict]:
         """Return online node DB rows, optionally filtered by backend support."""
         try:
             import json as _json
+
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return []
@@ -1078,23 +1185,34 @@ class TelegramInterface:
         """Return online nodes from the shared DB (works across processes)."""
         try:
             import json as _json
+
             nodes = []
             for r in self._mesh_online_node_rows(backend=backend):
                 try:
                     backends = _json.loads(r.get("backends") or "[]")
                 except Exception:
                     backends = []
-                nodes.append(type("_Node", (), {
-                    "node_id": r["node_id"],
-                    "tailscale_ip": r.get("tailscale_ip", ""),
-                    "status": r.get("status", "online"),
-                    "capabilities": type("_Caps", (), {
-                        "backends": backends,
-                        "max_concurrent": r.get("max_concurrent", 2),
-                        "projects_root": r.get("projects_root", ""),
-                        "repos": _json.loads(r.get("repos") or "[]"),
-                    })(),
-                })())
+                nodes.append(
+                    type(
+                        "_Node",
+                        (),
+                        {
+                            "node_id": r["node_id"],
+                            "tailscale_ip": r.get("tailscale_ip", ""),
+                            "status": r.get("status", "online"),
+                            "capabilities": type(
+                                "_Caps",
+                                (),
+                                {
+                                    "backends": backends,
+                                    "max_concurrent": r.get("max_concurrent", 2),
+                                    "projects_root": r.get("projects_root", ""),
+                                    "repos": _json.loads(r.get("repos") or "[]"),
+                                },
+                            )(),
+                        },
+                    )()
+                )
             return nodes
         except Exception:
             return []
@@ -1104,11 +1222,14 @@ class TelegramInterface:
         if not TELEGRAM_AVAILABLE:
             return None
         import socket
+
         rows = [
-            [InlineKeyboardButton(
-                text=f"🖥 This server ({socket.gethostname()})",
-                callback_data=f"session_new_node:{backend}:__local__",
-            )]
+            [
+                InlineKeyboardButton(
+                    text=f"🖥 This server ({socket.gethostname()})",
+                    callback_data=f"session_new_node:{backend}:__local__",
+                )
+            ]
         ]
         node_rows = self._mesh_online_node_rows(backend=backend)
         node_rows.sort(key=lambda r: self._node_load_sort_key(r))
@@ -1116,10 +1237,14 @@ class TelegramInterface:
             node_id = row.get("node_id", "")
             ip = row.get("tailscale_ip") or ""
             label = f"🌐 {node_id} ({ip}) · {self._node_load_text(row)}"
-            rows.append([InlineKeyboardButton(
-                text=label[:64],
-                callback_data=f"session_new_node:{backend}:{node_id}",
-            )])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=label[:64],
+                        callback_data=f"session_new_node:{backend}:{node_id}",
+                    )
+                ]
+            )
         rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="session_new_back:backend")])
         return InlineKeyboardMarkup(rows)
 
@@ -1129,7 +1254,9 @@ class TelegramInterface:
             return self._local_repo_choices(limit=limit)
         try:
             import json as _json
+
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return []
@@ -1148,7 +1275,11 @@ class TelegramInterface:
             return []
         try:
             root_path = Path(root).resolve()
-            children = [child for child in root_path.iterdir() if child.is_dir() and not child.name.startswith(".")]
+            children = [
+                child
+                for child in root_path.iterdir()
+                if child.is_dir() and not child.name.startswith(".")
+            ]
             children.sort(key=lambda child: child.stat().st_mtime, reverse=True)
         except Exception:
             return []
@@ -1178,18 +1309,26 @@ class TelegramInterface:
         choices = self._repo_choices_for_node(node_id, limit=10)
         rows = []
         for idx, (name, _repo_path) in enumerate(choices):
-            rows.append([
-                InlineKeyboardButton(
-                    text=f"📁 {name}"[:64],
-                    callback_data=f"session_new_repo:{backend}:{node_id}:{idx}",
-                )
-            ])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"📁 {name}"[:64],
+                        callback_data=f"session_new_repo:{backend}:{node_id}:{idx}",
+                    )
+                ]
+            )
         if back_to == "node":
-            rows.append([InlineKeyboardButton(
-                text="⬅️ Back", callback_data=f"session_new_back:node:{backend}")])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="⬅️ Back", callback_data=f"session_new_back:node:{backend}"
+                    )
+                ]
+            )
         else:
-            rows.append([InlineKeyboardButton(
-                text="⬅️ Back", callback_data="session_new_back:backend")])
+            rows.append(
+                [InlineKeyboardButton(text="⬅️ Back", callback_data="session_new_back:backend")]
+            )
         return InlineKeyboardMarkup(rows)
 
     async def _create_and_bind_session(
@@ -1263,7 +1402,9 @@ class TelegramInterface:
             description = f"Session {session.session_id} changes"
         return commit_key, description
 
-    def _format_git_result(self, header: str, result: dict[str, Any], push_branch: bool = False) -> str:
+    def _format_git_result(
+        self, header: str, result: dict[str, Any], push_branch: bool = False
+    ) -> str:
         if not result.get("success"):
             lines = [header]
             for error in result.get("errors", []):
@@ -1311,7 +1452,8 @@ class TelegramInterface:
         if args and not re.fullmatch(r"[0-9a-f]{12}", str(args[0]).strip()):
             return None  # an explicit task id goes through cancel_task (fenced there)
         session, error = self._get_accessible_session(
-            update, **({"session_id": str(args[0]).strip()} if args else {"require_active": False}),
+            update,
+            **({"session_id": str(args[0]).strip()} if args else {"require_active": False}),
         )
         if error or session is None:
             return None
@@ -1326,8 +1468,10 @@ class TelegramInterface:
         cancelled, active_id = managed
         hint = await _stop_pause_hint(session.session_id)
         if cancelled:
-            return (f"🔄 Cancellation requested for session {self._session_tag(session.session_id)} "
-                    f"task `{active_id}`.{hint}")
+            return (
+                f"🔄 Cancellation requested for session {self._session_tag(session.session_id)} "
+                f"task `{active_id}`.{hint}"
+            )
         return f"No active turn to cancel in session {self._session_tag(session.session_id)}.{hint}"
 
     def _resolve_task_scope(
@@ -1357,8 +1501,16 @@ class TelegramInterface:
 
         if require_task and not task_id:
             if session is not None:
-                return None, session, f"❌ Session {self._session_tag(session.session_id)} has no active or recent task."
-            return None, None, "❌ No active session task found. Use `/session_cancel`, `/session_status`, or pass a task ID explicitly."
+                return (
+                    None,
+                    session,
+                    f"❌ Session {self._session_tag(session.session_id)} has no active or recent task.",
+                )
+            return (
+                None,
+                None,
+                "❌ No active session task found. Use `/session_cancel`, `/session_status`, or pass a task ID explicitly.",
+            )
 
         return task_id, session, None
 
@@ -1387,7 +1539,9 @@ class TelegramInterface:
                     session_id=active_session.session_id,
                     cwd=active_session.repo_path,
                     source="telegram_session",
-                    actor_identity=self._protected_case_actor_identity(update.effective_user.id, active_session),
+                    actor_identity=self._protected_case_actor_identity(
+                        update.effective_user.id, active_session
+                    ),
                 )
             except TurnQueueError as err:
                 active_session.last_user_message, active_session.status = prior
@@ -1397,12 +1551,16 @@ class TelegramInterface:
                 # [A82 Stage 4a] Enrolled session: durably queued, not BUSY.
                 active_session.last_user_message, active_session.status = prior
                 await update.message.reply_text(
-                    _turn_queued_text(task_id, await _session_queue_paused_async(active_session.session_id)),
+                    _turn_queued_text(
+                        task_id, await _session_queue_paused_async(active_session.session_id)
+                    ),
                 )
                 return
             active_session.last_task_id = task_id
             self.session_store.save(active_session)
-            await update.message.reply_text(f"⏳ Working... {self._session_message_ref(active_session, task_id)}")
+            await update.message.reply_text(
+                f"⏳ Working... {self._session_message_ref(active_session, task_id)}"
+            )
             logger.info(
                 "user=%s chat=%s task=%s session=%s",
                 update.effective_user.id,
@@ -1430,11 +1588,13 @@ class TelegramInterface:
             update.effective_chat.id,
             task_id,
         )
-    
+
     async def _handle_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /start command"""
         if not self._check_user_permission(update.effective_user.id):
-            await update.message.reply_text("❌ Access denied. You are not authorized to use this bot.")
+            await update.message.reply_text(
+                "❌ Access denied. You are not authorized to use this bot."
+            )
             return
 
         await update.message.reply_text(
@@ -1448,7 +1608,7 @@ class TelegramInterface:
             "Type `/help` for the full command set.",
             parse_mode="Markdown",
         )
-    
+
     async def _handle_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /help command"""
         if not self._check_user_permission(update.effective_user.id):
@@ -1485,17 +1645,18 @@ class TelegramInterface:
             "• `/session_dirs [path]` — browse project folders",
             parse_mode="Markdown",
         )
-    
+
     async def _handle_task_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /task command"""
         if not self._check_user_permission(update.effective_user.id):
             await update.message.reply_text("❌ Access denied.")
             return
-            
+
         # Check rate limiting
         if not self._check_rate_limit(update.effective_user.id):
             try:
                 from config import config as app_config
+
                 window_sec = app_config.system.telegram_rate_limit_window_sec
                 max_req = app_config.system.telegram_rate_limit_requests
             except Exception:
@@ -1505,7 +1666,7 @@ class TelegramInterface:
                 f"🚫 Rate limit exceeded. Maximum {max_req} task requests per {window_sec} seconds."
             )
             return
-            
+
         if not context.args:
             await update.message.reply_text(
                 "❌ Please provide a task description.\n"
@@ -1523,13 +1684,13 @@ class TelegramInterface:
         except Exception as e:
             await update.message.reply_text(f"❌ Failed to create task: {e}")
             logger.error(f"Telegram task creation failed: {e}")
-    
+
     async def _handle_status_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /status command"""
         if not self._check_user_permission(update.effective_user.id):
             await update.message.reply_text("❌ Access denied.")
             return
-            
+
         try:
             status = self.orchestrator.get_status()
             show_node = self._mesh_node_column_enabled()
@@ -1537,13 +1698,16 @@ class TelegramInterface:
             telegram = status.get("telegram", {})
             comps = status.get("components", {})
             active_session = self.session_store.get_active(update.effective_chat.id)
-            if active_session and not self._user_can_access_session(update.effective_user.id, active_session):
+            if active_session and not self._user_can_access_session(
+                update.effective_user.id, active_session
+            ):
                 active_session = None
 
             # Count open sessions this user can see, for the headline.
             try:
                 open_count = sum(
-                    1 for s in self.session_store.list_all()
+                    1
+                    for s in self.session_store.list_all()
                     if s.status != SessionStatus.CLOSED
                     and self._user_can_access_session(update.effective_user.id, s)
                 )
@@ -1560,7 +1724,9 @@ class TelegramInterface:
                 telegram.get("configured") and not telegram.get("running")
             )
             head_icon = "✅" if running and not degraded else ("⚠️" if running else "🔴")
-            head_word = "healthy" if running and not degraded else ("running" if running else "stopped")
+            head_word = (
+                "healthy" if running and not degraded else ("running" if running else "stopped")
+            )
             bits = [f"{workers} worker{'s' if workers != 1 else ''}"]
             bits.append(f"{open_count} session{'s' if open_count != 1 else ''}")
             if active_tasks:
@@ -1582,6 +1748,7 @@ class TelegramInterface:
                 if ok:
                     return "✅"
                 return "➖" if optional else "❌"
+
             lines.append("")
             lines.append(
                 f"⚙️ Claude {_mark(comps.get('claude_available'))}"
@@ -1614,6 +1781,7 @@ class TelegramInterface:
                 mesh_load = {}
                 try:
                     from src.control.db import get_db
+
                     db = get_db()
                     mesh_load = (db.stats().get("mesh_load") if db else {}) or {}
                 except Exception:
@@ -1647,8 +1815,10 @@ class TelegramInterface:
         if not last_heartbeat:
             return "never"
         try:
-            from datetime import datetime, timezone
+            from datetime import datetime
+
             from src.core.timeutil import parse_iso
+
             dt = parse_iso(last_heartbeat)
             secs = (datetime.now(UTC) - dt).total_seconds()
             if secs < 0:
@@ -1682,6 +1852,7 @@ class TelegramInterface:
     @classmethod
     def _node_load_text(cls, row: dict) -> str:
         from datetime import datetime as _dt
+
         live = cls._node_live_state(row)
         slots_total = live.get("slots_total") or row.get("max_concurrent") or "?"
         slots_used = live.get("slots_used")
@@ -1692,8 +1863,8 @@ class TelegramInterface:
         updated = row.get("live_state_updated_at")
         if live and updated:
             try:
-                from datetime import timezone
                 from src.core.timeutil import parse_iso
+
                 age_s = (_dt.now(UTC) - parse_iso(str(updated))).total_seconds()
                 stale = age_s > 120
             except Exception:
@@ -1730,7 +1901,9 @@ class TelegramInterface:
             return
         try:
             import socket
+
             from src.control.db import get_db
+
             db = get_db()
             rows = db.list_nodes() if db else []
             stats = db.stats() if db else {}
@@ -1744,8 +1917,10 @@ class TelegramInterface:
             for r in offline:
                 hb = r.get("last_heartbeat", "")
                 try:
-                    from datetime import datetime as _dt, timezone
+                    from datetime import datetime as _dt
+
                     from src.core.timeutil import parse_iso
+
                     age_s = (_dt.now(UTC) - parse_iso(str(hb))).total_seconds()
                     (recent_offline if age_s < 86400 else ancient_offline).append(r)
                 except Exception:
@@ -1770,9 +1945,7 @@ class TelegramInterface:
             for r in sorted(online, key=self._node_load_sort_key):
                 ip = r.get("tailscale_ip") or "—"
                 age = self._heartbeat_age(r.get("last_heartbeat", ""))
-                lines.append(
-                    f"🟢 {r['node_id']} — {self._node_load_text(r)} — {ip} — hb {age}"
-                )
+                lines.append(f"🟢 {r['node_id']} — {self._node_load_text(r)} — {ip} — hb {age}")
 
             # Recently offline — compact, no load data (it's stale anyway).
             if recent_offline:
@@ -1808,7 +1981,9 @@ class TelegramInterface:
         node_id = args[0].strip()
         try:
             import json as _json
+
             from src.control.db import get_db
+
             db = get_db()
             row = db.get_node(node_id) if db else None
             if not row:
@@ -1825,7 +2000,9 @@ class TelegramInterface:
 
             dot = "🟢 online" if row.get("status") == "online" else "⚪ offline"
             live = self._node_live_state(row)
-            active_tasks = live.get("active_tasks") if isinstance(live.get("active_tasks"), list) else []
+            active_tasks = (
+                live.get("active_tasks") if isinstance(live.get("active_tasks"), list) else []
+            )
             lines = [
                 f"Node: {row['node_id']}",
                 f"• Status: {dot}",
@@ -1862,12 +2039,14 @@ class TelegramInterface:
             return
         try:
             from config import config as app_config
+
             events_path = Path(app_config.system.logs_dir) / "events.ndjson"
             if not events_path.exists():
                 await update.message.reply_text("No events found.")
                 return
             import json as _json
             from collections import deque as _deque
+
             buf = _deque(maxlen=20)
             with events_path.open("r", encoding="utf-8") as f:
                 for line in f:
@@ -1881,11 +2060,19 @@ class TelegramInterface:
                     if ev.get("task_id") == task_id:
                         buf.append(ev)
             if not buf:
-                label = f"session {self._session_tag(session.session_id)}" if session else f"task `{task_id}`"
+                label = (
+                    f"session {self._session_tag(session.session_id)}"
+                    if session
+                    else f"task `{task_id}`"
+                )
                 await update.message.reply_text(f"No recent events for {label}.")
                 return
             lines = [self._format_progress_line(ev) for ev in list(buf)[-10:]]
-            header_target = f"session {self._session_tag(session.session_id)} / task `{task_id}`" if session else f"task `{task_id}`"
+            header_target = (
+                f"session {self._session_tag(session.session_id)} / task `{task_id}`"
+                if session
+                else f"task `{task_id}`"
+            )
             header = f"📈 Progress for {header_target} (last {len(lines)} events)"
             await update.message.reply_text("\n".join([header, *lines]))
         except Exception as e:
@@ -1916,7 +2103,11 @@ class TelegramInterface:
             worker = ev.get("worker")
             if not backend and "_" in name:
                 backend = name.split("_", 1)[0]
-            details = f"{backend} on {worker}" if worker and backend else (f"worker {worker}" if worker else backend)
+            details = (
+                f"{backend} on {worker}"
+                if worker and backend
+                else (f"worker {worker}" if worker else backend)
+            )
         elif name == "summarized":
             icon = "📝"
         elif name == "validated":
@@ -1930,7 +2121,11 @@ class TelegramInterface:
             attempt = ev.get("attempt")
             cls = ev.get("class")
             delay = ev.get("delay_s")
-            details = f"attempt {attempt} class={cls} delay={delay:.2f}s" if isinstance(delay, (int, float)) else f"attempt {attempt} class={cls}"
+            details = (
+                f"attempt {attempt} class={cls} delay={delay:.2f}s"
+                if isinstance(delay, (int, float))
+                else f"attempt {attempt} class={cls}"
+            )
         elif name == "timeout":
             icon = "⏱️"
             to = ev.get("timeout_s")
@@ -1971,7 +2166,7 @@ class TelegramInterface:
         pretty = pretty_map.get(name, name)
         tail = f" — {details}" if details else ""
         return f"{tshort} {icon} {pretty}{tail}"
-    
+
     async def _handle_cancel_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Compatibility cancellation path for the active session or an explicit task."""
         if not self._check_user_permission(update.effective_user.id):
@@ -2000,16 +2195,16 @@ class TelegramInterface:
             if ok:
                 response = (
                     f"🔄 Cancellation requested for session {self._session_tag(session.session_id)} task `{task_id}`."
-                    if session else
-                    f"🔄 Cancellation requested for task `{task_id}`."
+                    if session
+                    else f"🔄 Cancellation requested for task `{task_id}`."
                 )
                 await update.message.reply_text(response)
                 logger.info(f"Telegram user requested cancellation of task {task_id}")
             else:
                 response = (
                     f"❌ Task `{task_id}` from session {self._session_tag(session.session_id)} is not cancellable."
-                    if session else
-                    f"❌ Task `{task_id}` not found or already finished."
+                    if session
+                    else f"❌ Task `{task_id}` not found or already finished."
                 )
                 await update.message.reply_text(response)
 
@@ -2017,13 +2212,13 @@ class TelegramInterface:
             error_msg = f"❌ Failed to cancel task: {str(e)}"
             await update.message.reply_text(error_msg)
             logger.error(f"Telegram task cancellation failed: {e}")
-    
+
     async def _handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle natural language messages as task creation requests"""
         if not self._check_user_permission(update.effective_user.id):
             await update.message.reply_text("❌ Access denied.")
             return
-            
+
         chat_id = update.effective_chat.id
         is_new_buffer = chat_id not in self._message_buffers
 
@@ -2031,6 +2226,7 @@ class TelegramInterface:
         if is_new_buffer and not self._check_rate_limit(update.effective_user.id):
             try:
                 from config import config as app_config
+
                 window_sec = app_config.system.telegram_rate_limit_window_sec
                 max_req = app_config.system.telegram_rate_limit_requests
             except Exception:
@@ -2040,7 +2236,7 @@ class TelegramInterface:
                 f"🚫 Rate limit exceeded. Maximum {max_req} task requests per {window_sec} seconds."
             )
             return
-            
+
         message_text = update.message.text.strip()
 
         # Skip very short messages
@@ -2112,6 +2308,7 @@ class TelegramInterface:
         # Check size cap (0 = disabled)
         try:
             from config import config as app_config
+
             max_mb = app_config.telegram.upload_max_mb
         except Exception:
             max_mb = 0
@@ -2129,10 +2326,13 @@ class TelegramInterface:
         # (same rule NodeInspector uses), so uploads and inspection agree on
         # where a session lives — including after the gateway moves to the VPS.
         from src.control.node_inspector import session_node
+
         is_remote = session_node(active_session) is not None or enrolled
 
         file_size_kb = file_size / 1024
-        size_str = f"{file_size_kb:.1f} KB" if file_size_kb < 1024 else f"{file_size_kb / 1024:.1f} MB"
+        size_str = (
+            f"{file_size_kb:.1f} KB" if file_size_kb < 1024 else f"{file_size_kb / 1024:.1f} MB"
+        )
 
         if is_remote:
             # Stage the file on the server; the remote worker will pull it via GET /files/{file_id}
@@ -2170,15 +2370,26 @@ class TelegramInterface:
                 except Exception as e:
                     shutil.rmtree(stage_dir, ignore_errors=True)
                     await update.message.reply_text(f"❌ Failed to create task: {e}")
-                    logger.error("instruction submission failed: user=%s chat=%s error=%s", user_id, chat_id, e)
+                    logger.error(
+                        "instruction submission failed: user=%s chat=%s error=%s",
+                        user_id,
+                        chat_id,
+                        e,
+                    )
                     return
                 await update.message.reply_text(
                     f"{save_msg}\n"
-                    + _turn_queued_text(admitted, await _session_queue_paused_async(active_session.session_id)),
+                    + _turn_queued_text(
+                        admitted, await _session_queue_paused_async(active_session.session_id)
+                    ),
                 )
                 logger.info(
                     "file+instruction queued user=%s chat=%s file=%s task=%s session=%s",
-                    user_id, chat_id, safe_name, admitted, active_session.session_id,
+                    user_id,
+                    chat_id,
+                    safe_name,
+                    admitted,
+                    active_session.session_id,
                 )
             elif caption:
                 full_instruction = f"{caption}\n\n📎 File: `uploads/{safe_name}`"
@@ -2195,7 +2406,12 @@ class TelegramInterface:
                     )
                 except Exception as e:
                     await update.message.reply_text(f"❌ Failed to create task: {e}")
-                    logger.error("instruction submission failed: user=%s chat=%s error=%s", user_id, chat_id, e)
+                    logger.error(
+                        "instruction submission failed: user=%s chat=%s error=%s",
+                        user_id,
+                        chat_id,
+                        e,
+                    )
                     return
                 active_session.last_task_id = task_id
                 self.session_store.save(active_session)
@@ -2205,7 +2421,12 @@ class TelegramInterface:
                 )
                 logger.info(
                     "file+instruction user=%s chat=%s file=%s task=%s session=%s node=%s",
-                    user_id, chat_id, safe_name, task_id, active_session.session_id, active_session.machine_id,
+                    user_id,
+                    chat_id,
+                    safe_name,
+                    task_id,
+                    active_session.session_id,
+                    active_session.machine_id,
                 )
             else:
                 # No instruction — deliver the file now so the user can reference it next
@@ -2225,7 +2446,9 @@ class TelegramInterface:
                     if enrolled:  # nothing was queued: drop the orphaned stage
                         shutil.rmtree(stage_dir, ignore_errors=True)
                     await update.message.reply_text(f"❌ Failed to deliver file: {e}")
-                    logger.error("file delivery task failed: user=%s chat=%s error=%s", user_id, chat_id, e)
+                    logger.error(
+                        "file delivery task failed: user=%s chat=%s error=%s", user_id, chat_id, e
+                    )
                     return
                 await update.message.reply_text(
                     f"{save_msg}\nFile is being delivered to {target} — type an instruction once it arrives.",
@@ -2233,7 +2456,12 @@ class TelegramInterface:
                 )
                 logger.info(
                     "file user=%s chat=%s file=%s task=%s session=%s node=%s (no caption)",
-                    user_id, chat_id, safe_name, task_id, active_session.session_id, active_session.machine_id,
+                    user_id,
+                    chat_id,
+                    safe_name,
+                    task_id,
+                    active_session.session_id,
+                    active_session.machine_id,
                 )
         else:
             # Local session: save directly into the repo's uploads/ folder
@@ -2272,7 +2500,12 @@ class TelegramInterface:
                     )
                 except Exception as e:
                     await update.message.reply_text(f"❌ Failed to create task: {e}")
-                    logger.error("instruction submission failed: user=%s chat=%s error=%s", user_id, chat_id, e)
+                    logger.error(
+                        "instruction submission failed: user=%s chat=%s error=%s",
+                        user_id,
+                        chat_id,
+                        e,
+                    )
                     return
                 active_session.last_task_id = task_id
                 self.session_store.save(active_session)
@@ -2282,7 +2515,11 @@ class TelegramInterface:
                 )
                 logger.info(
                     "file+instruction user=%s chat=%s file=%s task=%s session=%s",
-                    user_id, chat_id, safe_name, task_id, active_session.session_id,
+                    user_id,
+                    chat_id,
+                    safe_name,
+                    task_id,
+                    active_session.session_id,
                 )
             else:
                 await update.message.reply_text(
@@ -2291,7 +2528,10 @@ class TelegramInterface:
                 )
                 logger.info(
                     "file user=%s chat=%s file=%s session=%s (no caption)",
-                    user_id, chat_id, safe_name, active_session.session_id,
+                    user_id,
+                    chat_id,
+                    safe_name,
+                    active_session.session_id,
                 )
 
     async def _handle_run_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2300,11 +2540,17 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         if not context.args:
-            await update.message.reply_text("Use a plain message for the active session, or `/task <instruction>` for a one-off task.")
+            await update.message.reply_text(
+                "Use a plain message for the active session, or `/task <instruction>` for a one-off task."
+            )
             return
         active_session = self.session_store.get_active(update.effective_chat.id)
-        await update.message.reply_text("`/run` is kept for compatibility. Plain messages are the primary session flow.")
-        await self._queue_instruction(update, " ".join(context.args), active_session, session_only=False)
+        await update.message.reply_text(
+            "`/run` is kept for compatibility. Plain messages are the primary session flow."
+        )
+        await self._queue_instruction(
+            update, " ".join(context.args), active_session, session_only=False
+        )
 
     async def _handle_say_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Compatibility alias for the older task-runner UX."""
@@ -2315,8 +2561,12 @@ class TelegramInterface:
             await update.message.reply_text("Use a plain message for the active session.")
             return
         active_session = self.session_store.get_active(update.effective_chat.id)
-        await update.message.reply_text("`/say` is kept for compatibility. Plain messages are the primary session flow.")
-        await self._queue_instruction(update, " ".join(context.args), active_session, session_only=True)
+        await update.message.reply_text(
+            "`/say` is kept for compatibility. Plain messages are the primary session flow."
+        )
+        await self._queue_instruction(
+            update, " ".join(context.args), active_session, session_only=True
+        )
 
     # ------------------------------------------------------------------
     # Session commands
@@ -2330,8 +2580,7 @@ class TelegramInterface:
         args = context.args or []
         if len(args) < 2:
             await update.message.reply_text(
-                "Usage: /session_new <backend> <path>\n"
-                "Example: /session_new claude myrepo"
+                "Usage: /session_new <backend> <path>\nExample: /session_new claude myrepo"
             )
             return
         backend, repo_path = args[0].lower(), " ".join(args[1:])
@@ -2341,7 +2590,9 @@ class TelegramInterface:
             await update.message.reply_text(f"❌ {retired_backend_reason(backend)}.")
             return
         if backend not in valid_backend_names():
-            await update.message.reply_text("❌ Backend must be 'claude', 'codex', or 'opencode-server'.")
+            await update.message.reply_text(
+                "❌ Backend must be 'claude', 'codex', or 'opencode-server'."
+            )
             return
         resolution = self._path_resolver().resolve_session_path(repo_path)
         if not resolution.ok or not resolution.resolved_path:
@@ -2365,7 +2616,11 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
 
-        all_sessions = [s for s in self.session_store.list_all() if self._user_can_access_session(update.effective_user.id, s)]
+        all_sessions = [
+            s
+            for s in self.session_store.list_all()
+            if self._user_can_access_session(update.effective_user.id, s)
+        ]
         open_sessions = [s for s in all_sessions if s.status != SessionStatus.CLOSED]
         closed_sessions = [s for s in all_sessions if s.status == SessionStatus.CLOSED]
 
@@ -2392,9 +2647,7 @@ class TelegramInterface:
         # Closed sessions stay out of the way — just a count + how to reach them.
         if closed_sessions:
             lines.append("— — —")
-            lines.append(
-                f"💤 {len(closed_sessions)} closed. /session_closed to browse & restore."
-            )
+            lines.append(f"💤 {len(closed_sessions)} closed. /session_closed to browse & restore.")
 
         await update.message.reply_text(
             "\n".join(lines).rstrip(),
@@ -2406,13 +2659,19 @@ class TelegramInterface:
         if not self._check_user_permission(update.effective_user.id):
             await update.message.reply_text("❌ Access denied.")
             return
-        all_sessions = [s for s in self.session_store.list_all() if self._user_can_access_session(update.effective_user.id, s)]
+        all_sessions = [
+            s
+            for s in self.session_store.list_all()
+            if self._user_can_access_session(update.effective_user.id, s)
+        ]
         closed = [s for s in all_sessions if s.status == SessionStatus.CLOSED]
         closed.sort(key=lambda s: s.updated_at or "", reverse=True)
         show_node = self._mesh_node_column_enabled()
 
         if not closed:
-            await update.message.reply_text("✨ No closed sessions. /session_list shows what's open.")
+            await update.message.reply_text(
+                "✨ No closed sessions. /session_list shows what's open."
+            )
             return
 
         lines = [f"💤 Closed sessions ({len(closed)}) — tap to restore", ""]
@@ -2446,8 +2705,10 @@ class TelegramInterface:
             return
         if not args:
             sessions = [
-                s for s in self.session_store.list_all()
-                if s.status != SessionStatus.CLOSED and self._user_can_access_session(update.effective_user.id, s)
+                s
+                for s in self.session_store.list_all()
+                if s.status != SessionStatus.CLOSED
+                and self._user_can_access_session(update.effective_user.id, s)
             ]
             if not sessions:
                 await update.message.reply_text("No open sessions found.")
@@ -2463,13 +2724,17 @@ class TelegramInterface:
         session_id = args[0]
         session = self.session_store.get(session_id)
         if not session:
-            await update.message.reply_text(f"❌ Session {self._session_tag(session_id)} not found.")
+            await update.message.reply_text(
+                f"❌ Session {self._session_tag(session_id)} not found."
+            )
             return
         if not self._user_can_access_session(update.effective_user.id, session):
             await update.message.reply_text("❌ You do not own that session.")
             return
         if session.status == SessionStatus.CLOSED:
-            await update.message.reply_text(f"❌ Session {self._session_tag(session_id)} is closed.")
+            await update.message.reply_text(
+                f"❌ Session {self._session_tag(session_id)} is closed."
+            )
             return
         self.session_store.bind(update.effective_chat.id, session_id)
         await update.message.reply_text(self._format_session_switched_message(session))
@@ -2508,7 +2773,9 @@ class TelegramInterface:
             await update.message.reply_text(f"❌ {retired_backend_reason(backend)}.")
             return
         if backend not in _valid_backends:
-            await update.message.reply_text("❌ Backend must be 'claude', 'codex', or 'opencode-server'.")
+            await update.message.reply_text(
+                "❌ Backend must be 'claude', 'codex', or 'opencode-server'."
+            )
             return
 
         # Detect optional node_id: if args[1] matches a known online node treat as node
@@ -2534,7 +2801,9 @@ class TelegramInterface:
             resolved_path = resolution.resolved_path
         else:
             import json as _json
+
             from src.control.db import get_db
+
             db = get_db()
             row = db.get_node(node_id) if db else None
             repos = _json.loads(row.get("repos") or "[]") if row else []
@@ -2569,8 +2838,10 @@ class TelegramInterface:
         args = context.args or []
         if not args:
             sessions = [
-                s for s in self.session_store.list_all()
-                if s.status != SessionStatus.CLOSED and self._user_can_access_session(update.effective_user.id, s)
+                s
+                for s in self.session_store.list_all()
+                if s.status != SessionStatus.CLOSED
+                and self._user_can_access_session(update.effective_user.id, s)
             ]
             if not sessions:
                 await update.message.reply_text("No open sessions found.")
@@ -2585,18 +2856,24 @@ class TelegramInterface:
         session_id = args[0]
         session = self.session_store.get(session_id)
         if not session:
-            await update.message.reply_text(f"❌ Session {self._session_tag(session_id)} not found.")
+            await update.message.reply_text(
+                f"❌ Session {self._session_tag(session_id)} not found."
+            )
             return
         if not self._user_can_access_session(update.effective_user.id, session):
             await update.message.reply_text("❌ You do not own that session.")
             return
         if session.status == SessionStatus.CLOSED:
-            await update.message.reply_text(f"❌ Session {self._session_tag(session_id)} is closed.")
+            await update.message.reply_text(
+                f"❌ Session {self._session_tag(session_id)} is closed."
+            )
             return
         self.session_store.bind(update.effective_chat.id, session_id)
         await update.message.reply_text(self._format_session_switched_message(session))
 
-    async def _handle_session_picker_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _handle_session_picker_callback(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
         query = update.callback_query
         if not query:
             return
@@ -2622,7 +2899,9 @@ class TelegramInterface:
         self.session_store.bind(update.effective_chat.id, session_id)
         await query.edit_message_text(self._format_session_switched_message(session))
 
-    async def _handle_session_new_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _handle_session_new_callback(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
         query = update.callback_query
         if not query:
             return
@@ -2677,7 +2956,9 @@ class TelegramInterface:
                     parse_mode="Markdown",
                 )
             else:
-                markup = self._build_session_repo_markup(backend, node_id="__local__", back_to="backend")
+                markup = self._build_session_repo_markup(
+                    backend, node_id="__local__", back_to="backend"
+                )
                 if not self._repo_choices_for_node("__local__", limit=10):
                     await query.edit_message_text(
                         f"📂 *New {backend} session*\n\n"
@@ -2781,7 +3062,9 @@ class TelegramInterface:
             return
         args = context.args or []
         session = self.session_store.get_active(update.effective_chat.id)
-        has_session = bool(session and self._user_can_access_session(update.effective_user.id, session))
+        has_session = bool(
+            session and self._user_can_access_session(update.effective_user.id, session)
+        )
 
         if args and not has_session:
             # No session to anchor against — browse the gateway workspace locally,
@@ -2791,15 +3074,20 @@ class TelegramInterface:
                 await update.message.reply_text(self._format_path_resolution_error(resolution))
                 return
             path = resolution.resolved_path
-            dirs = self._path_resolver().list_child_directories(path, limit=12, include_hidden=False, sort_by_recent=True)
+            dirs = self._path_resolver().list_child_directories(
+                path, limit=12, include_hidden=False, sort_by_recent=True
+            )
         elif has_session:
             # Anchor on the session's repo and route to its owning node. An
             # optional path arg is treated as a child of the repo path.
             path = session.repo_path
             if args:
                 import os
+
                 path = os.path.join(session.repo_path, " ".join(args).lstrip("/\\"))
-            result = await self._inspect(session, "list_dirs", {"path": path, "limit": 12, "sort_by_recent": True})
+            result = await self._inspect(
+                session, "list_dirs", {"path": path, "limit": 12, "sort_by_recent": True}
+            )
             if "error" in result:
                 await update.message.reply_text(f"❌ {result['error']}")
                 return
@@ -2809,16 +3097,19 @@ class TelegramInterface:
             resolver = self._path_resolver()
             path = str(resolver.base_cwd or resolver.allowed_root or "")
             if not path:
-                await update.message.reply_text("No active session and no workspace root configured.")
+                await update.message.reply_text(
+                    "No active session and no workspace root configured."
+                )
                 return
-            dirs = resolver.list_child_directories(path, limit=12, include_hidden=False, sort_by_recent=True)
+            dirs = resolver.list_child_directories(
+                path, limit=12, include_hidden=False, sort_by_recent=True
+            )
 
         if not dirs:
             await update.message.reply_text(f"No child directories found under `{path}`.")
             return
         await update.message.reply_text(
-            "Directories under "
-            f"`{path}`:\n" + "\n".join(f"• `{item}`" for item in dirs[:12])
+            f"Directories under `{path}`:\n" + "\n".join(f"• `{item}`" for item in dirs[:12])
         )
 
     async def _handle_session_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2847,7 +3138,11 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         args = context.args or []
-        session = self.session_store.get(args[0]) if args else self.session_store.get_active(update.effective_chat.id)
+        session = (
+            self.session_store.get(args[0])
+            if args
+            else self.session_store.get_active(update.effective_chat.id)
+        )
         if not session:
             await update.message.reply_text("No session found.")
             return
@@ -2861,8 +3156,11 @@ class TelegramInterface:
         stop_managed = getattr(self.orchestrator, "stop_managed_session_turn", None)
         try:
             # [Stage 8a, final-review F4] Blocking DB work: off the event loop.
-            managed = (await asyncio.to_thread(stop_managed, session, pause_queue=True)
-                       if callable(stop_managed) else None)
+            managed = (
+                await asyncio.to_thread(stop_managed, session, pause_queue=True)
+                if callable(stop_managed)
+                else None
+            )
         except Exception as e:
             await update.message.reply_text(f"Cancellation not recorded: {e}")
             return
@@ -2898,7 +3196,11 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         args = context.args or []
-        session = self.session_store.get(args[0]) if args else self.session_store.get_active(update.effective_chat.id)
+        session = (
+            self.session_store.get(args[0])
+            if args
+            else self.session_store.get_active(update.effective_chat.id)
+        )
         if not session:
             await update.message.reply_text("No session found.")
             return
@@ -2910,14 +3212,18 @@ class TelegramInterface:
 
         tag = self._session_tag(session.session_id)
         if not await _session_turn_queue_enrolled(session.session_id):
-            await update.message.reply_text(f"Session {tag} is not on the managed turn queue — nothing to resume.")
+            await update.message.reply_text(
+                f"Session {tag} is not on the managed turn queue — nothing to resume."
+            )
             return
         try:
             await set_queue_paused_async(get_db(), session.session_id, False)
         except TurnQueueError as err:
             await update.message.reply_text(_turn_queue_refusal(err))
             return
-        await update.message.reply_text(f"▶️ Queue resumed for session {tag}. Waiting turns run in order.")
+        await update.message.reply_text(
+            f"▶️ Queue resumed for session {tag}. Waiting turns run in order."
+        )
 
     async def _handle_compact(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/compact [session_id] — collapse the Claude context window for the active (or specified) session."""
@@ -2925,15 +3231,23 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         args = context.args or []
-        session = self.session_store.get(args[0]) if args else self.session_store.get_active(update.effective_chat.id)
+        session = (
+            self.session_store.get(args[0])
+            if args
+            else self.session_store.get_active(update.effective_chat.id)
+        )
         if not session:
-            await update.message.reply_text("No active session. Use /session_new or /session_use first.")
+            await update.message.reply_text(
+                "No active session. Use /session_new or /session_use first."
+            )
             return
         if not self._user_can_access_session(update.effective_user.id, session):
             await update.message.reply_text("❌ You do not own that session.")
             return
         if not session.backend_session_id:
-            await update.message.reply_text("Session has no backend context yet — nothing to compact.")
+            await update.message.reply_text(
+                "Session has no backend context yet — nothing to compact."
+            )
             return
         await update.message.reply_text("Compacting context...")
         try:
@@ -2941,9 +3255,13 @@ class TelegramInterface:
             managed = getattr(result, "parsed_output", None)
             if result.success and isinstance(managed, dict) and managed.get("managed"):
                 # [A82 Stage 4b] Enrolled: compaction is a queued managed turn.
-                await update.message.reply_text(f"📥 {result.output}. It runs after the turns ahead of it.")
+                await update.message.reply_text(
+                    f"📥 {result.output}. It runs after the turns ahead of it."
+                )
             elif result.success:
-                await update.message.reply_text("Context compacted. The session will continue with a condensed summary.")
+                await update.message.reply_text(
+                    "Context compacted. The session will continue with a condensed summary."
+                )
             else:
                 err = (result.errors or ["unknown error"])[0]
                 await update.message.reply_text(f"Compaction failed: {err}")
@@ -2980,7 +3298,9 @@ class TelegramInterface:
             return
         session = self.session_store.get_active(update.effective_chat.id)
         if not session:
-            await update.message.reply_text("No active session. Use /session_new or /session_use first.")
+            await update.message.reply_text(
+                "No active session. Use /session_new or /session_use first."
+            )
             return
         if not self._user_can_access_session(update.effective_user.id, session):
             await update.message.reply_text("❌ You do not own that session.")
@@ -2996,6 +3316,7 @@ class TelegramInterface:
             result = self.orchestrator.session_service.set_model(session.session_id, requested)
             if not result.ok and result.reason == "unknown_model":
                 from config.models import available_options
+
                 names = ", ".join(o.name for o in available_options(session.backend)) or "(none)"
                 safe_requested = requested.replace("`", "")
                 await update.message.reply_text(
@@ -3041,6 +3362,7 @@ class TelegramInterface:
             chosen = None
         else:
             from config.models import available_options
+
             try:
                 chosen = available_options(session.backend)[int(choice)].name
             except (ValueError, IndexError):
@@ -3106,14 +3428,20 @@ class TelegramInterface:
                 await update.message.reply_text("❌ You do not own that session.")
                 return
             if session.status != SessionStatus.CLOSED:
-                await update.message.reply_text(f"Session {self._session_tag(session.session_id)} is already open ({session.status.value}).")
+                await update.message.reply_text(
+                    f"Session {self._session_tag(session.session_id)} is already open ({session.status.value})."
+                )
                 return
             self.orchestrator.session_service.restore_session(session.session_id)
             session = self.session_store.get(session.session_id) or session
             self.session_store.bind(update.effective_chat.id, session.session_id)
             await update.message.reply_text(self._format_session_switched_message(session))
         else:
-            all_sessions = [s for s in self.session_store.list_all() if self._user_can_access_session(update.effective_user.id, s)]
+            all_sessions = [
+                s
+                for s in self.session_store.list_all()
+                if self._user_can_access_session(update.effective_user.id, s)
+            ]
             closed = [s for s in all_sessions if s.status == SessionStatus.CLOSED]
             if not closed:
                 await update.message.reply_text("No closed sessions to restore.")
@@ -3125,7 +3453,9 @@ class TelegramInterface:
                 reply_markup=self._build_closed_session_picker_markup(recent),
             )
 
-    async def _handle_session_restore_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _handle_session_restore_callback(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
         """Callback for restore buttons in the closed-session picker."""
         query = update.callback_query
         if not query:
@@ -3157,8 +3487,13 @@ class TelegramInterface:
         await query.edit_message_text(self._format_session_switched_message(session))
 
     async def notify_completion(
-        self, task_id: str, summary: str, success: bool = True,
-        chat_id: int | None = None, *, reliable: bool = False,
+        self,
+        task_id: str,
+        summary: str,
+        success: bool = True,
+        chat_id: int | None = None,
+        *,
+        reliable: bool = False,
     ) -> None:
         """Notify of task completion.
 
@@ -3175,7 +3510,11 @@ class TelegramInterface:
             # Standalone tasks: wrap with status header.
             if chat_id:
                 session = self._find_session_for_task(task_id, chat_id=chat_id)
-                ref = f"{self._session_message_ref(session, task_id)}\n" if session else f"#t_{task_id}\n"
+                ref = (
+                    f"{self._session_message_ref(session, task_id)}\n"
+                    if session
+                    else f"#t_{task_id}\n"
+                )
                 message = f"{ref}{summary if success else f'❌ {summary}'}"
             else:
                 status_icon = "✅" if success else "❌"
@@ -3198,6 +3537,7 @@ class TelegramInterface:
             else:
                 try:
                     from config import config as app_config
+
                     fallback_chat = getattr(app_config.telegram, "notification_chat_id", None)
                     if fallback_chat:
                         await self._send_long_message(chat_id=fallback_chat, text=message)
@@ -3210,21 +3550,21 @@ class TelegramInterface:
             if reliable:
                 raise
             logger.error(f"Failed to send completion notification for task {task_id}: {e}")
-    
+
     async def notify_error(self, error_message: str):
         """Notify users of system errors"""
         if not self.app or not self.is_running:
             return
-            
+
         try:
             message = f"""
 🚨 System Error
 
-**Error:** {error_message[:300]}{'...' if len(error_message) > 300 else ''}
+**Error:** {error_message[:300]}{"..." if len(error_message) > 300 else ""}
 
 Please check the system logs for more details.
             """.strip()
-            
+
             # Send to all allowed users
             if self.allowed_users:
                 for user_id in self.allowed_users:
@@ -3232,14 +3572,14 @@ Please check the system logs for more details.
                         await self.app.bot.send_message(chat_id=user_id, text=message)
                     except Exception as e:
                         logger.warning(f"Failed to notify user {user_id} of error: {e}")
-                        
+
         except Exception as e:
             logger.error(f"Failed to send error notification: {e}")
-    
+
     def is_available(self) -> bool:
         """Check if Telegram interface is available and configured"""
         return TELEGRAM_AVAILABLE and self.app is not None and bool(self.bot_token)
-    
+
     async def _handle_git_commit(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /commit command for committing active-session changes."""
         if not self._check_user_permission(update.effective_user.id):
@@ -3256,12 +3596,16 @@ Please check the system logs for more details.
                 return
 
             commit_key, task_description = self._build_git_commit_context(session)
-            result = await self._inspect(session, "commit", {
-                "task_id": commit_key,
-                "task_description": task_description,
-                "create_branch": create_branch,
-                "push_branch": push_branch,
-            })
+            result = await self._inspect(
+                session,
+                "commit",
+                {
+                    "task_id": commit_key,
+                    "task_description": task_description,
+                    "create_branch": create_branch,
+                    "push_branch": push_branch,
+                },
+            )
             await update.message.reply_text(
                 self._format_git_result(
                     f"❌ Failed to commit changes in session {self._session_tag(session.session_id)}.",
@@ -3273,7 +3617,7 @@ Please check the system logs for more details.
         except Exception as e:
             await update.message.reply_text(f"❌ Error processing commit command: {e}")
             logger.error(f"Git commit command failed: {e}")
-    
+
     async def _handle_git_commit_all(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /commit_all command for committing staged changes in a session repo."""
         if not self._check_user_permission(update.effective_user.id):
@@ -3290,12 +3634,16 @@ Please check the system logs for more details.
                 return
 
             commit_key, task_description = self._build_git_commit_context(session)
-            result = await self._inspect(session, "commit_all", {
-                "task_id": commit_key,
-                "task_description": task_description,
-                "create_branch": create_branch,
-                "push_branch": push_branch,
-            })
+            result = await self._inspect(
+                session,
+                "commit_all",
+                {
+                    "task_id": commit_key,
+                    "task_description": task_description,
+                    "create_branch": create_branch,
+                    "push_branch": push_branch,
+                },
+            )
             await update.message.reply_text(
                 self._format_git_result(
                     f"❌ Failed to commit staged changes in session {self._session_tag(session.session_id)}.",
@@ -3307,7 +3655,7 @@ Please check the system logs for more details.
         except Exception as e:
             await update.message.reply_text(f"❌ Error processing commit_all command: {e}")
             logger.error(f"Git commit_all command failed: {e}")
-    
+
     async def _handle_git_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /git_status command for the active or specified session repo."""
         if not self._check_user_permission(update.effective_user.id):
@@ -3366,7 +3714,9 @@ Please check the system logs for more details.
                 safety = status["safety"]
                 if safety["has_sensitive_files"]:
                     message_parts.append("")
-                    message_parts.append(f"Sensitive files detected: {len(safety['sensitive_files'])}")
+                    message_parts.append(
+                        f"Sensitive files detected: {len(safety['sensitive_files'])}"
+                    )
                     for file_path in safety["sensitive_files"][:3]:
                         message_parts.append(f"• `{file_path}`")
                     if len(safety["sensitive_files"]) > 3:
@@ -3386,6 +3736,7 @@ Please check the system logs for more details.
 
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 await update.message.reply_text("❌ Mesh DB unavailable.")

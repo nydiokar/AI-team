@@ -4,14 +4,15 @@ Covers the derived booleans for every SessionStatus, JSON-serializability of
 to_dict(), origin propagation, and the SessionService read methods
 (list_views / active_view).
 """
+
 import json
 
 import pytest
 
-from src.core.interfaces import Session, SessionStatus, SessionOrigin
+from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
-from src.services.session_store import SessionStore
 from src.services.session_service import SessionService
+from src.services.session_store import SessionStore
 
 
 def _make_session(status: SessionStatus, **kw) -> Session:
@@ -30,13 +31,16 @@ def _make_session(status: SessionStatus, **kw) -> Session:
 # --- derived booleans for every status -------------------------------------
 
 _ACTIVE_STATUSES = {
-    SessionStatus.IDLE, SessionStatus.BUSY, SessionStatus.AWAITING_INPUT,
+    SessionStatus.IDLE,
+    SessionStatus.BUSY,
+    SessionStatus.AWAITING_INPUT,
     SessionStatus.CANCELLED,
     # A18: an in-flight hold behaves like BUSY.
     SessionStatus.PAUSED_PINNED_NODE_OFFLINE,
 }
 _INACTIVE_STATUSES = {
-    SessionStatus.CLOSED, SessionStatus.ERROR,
+    SessionStatus.CLOSED,
+    SessionStatus.ERROR,
     # A18: a needs-attention terminal behaves like ERROR (resumable, but inactive).
     SessionStatus.PINNED_NODE_OFFLINE,
 }
@@ -61,6 +65,7 @@ def test_status_string_is_enum_value():
 
 
 # --- field mapping ----------------------------------------------------------
+
 
 def test_last_summary_prefers_result_summary():
     s = _make_session(SessionStatus.IDLE, last_summary="old", last_result_summary="new")
@@ -96,6 +101,7 @@ def test_origin_defaults_when_absent():
 
 # --- serialization ----------------------------------------------------------
 
+
 def test_to_dict_is_json_serializable():
     view = SessionView.from_session(_make_session(SessionStatus.AWAITING_INPUT))
     blob = json.dumps(view.to_dict())  # must not raise
@@ -114,6 +120,7 @@ def test_to_dict_has_no_session_object_leak():
 
 
 # --- SessionService read methods -------------------------------------------
+
 
 @pytest.fixture
 def service():

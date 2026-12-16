@@ -20,14 +20,15 @@ commit-before-acknowledge):
 
 No HTTP objects here: callers receive typed ``TurnQueueError`` outcomes.
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import threading
-from contextlib import contextmanager
-from typing import Any, Dict, List, Optional
 from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_ADMISSIONS = 4
 _ADMISSION_PERMITS = threading.BoundedSemaphore(MAX_CONCURRENT_ADMISSIONS)
+
+
 async def run_turn_mutation_async[MutationResult](
     fn: Callable[[], MutationResult],
 ) -> MutationResult:
@@ -105,8 +108,11 @@ class SharedWaitingAllowance:
             if legacy + self._managed_cache + self._reserved >= cap:
                 raise CapacityError(
                     "fleet waiting capacity reached (shared legacy+managed allowance)",
-                    legacy_waiting=legacy, managed_waiting=self._managed_cache,
-                    reserved=self._reserved, cap=cap, retry_after=1,
+                    legacy_waiting=legacy,
+                    managed_waiting=self._managed_cache,
+                    reserved=self._reserved,
+                    cap=cap,
+                    retry_after=1,
                 )
             self._reserved += 1
         slot: dict[str, int] = {"legacy": legacy, "committed": 0}
@@ -212,7 +218,8 @@ def admit_turn(
     ``TurnQueueError``s; returns only after the durable row committed."""
     if not _ADMISSION_PERMITS.acquire(blocking=False):
         raise CapacityError(
-            "admission concurrency limit reached", limit=MAX_CONCURRENT_ADMISSIONS,
+            "admission concurrency limit reached",
+            limit=MAX_CONCURRENT_ADMISSIONS,
             retry_after=1,
         )
     try:
@@ -265,7 +272,11 @@ async def admit_turn_async(
 ) -> TurnAdmission:
     """Offload the bounded admission transaction from the event loop."""
     return await asyncio.to_thread(
-        admit_turn, db, request, fleet_cap=fleet_cap, allowance=allowance,
+        admit_turn,
+        db,
+        request,
+        fleet_cap=fleet_cap,
+        allowance=allowance,
     )
 
 
@@ -274,7 +285,8 @@ def _read_marker(db: Any, session_id: str) -> bool:
         return bool(db.is_session_enrolled(session_id))
     except Exception as e:
         raise BackingStoreError(
-            f"turn-queue enrollment marker unreadable: {e}", session_id=session_id,
+            f"turn-queue enrollment marker unreadable: {e}",
+            session_id=session_id,
         )
 
 

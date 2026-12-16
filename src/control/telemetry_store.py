@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import socket
-from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Optional
 from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 from src.control.db import MeshDB
 from src.core.telemetry import (
@@ -93,11 +93,7 @@ class TelemetryStore:
 
         if rebuild:
             session_ids = sorted(
-                {
-                    event.session_id
-                    for event in validated
-                    if event.session_id is not None
-                }
+                {event.session_id for event in validated if event.session_id is not None}
             )
             self.project_dirty(turn_ids, session_ids)
         return {
@@ -162,25 +158,33 @@ class TelemetryStore:
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 5000))
         if after:
-            rows = self.db._conn().execute(
-                """
+            rows = (
+                self.db._conn()
+                .execute(
+                    """
                 SELECT * FROM llm_events
                 WHERE turn_id = ? AND event_time > ?
                 ORDER BY event_time, source, COALESCE(source_sequence, 0), event_id
                 LIMIT ?
                 """,
-                (turn_id, after, limit),
-            ).fetchall()
+                    (turn_id, after, limit),
+                )
+                .fetchall()
+            )
         else:
-            rows = self.db._conn().execute(
-                """
+            rows = (
+                self.db._conn()
+                .execute(
+                    """
                 SELECT * FROM llm_events
                 WHERE turn_id = ?
                 ORDER BY event_time, source, COALESCE(source_sequence, 0), event_id
                 LIMIT ?
                 """,
-                (turn_id, limit),
-            ).fetchall()
+                    (turn_id, limit),
+                )
+                .fetchall()
+            )
         result: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -197,11 +201,16 @@ class TelemetryStore:
         The partial index becomes empty after repair. Restart simply resumes the
         remaining batch; no synthetic events, provider calls or historical replay.
         """
-        rows = self.db._conn().execute(
-            "SELECT turn_id FROM llm_turns INDEXED BY idx_llm_turns_lifecycle_repair_v3 "
-            "WHERE projection_version<3 AND events_pruned_at IS NULL "
-            "ORDER BY updated_at DESC,turn_id DESC LIMIT ?", (max(1, min(limit, 25)),),
-        ).fetchall()
+        rows = (
+            self.db._conn()
+            .execute(
+                "SELECT turn_id FROM llm_turns INDEXED BY idx_llm_turns_lifecycle_repair_v3 "
+                "WHERE projection_version<3 AND events_pruned_at IS NULL "
+                "ORDER BY updated_at DESC,turn_id DESC LIMIT ?",
+                (max(1, min(limit, 25)),),
+            )
+            .fetchall()
+        )
         for row in rows:
             tid = str(row["turn_id"])
             try:
@@ -222,7 +231,8 @@ class TelemetryStore:
         with self.db._write() as conn:
             row = conn.execute(
                 "SELECT data_quality_json FROM llm_turns WHERE turn_id=? "
-                "AND projection_version<3 AND events_pruned_at IS NULL", (turn_id,),
+                "AND projection_version<3 AND events_pruned_at IS NULL",
+                (turn_id,),
             ).fetchone()
             if row is None:
                 return
@@ -244,7 +254,8 @@ class TelemetryStore:
 
         with self.db._write() as conn:
             previous = conn.execute(
-                "SELECT events_pruned_at FROM llm_turns WHERE turn_id=?", (turn_id,),
+                "SELECT events_pruned_at FROM llm_turns WHERE turn_id=?",
+                (turn_id,),
             ).fetchone()
             if previous is not None and previous["events_pruned_at"]:
                 # Retention can win after _all_events read its snapshot. Never
@@ -473,14 +484,18 @@ class TelemetryStore:
 
     def _all_events(self, turn_id: str) -> list[dict[str, Any]]:
         """Internal unbounded read used for accounting; public APIs remain paged."""
-        rows = self.db._conn().execute(
-            """
+        rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT * FROM llm_events
             WHERE turn_id = ?
             ORDER BY event_time, source, COALESCE(source_sequence, 0), event_id
             """,
-            (turn_id,),
-        ).fetchall()
+                (turn_id,),
+            )
+            .fetchall()
+        )
         result: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -502,27 +517,25 @@ class TelemetryStore:
         current = now or datetime.now(tz=UTC)
         event_cutoff = current.timestamp() - max(1, event_retention_days) * 86400
         summary_cutoff = current.timestamp() - max(1, summary_retention_days) * 86400
-        event_cutoff_text = datetime.fromtimestamp(
-            event_cutoff, tz=UTC
-        ).isoformat()
-        summary_cutoff_text = datetime.fromtimestamp(
-            summary_cutoff, tz=UTC
-        ).isoformat()
-        summary_rows = self.db._conn().execute(
-            """
+        event_cutoff_text = datetime.fromtimestamp(event_cutoff, tz=UTC).isoformat()
+        summary_cutoff_text = datetime.fromtimestamp(summary_cutoff, tz=UTC).isoformat()
+        summary_rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT turn_id
             FROM llm_turns
             WHERE COALESCE(ended_at, updated_at) < ?
             ORDER BY turn_id
             """,
-            (summary_cutoff_text,),
-        ).fetchall()
+                (summary_cutoff_text,),
+            )
+            .fetchall()
+        )
         summary_turn_ids = [str(row["turn_id"]) for row in summary_rows]
         for expired_turn_id in summary_turn_ids:
             with self.db._write() as conn:
-                conn.execute(
-                    "DELETE FROM llm_events WHERE turn_id = ?", (expired_turn_id,)
-                )
+                conn.execute("DELETE FROM llm_events WHERE turn_id = ?", (expired_turn_id,))
                 conn.execute(
                     "DELETE FROM llm_model_requests WHERE turn_id = ?",
                     (expired_turn_id,),
@@ -542,12 +555,12 @@ class TelemetryStore:
                     "DELETE FROM llm_invocations WHERE turn_id = ?",
                     (expired_turn_id,),
                 )
-                conn.execute(
-                    "DELETE FROM llm_turns WHERE turn_id = ?", (expired_turn_id,)
-                )
+                conn.execute("DELETE FROM llm_turns WHERE turn_id = ?", (expired_turn_id,))
 
-        event_rows = self.db._conn().execute(
-            """
+        event_rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT turn_id, data_quality_json
             FROM llm_turns
             WHERE final_status NOT IN ('queued', 'running')
@@ -555,8 +568,10 @@ class TelemetryStore:
               AND COALESCE(ended_at, updated_at) < ?
             ORDER BY turn_id
             """,
-            (event_cutoff_text,),
-        ).fetchall()
+                (event_cutoff_text,),
+            )
+            .fetchall()
+        )
         pruned_turn_ids: list[str] = []
         for row in event_rows:
             retained_turn_id = str(row["turn_id"])
@@ -600,9 +615,11 @@ class TelemetryStore:
         }
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
-        row = self.db._conn().execute(
-            "SELECT * FROM llm_turns WHERE turn_id = ?", (turn_id,)
-        ).fetchone()
+        row = (
+            self.db._conn()
+            .execute("SELECT * FROM llm_turns WHERE turn_id = ?", (turn_id,))
+            .fetchone()
+        )
         if not row:
             return None
         return self._decode_turn(dict(row))
@@ -648,8 +665,10 @@ class TelemetryStore:
         if aggregation not in {"sum", "peak"}:
             raise ValueError(f"unsupported usage aggregation: {aggregation}")
         aggregate = "SUM" if aggregation == "sum" else "MAX"
-        rows = self.db._conn().execute(
-            f"""
+        rows = (
+            self.db._conn()
+            .execute(
+                f"""
             WITH recent_turns AS (
                 SELECT turn_id
                 FROM llm_turns
@@ -690,19 +709,25 @@ class TelemetryStore:
             GROUP BY model
             ORDER BY model
             """,
-            (backend, max(1, min(int(limit), 1000))),
-        ).fetchall()
+                (backend, max(1, min(int(limit), 1000))),
+            )
+            .fetchall()
+        )
         return [dict(row) for row in rows]
 
     def get_invocations(self, turn_id: str) -> list[dict[str, Any]]:
-        rows = self.db._conn().execute(
-            """
+        rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT * FROM llm_invocations
             WHERE turn_id = ?
             ORDER BY attempt, COALESCE(started_at, ''), invocation_id
             """,
-            (turn_id,),
-        ).fetchall()
+                (turn_id,),
+            )
+            .fetchall()
+        )
         result = []
         for row in rows:
             item = dict(row)
@@ -722,14 +747,18 @@ class TelemetryStore:
         return result
 
     def get_model_requests(self, turn_id: str) -> list[dict[str, Any]]:
-        rows = self.db._conn().execute(
-            """
+        rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT * FROM llm_model_requests
             WHERE turn_id = ?
             ORDER BY invocation_id, sequence, model_request_id
             """,
-            (turn_id,),
-        ).fetchall()
+                (turn_id,),
+            )
+            .fetchall()
+        )
         result = []
         for row in rows:
             item = dict(row)
@@ -742,8 +771,10 @@ class TelemetryStore:
         return result
 
     def get_processes(self, turn_id: str) -> list[dict[str, Any]]:
-        rows = self.db._conn().execute(
-            """
+        rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT p.*, ip.invocation_id, ip.relationship
             FROM llm_processes p
             JOIN llm_invocation_processes ip
@@ -752,8 +783,10 @@ class TelemetryStore:
             WHERE i.turn_id = ?
             ORDER BY COALESCE(p.started_at, ''), p.process_instance_id
             """,
-            (turn_id,),
-        ).fetchall()
+                (turn_id,),
+            )
+            .fetchall()
+        )
         result = []
         for row in rows:
             item = dict(row)
@@ -797,18 +830,14 @@ class TelemetryStore:
                 {
                     "id": invocation_id,
                     "kind": "invocation",
-                    "label": (
-                        f"{invocation['backend']} attempt {invocation['attempt']}"
-                    ),
+                    "label": (f"{invocation['backend']} attempt {invocation['attempt']}"),
                     "status": invocation["status"],
                     "started_at": invocation["started_at"],
                     "ended_at": invocation["ended_at"],
                     "metrics": invocation["usage"],
                 }
             )
-            edges.append(
-                {"from": f"turn:{turn_id}", "to": invocation_id, "kind": "contains"}
-            )
+            edges.append({"from": f"turn:{turn_id}", "to": invocation_id, "kind": "contains"})
             if invocation["retry_of_invocation_id"]:
                 edges.append(
                     {
@@ -897,9 +926,7 @@ class TelemetryStore:
                             "metrics": {"category": attrs.get("tool_category")},
                         }
                     )
-                    edges.append(
-                        {"from": invocation_id, "to": node_id, "kind": "tool"}
-                    )
+                    edges.append({"from": invocation_id, "to": node_id, "kind": "tool"})
             else:
                 node_id = f"tools:{invocation_id}"
                 nodes.append(
@@ -942,8 +969,10 @@ class TelemetryStore:
             cutoff_text = datetime.fromtimestamp(cutoff, tz=UTC).isoformat()
             where.append("COALESCE(e.latest_received_at, t.updated_at) <= ?")
             params.append(cutoff_text)
-        rows = self.db._conn().execute(
-            f"""
+        rows = (
+            self.db._conn()
+            .execute(
+                f"""
             SELECT t.turn_id
             FROM llm_turns t
             LEFT JOIN (
@@ -952,11 +981,13 @@ class TelemetryStore:
                 {events_where}
                 GROUP BY turn_id
             ) e ON e.turn_id = t.turn_id
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             ORDER BY t.updated_at, t.turn_id
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
 
         reconciled: list[str] = []
         skipped: list[dict[str, str]] = []
@@ -971,14 +1002,16 @@ class TelemetryStore:
                 and int(task.get("queue_protocol") or 0) == 1
                 and task.get("status") in ("cancelled", "withdrawn")
             )
-            if not task or (not managed_cancel and task.get("status") not in (
-                "completed",
-                "failed",
-                "failed_node_offline",
-            )):
-                skipped.append(
-                    {"turn_id": candidate_id, "reason": "mesh_task_not_terminal"}
+            if not task or (
+                not managed_cancel
+                and task.get("status")
+                not in (
+                    "completed",
+                    "failed",
+                    "failed_node_offline",
                 )
+            ):
+                skipped.append({"turn_id": candidate_id, "reason": "mesh_task_not_terminal"})
                 continue
 
             result: dict[str, Any] = {}
@@ -986,18 +1019,16 @@ class TelemetryStore:
                 result = json.loads(task.get("result") or "{}")
             except (TypeError, json.JSONDecodeError):
                 result = {}
-            success = task.get("status") == "completed" and bool(
-                result.get("success", True)
-            )
+            success = task.get("status") == "completed" and bool(result.get("success", True))
             # [A104 I6] A withdrawn turn never ran: it is recorded under its own
             # 'withdrawn' status, which no turn list / count includes.
             status = (
                 ("withdrawn" if task.get("status") == "withdrawn" else "cancelled")
-                if managed_cancel else ("success" if success else "failed")
+                if managed_cancel
+                else ("success" if success else "failed")
             )
-            invocation_id = (
-                result.get("telemetry_invocation_id")
-                or self._latest_invocation_id(candidate_id)
+            invocation_id = result.get("telemetry_invocation_id") or self._latest_invocation_id(
+                candidate_id
             )
             backend = task.get("backend") or None
             node_id = socket.gethostname()
@@ -1017,9 +1048,7 @@ class TelemetryStore:
                             backend=backend,
                             pid=process.get("pid"),
                             attributes={
-                                "process_instance_id": process[
-                                    "process_instance_id"
-                                ],
+                                "process_instance_id": process["process_instance_id"],
                                 "reason_code": "reconciled_after_restart",
                             },
                         )
@@ -1080,30 +1109,42 @@ class TelemetryStore:
         return {"reconciled": reconciled, "skipped": skipped}
 
     def _latest_invocation_id(self, turn_id: str) -> str | None:
-        row = self.db._conn().execute(
-            """
+        row = (
+            self.db._conn()
+            .execute(
+                """
             SELECT invocation_id
             FROM llm_invocations
             WHERE turn_id = ?
             ORDER BY attempt DESC, COALESCE(started_at, '') DESC
             LIMIT 1
             """,
-            (turn_id,),
-        ).fetchone()
+                (turn_id,),
+            )
+            .fetchone()
+        )
         return str(row["invocation_id"]) if row else None
 
     def _turn_events_pruned(self, turn_id: str) -> bool:
-        row = self.db._conn().execute(
-            "SELECT events_pruned_at FROM llm_turns WHERE turn_id = ?",
-            (turn_id,),
-        ).fetchone()
+        row = (
+            self.db._conn()
+            .execute(
+                "SELECT events_pruned_at FROM llm_turns WHERE turn_id = ?",
+                (turn_id,),
+            )
+            .fetchone()
+        )
         return bool(row and row["events_pruned_at"])
 
     def _flag_late_event_after_retention(self, turn_id: str) -> None:
-        row = self.db._conn().execute(
-            "SELECT data_quality_json FROM llm_turns WHERE turn_id = ?",
-            (turn_id,),
-        ).fetchone()
+        row = (
+            self.db._conn()
+            .execute(
+                "SELECT data_quality_json FROM llm_turns WHERE turn_id = ?",
+                (turn_id,),
+            )
+            .fetchone()
+        )
         if row is None:
             return
         flags = self._decode_flags(row["data_quality_json"])
@@ -1138,13 +1179,13 @@ class TelemetryStore:
         current_backend_session = turn.get("backend_session_id_start")
         if not current_backend_session:
             metrics["context_growth_between_turns"] = None
-            metrics[
-                "context_discontinuity_reason"
-            ] = "backend_session_identity_unavailable"
+            metrics["context_discontinuity_reason"] = "backend_session_identity_unavailable"
             return
 
-        row = self.db._conn().execute(
-            """
+        row = (
+            self.db._conn()
+            .execute(
+                """
             SELECT backend_session_id_end, metrics_json
             FROM llm_turns
             WHERE session_id = ?
@@ -1153,8 +1194,10 @@ class TelemetryStore:
             ORDER BY COALESCE(ended_at, created_at) DESC
             LIMIT 1
             """,
-            (session_id, turn["turn_id"], turn.get("started_at")),
-        ).fetchone()
+                (session_id, turn["turn_id"], turn.get("started_at")),
+            )
+            .fetchone()
+        )
         if row is None:
             metrics["context_growth_between_turns"] = None
             metrics["context_discontinuity_reason"] = "no_previous_turn"
@@ -1179,15 +1222,19 @@ class TelemetryStore:
 
     def _refresh_session_context_growth(self, session_id: str) -> None:
         """Recompute continuity metrics in order after late events or rebuilds."""
-        rows = self.db._conn().execute(
-            """
+        rows = (
+            self.db._conn()
+            .execute(
+                """
             SELECT *
             FROM llm_turns
             WHERE session_id = ?
             ORDER BY COALESCE(started_at, created_at), turn_id
             """,
-            (session_id,),
-        ).fetchall()
+                (session_id,),
+            )
+            .fetchall()
+        )
         for row in rows:
             turn = self._decode_turn(dict(row))
             self._enrich_cross_turn_context(turn)
@@ -1204,6 +1251,7 @@ class TelemetryStore:
     @staticmethod
     def _decode_turn(row: dict[str, Any]) -> dict[str, Any]:
         from src.services.context_economics import context_metrics
+
         for key, default in (
             ("observed_models", []),
             ("metrics_json", {}),

@@ -4,16 +4,16 @@ HERMETIC: Path.home() is redirected to a tmp dir; no real user config is touched
 Proves the manager server is registered ONLY on demand and merges without clobbering
 an existing 'jobs' entry.
 """
+
 from __future__ import annotations
 
 import importlib.util
 import json
 from pathlib import Path
 
-import pytest
-
 _SPEC = importlib.util.spec_from_file_location(
-    "setup_mcp", Path(__file__).resolve().parent.parent / "scripts" / "setup_mcp.py")
+    "setup_mcp", Path(__file__).resolve().parent.parent / "scripts" / "setup_mcp.py"
+)
 setup_mcp = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(setup_mcp)
 
@@ -36,15 +36,15 @@ def test_register_manager_adds_entry(tmp_path, monkeypatch):
 def test_register_manager_preserves_jobs(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch)
     (tmp_path / ".claude.json").write_text(
-        json.dumps({"mcpServers": {"jobs": {"command": "python", "args": ["j.py"]}},
-                    "otherKey": 1}))
+        json.dumps({"mcpServers": {"jobs": {"command": "python", "args": ["j.py"]}}, "otherKey": 1})
+    )
 
     setup_mcp._register_claude_manager(Path("/x/mcp_manager.py"))
 
     cfg = json.loads((tmp_path / ".claude.json").read_text())
-    assert cfg["mcpServers"]["jobs"]["args"] == ["j.py"]   # untouched
-    assert "manager" in cfg["mcpServers"]                   # added
-    assert cfg["otherKey"] == 1                             # unrelated keys survive
+    assert cfg["mcpServers"]["jobs"]["args"] == ["j.py"]  # untouched
+    assert "manager" in cfg["mcpServers"]  # added
+    assert cfg["otherKey"] == 1  # unrelated keys survive
 
 
 def test_default_main_does_not_register_manager(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ no cap at the SDK driver's session-process creation, on a controller (local DB) 
 on a worker (A88 controller snapshot), falling back to env without a snapshot.
 No SDK boot, no paid CLI.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -48,11 +49,17 @@ def _auth():
 
 
 def _put(client, flag, value):
-    return client.put(f"/api/flags/{flag}", headers=_auth(), json={"value": value, "set_by": "test"})
+    return client.put(
+        f"/api/flags/{flag}", headers=_auth(), json={"value": value, "set_by": "test"}
+    )
 
 
 def _flag(client, flag):
-    return next(f for f in client.get("/api/flags", headers=_auth()).json()["flags"] if f["flag_name"] == flag)
+    return next(
+        f
+        for f in client.get("/api/flags", headers=_auth()).json()["flags"]
+        if f["flag_name"] == flag
+    )
 
 
 # --- byte-identity of the existing bool flags ---------------------------------
@@ -64,6 +71,7 @@ def _pre_a62_render(flag_name, db):
     writable = db_mod.runtime_flag_registry_writable(flag_name)
     row = db_mod._runtime_flag_row(flag_name, db=db) if writable else None
     import os
+
     env_raw = os.environ.get(flag_name)
     if row is not None:
         source, raw_value = "registry", str(row.get("value") or "")
@@ -73,10 +81,15 @@ def _pre_a62_render(flag_name, db):
         source, raw_value = "default", definition["default"]
     truthy = db_mod._truthy_flag(raw_value)
     return {
-        "flag_name": flag_name, "value": truthy, "raw_value": "1" if truthy else "0",
-        "source": source, "effect_scope": definition["effect_scope"],
-        "registry_writable": writable, "description": definition["description"],
-        "registry": row, "env_value": env_raw,
+        "flag_name": flag_name,
+        "value": truthy,
+        "raw_value": "1" if truthy else "0",
+        "source": source,
+        "effect_scope": definition["effect_scope"],
+        "registry_writable": writable,
+        "description": definition["description"],
+        "registry": row,
+        "env_value": env_raw,
     }
 
 
@@ -86,7 +99,9 @@ _BOOL_FLAGS = sorted(
 
 
 def test_only_intended_entries_are_non_bool():
-    typed = {n: d["value_type"] for n, d in db_mod.RUNTIME_FLAG_DEFINITIONS.items() if "value_type" in d}
+    typed = {
+        n: d["value_type"] for n, d in db_mod.RUNTIME_FLAG_DEFINITIONS.items() if "value_type" in d
+    }
     assert typed == {
         "TOOL_PROFILES_OVERLAY": "str",
         "CLAUDE_SDK_MAX_TURNS": "int",
@@ -110,7 +125,14 @@ def test_every_bool_flag_renders_byte_identically(monkeypatch, env):
 
 def test_bool_registry_rows_stay_one_zero_and_lax_inputs_unchanged(client):
     db = db_mod.get_db()
-    for value, stored in ((True, "1"), (False, "0"), (1, "1"), (0, "0"), ("true", "1"), ("off", "0")):
+    for value, stored in (
+        (True, "1"),
+        (False, "0"),
+        (1, "1"),
+        (0, "0"),
+        ("true", "1"),
+        ("off", "0"),
+    ):
         r = _put(client, "CACHE_HEARTBEAT_ACTIVE", value)
         assert r.status_code == 200, r.text
         assert db.get_runtime_flag("CACHE_HEARTBEAT_ACTIVE")["value"] == stored
@@ -119,7 +141,9 @@ def test_bool_registry_rows_stay_one_zero_and_lax_inputs_unchanged(client):
     for bad in (2, "maybe", None, 1.5):
         r = _put(client, "CACHE_HEARTBEAT_ACTIVE", bad)
         assert r.status_code == 422, (bad, r.text)
-    assert client.put("/api/flags/CACHE_HEARTBEAT_ACTIVE", headers=_auth(), json={}).status_code == 422
+    assert (
+        client.put("/api/flags/CACHE_HEARTBEAT_ACTIVE", headers=_auth(), json={}).status_code == 422
+    )
 
 
 # --- the governor knobs through /api/flags ------------------------------------
@@ -149,11 +173,17 @@ def test_put_reflected_in_health_null_wins_delete_falls_back(client, monkeypatch
 
     monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 25, raising=False)
     monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 2.5, raising=False)
-    assert client.get("/health").json()["governor"] == {"sdk_max_turns": 25, "sdk_max_budget_usd": 2.5}
+    assert client.get("/health").json()["governor"] == {
+        "sdk_max_turns": 25,
+        "sdk_max_budget_usd": 2.5,
+    }
 
     assert _put(client, "CLAUDE_SDK_MAX_TURNS", 40).status_code == 200
     assert _put(client, "CLAUDE_SDK_MAX_BUDGET_USD", 7).status_code == 200  # int accepted for float
-    assert client.get("/health").json()["governor"] == {"sdk_max_turns": 40, "sdk_max_budget_usd": 7.0}
+    assert client.get("/health").json()["governor"] == {
+        "sdk_max_turns": 40,
+        "sdk_max_budget_usd": 7.0,
+    }
 
     # R2: null = explicit "no cap" that overrides env.
     r = _put(client, "CLAUDE_SDK_MAX_TURNS", None)
@@ -192,9 +222,13 @@ def test_wrong_typed_put_is_422_and_writes_nothing(client, flag, value):
 
 @pytest.mark.parametrize(
     "flag,value",
-    [("CLAUDE_SDK_MAX_TURNS", 0), ("CLAUDE_SDK_MAX_TURNS", -1),
-     ("CLAUDE_SDK_MAX_BUDGET_USD", 0), ("CLAUDE_SDK_MAX_BUDGET_USD", 0.0),
-     ("CLAUDE_SDK_MAX_BUDGET_USD", -2.5)],
+    [
+        ("CLAUDE_SDK_MAX_TURNS", 0),
+        ("CLAUDE_SDK_MAX_TURNS", -1),
+        ("CLAUDE_SDK_MAX_BUDGET_USD", 0),
+        ("CLAUDE_SDK_MAX_BUDGET_USD", 0.0),
+        ("CLAUDE_SDK_MAX_BUDGET_USD", -2.5),
+    ],
 )
 def test_governor_non_positive_put_is_422_null_is_the_only_no_cap(client, flag, value):
     # A 0 must never be stored as a silent "unlimited" on a cost ceiling.
@@ -246,7 +280,9 @@ class _FakeHTTP:
 def _install_worker_snapshot(**rows):
     snap = {
         "revision": "r1",
-        "flags": [{"flag_name": k, "value": v, "set_at": "2026-10-22T00:00:00Z"} for k, v in rows.items()],
+        "flags": [
+            {"flag_name": k, "value": v, "set_at": "2026-10-22T00:00:00Z"} for k, v in rows.items()
+        ],
     }
     remote = RemoteControllerState(_FakeHTTP(snap))
     assert remote.refresh() is True
@@ -259,6 +295,7 @@ def test_worker_resolves_governor_from_controller_snapshot():
     db.set_runtime_flag("CLAUDE_SDK_MAX_TURNS", 40)
     db.set_runtime_flag("CLAUDE_SDK_MAX_BUDGET_USD", 2.5)
     import src.control.task_server as ts
+
     served = {f.flag_name: f.value for f in ts.control_runtime_flags().flags}
     assert served == {"CLAUDE_SDK_MAX_TURNS": "40", "CLAUDE_SDK_MAX_BUDGET_USD": "2.5"}
 
@@ -311,8 +348,11 @@ def _boot_driver_session(monkeypatch):
     driver = cd.ClaudeSDKClientDriver()
     monkeypatch.setattr(driver, "_role_boot", lambda session: (None, None))
     session = Session(
-        session_id=uuid.uuid4().hex, backend="claude", repo_path="/repo",
-        status=SessionStatus.IDLE, created_at="2026-01-01T00:00:00",
+        session_id=uuid.uuid4().hex,
+        backend="claude",
+        repo_path="/repo",
+        status=SessionStatus.IDLE,
+        created_at="2026-01-01T00:00:00",
         updated_at="2026-01-01T00:00:00",
     )
     return driver._get_or_create(session, model=None, effort=None, proc_env={})

@@ -4,13 +4,14 @@ Mounted by ``control_api.build_control_api``; route map: docs/backend/ARCHITECTU
 Manager / Case surface". Module-level helpers are looked up as ``core.<name>`` so tests that
 monkeypatch ``control_api`` keep reaching these handlers.
 """
+
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 import threading
-from typing import Any, Literal, Optional
 from collections.abc import Callable
+from contextlib import contextmanager
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse, Response
@@ -47,9 +48,13 @@ def _case_read():
 
 def _case_link_page(db, flow_run_id: str, after_id: int):
     rows = db.list_flow_links(
-        flow_run_id=flow_run_id, after_id=after_id, limit=_CASE_LINK_PAGE_SIZE + 1,
+        flow_run_id=flow_run_id,
+        after_id=after_id,
+        limit=_CASE_LINK_PAGE_SIZE + 1,
     )
-    next_cursor = str(rows[_CASE_LINK_PAGE_SIZE - 1]["id"]) if len(rows) > _CASE_LINK_PAGE_SIZE else None
+    next_cursor = (
+        str(rows[_CASE_LINK_PAGE_SIZE - 1]["id"]) if len(rows) > _CASE_LINK_PAGE_SIZE else None
+    )
     return rows[:_CASE_LINK_PAGE_SIZE], next_cursor
 
 
@@ -132,7 +137,9 @@ class CompactSessionAffiliation(BaseModel):
     flow_run_id: str | None = None
     role: Literal["manager", "worker", "reviewer", "evidence", "session"]
     case_status: str | None = None
-    case_title: str = Field(description="caseTitle equivalent, at most 120 UTF-16 units; no raw objective")
+    case_title: str = Field(
+        description="caseTitle equivalent, at most 120 UTF-16 units; no raw objective"
+    )
 
 
 class CompactSessionAffiliationsOut(BaseModel):
@@ -270,7 +277,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # to answer "what flows exist and at what stage". The full record (all §11
     # columns) is only served by the detail route, so the list stays cheap.
     _FLOW_SUMMARY_FIELDS = (
-        "flow_run_id", "task_id", "current_stage", "status", "created_at", "updated_at",
+        "flow_run_id",
+        "task_id",
+        "current_stage",
+        "status",
+        "created_at",
+        "updated_at",
     )
 
     @router.get(
@@ -314,7 +326,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work",
-        responses={200: {"model": WorkListOut, "description": "Case summaries with attention-bucket counts."}},
+        responses={
+            200: {
+                "model": WorkListOut,
+                "description": "Case summaries with attention-bucket counts.",
+            }
+        },
     )
     def api_work_list(
         bucket: str | None = Query(default=None),
@@ -327,6 +344,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         closed|unknown). Buckets derive from AUTHORITATIVE status/current_stage
         only — never from timestamps or prose."""
         from src.control import work_read_model as _wrm
+
         db = core._db()
         rows = db.list_flow_runs(limit=limit) if db is not None else []
         model = _wrm.build_work_list(rows)
@@ -336,9 +354,16 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work/affiliations/sessions",
-        responses={200: {"model": SessionAffiliationsOut | CompactSessionAffiliationsOut, "description": "Whole-substrate index. Default legacy carries objective_lock; format=compact carries case_title only. Both formats return 503 when unavailable and 429 at admission capacity."}},
+        responses={
+            200: {
+                "model": SessionAffiliationsOut | CompactSessionAffiliationsOut,
+                "description": "Whole-substrate index. Default legacy carries objective_lock; format=compact carries case_title only. Both formats return 503 when unavailable and 429 at admission capacity.",
+            }
+        },
     )
-    def api_work_session_affiliations(format: Literal["legacy", "compact"] = Query("legacy")) -> Response:
+    def api_work_session_affiliations(
+        format: Literal["legacy", "compact"] = Query("legacy"),
+    ) -> Response:
         """Authoritative session→case affiliation index over the WHOLE substrate.
 
         One JOIN (flow_links entity_type='session' → flow_runs) — no per-case
@@ -347,6 +372,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         BEFORE ``/api/work/{flow_run_id}`` so the literal path is never captured as
         a flow id. Empty ``affiliations`` when the substrate has no session links."""
         from src.control import work_read_model as _wrm
+
         if not _affiliations_gate.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="affiliations_busy")
         try:
@@ -356,7 +382,10 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             if format == "compact":
                 with db.compact_session_case_data() as (links, cases):
                     result = _wrm.build_compact_session_affiliations(links, cases)
-                return Response(json.dumps(result, ensure_ascii=True, separators=(",", ":")), media_type="application/json")
+                return Response(
+                    json.dumps(result, ensure_ascii=True, separators=(",", ":")),
+                    media_type="application/json",
+                )
             with db.read_snapshot():
                 rows = db.list_session_case_links()
                 return JSONResponse(_wrm.build_session_affiliations(rows))
@@ -367,7 +396,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work/{flow_run_id}",
-        responses={200: {"model": CaseDetailOut, "description": "One case: summary, full record, grouped ledger, lineage."}},
+        responses={
+            200: {
+                "model": CaseDetailOut,
+                "description": "One case: summary, full record, grouped ledger, lineage.",
+            }
+        },
     )
     def api_work_detail(
         flow_run_id: str = Path(max_length=128),
@@ -394,7 +428,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work/{flow_run_id}/timeline",
-        responses={200: {"model": CaseTimelineOut, "description": "Case audit trail: newest flow_events + linked evidence."}},
+        responses={
+            200: {
+                "model": CaseTimelineOut,
+                "description": "Case audit trail: newest flow_events + linked evidence.",
+            }
+        },
     )
     def api_work_timeline(
         flow_run_id: str = Path(max_length=128),
@@ -416,12 +455,18 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work/{flow_run_id}/graph",
-        responses={200: {"model": CaseGraphOut, "description": "Compact lineage graph: case, parent, children + edges."}},
+        responses={
+            200: {
+                "model": CaseGraphOut,
+                "description": "Compact lineage graph: case, parent, children + edges.",
+            }
+        },
     )
     def api_work_graph(flow_run_id: str) -> JSONResponse:
         """Compact lineage graph: the case, its parent, and direct children, with
         parent→child edges from authoritative lineage. 404 on unknown case."""
         from src.control import work_read_model as _wrm
+
         db = core._db()
         flow = db.get_flow_run(flow_run_id) if db is not None else None
         if flow is None:
@@ -433,7 +478,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
 
     @router.get(
         "/api/work/{flow_run_id}/roster",
-        responses={200: {"model": CaseRosterOut, "description": "Live operational roster: sessions + jobs + token totals."}},
+        responses={
+            200: {
+                "model": CaseRosterOut,
+                "description": "Live operational roster: sessions + jobs + token totals.",
+            }
+        },
     )
     def api_work_roster(
         flow_run_id: str = Path(max_length=128),
@@ -459,13 +509,21 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             session_ids = [row["entity_id"] for row in session_links if row["entity_id"]]
             session_rows = {row["session_id"]: row for row in session_links if row["session_id"]}
             model = _wrm.build_case_roster(
-                flow_run_id, session_links, session_rows, db.get_session_token_totals(session_ids),
-                db.get_session_turn_counts(session_ids), job_page[:page_size],
+                flow_run_id,
+                session_links,
+                session_rows,
+                db.get_session_token_totals(session_ids),
+                db.get_session_turn_counts(session_ids),
+                job_page[:page_size],
             )
             model["counts"], model["token_totals"] = db.case_roster_totals(flow_run_id)
-            model["next_session_cursor"] = str(session_links[-1]["id"]) if len(session_page) > page_size else None
+            model["next_session_cursor"] = (
+                str(session_links[-1]["id"]) if len(session_page) > page_size else None
+            )
             last_job = job_page[page_size - 1] if len(job_page) > page_size else None
-            model["next_job_cursor"] = f'{last_job["created_at"]}|{last_job["id"]}' if last_job else None
+            model["next_job_cursor"] = (
+                f"{last_job['created_at']}|{last_job['id']}" if last_job else None
+            )
             return JSONResponse(model)
 
     return router

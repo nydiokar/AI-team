@@ -1,4 +1,5 @@
 """Bounded, process-local account observations; credentials stay on workers."""
+
 from __future__ import annotations
 
 import threading
@@ -55,7 +56,9 @@ class BackendAuthCache:
                 else:
                     self._key_locks[key] = (lock, users - 1)
 
-    def read(self, key: str, load: Callable[[], dict[str, object]], *, refresh: bool = False) -> dict[str, object]:
+    def read(
+        self, key: str, load: Callable[[], dict[str, object]], *, refresh: bool = False
+    ) -> dict[str, object]:
         # A usable observation need not wait for a forced refresh of this key.
         if not refresh:
             with self._lock:
@@ -69,11 +72,13 @@ class BackendAuthCache:
                 return entry[1].model_dump()
             result = load()
             previous = entry[1].login_verified_at if entry else None
-            status = AccountStatus.model_validate({
-                "state": result["state"],
-                "checked_at": datetime.now(UTC).isoformat(),
-                "login_verified_at": previous if result["state"] == "signed_in" else None,
-            })
+            status = AccountStatus.model_validate(
+                {
+                    "state": result["state"],
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "login_verified_at": previous if result["state"] == "signed_in" else None,
+                }
+            )
             self._put(key, status)
             return status.model_dump()
 
@@ -88,7 +93,11 @@ class BackendAuthCache:
                 previous = self._entries.get(key)
             verified_at = previous[1].login_verified_at if previous else None
             status = AccountStatus(
-                state="signed_in" if authenticated is True else "signed_out" if authenticated is False else "unavailable",
+                state="signed_in"
+                if authenticated is True
+                else "signed_out"
+                if authenticated is False
+                else "unavailable",
                 checked_at=now,
                 login_verified_at=(verified_at or now) if authenticated is True else None,
             )
@@ -97,7 +106,10 @@ class BackendAuthCache:
 
     def _put(self, key: str, status: AccountStatus) -> None:
         with self._lock:
-            self._entries[key] = (time.monotonic() + (30 if status.state == "unavailable" else 300), status)
+            self._entries[key] = (
+                time.monotonic() + (30 if status.state == "unavailable" else 300),
+                status,
+            )
             self._entries.move_to_end(key)
             while len(self._entries) > 256:
                 self._entries.popitem(last=False)

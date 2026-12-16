@@ -28,13 +28,13 @@ requester column alone. The ONLY role-keyed reads are the D4 rebind record
 Case's Manager-seat link history), which moves an EXISTING message after its
 recipient was replaced.
 """
+
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone, UTC
-from typing import Optional
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
@@ -47,7 +47,13 @@ FILTER_MEMBER_LIMIT: int = 64
 KIND_COMPLETION: str = "completion"
 KIND_WATCHED_JOB: str = "watched_job"
 CASE_JOB_WATCH_LIMIT: int = 32
-OUTSTANDING_STATUSES: tuple[str, ...] = ("queued", "pending", "claimed", "running", "recovery_required")
+OUTSTANDING_STATUSES: tuple[str, ...] = (
+    "queued",
+    "pending",
+    "claimed",
+    "running",
+    "recovery_required",
+)
 
 _INBOX_COLUMNS = (
     "message_id, recipient_session_id, sender_session_id, about_task_id, about_job_id, "
@@ -110,13 +116,16 @@ class PendingView(BaseModel):
     def deliverable(self, now: str) -> list[InboxMessage]:
         """Pending, not held by a wait filter, and past its backoff."""
         return [
-            m for m in self.messages
+            m
+            for m in self.messages
             if m.state == "pending" and not m.held and (not m.ready_at or m.ready_at <= now)
         ]
 
     def carried_by(self, turn_id: str) -> list[InboxMessage]:
         """Messages still in flight on ``turn_id`` (the activation predicate)."""
-        return [m for m in self.messages if m.state == "delivered" and m.delivery_turn_id == turn_id]
+        return [
+            m for m in self.messages if m.state == "delivered" and m.delivery_turn_id == turn_id
+        ]
 
     def waiting(self) -> bool:
         return bool(self.outstanding_task_ids) or any(
@@ -126,7 +135,8 @@ class PendingView(BaseModel):
     def watched_jobs(self) -> list[dict[str, str | None]]:
         return [
             {"job_id": m.about_job_id, "case_id": m.case_id, "state": m.state, "outcome": m.outcome}
-            for m in self.messages if m.about_job_id
+            for m in self.messages
+            if m.about_job_id
         ]
 
 
@@ -146,7 +156,9 @@ def completion_message_id(task_id: str) -> str:
 
 def _backoff_until(now: str, attempts: int) -> str:
     base = datetime.fromisoformat(now)
-    return (base + timedelta(seconds=BACKOFF_BASE_SECONDS * (2 ** max(attempts - 1, 0)))).isoformat()
+    return (
+        base + timedelta(seconds=BACKOFF_BASE_SECONDS * (2 ** max(attempts - 1, 0)))
+    ).isoformat()
 
 
 def _placeholders(n: int) -> str:
@@ -176,20 +188,35 @@ def record_completion(conn: sqlite3.Connection, task_id: str, status: str, now: 
         "INSERT OR IGNORE INTO agent_inbox (message_id, recipient_session_id, sender_session_id, "
         "about_task_id, case_id, kind, outcome, state, attempts, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
-        (completion_message_id(task_id), requester, worker or None, task_id,
-         row["flow_run_id"] or None, KIND_COMPLETION, outcome, now, now),
+        (
+            completion_message_id(task_id),
+            requester,
+            worker or None,
+            task_id,
+            row["flow_run_id"] or None,
+            KIND_COMPLETION,
+            outcome,
+            now,
+            now,
+        ),
     )
     return cur.rowcount > 0
 
 
 def watch_job(
-    conn: sqlite3.Connection, case_id: str, job_id: str, recipient: str,
-    sender: str, status: str, now: str,
+    conn: sqlite3.Connection,
+    case_id: str,
+    job_id: str,
+    recipient: str,
+    sender: str,
+    status: str,
+    now: str,
 ) -> dict[str, str | bool]:
     """Arm or replay one watch, serialized with the authoritative job exit."""
     message_id = f"{KIND_WATCHED_JOB}:{job_id}"
     existing = conn.execute(
-        "SELECT state FROM agent_inbox WHERE message_id = ?", (message_id,),
+        "SELECT state FROM agent_inbox WHERE message_id = ?",
+        (message_id,),
     ).fetchone()
     if existing is not None:
         return {"ok": True, "state": existing["state"]}
@@ -207,8 +234,18 @@ def watch_job(
         "INSERT INTO agent_inbox (message_id, recipient_session_id, sender_session_id, "
         "about_job_id, case_id, kind, outcome, state, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (message_id, recipient, sender, job_id, case_id, KIND_WATCHED_JOB,
-         None if state == "watching" else status, state, now, now),
+        (
+            message_id,
+            recipient,
+            sender,
+            job_id,
+            case_id,
+            KIND_WATCHED_JOB,
+            None if state == "watching" else status,
+            state,
+            now,
+            now,
+        ),
     )
     return {"ok": True, "state": state}
 
@@ -224,7 +261,9 @@ def _held_task_ids(conn: sqlite3.Connection, case_ids: Iterable[str]) -> set[str
             "SELECT member_task_ids FROM inbox_wait_filters WHERE case_id = ? AND condition = 'ALL'",
             (case_id,),
         ).fetchall():
-            members = [str(m) for m in json.loads(f["member_task_ids"] or "[]")][:FILTER_MEMBER_LIMIT]
+            members = [str(m) for m in json.loads(f["member_task_ids"] or "[]")][
+                :FILTER_MEMBER_LIMIT
+            ]
             if not members:
                 continue
             live = conn.execute(
@@ -254,35 +293,50 @@ def pending_for(
     bound = max(1, min(int(limit), PENDING_LIMIT))
     scope = (recipient_session_id, case_id, case_id, bound)
     rows = conn.execute(
-        f"SELECT * FROM ({PENDING_SQL}) UNION ALL SELECT * FROM ({WATCHING_SQL})", scope + scope,
+        f"SELECT * FROM ({PENDING_SQL}) UNION ALL SELECT * FROM ({WATCHING_SQL})",
+        scope + scope,
     ).fetchall()
     held = _held_task_ids(conn, (r["case_id"] for r in rows if r["about_task_id"]))
     messages = [
         InboxMessage(
-            message_id=r["message_id"], recipient_session_id=r["recipient_session_id"],
-            sender_session_id=r["sender_session_id"], about_task_id=r["about_task_id"],
+            message_id=r["message_id"],
+            recipient_session_id=r["recipient_session_id"],
+            sender_session_id=r["sender_session_id"],
+            about_task_id=r["about_task_id"],
             about_job_id=r["about_job_id"],
-            case_id=r["case_id"], kind=r["kind"], outcome=r["outcome"], state=r["state"],
-            attempts=int(r["attempts"] or 0), ready_at=r["next_attempt_at"],
-            delivery_turn_id=r["delivery_turn_id"], created_at=r["created_at"],
+            case_id=r["case_id"],
+            kind=r["kind"],
+            outcome=r["outcome"],
+            state=r["state"],
+            attempts=int(r["attempts"] or 0),
+            ready_at=r["next_attempt_at"],
+            delivery_turn_id=r["delivery_turn_id"],
+            created_at=r["created_at"],
             held=r["kind"] in (KIND_COMPLETION, assignment.REPORT) and r["about_task_id"] in held,
         )
         for r in rows
     ]
-    outstanding = [str(row["id"]) for row in conn.execute(
-        f"SELECT id FROM ({OUTSTANDING_SQL}) UNION ALL SELECT * FROM ("
-        "SELECT assignment_id FROM delegated_assignments WHERE requester_session_id=? "
-        f"AND state IN {_ACTIVE_ASSIGNMENT_STATUS_SQL} AND (? IS NULL OR case_id=?) "
-        "ORDER BY updated_at DESC LIMIT ?)",
-        scope + scope,
-    )]
+    outstanding = [
+        str(row["id"])
+        for row in conn.execute(
+            f"SELECT id FROM ({OUTSTANDING_SQL}) UNION ALL SELECT * FROM ("
+            "SELECT assignment_id FROM delegated_assignments WHERE requester_session_id=? "
+            f"AND state IN {_ACTIVE_ASSIGNMENT_STATUS_SQL} AND (? IS NULL OR case_id=?) "
+            "ORDER BY updated_at DESC LIMIT ?)",
+            scope + scope,
+        )
+    ]
     return PendingView(
-        recipient_session_id=recipient_session_id, case_id=case_id,
-        messages=messages, outstanding_task_ids=outstanding,
+        recipient_session_id=recipient_session_id,
+        case_id=case_id,
+        messages=messages,
+        outstanding_task_ids=outstanding,
     )
 
 
-def ready_recipients(conn: sqlite3.Connection, now: str, limit: int = PENDING_LIMIT) -> list[tuple[str, str | None]]:
+def ready_recipients(
+    conn: sqlite3.Connection, now: str, limit: int = PENDING_LIMIT
+) -> list[tuple[str, str | None]]:
     """(recipient, case) pairs that have a pending message past its backoff —
     the wake producer's work list. Served by the partial pending index."""
     rows = conn.execute(
@@ -299,8 +353,14 @@ def ready_recipients(conn: sqlite3.Connection, now: str, limit: int = PENDING_LI
 # State transitions (all conditional ⇒ idempotent)
 # --------------------------------------------------------------------------- #
 def enqueue_assignment(
-    conn: sqlite3.Connection, assignment: sqlite3.Row, kind: str, identity: str,
-    outcome: str, now: str, *, worker: bool = False,
+    conn: sqlite3.Connection,
+    assignment: sqlite3.Row,
+    kind: str,
+    identity: str,
+    outcome: str,
+    now: str,
+    *,
+    worker: bool = False,
 ) -> None:
     recipient = assignment["worker_session_id"] if worker else assignment["requester_session_id"]
     if not worker:
@@ -308,7 +368,8 @@ def enqueue_assignment(
         # original requester preserved on the assignment and each owned turn.
         seat = conn.execute(
             "SELECT entity_id FROM flow_links WHERE flow_run_id=? AND entity_type='session' "
-            "AND role='manager' ORDER BY id DESC LIMIT 1", (assignment["case_id"],),
+            "AND role='manager' ORDER BY id DESC LIMIT 1",
+            (assignment["case_id"],),
         ).fetchone()
         if seat:
             recipient = seat["entity_id"]
@@ -316,8 +377,17 @@ def enqueue_assignment(
         "INSERT INTO agent_inbox (message_id, recipient_session_id, sender_session_id, "
         "about_task_id, case_id, kind, outcome, state, attempts, created_at, updated_at) "
         "VALUES (?,?,?,?,?,?,?,'pending',0,?,?) ON CONFLICT(message_id) DO NOTHING",
-        (f"{kind}:{identity}", recipient, assignment["worker_session_id"],
-         assignment["assignment_id"], assignment["case_id"], kind, outcome, now, now),
+        (
+            f"{kind}:{identity}",
+            recipient,
+            assignment["worker_session_id"],
+            assignment["assignment_id"],
+            assignment["case_id"],
+            kind,
+            outcome,
+            now,
+            now,
+        ),
     )
 
 
@@ -347,7 +417,10 @@ def rearm_assignment_checkpoint(conn: sqlite3.Connection, turn_id: str, now: str
 
 
 def end_unavailable_assignment_checkpoints(
-    conn: sqlite3.Connection, recipient: str, case_id: str | None, now: str,
+    conn: sqlite3.Connection,
+    recipient: str,
+    case_id: str | None,
+    now: str,
 ) -> list[str]:
     """Retire undeliverable checkpoints without changing their recipient."""
     ended = conn.execute(
@@ -429,7 +502,9 @@ def settle_turn(conn: sqlite3.Connection, turn_id: str, status: str, now: str) -
     return result
 
 
-def inherit_retry(conn: sqlite3.Connection, failed_turn_id: str, retry_turn_id: str, now: str) -> int:
+def inherit_retry(
+    conn: sqlite3.Connection, failed_turn_id: str, retry_turn_id: str, now: str
+) -> int:
     """A retry R of a failed wake A (quota / transient recovery) re-delivers A's
     prompt, so R carries A's messages that went back to pending at A's failure
     (one admission ⇒ attempts+1) — otherwise the inbox would admit a second wake
@@ -464,11 +539,16 @@ def kill_case(conn: sqlite3.Connection, case_id: str, reason: str, now: str) -> 
     return cur.rowcount
 
 
-def kill_recipient(conn: sqlite3.Connection, recipient_session_id: str, reason: str, now: str) -> list[str]:
-    ids = [str(r["message_id"]) for r in conn.execute(
-        "SELECT message_id FROM agent_inbox WHERE recipient_session_id = ? AND state = 'pending'",
-        (recipient_session_id,),
-    ).fetchall()]
+def kill_recipient(
+    conn: sqlite3.Connection, recipient_session_id: str, reason: str, now: str
+) -> list[str]:
+    ids = [
+        str(r["message_id"])
+        for r in conn.execute(
+            "SELECT message_id FROM agent_inbox WHERE recipient_session_id = ? AND state = 'pending'",
+            (recipient_session_id,),
+        ).fetchall()
+    ]
     if ids:
         conn.execute(
             "UPDATE agent_inbox SET state = 'dead', last_error = ?, updated_at = ? "
@@ -508,8 +588,12 @@ def successor_of(conn: sqlite3.Connection, session_id: str, max_hops: int = 8) -
 
 
 def arm_filter(
-    conn: sqlite3.Connection, case_id: str, filter_id: str, condition: str,
-    member_task_ids: list[str], now: str,
+    conn: sqlite3.Connection,
+    case_id: str,
+    filter_id: str,
+    condition: str,
+    member_task_ids: list[str],
+    now: str,
 ) -> None:
     """D2: store an ALL/ANY delivery filter with the inbox (ANY holds nothing)."""
     members = sorted({str(m) for m in member_task_ids if m})[:FILTER_MEMBER_LIMIT]
@@ -534,11 +618,17 @@ def list_filters(conn: sqlite3.Connection, case_id: str) -> list[dict[str, objec
             f"WHERE t.id IN ({_placeholders(len(members) or 1)}) AND ({_LIVE_FILTER_SQL})",
             members or [""],
         ).fetchone()[0]
-        out.append({
-            "wait_group_id": f["filter_id"], "condition": f["condition"], "members": members,
-            "satisfied": int(live) == 0 if f["condition"] == "ALL" else int(live) < len(members),
-            "created_at": f["created_at"],
-        })
+        out.append(
+            {
+                "wait_group_id": f["filter_id"],
+                "condition": f["condition"],
+                "members": members,
+                "satisfied": int(live) == 0
+                if f["condition"] == "ALL"
+                else int(live) < len(members),
+                "created_at": f["created_at"],
+            }
+        )
     return out
 
 
@@ -601,25 +691,36 @@ def rebound_wake_turns(conn: sqlite3.Connection, case_id: str) -> list[str]:
         "AND role = 'manager' ORDER BY id DESC LIMIT 1",
         (case_id,),
     ).fetchone()
-    seats = {str(r[0]) for r in conn.execute(
-        "SELECT entity_id FROM flow_links WHERE flow_run_id = ? AND entity_type = 'session' "
-        "AND role = 'manager'", (case_id,),
-    ).fetchall()}
+    seats = {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT entity_id FROM flow_links WHERE flow_run_id = ? AND entity_type = 'session' "
+            "AND role = 'manager'",
+            (case_id,),
+        ).fetchall()
+    }
     holder = str(current["entity_id"]) if current is not None else ""
-    return [str(r["id"]) for r in rows if str(r["session_id"]) in seats and str(r["session_id"]) != holder]
+    return [
+        str(r["id"])
+        for r in rows
+        if str(r["session_id"]) in seats and str(r["session_id"]) != holder
+    ]
 
 
 def has_rebound_pending(conn: sqlite3.Connection, case_id: str) -> bool:
     """Read-only probe: does a pending message of ``case_id`` sit with a replaced
     Manager-seat holder?"""
-    return conn.execute(
-        "SELECT 1 FROM agent_inbox WHERE case_id = ? AND state IN ('watching', 'pending') "
-        "AND recipient_session_id IN (SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
-        "AND entity_type = 'session' AND role = 'manager') "
-        "AND recipient_session_id != COALESCE((SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
-        "AND entity_type = 'session' AND role = 'manager' ORDER BY id DESC LIMIT 1), '') LIMIT 1",
-        (case_id, case_id, case_id),
-    ).fetchone() is not None
+    return (
+        conn.execute(
+            "SELECT 1 FROM agent_inbox WHERE case_id = ? AND state IN ('watching', 'pending') "
+            "AND recipient_session_id IN (SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
+            "AND entity_type = 'session' AND role = 'manager') "
+            "AND recipient_session_id != COALESCE((SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
+            "AND entity_type = 'session' AND role = 'manager' ORDER BY id DESC LIMIT 1), '') LIMIT 1",
+            (case_id, case_id, case_id),
+        ).fetchone()
+        is not None
+    )
 
 
 def follow_case_rebind(conn: sqlite3.Connection, case_id: str, now: str) -> int:
@@ -682,11 +783,18 @@ def unalerted_dead(conn: sqlite3.Connection, limit: int = 50) -> list[InboxMessa
     ).fetchall()
     return [
         InboxMessage(
-            message_id=r["message_id"], recipient_session_id=r["recipient_session_id"],
-            sender_session_id=r["sender_session_id"], about_task_id=r["about_task_id"],
-            case_id=r["case_id"], kind=r["kind"], outcome=r["outcome"], state=r["state"],
-            attempts=int(r["attempts"] or 0), ready_at=r["next_attempt_at"],
-            delivery_turn_id=r["delivery_turn_id"], created_at=r["created_at"],
+            message_id=r["message_id"],
+            recipient_session_id=r["recipient_session_id"],
+            sender_session_id=r["sender_session_id"],
+            about_task_id=r["about_task_id"],
+            case_id=r["case_id"],
+            kind=r["kind"],
+            outcome=r["outcome"],
+            state=r["state"],
+            attempts=int(r["attempts"] or 0),
+            ready_at=r["next_attempt_at"],
+            delivery_turn_id=r["delivery_turn_id"],
+            created_at=r["created_at"],
             last_error=r["last_error"],
         )
         for r in rows
@@ -708,14 +816,20 @@ def case_pending(conn: sqlite3.Connection, case_id: str) -> PendingView:
     ``pending_for(recipient, case_id=case_id)`` over the Case's recipients (the
     addressees of its open messages and the requesters of its open children).
     Composed from ``pending_for`` — not a second read of pending state."""
-    recipients = sorted({str(r[0]) for r in conn.execute(
-        "SELECT DISTINCT recipient_session_id FROM agent_inbox WHERE case_id = ? "
-        "AND state IN ('watching', 'pending', 'delivered') "
-        "UNION SELECT DISTINCT sender_session_id FROM mesh_tasks WHERE flow_run_id = ? "
-        "AND sender_session_id IS NOT NULL "
-        "AND status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required')",
-        (case_id, case_id),
-    ).fetchall() if r[0]})
+    recipients = sorted(
+        {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT DISTINCT recipient_session_id FROM agent_inbox WHERE case_id = ? "
+                "AND state IN ('watching', 'pending', 'delivered') "
+                "UNION SELECT DISTINCT sender_session_id FROM mesh_tasks WHERE flow_run_id = ? "
+                "AND sender_session_id IS NOT NULL "
+                "AND status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required')",
+                (case_id, case_id),
+            ).fetchall()
+            if r[0]
+        }
+    )
     merged = PendingView(recipient_session_id="*", case_id=case_id)
     for sid in recipients[:PENDING_LIMIT]:
         view = pending_for(conn, sid, case_id=case_id)

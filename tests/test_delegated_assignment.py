@@ -1,4 +1,5 @@
 """Offline delivery through Manager MCP, managed carrier and Case inbox."""
+
 import asyncio
 import json
 import multiprocessing
@@ -14,7 +15,8 @@ from fastapi.testclient import TestClient
 
 from config import config
 from scripts import mcp_jobs, mcp_manager
-from src.control import control_api, db as db_module, node_registry, task_server
+from src.control import control_api, node_registry, task_server
+from src.control import db as db_module
 from tests.test_agent_inbox_delivery import _add_session, _drive, _env, _rows, _tick, _wakes
 from tests.test_turn_queue_4b import _pass
 from tests.test_turn_queue_producer1 import _submit
@@ -38,19 +40,36 @@ class Harness:
         self.gateway = TestClient(control_api.build_control_api(self.orchestrator))
         self.carrier = TestClient(task_server.app)
         monkeypatch.setattr(node_registry, "_registry", node_registry.NodeRegistry())
-        self.post("/nodes/register", {
-            "node_id": "worker-a", "tailscale_ip": "127.0.0.1", "api_port": 0, "incarnation_id": "inc-1",
-            "capabilities": {"backends": ["claude"], "queue_protocols": [0, 1], "managed_backends": ["claude"]},
-        })
+        self.post(
+            "/nodes/register",
+            {
+                "node_id": "worker-a",
+                "tailscale_ip": "127.0.0.1",
+                "api_port": 0,
+                "incarnation_id": "inc-1",
+                "capabilities": {
+                    "backends": ["claude"],
+                    "queue_protocols": [0, 1],
+                    "managed_backends": ["claude"],
+                },
+            },
+        )
         monkeypatch.setattr(mcp_manager, "_api_request", self.request)
         monkeypatch.setattr(mcp_jobs, "_post_job", self.job_request)
         self.requests = []
-        self.manager = _submit(self.orchestrator, description="Delegate", source="manager_invoke", operation_id="manager")
+        self.manager = _submit(
+            self.orchestrator,
+            description="Delegate",
+            source="manager_invoke",
+            operation_id="manager",
+        )
         self.manager_claim, _ = self.start(self.manager)
 
     def request(self, method, path, payload=None, headers=None):
         self.requests.append((method, path))
-        response = self.gateway.request(method, path, json=payload, headers={**self.auth, **(headers or {})})
+        response = self.gateway.request(
+            method, path, json=payload, headers={**self.auth, **(headers or {})}
+        )
         assert response.status_code == 200, response.text
         return response.json()
 
@@ -62,7 +81,15 @@ class Harness:
     def job_request(self, payload, path="/jobs"):
         return self.post(path, payload)
 
-    def dispatch(self, *, case_id=None, manager="sess-1", objective="Run experiments", legacy=False, operation_id=None):
+    def dispatch(
+        self,
+        *,
+        case_id=None,
+        manager="sess-1",
+        objective="Run experiments",
+        legacy=False,
+        operation_id=None,
+    ):
         self.monkeypatch.setenv("AI_TEAM_SESSION_ID", manager)
         args = {"case_id": case_id or self.case_id, "session_id": "worker", "objective": objective}
         if not legacy:
@@ -75,13 +102,23 @@ class Harness:
 
     def start(self, task_id):
         _pass(self.db, self.orchestrator)
-        grant = self.post(f"/tasks/{task_id}/claim-managed", {
-            "node_id": "worker-a", "carrier_kind": "worker_daemon", "incarnation_id": "inc-1",
-        })
+        grant = self.post(
+            f"/tasks/{task_id}/claim-managed",
+            {
+                "node_id": "worker-a",
+                "carrier_kind": "worker_daemon",
+                "incarnation_id": "inc-1",
+            },
+        )
         payload = grant["task"]["payload"]
-        self.post(f"/tasks/{task_id}/start-managed", {
-            "node_id": "worker-a", "claim_token": grant["claim_token"], "incarnation_id": "inc-1",
-        })
+        self.post(
+            f"/tasks/{task_id}/start-managed",
+            {
+                "node_id": "worker-a",
+                "claim_token": grant["claim_token"],
+                "incarnation_id": "inc-1",
+            },
+        )
         proof = re.search(r"Assignment tool turn_proof: ([a-f0-9]{64})", payload["prompt"])
         tool_args = {"turn_id": task_id, "turn_proof": proof[1]} if proof else {}
         if tool_args:
@@ -91,21 +128,44 @@ class Harness:
         return grant["claim_token"], tool_args
 
     def finish(self, task_id, token, *, status="completed", output="finished turn"):
-        self.post(f"/tasks/{task_id}/result-managed", {
-            "node_id": "worker-a", "claim_token": token, "success": status == "completed", "output": output,
-        })
+        self.post(
+            f"/tasks/{task_id}/result-managed",
+            {
+                "node_id": "worker-a",
+                "claim_token": token,
+                "success": status == "completed",
+                "output": output,
+            },
+        )
 
     def launch(self, tool_args, name="experiment"):
-        return mcp_jobs._watch_job({
-            **tool_args, "command": f"run-{name}", "label": name, "operation_id": name,
-        }).splitlines()[0].split()[-1]
+        return (
+            mcp_jobs._watch_job(
+                {
+                    **tool_args,
+                    "command": f"run-{name}",
+                    "label": name,
+                    "operation_id": name,
+                }
+            )
+            .splitlines()[0]
+            .split()[-1]
+        )
 
     def disposition(self, tool_args, disposition, **fields):
-        return json.loads(mcp_jobs._assignment_disposition(self.report_args(tool_args, disposition, **fields)))
+        return json.loads(
+            mcp_jobs._assignment_disposition(self.report_args(tool_args, disposition, **fields))
+        )
 
     def report_args(self, tool_args, disposition, **fields):
-        return {"session_id": "worker", "node_id": "worker-a", **tool_args, "disposition": disposition,
-                "summary": "Worker checkpoint or findings", **fields}
+        return {
+            "session_id": "worker",
+            "node_id": "worker-a",
+            **tool_args,
+            "disposition": disposition,
+            "summary": "Worker checkpoint or findings",
+            **fields,
+        }
 
     def poll_receipts(self):
         return asyncio.run(self.orchestrator._poll_job_completions_once())
@@ -126,13 +186,23 @@ def test_staged_controller_refuses_new_assignments_and_drains_existing_work(harn
     h = harness
     assignment_id = h.dispatch()
     monkeypatch.setattr(config.mesh, "delegated_assignments_enabled", False)
-    response = h.gateway.post("/api/instructions", headers={**h.auth, "X-AI-Team-Principal": "automation"}, json={
-        "description": "New assignment", "expected_deliverable": "Findings", "case_id": h.case_id,
-        "session_id": "worker", "requester_session_id": "sess-1",
-    })
+    response = h.gateway.post(
+        "/api/instructions",
+        headers={**h.auth, "X-AI-Team-Principal": "automation"},
+        json={
+            "description": "New assignment",
+            "expected_deliverable": "Findings",
+            "case_id": h.case_id,
+            "session_id": "worker",
+            "requester_session_id": "sess-1",
+        },
+    )
     assert response.status_code == 503
     assert response.json()["detail"] == "delegated_assignment_admission_disabled"
-    assert [row["assignment_id"] for row in _rows(h.db, "SELECT assignment_id FROM delegated_assignments")] == [assignment_id]
+    assert [
+        row["assignment_id"]
+        for row in _rows(h.db, "SELECT assignment_id FROM delegated_assignments")
+    ] == [assignment_id]
     h.finish(h.manager, h.manager_claim)
     token, tool_args = h.start(assignment_id)
     h.disposition(tool_args, "completed", evidence=["artifact"])
@@ -162,23 +232,32 @@ def test_four_detached_jobs_deliver_one_explicit_assignment_report(harness):
         job_id = h.launch(tool_args, f"experiment-{index}")
         assert h.launch(tool_args, f"experiment-{index}") == job_id
         assert h.db.get_job(job_id)["assignment_id"] == assignment_id
-        complete_job = {"node_id": "worker-a", "exit_code": exit_code,
-                        "tail": "" if index == 1 else f"artifact-{index}"}
+        complete_job = {
+            "node_id": "worker-a",
+            "exit_code": exit_code,
+            "tail": "" if index == 1 else f"artifact-{index}",
+        }
         # Fast exits and silent exits must stay attached and wait for the checkpoint.
         h.post(f"/jobs/{job_id}/done", complete_job)
         assert h.poll_receipts() == 0
-        h.disposition(tool_args, "yield", job_id=job_id, summary=f"Continue after experiment {index}")
+        h.disposition(
+            tool_args, "yield", job_id=job_id, summary=f"Continue after experiment {index}"
+        )
         h.finish(worker_turn, token, output=f"Launched {job_id}")
         _drive(h.db, h.orchestrator)
         assert all("Assignment report" not in wake["prompt"] for wake in _wakes(h.db))
-        assert any(job_id in wake["prompt"] and "Assignment progress" in wake["prompt"]
-                   for wake in _wakes(h.db))
+        assert any(
+            job_id in wake["prompt"] and "Assignment progress" in wake["prompt"]
+            for wake in _wakes(h.db)
+        )
         if index == 2:
             h.restart_controller_db()
         assert h.poll_receipts() == 1
         h.post(f"/jobs/{job_id}/done", complete_job)
         assert h.poll_receipts() == 0
-        (continuation,) = _rows(h.db, "SELECT * FROM mesh_tasks WHERE idempotency_key = ?", f"watched:{job_id}")
+        (continuation,) = _rows(
+            h.db, "SELECT * FROM mesh_tasks WHERE idempotency_key = ?", f"watched:{job_id}"
+        )
         assert continuation["session_id"] == "worker"
         assert continuation["assignment_id"] == assignment_id
         assert continuation["sender_session_id"] == "sess-1"
@@ -198,8 +277,10 @@ def test_four_detached_jobs_deliver_one_explicit_assignment_report(harness):
     assert analysis_turn["session_id"] == "worker"
     assert analysis_turn["sender_session_id"] == "sess-1"
     token, tool_args = h.start(analysis_turn["id"])
-    fields = {"summary": "Experiment 2 failed, recovery confirmed the finding.",
-              "evidence": ["artifacts/experiment-4.json"]}
+    fields = {
+        "summary": "Experiment 2 failed, recovery confirmed the finding.",
+        "evidence": ["artifacts/experiment-4.json"],
+    }
     h.disposition(tool_args, "completed", **fields)
     h.disposition(tool_args, "completed", **fields)
     h.finish(analysis_turn["id"], token)
@@ -217,11 +298,20 @@ def test_four_detached_jobs_deliver_one_explicit_assignment_report(harness):
     assert h.requests == [("POST", "/api/instructions"), ("GET", f"/api/cases/{h.case_id}/brief")]
 
     h.monkeypatch.setenv("AI_TEAM_SESSION_ID", "sess-1")
-    assert "REFUSED" in mcp_manager._close_case({"case_id": h.case_id, "continuation_plan": "Finish"})
-    assert "Recorded" in mcp_manager._record_review({
-        "case_id": h.case_id, "task_id": assignment_id, "verdict": "accepted", "reason": "Verified artifact",
-    })
-    assert "CLOSED" in mcp_manager._close_case({"case_id": h.case_id, "continuation_plan": "Finish"})
+    assert "REFUSED" in mcp_manager._close_case(
+        {"case_id": h.case_id, "continuation_plan": "Finish"}
+    )
+    assert "Recorded" in mcp_manager._record_review(
+        {
+            "case_id": h.case_id,
+            "task_id": assignment_id,
+            "verdict": "accepted",
+            "reason": "Verified artifact",
+        }
+    )
+    assert "CLOSED" in mcp_manager._close_case(
+        {"case_id": h.case_id, "continuation_plan": "Finish"}
+    )
 
 
 @pytest.mark.parametrize("outcome", ["failed", "decision_needed"])
@@ -237,11 +327,18 @@ def test_explicit_failure_and_decision_needed_have_actionable_report(harness, ou
     (report,) = _wakes(h.db)
     assert f"({outcome})" in report["prompt"]
     assert "Authorize access to the sealed reference data" in report["prompt"]
-    premature_accept = h.gateway.post(f"/api/cases/{h.case_id}/review", headers=h.auth, json={
-        "task_id": assignment_id, "verdict": "accepted",
-    })
+    premature_accept = h.gateway.post(
+        f"/api/cases/{h.case_id}/review",
+        headers=h.auth,
+        json={
+            "task_id": assignment_id,
+            "verdict": "accepted",
+        },
+    )
     assert premature_accept.status_code == 409
-    assert "REFUSED" in mcp_manager._close_case({"case_id": h.case_id, "continuation_plan": "Resolve the blocker"})
+    assert "REFUSED" in mcp_manager._close_case(
+        {"case_id": h.case_id, "continuation_plan": "Resolve the blocker"}
+    )
 
 
 def test_unresolved_turn_is_visible_and_resumes_same_worker_without_duplicate_job(harness):
@@ -285,11 +382,28 @@ def test_reused_worker_session_isolated_by_origin_and_live_claim(harness):
     h.finish(first, first_token)
 
     second_token, second_args = h.start(second)
-    h.post("/assignments/disposition", h.report_args(first_args, "completed", evidence=["old"]), status=409)
-    h.post("/assignments/disposition", h.report_args({**second_args, "turn_proof": first_args["turn_proof"]},
-                                                   "completed", evidence=["spoof"]), status=403)
-    h.post("/assignments/disposition", h.report_args(second_args, "yield", job_id=first_job), status=409)
-    h.post(f"/jobs/{first_job}/result", {"session_id": "worker", "node_id": "worker-a", **second_args}, status=403)
+    h.post(
+        "/assignments/disposition",
+        h.report_args(first_args, "completed", evidence=["old"]),
+        status=409,
+    )
+    h.post(
+        "/assignments/disposition",
+        h.report_args(
+            {**second_args, "turn_proof": first_args["turn_proof"]}, "completed", evidence=["spoof"]
+        ),
+        status=403,
+    )
+    h.post(
+        "/assignments/disposition",
+        h.report_args(second_args, "yield", job_id=first_job),
+        status=409,
+    )
+    h.post(
+        f"/jobs/{first_job}/result",
+        {"session_id": "worker", "node_id": "worker-a", **second_args},
+        status=403,
+    )
     second_job = h.launch(second_args)
     assert second_job != first_job
     h.disposition(second_args, "yield", job_id=second_job)
@@ -298,8 +412,10 @@ def test_reused_worker_session_isolated_by_origin_and_live_claim(harness):
     for job in (second_job, first_job):
         h.post(f"/jobs/{job}/done", {"node_id": "worker-a", "exit_code": 0})
         assert h.poll_receipts() == 1
-    for job, assignment, owner, case in ((second_job, second, "manager-2", other_case),
-                                         (first_job, first, "sess-1", h.case_id)):
+    for job, assignment, owner, case in (
+        (second_job, second, "manager-2", other_case),
+        (first_job, first, "sess-1", h.case_id),
+    ):
         (turn,) = _rows(h.db, "SELECT * FROM mesh_tasks WHERE idempotency_key=?", f"watched:{job}")
         assert turn["assignment_id"] == assignment
         assert turn["flow_run_id"] == case
@@ -350,9 +466,13 @@ def test_cancellation_fences_queued_wake_and_late_worker_report(harness):
     (wake,) = _wakes(h.db)
     _pass(h.db, h.orchestrator)
     assert h.db.get_task(wake["id"])["status"] == "pending"
-    assert "CLOSED" in mcp_manager._close_case({
-        "case_id": h.case_id, "continuation_plan": "Cancel assignment", "outcome": "cancelled",
-    })
+    assert "CLOSED" in mcp_manager._close_case(
+        {
+            "case_id": h.case_id,
+            "continuation_plan": "Cancel assignment",
+            "outcome": "cancelled",
+        }
+    )
     h.post("/assignments/disposition", h.report_args(tool_args, "yield", job_id=job_id), status=403)
     h.finish(assignment_id, token)
     h.post(f"/jobs/{job_id}/done", {"node_id": "worker-a", "exit_code": 0})
@@ -404,8 +524,15 @@ def test_launch_and_job_admission_recover_at_commit_boundaries(harness):
     assignment_id = h.dispatch()
     h.finish(h.manager, h.manager_claim)
     token, tool_args = h.start(assignment_id)
-    launch = {"command": "run", "label": "run", "session_id": "worker", "node_id": "worker-a",
-              "operation_id": "recoverable", "notify_agent": True, **tool_args}
+    launch = {
+        "command": "run",
+        "label": "run",
+        "session_id": "worker",
+        "node_id": "worker-a",
+        "operation_id": "recoverable",
+        "notify_agent": True,
+        **tool_args,
+    }
     with h.db._write() as conn:
         conn.execute(
             "CREATE TRIGGER inject_launch_failure BEFORE INSERT ON agent_inbox "
@@ -434,7 +561,9 @@ def test_launch_and_job_admission_recover_at_commit_boundaries(harness):
     with h.db._write() as conn:
         conn.execute("DROP TRIGGER inject_admission_failure")
     h.monkeypatch.setenv("AI_TEAM_SESSION_ID", "sess-1")
-    assert "pending" in mcp_manager._resume_assignment({"case_id": h.case_id, "assignment_id": assignment_id})
+    assert "pending" in mcp_manager._resume_assignment(
+        {"case_id": h.case_id, "assignment_id": assignment_id}
+    )
     h.monkeypatch.setenv("AI_TEAM_SESSION_ID", "worker")
     _tick(h.orchestrator)
     (repair,) = [w for w in _wakes(h.db) if w["session_id"] == "worker"]
@@ -456,7 +585,9 @@ def test_launch_and_job_admission_recover_at_commit_boundaries(harness):
         conn.execute("UPDATE job_completion_effects SET lease_until=0 WHERE job_id=?", (job_id,))
     assert h.poll_receipts() == 1
     assert h.db.get_job_completion(job_id)["action_state"] == "done"
-    assert _rows(h.db, "SELECT id FROM mesh_tasks WHERE idempotency_key=?", f"watched:{job_id}") == [{"id": continuation}]
+    assert _rows(
+        h.db, "SELECT id FROM mesh_tasks WHERE idempotency_key=?", f"watched:{job_id}"
+    ) == [{"id": continuation}]
 
 
 def test_job_and_disposition_receivers_reject_bad_or_oversized_inputs(harness):
@@ -464,7 +595,9 @@ def test_job_and_disposition_receivers_reject_bad_or_oversized_inputs(harness):
     for path in ("/jobs", "/assignments/disposition"):
         assert h.carrier.post(path, content=b"{").status_code == 401
         assert h.carrier.post(path, headers=h.auth, content=b"{").status_code == 422
-        assert h.carrier.post(path, headers=h.auth, content=b"x" * (40 * 1024 + 1)).status_code == 413
+        assert (
+            h.carrier.post(path, headers=h.auth, content=b"x" * (40 * 1024 + 1)).status_code == 413
+        )
 
 
 def test_failed_worker_turn_recovers_on_original_assignment(harness):
@@ -480,7 +613,11 @@ def test_failed_worker_turn_recovers_on_original_assignment(harness):
     assert retry["assignment_id"] == assignment_id
     assert retry["sender_session_id"] == "sess-1"
     recovery_token, retry_args = h.start(retry["id"])
-    h.post("/assignments/disposition", h.report_args(tool_args, "completed", evidence=["obsolete"]), status=403)
+    h.post(
+        "/assignments/disposition",
+        h.report_args(tool_args, "completed", evidence=["obsolete"]),
+        status=403,
+    )
     h.disposition(retry_args, "completed", evidence=["recovered"])
     h.finish(retry["id"], recovery_token)
     _drive(h.db, h.orchestrator)
@@ -525,14 +662,24 @@ def test_assignment_write_admission_holds_through_http_cancellation(harness, mon
         return {"status": "accepted"}
 
     monkeypatch.setattr(task_server, "report_assignment", blocking_write)
-    payload = {"turn_id": "t", "turn_proof": "proof", "node_id": "worker-a",
-               "session_id": "worker", "disposition": "continue", "summary": "checkpoint"}
+    payload = {
+        "turn_id": "t",
+        "turn_proof": "proof",
+        "node_id": "worker-a",
+        "session_id": "worker",
+        "disposition": "continue",
+        "summary": "checkpoint",
+    }
     path = "/assignments/disposition"
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=task_server.app),
-                                     base_url="http://test") as client:
-            active = [asyncio.create_task(client.post(path, headers=h.auth, json=payload)) for _ in range(4)]
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=task_server.app), base_url="http://test"
+        ) as client:
+            active = [
+                asyncio.create_task(client.post(path, headers=h.auth, json=payload))
+                for _ in range(4)
+            ]
             try:
                 async with asyncio.timeout(4):
                     while entered < 4:
@@ -540,7 +687,9 @@ def test_assignment_write_admission_holds_through_http_cancellation(harness, mon
                 active[0].cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await active[0]
-                replies = await asyncio.gather(*(client.post(path, headers=h.auth, json=payload) for _ in range(96)))
+                replies = await asyncio.gather(
+                    *(client.post(path, headers=h.auth, json=payload) for _ in range(96))
+                )
                 assert all(reply.status_code == 429 for reply in replies)
                 assert entered == 4
             finally:
@@ -575,7 +724,8 @@ def test_report_writer_process_death_before_and_after_commit(harness):
     context = multiprocessing.get_context("spawn")
     for before_commit, exit_code in ((True, 71), (False, 72)):
         writer = context.Process(
-            target=_crashing_report_writer, args=(str(h.db._path), report),
+            target=_crashing_report_writer,
+            args=(str(h.db._path), report),
             kwargs={"before_commit": before_commit},
         )
         writer.start()
@@ -588,7 +738,11 @@ def test_report_writer_process_death_before_and_after_commit(harness):
                 writer.join()
             writer.close()
         h.restart_controller_db()
-        stored = _rows(h.db, "SELECT state,report FROM delegated_assignments WHERE assignment_id=?", assignment_id)
+        stored = _rows(
+            h.db,
+            "SELECT state,report FROM delegated_assignments WHERE assignment_id=?",
+            assignment_id,
+        )
         notices = _rows(h.db, "SELECT message_id FROM agent_inbox WHERE kind='assignment_report'")
         if before_commit:
             assert stored == [{"state": "active", "report": None}]

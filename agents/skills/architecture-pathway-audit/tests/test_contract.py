@@ -1,11 +1,12 @@
 """Architecture contract checker: deterministic end-state assertions (no project names)."""
+
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from contract_check import Contract, check, load_contract, main, scan_python, scan_text  # noqa: E402
 
 PY = '''"""Module doc mentioning old_send."""
@@ -35,57 +36,66 @@ def reader(c):
 
 
 def kinds(occ, token):
-    return sorted({o['kind'] for o in occ if o['token'] == token})
+    return sorted({o["kind"] for o in occ if o["token"] == token})
 
 
 class TestScan(unittest.TestCase):
     def test_python_tokens_by_kind(self):
-        occ, _acc = scan_python(PY, 'm.py')
-        self.assertEqual(kinds(occ, 'old_send'), ['def', 'doc', 'import', 'ref', 'string'])
-        self.assertEqual(kinds(occ, 'run_legacy_turn'), ['ref'])
-        self.assertEqual(kinds(scan_python('def g(a, *, managed=None):\n    pass\n', 'g.py')[0], 'managed'), ['def'])
+        occ, _acc = scan_python(PY, "m.py")
+        self.assertEqual(kinds(occ, "old_send"), ["def", "doc", "import", "ref", "string"])
+        self.assertEqual(kinds(occ, "run_legacy_turn"), ["ref"])
+        self.assertEqual(
+            kinds(scan_python("def g(a, *, managed=None):\n    pass\n", "g.py")[0], "managed"),
+            ["def"],
+        )
         # comments are not tokens; the module docstring is 'doc', never a violation by itself
-        self.assertTrue(all(o['line'] >= 1 for o in occ))
+        self.assertTrue(all(o["line"] >= 1 for o in occ))
 
     def test_python_store_access_with_qualnames(self):
-        _occ, acc = scan_python(PY, 'm.py')
-        got = sorted((a['where'], a['table'], a['mode']) for a in acc)
-        self.assertIn(('m.py::writer', 'outbox', 'write'), got)
-        self.assertIn(('m.py::reader', 'outbox', 'read'), got)
+        _occ, acc = scan_python(PY, "m.py")
+        got = sorted((a["where"], a["table"], a["mode"]) for a in acc)
+        self.assertIn(("m.py::writer", "outbox", "write"), got)
+        self.assertIn(("m.py::reader", "outbox", "read"), got)
 
     def test_text_tokens(self):
-        occ = scan_text('Call `old_send` then old_sender.\n', 'p.md')
-        self.assertEqual([(o['token'], o['line'], o['kind']) for o in occ if o['token'].startswith('old_')],
-                         [('old_send', 1, 'text'), ('old_sender', 1, 'text')])
+        occ = scan_text("Call `old_send` then old_sender.\n", "p.md")
+        self.assertEqual(
+            [(o["token"], o["line"], o["kind"]) for o in occ if o["token"].startswith("old_")],
+            [("old_send", 1, "text"), ("old_sender", 1, "text")],
+        )
 
     def test_unparseable_python_falls_back_to_text(self):
-        occ, acc = scan_python('def broken(:\n    old_send()\n', 'b.py')
-        self.assertEqual(kinds(occ, 'old_send'), ['text'])
+        occ, acc = scan_python("def broken(:\n    old_send()\n", "b.py")
+        self.assertEqual(kinds(occ, "old_send"), ["text"])
         self.assertEqual(acc, [])
 
 
 class TestContract(unittest.TestCase):
     def test_unknown_key_is_rejected(self):
         with self.assertRaises(ValueError):
-            Contract.model_validate({'retire': ['x']})  # typo of 'retired' must not silently pass
+            Contract.model_validate({"retire": ["x"]})  # typo of 'retired' must not silently pass
 
     def test_waiver_needs_reason(self):
         with self.assertRaises(ValueError):
-            Contract.model_validate({'retired': ['x'], 'waivers': [{'match': 'x', 'path': 'a.py'}]})
+            Contract.model_validate({"retired": ["x"], "waivers": [{"match": "x", "path": "a.py"}]})
 
     def test_load_from_packet_block(self):
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'JOB.md'
-            p.write_text('# Job\n```yaml\nstatus: active\n```\n\n```arch-contract\nretired: [old_send]\n```\n',
-                         encoding='utf-8')
-            self.assertEqual(load_contract(p).retired, ['old_send'])
-            p.write_text('# Job without contract\n', encoding='utf-8')
+            p = Path(d) / "JOB.md"
+            p.write_text(
+                "# Job\n```yaml\nstatus: active\n```\n\n```arch-contract\nretired: [old_send]\n```\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(load_contract(p).retired, ["old_send"])
+            p.write_text("# Job without contract\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_contract(p)
 
 
 def git(repo, *args):
-    return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout
 
 
 class TestCheckOnGit(unittest.TestCase):
@@ -94,145 +104,221 @@ class TestCheckOnGit(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
-        git(self.repo, 'init', '-q')
-        git(self.repo, 'config', 'user.email', 't@t')
-        git(self.repo, 'config', 'user.name', 't')
-        (self.repo / 'agent').mkdir()
-        (self.repo / 'worker').mkdir()
-        (self.repo / 'tests').mkdir()
-        (self.repo / 'agent' / 'a.py').write_text('def old_send(m):\n    return m\n', encoding='utf-8')
-        (self.repo / 'worker' / 'w.py').write_text(
-            'from agent.a import old_send\n\ndef run(m):\n    return old_send(m)\n\n'
-            'def log(c):\n    c.execute("INSERT INTO events (a) VALUES (1)")\n', encoding='utf-8')
-        (self.repo / 'tests' / 't.py').write_text('from agent.a import old_send\n', encoding='utf-8')
-        git(self.repo, 'add', '-A')
-        git(self.repo, 'commit', '-qm', 'before')
-        self.before = git(self.repo, 'rev-parse', 'HEAD').strip()
+        git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.email", "t@t")
+        git(self.repo, "config", "user.name", "t")
+        (self.repo / "agent").mkdir()
+        (self.repo / "worker").mkdir()
+        (self.repo / "tests").mkdir()
+        (self.repo / "agent" / "a.py").write_text(
+            "def old_send(m):\n    return m\n", encoding="utf-8"
+        )
+        (self.repo / "worker" / "w.py").write_text(
+            "from agent.a import old_send\n\ndef run(m):\n    return old_send(m)\n\n"
+            'def log(c):\n    c.execute("INSERT INTO events (a) VALUES (1)")\n',
+            encoding="utf-8",
+        )
+        (self.repo / "tests" / "t.py").write_text(
+            "from agent.a import old_send\n", encoding="utf-8"
+        )
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "before")
+        self.before = git(self.repo, "rev-parse", "HEAD").strip()
         # the "done" commit: agent side cleaned, worker side left behind
-        (self.repo / 'agent' / 'a.py').write_text('def send(m):\n    return m\n', encoding='utf-8')
-        git(self.repo, 'commit', '-qam', 'cutover agent')
-        self.contract = Contract.model_validate({
-            'scope': ['agent', 'worker'], 'retired': ['old_send'],
-            'stores': {'events': {'writers': ['agent/*']}}})
+        (self.repo / "agent" / "a.py").write_text("def send(m):\n    return m\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "cutover agent")
+        self.contract = Contract.model_validate(
+            {
+                "scope": ["agent", "worker"],
+                "retired": ["old_send"],
+                "stores": {"events": {"writers": ["agent/*"]}},
+            }
+        )
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_worker_controller_dependency_contract(self) -> None:
+        contract_path = Path(__file__).resolve().parents[1] / "contracts" / "agent_inbox.yaml"
+        contract = load_contract(contract_path)
+        (self.repo / "src/worker").mkdir(parents=True)
+        (self.repo / "scripts").mkdir()
+        worker = self.repo / "src/worker/example.py"
+        worker.write_text("from src.worker.controller_state_client import ControllerStateClient\n")
+        entry = self.repo / "worker_main.py"
+        entry.write_text("from src.worker.agent import main\n")
+        (self.repo / "scripts/example.py").touch()
+        git(self.repo, "add", "src/worker/example.py", "worker_main.py", "scripts/example.py")
+        clean = check(contract, self.repo, None)
+        self.assertTrue(clean["ok"], clean)
+
+        worker.write_text("from src.control.db import MeshDB as Store\n")
+        entry.write_text("from src.control.db import get_db\n")
+        result = check(contract, self.repo, None)
+        self.assertFalse(result["ok"])
+        self.assertEqual(
+            {violation["file"] for violation in result["violations"]},
+            {"src/worker/example.py", "worker_main.py"},
+        )
+
     def test_half_done_cutover_is_reported(self):
-        r = check(self.contract, self.repo, 'HEAD')
-        self.assertFalse(r['ok'])
-        names = {(v['rule'], v['file']) for v in r['violations']}
-        self.assertIn(('retired:old_send', 'worker/w.py'), names)
-        self.assertNotIn(('retired:old_send', 'agent/a.py'), names)  # cleaned side is clean
-        self.assertNotIn(('retired:old_send', 'tests/t.py'), names)  # out of scope
-        self.assertIn(('store:events:writers', 'worker/w.py'), names)
+        r = check(self.contract, self.repo, "HEAD")
+        self.assertFalse(r["ok"])
+        names = {(v["rule"], v["file"]) for v in r["violations"]}
+        self.assertIn(("retired:old_send", "worker/w.py"), names)
+        self.assertNotIn(("retired:old_send", "agent/a.py"), names)  # cleaned side is clean
+        self.assertNotIn(("retired:old_send", "tests/t.py"), names)  # out of scope
+        self.assertIn(("store:events:writers", "worker/w.py"), names)
 
     def test_rev_is_read_from_git_not_the_worktree(self):
         r = check(self.contract, self.repo, self.before)
-        self.assertIn(('retired:old_send', 'agent/a.py'), {(v['rule'], v['file']) for v in r['violations']})
+        self.assertIn(
+            ("retired:old_send", "agent/a.py"), {(v["rule"], v["file"]) for v in r["violations"]}
+        )
 
     def test_waiver_is_applied_and_reported(self):
-        c = Contract.model_validate({'scope': ['agent', 'worker'], 'retired': ['old_send'], 'waivers': [
-            {'match': 'retired:old_send', 'path': 'worker/*', 'reason': 'removed in follow-up job'}]})
-        r = check(c, self.repo, 'HEAD')
-        self.assertTrue(r['ok'])
-        self.assertEqual(len(r['waived']), 2)  # import + call in worker/w.py
-        self.assertEqual(r['waived'][0]['reason'], 'removed in follow-up job')
+        c = Contract.model_validate(
+            {
+                "scope": ["agent", "worker"],
+                "retired": ["old_send"],
+                "waivers": [
+                    {
+                        "match": "retired:old_send",
+                        "path": "worker/*",
+                        "reason": "removed in follow-up job",
+                    }
+                ],
+            }
+        )
+        r = check(c, self.repo, "HEAD")
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["waived"]), 2)  # import + call in worker/w.py
+        self.assertEqual(r["waived"][0]["reason"], "removed in follow-up job")
 
     def test_pattern_and_forbidden_store(self):
-        c = Contract.model_validate({'scope': ['worker'], 'retired_patterns': ['^old_'],
-                                     'stores': {'events': {'writers': []}}})
-        rules = {v['rule'] for v in check(c, self.repo, 'HEAD')['violations']}
-        self.assertEqual(rules, {'retired_pattern:^old_', 'store:events:writers'})
+        c = Contract.model_validate(
+            {
+                "scope": ["worker"],
+                "retired_patterns": ["^old_"],
+                "stores": {"events": {"writers": []}},
+            }
+        )
+        rules = {v["rule"] for v in check(c, self.repo, "HEAD")["violations"]}
+        self.assertEqual(rules, {"retired_pattern:^old_", "store:events:writers"})
 
     def test_forbidden_in_area_only(self):
-        c = Contract.model_validate({'scope': ['agent', 'worker'], 'forbidden_in': {'worker': ['^old_send$']}})
+        c = Contract.model_validate(
+            {"scope": ["agent", "worker"], "forbidden_in": {"worker": ["^old_send$"]}}
+        )
         r = check(c, self.repo, self.before)
-        self.assertEqual({(v['rule'], v['file']) for v in r['violations']}, {('forbidden_in:worker:^old_send$', 'worker/w.py')})
+        self.assertEqual(
+            {(v["rule"], v["file"]) for v in r["violations"]},
+            {("forbidden_in:worker:^old_send$", "worker/w.py")},
+        )
 
     def test_forbidden_in_kinds_filter(self):
-        (self.repo / 'worker' / 'm.py').write_text('def f(x):\n    return old_send(x, "old_send refused")\n', encoding='utf-8')
-        git(self.repo, 'add', '-A')
-        git(self.repo, 'commit', '-qm', 'm')
-        c = Contract.model_validate({'scope': ['worker'], 'forbidden_in': {
-            'worker/m.py': [{'pattern': '^old_send$', 'kinds': ['def', 'ref', 'import']}]}})
-        self.assertEqual([v['kind'] for v in check(c, self.repo, 'HEAD')['violations']], ['ref'])
+        (self.repo / "worker" / "m.py").write_text(
+            'def f(x):\n    return old_send(x, "old_send refused")\n', encoding="utf-8"
+        )
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "m")
+        c = Contract.model_validate(
+            {
+                "scope": ["worker"],
+                "forbidden_in": {
+                    "worker/m.py": [{"pattern": "^old_send$", "kinds": ["def", "ref", "import"]}]
+                },
+            }
+        )
+        self.assertEqual([v["kind"] for v in check(c, self.repo, "HEAD")["violations"]], ["ref"])
         with self.assertRaises(ValueError):
-            Contract.model_validate({'forbidden_in': {'x': [{'pattern': 'a', 'kinds': ['comment']}]}})
+            Contract.model_validate(
+                {"forbidden_in": {"x": [{"pattern": "a", "kinds": ["comment"]}]}}
+            )
 
     def test_bom_file_is_parsed_as_python(self):
-        (self.repo / 'agent' / 'bom.py').write_bytes(b'\xef\xbb\xbfdef old_send():\n    pass\n')
-        git(self.repo, 'add', '-A')
-        git(self.repo, 'commit', '-qm', 'bom')
-        r = check(Contract.model_validate({'scope': ['agent'], 'retired': ['old_send']}), self.repo, 'HEAD')
-        self.assertEqual(r['coverage']['parse_errors'], [])
-        self.assertEqual([v['kind'] for v in r['violations']], ['def'])
+        (self.repo / "agent" / "bom.py").write_bytes(b"\xef\xbb\xbfdef old_send():\n    pass\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "bom")
+        r = check(
+            Contract.model_validate({"scope": ["agent"], "retired": ["old_send"]}),
+            self.repo,
+            "HEAD",
+        )
+        self.assertEqual(r["coverage"]["parse_errors"], [])
+        self.assertEqual([v["kind"] for v in r["violations"]], ["def"])
 
     def test_clean_contract_passes(self):
-        c = Contract.model_validate({'scope': ['agent'], 'retired': ['old_send']})
-        r = check(c, self.repo, 'HEAD')
-        self.assertTrue(r['ok'])
-        self.assertEqual(r['coverage']['files'], 1)
+        c = Contract.model_validate({"scope": ["agent"], "retired": ["old_send"]})
+        r = check(c, self.repo, "HEAD")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["coverage"]["files"], 1)
 
     def test_scope_must_cover_each_requested_area(self):
         for scope, exclude in [
-            (['agnt'], []),
-            (['agent', 'agnt'], []),
-            (['agent', 'worker'], ['worker']),
+            (["agnt"], []),
+            (["agent", "agnt"], []),
+            (["agent", "worker"], ["worker"]),
         ]:
             with self.subTest(scope=scope, exclude=exclude):
-                c = Contract.model_validate({'scope': scope, 'exclude': exclude, 'retired': ['retired_name']})
-                result = check(c, self.repo, 'HEAD')
-                self.assertFalse(result['ok'])
-                self.assertEqual(result['status'], 'incomplete')
+                c = Contract.model_validate(
+                    {"scope": scope, "exclude": exclude, "retired": ["retired_name"]}
+                )
+                result = check(c, self.repo, "HEAD")
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "incomplete")
 
     def test_forbidden_area_outside_effective_scope_is_incomplete(self):
-        c = Contract.model_validate({'scope': ['agent'], 'forbidden_in': {'worker': ['^old_send$']}})
-        self.assertEqual(check(c, self.repo, 'HEAD')['status'], 'incomplete')
+        c = Contract.model_validate(
+            {"scope": ["agent"], "forbidden_in": {"worker": ["^old_send$"]}}
+        )
+        self.assertEqual(check(c, self.repo, "HEAD")["status"], "incomplete")
 
     def test_skips_and_tokenless_syntax_error_do_not_pass(self):
-        (self.repo / 'agent' / 'broken.py').write_text('(')
-        (self.repo / 'agent' / 'binary.py').write_bytes(b'\0abc')
-        (self.repo / 'agent' / 'oversized.py').write_bytes(b' ' * 2_000_001)
-        c = Contract.model_validate({'scope': ['agent'], 'stores': {'events': {'writers': []}}})
+        (self.repo / "agent" / "broken.py").write_text("(")
+        (self.repo / "agent" / "binary.py").write_bytes(b"\0abc")
+        (self.repo / "agent" / "oversized.py").write_bytes(b" " * 2_000_001)
+        c = Contract.model_validate({"scope": ["agent"], "stores": {"events": {"writers": []}}})
         result = check(c, self.repo, None)
-        self.assertFalse(result['ok'])
-        self.assertEqual(result['coverage']['parse_errors'], ['agent/broken.py'])
-        self.assertEqual(result['coverage']['skipped'], ['agent/binary.py', 'agent/oversized.py'])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["coverage"]["parse_errors"], ["agent/broken.py"])
+        self.assertEqual(result["coverage"]["skipped"], ["agent/binary.py", "agent/oversized.py"])
 
     def test_failed_cli_replaces_previous_clean_report(self):
         import json
-        contract_path, output = self.repo / 'contract.yaml', self.repo / 'result.json'
-        contract_path.write_text('scope: [agent]\nretired: [old_send]\n')
-        args = ['--contract', str(contract_path), '--repo', str(self.repo), '--json', str(output)]
+
+        contract_path, output = self.repo / "contract.yaml", self.repo / "result.json"
+        contract_path.write_text("scope: [agent]\nretired: [old_send]\n")
+        args = ["--contract", str(contract_path), "--repo", str(self.repo), "--json", str(output)]
         self.assertEqual(main(args), 0)
-        self.assertTrue(json.loads(output.read_text())['ok'])
-        self.assertEqual(main(args + ['--rev', 'does-not-exist']), 2)
+        self.assertTrue(json.loads(output.read_text())["ok"])
+        self.assertEqual(main(args + ["--rev", "does-not-exist"]), 2)
         result = json.loads(output.read_text())
-        self.assertFalse(result['ok'])
-        self.assertEqual(result['status'], 'failed')
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "failed")
 
     def test_worktree_report_cannot_supply_its_own_retired_token(self):
         import json
-        contract_path, output = self.repo / 'contract.yaml', self.repo / 'agent' / 'result.json'
-        contract_path.write_text('scope: [agent]\nretired: [pending]\n')
-        args = ['--contract', str(contract_path), '--repo', str(self.repo), '--json', str(output)]
+
+        contract_path, output = self.repo / "contract.yaml", self.repo / "agent" / "result.json"
+        contract_path.write_text("scope: [agent]\nretired: [pending]\n")
+        args = ["--contract", str(contract_path), "--repo", str(self.repo), "--json", str(output)]
         self.assertEqual(main(args), 0)
         result = json.loads(output.read_text())
-        self.assertEqual(result['coverage']['generated_report'], 'agent/result.json')
-        self.assertEqual(result['coverage']['files'], 1)
+        self.assertEqual(result["coverage"]["generated_report"], "agent/result.json")
+        self.assertEqual(result["coverage"]["files"], 1)
 
     def test_store_check_has_execution_and_declaration_provenance(self):
-        (self.repo / 'agent' / 'reader.py').write_text(
+        (self.repo / "agent" / "reader.py").write_text(
             "SELECTOR = 'SELECT id FROM main.\"events\"'\n"
-            'def run(conn, statement):\n    conn.execute(SELECTOR)\n    conn.execute(statement)\n',
+            "def run(conn, statement):\n    conn.execute(SELECTOR)\n    conn.execute(statement)\n",
         )
-        c = Contract.model_validate({'scope': ['agent'], 'stores': {'events': {'readers': []}}})
+        c = Contract.model_validate({"scope": ["agent"], "stores": {"events": {"readers": []}}})
         result = check(c, self.repo, None)
-        self.assertEqual([v['line'] for v in result['violations']], [3])
-        self.assertEqual(result['violations'][0]['declaration_lines'], [1])
-        self.assertEqual(result['coverage']['sql_limitations'][0]['line'], 4)
+        self.assertEqual([v["line"] for v in result["violations"]], [3])
+        self.assertEqual(result["violations"][0]["declaration_lines"], [1])
+        self.assertEqual(result["coverage"]["sql_limitations"][0]["line"], 4)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

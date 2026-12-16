@@ -2,13 +2,14 @@
 """
 Simple compatibility smoke checks for parser and watcher components.
 """
+
 import asyncio
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from src.services import TaskParser, FileWatcher
+from src.services import FileWatcher, TaskParser
 
 
 async def test_task_parser():

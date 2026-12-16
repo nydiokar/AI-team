@@ -1,9 +1,10 @@
-﻿"""Observe-only quota window coordinator.
+"""Observe-only quota window coordinator.
 
 Phase 1 deliberately does not activate provider sessions. The coordinator calls
 provider-owned adapters for telemetry, persists sanitized snapshots, emits
 structured events, and exposes a read-only status model.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -16,13 +17,13 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
-from collections.abc import Callable, Generator, Iterable
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -89,7 +90,7 @@ class WindowSemantics(Enum):
     ANCHORED = "anchored"
     FIXED = "fixed"
     SLIDING = "sliding"
-    TOKEN_BUCKET = "token_bucket"
+    TOKEN_BUCKET = "token_bucket"  # noqa: S105 — enum value for quota semantics
     UNKNOWN = "unknown"
 
 
@@ -175,7 +176,9 @@ class QuotaAdapter(Protocol):
 
 
 class QuotaAdapterError(Exception):
-    def __init__(self, reason: str, *, quality: TelemetryQuality = TelemetryQuality.UNAVAILABLE) -> None:
+    def __init__(
+        self, reason: str, *, quality: TelemetryQuality = TelemetryQuality.UNAVAILABLE
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.quality = quality
@@ -250,7 +253,9 @@ def _coerce_percent(value: Any) -> float | None:
     return pct
 
 
-def _is_stale_reset(reset_at: datetime | None, observed_at: datetime, *, grace: timedelta = timedelta(minutes=5)) -> bool:
+def _is_stale_reset(
+    reset_at: datetime | None, observed_at: datetime, *, grace: timedelta = timedelta(minutes=5)
+) -> bool:
     if reset_at is None:
         return False
     reset = normalize_utc(reset_at)
@@ -454,10 +459,20 @@ CREATE INDEX IF NOT EXISTS idx_event_runs_name_first_at
 """
 
 _SNAPSHOT_COLUMNS = (
-    "snapshot_id", "provider", "principal_hash", "bucket_id", "observed_at",
-    "telemetry_quality", "used_percent", "reset_at", "limit_reached",
-    "window_duration_seconds", "raw_status", "unavailable_reason",
-    "active_session_state", "created_at",
+    "snapshot_id",
+    "provider",
+    "principal_hash",
+    "bucket_id",
+    "observed_at",
+    "telemetry_quality",
+    "used_percent",
+    "reset_at",
+    "limit_reached",
+    "window_duration_seconds",
+    "raw_status",
+    "unavailable_reason",
+    "active_session_state",
+    "created_at",
 )
 
 
@@ -537,11 +552,18 @@ class QuotaArchive:
         deleted without its archive copy."""
 
         def key(r: dict[str, Any]) -> tuple:
-            return (r["event_name"], r["provider"], r["principal_hash"], r["bucket_id"], r["reason"])
+            return (
+                r["event_name"],
+                r["provider"],
+                r["principal_hash"],
+                r["bucket_id"],
+                r["reason"],
+            )
 
         with self._write() as conn:
             last = conn.execute(
-                "SELECT * FROM event_runs WHERE store_id = ? ORDER BY last_id DESC LIMIT 1", (store_id,),
+                "SELECT * FROM event_runs WHERE store_id = ? ORDER BY last_id DESC LIMIT 1",
+                (store_id,),
             ).fetchone()
             watermark = int(last["last_id"]) if last else 0
             current: dict[str, Any] | None = dict(last) if last else None
@@ -564,18 +586,27 @@ class QuotaArchive:
                         )
                     continue
                 if current is not None and key(current) == key(r):
-                    current.update(last_id=r["id"], last_at=r["created_at"], last_payload=r["payload"])
+                    current.update(
+                        last_id=r["id"], last_at=r["created_at"], last_payload=r["payload"]
+                    )
                     current["count"] = int(current["count"]) + 1
                 else:
                     if current is not None:
                         dirty.append((current, is_new))
                     current = {
                         "store_id": store_id,
-                        "first_id": r["id"], "last_id": r["id"], "event_name": r["event_name"],
-                        "provider": r["provider"], "principal_hash": r["principal_hash"],
-                        "bucket_id": r["bucket_id"], "reason": r["reason"],
-                        "first_at": r["created_at"], "last_at": r["created_at"], "count": 1,
-                        "first_payload": r["payload"], "last_payload": r["payload"],
+                        "first_id": r["id"],
+                        "last_id": r["id"],
+                        "event_name": r["event_name"],
+                        "provider": r["provider"],
+                        "principal_hash": r["principal_hash"],
+                        "bucket_id": r["bucket_id"],
+                        "reason": r["reason"],
+                        "first_at": r["created_at"],
+                        "last_at": r["created_at"],
+                        "count": 1,
+                        "first_payload": r["payload"],
+                        "last_payload": r["payload"],
                     }
                     is_new = True
             if current is not None:
@@ -586,17 +617,35 @@ class QuotaArchive:
                         "INSERT INTO event_runs(store_id, first_id, last_id, event_name, provider,"
                         " principal_hash, bucket_id, reason, first_at, last_at, count, first_payload,"
                         " last_payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (store_id, run["first_id"], run["last_id"], run["event_name"], run["provider"],
-                         run["principal_hash"], run["bucket_id"], run["reason"], run["first_at"],
-                         run["last_at"], run["count"], run["first_payload"],
-                         # A singleton's payload lives in first_payload only.
-                         run["last_payload"] if int(run["count"]) > 1 else ""),
+                        (
+                            store_id,
+                            run["first_id"],
+                            run["last_id"],
+                            run["event_name"],
+                            run["provider"],
+                            run["principal_hash"],
+                            run["bucket_id"],
+                            run["reason"],
+                            run["first_at"],
+                            run["last_at"],
+                            run["count"],
+                            run["first_payload"],
+                            # A singleton's payload lives in first_payload only.
+                            run["last_payload"] if int(run["count"]) > 1 else "",
+                        ),
                     )
                 else:
                     conn.execute(
                         "UPDATE event_runs SET last_id = ?, last_at = ?, count = ?, last_payload = ?"
                         " WHERE store_id = ? AND first_id = ?",
-                        (run["last_id"], run["last_at"], run["count"], run["last_payload"], store_id, run["first_id"]),
+                        (
+                            run["last_id"],
+                            run["last_at"],
+                            run["count"],
+                            run["last_payload"],
+                            store_id,
+                            run["first_id"],
+                        ),
                     )
 
 
@@ -644,14 +693,21 @@ class QuotaWindowStore:
         # transaction (concurrent openers race the check, not the ALTER);
         # fresh stores already have it from _DDL.
         with self._write() as tx:
-            if not any(row[1] == "active_session_state" for row in tx.execute("PRAGMA table_info(snapshots)").fetchall()):
+            if not any(
+                row[1] == "active_session_state"
+                for row in tx.execute("PRAGMA table_info(snapshots)").fetchall()
+            ):
                 try:
                     tx.execute("ALTER TABLE snapshots ADD COLUMN active_session_state TEXT")
                 except sqlite3.OperationalError as exc:  # lost the race — column is there
                     if "duplicate column name" not in str(exc).lower():
                         raise
-            if not any(row[1] == "mirrored" for row in tx.execute("PRAGMA table_info(quota_operations)")):
-                tx.execute("ALTER TABLE quota_operations ADD COLUMN mirrored INTEGER NOT NULL DEFAULT 0")
+            if not any(
+                row[1] == "mirrored" for row in tx.execute("PRAGMA table_info(quota_operations)")
+            ):
+                tx.execute(
+                    "ALTER TABLE quota_operations ADD COLUMN mirrored INTEGER NOT NULL DEFAULT 0"
+                )
             tx.execute(
                 """CREATE INDEX IF NOT EXISTS quota_terminal_unmirrored ON quota_operations(finished)
                    WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')"""
@@ -788,7 +844,11 @@ class QuotaWindowStore:
             return False
         when = normalize_utc(observed_at) or utc_now()
         keys = [
-            (str(row.get("provider") or ""), str(row.get("principal_hash") or ""), str(row.get("bucket_id") or ""))
+            (
+                str(row.get("provider") or ""),
+                str(row.get("principal_hash") or ""),
+                str(row.get("bucket_id") or ""),
+            )
             for row in self.latest_snapshots()
         ]
         targets = [k for k in keys if k[0] == provider and "five_hour" in k[2]]
@@ -808,22 +868,26 @@ class QuotaWindowStore:
                 latest is not None
                 and latest.get("telemetry_quality") == TelemetryQuality.EVENT_DERIVED.value
                 and latest_reset is not None
-                and abs((latest_reset - reset_at).total_seconds()) <= _BOUNDARY_JITTER.total_seconds()
+                and abs((latest_reset - reset_at).total_seconds())
+                <= _BOUNDARY_JITTER.total_seconds()
             ):
                 continue  # same boundary already learned from a prior refusal
-            stored = self.insert_snapshot(
-                QuotaSnapshot(
-                    provider=prov,
-                    principal_hash=principal_hash,
-                    bucket_id=bucket_id,
-                    observed_at=when,
-                    telemetry_quality=TelemetryQuality.EVENT_DERIVED,
-                    used_percent=None,
-                    reset_at=reset_at,
-                    limit_reached=True,
-                    raw_status="rate_limit_event",
+            stored = (
+                self.insert_snapshot(
+                    QuotaSnapshot(
+                        provider=prov,
+                        principal_hash=principal_hash,
+                        bucket_id=bucket_id,
+                        observed_at=when,
+                        telemetry_quality=TelemetryQuality.EVENT_DERIVED,
+                        used_percent=None,
+                        reset_at=reset_at,
+                        limit_reached=True,
+                        raw_status="rate_limit_event",
+                    )
                 )
-            ) or stored
+                or stored
+            )
         if stored:
             self.add_event(
                 "quota.refusal_recorded",
@@ -856,11 +920,16 @@ class QuotaWindowStore:
         a rebuilt store gets a new one and archived event ids can never be
         mistaken for its own. Created lazily, only on the archive path."""
         with self._write() as conn:
-            conn.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             conn.execute(
-                "INSERT OR IGNORE INTO store_meta(key, value) VALUES ('store_id', ?)", (uuid.uuid4().hex,),
+                "CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
-            return str(conn.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()[0])
+            conn.execute(
+                "INSERT OR IGNORE INTO store_meta(key, value) VALUES ('store_id', ?)",
+                (uuid.uuid4().hex,),
+            )
+            return str(
+                conn.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()[0]
+            )
 
     def _rotate_store_id(self, previous: str) -> str:
         """Give the store a fresh identity after an identity conflict (a store
@@ -872,8 +941,12 @@ class QuotaWindowStore:
                 "UPDATE store_meta SET value = ? WHERE key = 'store_id' AND value = ?",
                 (uuid.uuid4().hex, previous),
             )
-            current = str(conn.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()[0])
-        logger.warning("event=quota_store_identity_rotated previous=%s current=%s", previous, current)
+            current = str(
+                conn.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()[0]
+            )
+        logger.warning(
+            "event=quota_store_identity_rotated previous=%s current=%s", previous, current
+        )
         return current
 
     def _archive_batch(self, write: Callable[[QuotaArchive], None]) -> None:
@@ -916,10 +989,13 @@ class QuotaWindowStore:
         total = 0
         while True:
             rows = [
-                dict(r) for r in self._conn().execute(
+                dict(r)
+                for r in self._conn()
+                .execute(
                     f"SELECT * FROM snapshots WHERE snapshot_id IN ({_PRUNABLE_SNAPSHOT_IDS_SQL})",
                     (cutoff, batch),
-                ).fetchall()
+                )
+                .fetchall()
             ]
             if not rows:
                 return total
@@ -969,10 +1045,14 @@ class QuotaWindowStore:
         # The pass works below a boundary fixed at its start: the first row that
         # is not yet old, capped at the newest row present, so an event that
         # arrives mid-pass is never taken.
-        first_young = self._conn().execute(
-            "SELECT id FROM coordinator_events WHERE created_at >= ? ORDER BY id LIMIT 1",
-            (cutoff,),
-        ).fetchone()
+        first_young = (
+            self._conn()
+            .execute(
+                "SELECT id FROM coordinator_events WHERE created_at >= ? ORDER BY id LIMIT 1",
+                (cutoff,),
+            )
+            .fetchone()
+        )
         newest = self._conn().execute("SELECT MAX(id) FROM coordinator_events").fetchone()[0]
         if newest is None:
             return 0
@@ -982,10 +1062,13 @@ class QuotaWindowStore:
         total = 0
         while True:
             rows = [
-                dict(r) for r in self._conn().execute(
+                dict(r)
+                for r in self._conn()
+                .execute(
                     "SELECT * FROM coordinator_events WHERE id < ? ORDER BY id LIMIT ?",
                     (boundary, batch),
-                ).fetchall()
+                )
+                .fetchall()
             ]
             if not rows:
                 return total
@@ -1056,7 +1139,16 @@ class QuotaWindowStore:
                 ),
             )
 
-    def add_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: dict | None = None) -> None:
+    def add_event(
+        self,
+        name: str,
+        *,
+        provider: str = "",
+        principal_hash: str = "",
+        bucket_id: str = "",
+        reason: str = "",
+        payload: dict | None = None,
+    ) -> None:
         with self._write() as conn:
             conn.execute(
                 """
@@ -1075,20 +1167,28 @@ class QuotaWindowStore:
             )
 
     def latest_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> dict | None:
-        row = self._conn().execute(
-            """
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM snapshots
             WHERE provider = ? AND principal_hash = ? AND bucket_id = ?
             ORDER BY observed_at DESC, created_at DESC
             LIMIT 1
             """,
-            (provider, principal_hash, bucket_id),
-        ).fetchone()
+                (provider, principal_hash, bucket_id),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
-    def latest_usable_snapshot(self, provider: str, principal_hash: str, bucket_id: str) -> dict | None:
-        row = self._conn().execute(
-            """
+    def latest_usable_snapshot(
+        self, provider: str, principal_hash: str, bucket_id: str
+    ) -> dict | None:
+        row = (
+            self._conn()
+            .execute(
+                """
             SELECT * FROM snapshots
             WHERE provider = ?
               AND principal_hash = ?
@@ -1099,8 +1199,10 @@ class QuotaWindowStore:
             ORDER BY observed_at DESC, created_at DESC
             LIMIT 1
             """,
-            (provider, principal_hash, bucket_id),
-        ).fetchone()
+                (provider, principal_hash, bucket_id),
+            )
+            .fetchone()
+        )
         return dict(row) if row else None
 
     def latest_snapshots(self) -> list[dict[str, Any]]:
@@ -1127,7 +1229,9 @@ class QuotaWindowStore:
         rows: list[dict[str, Any]] = []
         for key in keys:
             row = self.latest_snapshot(
-                str(key["provider"]), str(key["principal_hash"]), str(key["bucket_id"]),
+                str(key["provider"]),
+                str(key["principal_hash"]),
+                str(key["bucket_id"]),
             )
             if row is not None:
                 rows.append(row)
@@ -1140,21 +1244,46 @@ class QuotaWindowStore:
         next_observe_due_at: datetime | None = None,
     ) -> dict[str, Any]:
         conn = self._conn()
-        adapters = [dict(r) for r in conn.execute("SELECT * FROM adapter_status ORDER BY provider").fetchall()]
-        buckets = [dict(r) for r in conn.execute("SELECT * FROM buckets ORDER BY provider, bucket_id").fetchall()]
+        adapters = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM adapter_status ORDER BY provider").fetchall()
+        ]
+        buckets = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM buckets ORDER BY provider, bucket_id").fetchall()
+        ]
         snapshots = self.latest_snapshots()
         window_states = _build_window_states(
-            conn, buckets=buckets, snapshots=snapshots, now=now or utc_now(),
+            conn,
+            buckets=buckets,
+            snapshots=snapshots,
+            now=now or utc_now(),
             next_observe_due_at=next_observe_due_at,
         )
-        return {"adapters": adapters, "buckets": buckets, "latest_snapshots": snapshots, "window_states": window_states}
+        return {
+            "adapters": adapters,
+            "buckets": buckets,
+            "latest_snapshots": snapshots,
+            "window_states": window_states,
+        }
 
 
 def _row_key(row: dict) -> tuple[str, str, str]:
-    return (str(row.get("provider") or ""), str(row.get("principal_hash") or ""), str(row.get("bucket_id") or ""))
+    return (
+        str(row.get("provider") or ""),
+        str(row.get("principal_hash") or ""),
+        str(row.get("bucket_id") or ""),
+    )
 
 
-def _reset_history(conn: sqlite3.Connection, *, provider: str, principal_hash: str, bucket_id: str, reset_at: str | None) -> dict:
+def _reset_history(
+    conn: sqlite3.Connection,
+    *,
+    provider: str,
+    principal_hash: str,
+    bucket_id: str,
+    reset_at: str | None,
+) -> dict:
     """Boundary history for ONE bucket, bounded for the API (A78 §4).
 
     The store keeps everything; the read model must not ship all of it. This
@@ -1197,32 +1326,49 @@ def _reset_history(conn: sqlite3.Connection, *, provider: str, principal_hash: s
             cluster["last_seen_at"] = row["observed_at"]
             cluster["last_used_percent"] = row["used_percent"]
             continue
-        clusters.append({
-            "_max_instant": instant,
-            "reset_at": utc_iso(instant),
-            "first_seen_at": row["observed_at"],
-            "last_seen_at": row["observed_at"],
-            "first_used_percent": row["used_percent"],
-            "last_used_percent": row["used_percent"],
-        })
+        clusters.append(
+            {
+                "_max_instant": instant,
+                "reset_at": utc_iso(instant),
+                "first_seen_at": row["observed_at"],
+                "last_seen_at": row["observed_at"],
+                "first_used_percent": row["used_percent"],
+                "last_used_percent": row["used_percent"],
+            }
+        )
 
     current_since = None
     current_instant = normalize_utc(reset_at)
     if current_instant is not None:
         for cluster in clusters:
             canonical = normalize_utc(cluster["reset_at"])
-            if canonical is not None and abs((canonical - current_instant).total_seconds()) <= _BOUNDARY_JITTER.total_seconds():
+            if (
+                canonical is not None
+                and abs((canonical - current_instant).total_seconds())
+                <= _BOUNDARY_JITTER.total_seconds()
+            ):
                 current_since = cluster["first_seen_at"]
                 break
 
-    history = sorted(clusters, key=lambda c: (str(c["last_seen_at"]), str(c["reset_at"])), reverse=True)
+    history = sorted(
+        clusters, key=lambda c: (str(c["last_seen_at"]), str(c["reset_at"])), reverse=True
+    )
     evidence_truncated = len(history) > _EVIDENCE_LIMIT or len(recent) >= _EVIDENCE_SCAN_MAX_ROWS
     return {
         "observed_reset_count": len(clusters),
         "current_reset_observed_since": current_since,
         "last_reset_change_at": history[0]["first_seen_at"] if len(history) > 1 else None,
         "reset_boundary_evidence": [
-            {k: item[k] for k in ("reset_at", "first_seen_at", "last_seen_at", "first_used_percent", "last_used_percent")}
+            {
+                k: item[k]
+                for k in (
+                    "reset_at",
+                    "first_seen_at",
+                    "last_seen_at",
+                    "first_used_percent",
+                    "last_used_percent",
+                )
+            }
             for item in history[:_EVIDENCE_LIMIT]
         ],
         "history_rows_scanned": scanned_total,
@@ -1239,15 +1385,22 @@ def _window_state_for(
     next_observe_due_at: datetime | None = None,
 ) -> dict:
     provider = str(snapshot.get("provider") or (bucket.get("provider") if bucket else ""))
-    principal_hash = str(snapshot.get("principal_hash") or (bucket.get("principal_hash") if bucket else ""))
+    principal_hash = str(
+        snapshot.get("principal_hash") or (bucket.get("principal_hash") if bucket else "")
+    )
     bucket_id = str(snapshot.get("bucket_id") or (bucket.get("bucket_id") if bucket else ""))
-    quality = str(snapshot.get("telemetry_quality") or (bucket.get("telemetry_quality") if bucket else TelemetryQuality.UNAVAILABLE.value))
+    quality = str(
+        snapshot.get("telemetry_quality")
+        or (bucket.get("telemetry_quality") if bucket else TelemetryQuality.UNAVAILABLE.value)
+    )
     semantics = str(bucket.get("window_semantics") if bucket else WindowSemantics.UNKNOWN.value)
     reset_at = normalize_utc(snapshot.get("reset_at"))
     observed_at = normalize_utc(snapshot.get("observed_at"))
     used_percent = snapshot.get("used_percent")
     reason = str(snapshot.get("unavailable_reason") or "")
-    duration = snapshot.get("window_duration_seconds") or (bucket.get("window_duration_seconds") if bucket else None)
+    duration = snapshot.get("window_duration_seconds") or (
+        bucket.get("window_duration_seconds") if bucket else None
+    )
     spec = spec_for_provider(provider)
     if spec is not None and spec.observable and not spec.local_observer:
         # Worker observations use a fixed timer, not this process's adaptive
@@ -1275,11 +1428,7 @@ def _window_state_for(
         observation_stale = now > scheduled_end and age > _SNAPSHOT_STALE_AFTER
     else:
         observation_stale = age is not None and age > stale_after
-    spent_until_reset = (
-        limit_reached
-        and reset_at is not None
-        and reset_at > now
-    )
+    spent_until_reset = limit_reached and reset_at is not None and reset_at > now
     if spent_until_reset:
         observation_stale = False
 
@@ -1292,7 +1441,11 @@ def _window_state_for(
     elif observation_stale:
         telemetry_state = "stale"
         blockers.append("observation_stale")
-    elif reason == "reset_at_stale" or reason.startswith("claude_get_usage_stale_after_") or _is_stale_reset(reset_at, now):
+    elif (
+        reason == "reset_at_stale"
+        or reason.startswith("claude_get_usage_stale_after_")
+        or _is_stale_reset(reset_at, now)
+    ):
         telemetry_state = "stale"
         blockers.append(reason or "reset_at_stale")
     elif reset_at is None or used_percent is None:
@@ -1310,7 +1463,8 @@ def _window_state_for(
     elif semantics != WindowSemantics.ANCHORED.value:
         blockers.append(f"window_semantics_{semantics}")
     if (
-        not principal_hash or principal_hash.endswith(":unknown")
+        not principal_hash
+        or principal_hash.endswith(":unknown")
         or principal_hash == _principal_hash(provider, "principal_unknown")
     ):
         blockers.append("principal_unknown")
@@ -1320,10 +1474,16 @@ def _window_state_for(
         blockers.append("active_session_active")
 
     window_start_inferred_at = None
-    if semantics == WindowSemantics.ANCHORED.value and reset_at is not None and isinstance(duration, int):
+    if (
+        semantics == WindowSemantics.ANCHORED.value
+        and reset_at is not None
+        and isinstance(duration, int)
+    ):
         window_start_inferred_at = utc_iso(reset_at - timedelta(seconds=duration))
 
-    classification_status = _classification_status(semantics=semantics, observed_reset_count=int(history.get("observed_reset_count") or 0))
+    classification_status = _classification_status(
+        semantics=semantics, observed_reset_count=int(history.get("observed_reset_count") or 0)
+    )
     unique_blockers = list(dict.fromkeys(blockers))
     window_known = (
         telemetry_state == "current"
@@ -1348,7 +1508,9 @@ def _window_state_for(
         "telemetry_quality": quality,
         # Provenance: an EVENT_DERIVED row is the provider's own refusal, not
         # an observer poll — consumers weighting evidence should know.
-        "telemetry_source": "event_derived" if quality == TelemetryQuality.EVENT_DERIVED.value else "observed",
+        "telemetry_source": "event_derived"
+        if quality == TelemetryQuality.EVENT_DERIVED.value
+        else "observed",
         "window_semantics": semantics,
         "classification_status": classification_status,
         "used_percent": used_percent,
@@ -1359,7 +1521,9 @@ def _window_state_for(
         "next_observe_due_at": utc_iso(next_observe_due_at) or None,
         "window_start_at": window_start_inferred_at,
         "window_start_inferred_at": window_start_inferred_at,
-        "window_start_source": "inferred_from_reset_duration" if window_start_inferred_at else "unknown",
+        "window_start_source": "inferred_from_reset_duration"
+        if window_start_inferred_at
+        else "unknown",
         "window_end_at": utc_iso(reset_at) or None,
         "active_session_state": active_session_state,
         "window_known": window_known,
@@ -1404,21 +1568,36 @@ def _build_window_states(
             bucket_id=key[2],
             reset_at=str(reset_at) if reset_at else None,
         )
-        states.append(_window_state_for(
-            bucket, snapshot, now=now, history=history, next_observe_due_at=next_observe_due_at,
-        ))
+        states.append(
+            _window_state_for(
+                bucket,
+                snapshot,
+                now=now,
+                history=history,
+                next_observe_due_at=next_observe_due_at,
+            )
+        )
     return states
 
 
 class UnsupportedQuotaAdapter:
-    def __init__(self, provider: str, reason: str, *, adapter_version: str = "phase1-placeholder", schema_version: str = "unsupported") -> None:
+    def __init__(
+        self,
+        provider: str,
+        reason: str,
+        *,
+        adapter_version: str = "phase1-placeholder",
+        schema_version: str = "unsupported",
+    ) -> None:
         self.provider = provider
         self.reason = reason
         self.adapter_version = adapter_version
         self.schema_version = schema_version
 
     async def identify_principal(self) -> QuotaPrincipal:
-        return QuotaPrincipal(provider=self.provider, principal_hash=f"{self.provider}:unknown", label=self.provider)
+        return QuotaPrincipal(
+            provider=self.provider, principal_hash=f"{self.provider}:unknown", label=self.provider
+        )
 
     async def discover_buckets(self) -> list[QuotaBucket]:
         return [
@@ -1555,7 +1734,8 @@ class ClaudeGetUsageQuotaAdapter:
                 observed_at=getattr(snapshot, "observed_at", None) or self._now(),
                 telemetry_quality=TelemetryQuality.UNAVAILABLE,
                 raw_status=self._raw_status(snapshot),
-                unavailable_reason=getattr(snapshot, "unavailable_reason", "") or "claude_get_usage_unavailable",
+                unavailable_reason=getattr(snapshot, "unavailable_reason", "")
+                or "claude_get_usage_unavailable",
             )
 
         used_percent: float | None
@@ -1583,7 +1763,10 @@ class ClaudeGetUsageQuotaAdapter:
         quality = TelemetryQuality.AUTHORITATIVE
         if snapshot_status == "stale":
             quality = TelemetryQuality.PARTIAL
-            reason = getattr(snapshot, "unavailable_reason", "") or "claude_get_usage_stale_after_failure"
+            reason = (
+                getattr(snapshot, "unavailable_reason", "")
+                or "claude_get_usage_stale_after_failure"
+            )
         if used_percent is None or reset_at is None:
             quality = TelemetryQuality.PARTIAL
             reason = reason or "quota_bucket_incomplete"
@@ -1643,7 +1826,10 @@ class ClaudeGetUsageQuotaAdapter:
 
     async def _read_snapshot(self) -> Any:
         now = time.monotonic()
-        if self._cached_snapshot is not None and now - self._cached_snapshot_at < self.cache_ttl_sec:
+        if (
+            self._cached_snapshot is not None
+            and now - self._cached_snapshot_at < self.cache_ttl_sec
+        ):
             return self._cached_snapshot
         self.primary_prewarm_reading_valid = False
         try:
@@ -1809,17 +1995,25 @@ class CodexRateLimitsQuotaAdapter:
                 # declared. Keep it out rather than mislabel it as 5h/7d.
                 reason = f"codex_window_duration_mismatch:{window.window_minutes}"
                 return self._unavailable(
-                    principal, bucket_id, observed_at, reason,
+                    principal,
+                    bucket_id,
+                    observed_at,
+                    reason,
                     TelemetryQuality.PARTIAL,
                 )
         elif bucket_id not in self._BUCKETS:
             return self._unavailable(
-                principal, bucket_id, observed_at, "unknown_codex_bucket",
+                principal,
+                bucket_id,
+                observed_at,
+                "unknown_codex_bucket",
                 TelemetryQuality.UNAVAILABLE,
             )
         if window is None:
             return self._unavailable(
-                principal, bucket_id, observed_at,
+                principal,
+                bucket_id,
+                observed_at,
                 read_reason or "quota_bucket_incomplete",
                 TelemetryQuality.UNAVAILABLE if limits is None else TelemetryQuality.PARTIAL,
                 duration=duration,
@@ -1948,14 +2142,21 @@ class FakeQuotaAdapter:
         self.model_invocations = 0
 
     async def identify_principal(self) -> QuotaPrincipal:
-        return QuotaPrincipal(provider=self.provider, principal_hash=self.principal_hash, label="fake", authentication_mode="test")
+        return QuotaPrincipal(
+            provider=self.provider,
+            principal_hash=self.principal_hash,
+            label="fake",
+            authentication_mode="test",
+        )
 
     async def discover_buckets(self) -> list[QuotaBucket]:
         return self._buckets
 
     async def observe(self, bucket_id: str) -> QuotaSnapshot:
         if self.malformed:
-            raise QuotaAdapterError("malformed_provider_response", quality=TelemetryQuality.MALFORMED)
+            raise QuotaAdapterError(
+                "malformed_provider_response", quality=TelemetryQuality.MALFORMED
+            )
         seq = self._snapshots.get(bucket_id)
         if seq:
             idx = self._indexes.get(bucket_id, 0)
@@ -2001,7 +2202,9 @@ class QuotaWindowCoordinator:
         self.adapters = list(adapters)
         self.enabled = enabled
         self.observe_interval_sec = max(30, int(observe_interval_sec))
-        self.observe_max_interval_sec = max(self.observe_interval_sec, int(observe_max_interval_sec))
+        self.observe_max_interval_sec = max(
+            self.observe_interval_sec, int(observe_max_interval_sec)
+        )
         self.reset_probe_lead_sec = max(0, int(reset_probe_lead_sec))
         self.expected_schema_versions = expected_schema_versions or {}
         self.snapshot_retention_days = int(snapshot_retention_days)
@@ -2089,20 +2292,30 @@ class QuotaWindowCoordinator:
             archive = self.archive_enabled
             now = self._now()
             pruned = await asyncio.to_thread(
-                self.store.prune_snapshots, retention_days=self.snapshot_retention_days, now=now, archive=archive,
+                self.store.prune_snapshots,
+                retention_days=self.snapshot_retention_days,
+                now=now,
+                archive=archive,
             )
             if pruned:
                 logger.info(
                     "event=quota_snapshots_pruned rows=%d retention_days=%d archived=%s",
-                    pruned, self.snapshot_retention_days, archive,
+                    pruned,
+                    self.snapshot_retention_days,
+                    archive,
                 )
             events = await asyncio.to_thread(
-                self.store.prune_events, retention_days=self.event_retention_days, now=now, archive=archive,
+                self.store.prune_events,
+                retention_days=self.event_retention_days,
+                now=now,
+                archive=archive,
             )
             if events:
                 logger.info(
                     "event=quota_events_pruned rows=%d retention_days=%d archived=%s",
-                    events, self.event_retention_days, archive,
+                    events,
+                    self.event_retention_days,
+                    archive,
                 )
             self._last_prune_day = today
         except QuotaArchiveError as e:
@@ -2147,19 +2360,28 @@ class QuotaWindowCoordinator:
             quality = row.get("telemetry_quality")
             if reset_at is None or used_percent is None:
                 continue
-            if quality not in (TelemetryQuality.AUTHORITATIVE.value, TelemetryQuality.PARTIAL.value):
+            if quality not in (
+                TelemetryQuality.AUTHORITATIVE.value,
+                TelemetryQuality.PARTIAL.value,
+            ):
                 continue
             seconds_until_probe = int((reset_at - now).total_seconds()) - self.reset_probe_lead_sec
             if seconds_until_probe > self.observe_interval_sec:
                 known_reset_delays.append(seconds_until_probe)
         if not known_reset_delays:
             return self.observe_interval_sec
-        return max(self.observe_interval_sec, min(min(known_reset_delays), self.observe_max_interval_sec))
+        return max(
+            self.observe_interval_sec, min(min(known_reset_delays), self.observe_max_interval_sec)
+        )
 
     def _record_clock_state(self) -> None:
         now = normalize_utc(self._now()) or utc_now()
         if self._last_now is not None and now < self._last_now:
-            self._record_event("quota.clock_rollback", reason="clock_rollback", payload={"previous": utc_iso(self._last_now), "current": utc_iso(now)})
+            self._record_event(
+                "quota.clock_rollback",
+                reason="clock_rollback",
+                payload={"previous": utc_iso(self._last_now), "current": utc_iso(now)},
+            )
         self._last_now = now
 
     async def _observe_adapter(self, adapter: QuotaAdapter) -> None:
@@ -2176,7 +2398,12 @@ class QuotaWindowCoordinator:
                 last_checked_at=self._now(),
             )
             self.store.set_adapter_status(status)
-            self._record_event("adapter.disabled_version", provider=cap.provider, reason="version_mismatch", payload=_safe_dict(cap))
+            self._record_event(
+                "adapter.disabled_version",
+                provider=cap.provider,
+                reason="version_mismatch",
+                payload=_safe_dict(cap),
+            )
             return
 
         if not cap.can_observe:
@@ -2190,7 +2417,12 @@ class QuotaWindowCoordinator:
                 last_checked_at=self._now(),
             )
             self.store.set_adapter_status(status)
-            self._record_event("quota.adapter_unavailable", provider=cap.provider, reason=status.reason, payload=_safe_dict(cap))
+            self._record_event(
+                "quota.adapter_unavailable",
+                provider=cap.provider,
+                reason=status.reason,
+                payload=_safe_dict(cap),
+            )
             try:
                 principal = await adapter.identify_principal()
                 self.store.upsert_principal(principal)
@@ -2280,15 +2512,33 @@ class QuotaWindowCoordinator:
             telemetry_quality=TelemetryQuality.PARTIAL,
             used_percent=float(used),
             reset_at=reset_at,
-            limit_reached=bool(previous.get("limit_reached")) if previous.get("limit_reached") is not None else None,
+            limit_reached=bool(previous.get("limit_reached"))
+            if previous.get("limit_reached") is not None
+            else None,
             window_duration_seconds=previous.get("window_duration_seconds"),
             raw_status=str(previous.get("raw_status") or snapshot.raw_status),
             unavailable_reason=f"claude_get_usage_stale_after_unavailable:{reason}",
             active_session_state=previous.get("active_session_state"),
         )
 
-    def _record_event(self, name: str, *, provider: str = "", principal_hash: str = "", bucket_id: str = "", reason: str = "", payload: dict | None = None) -> None:
-        self.store.add_event(name, provider=provider, principal_hash=principal_hash, bucket_id=bucket_id, reason=reason, payload=payload)
+    def _record_event(
+        self,
+        name: str,
+        *,
+        provider: str = "",
+        principal_hash: str = "",
+        bucket_id: str = "",
+        reason: str = "",
+        payload: dict | None = None,
+    ) -> None:
+        self.store.add_event(
+            name,
+            provider=provider,
+            principal_hash=principal_hash,
+            bucket_id=bucket_id,
+            reason=reason,
+            payload=payload,
+        )
         event_payload: dict[str, Any] = {
             "provider": provider,
             "principal_hash": principal_hash,
@@ -2305,7 +2555,14 @@ class QuotaWindowCoordinator:
             from src.core.observability import emit_event
 
             clean_payload = payload or {}
-            emit_event(name, provider=provider, principal_hash=principal_hash, bucket_id=bucket_id, reason=reason, **clean_payload)
+            emit_event(
+                name,
+                provider=provider,
+                principal_hash=principal_hash,
+                bucket_id=bucket_id,
+                reason=reason,
+                **clean_payload,
+            )
         except Exception:
             pass
 
@@ -2353,7 +2610,8 @@ def build_default_quota_adapters() -> list[QuotaAdapter]:
             continue
         adapters.append(
             UnsupportedQuotaAdapter(
-                provider, spec.unsupported_reason or "quota_provider_unsupported",
+                provider,
+                spec.unsupported_reason or "quota_provider_unsupported",
             )
         )
     return adapters

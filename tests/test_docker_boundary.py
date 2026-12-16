@@ -14,19 +14,20 @@ All offline: no real HTTP, no Claude binary, no gateway, no shared-storage
 topology. The quota-ingest tests deliberately exercise the pure mapping path with
 an injected usage payload, proving the controller path runs with no harness.
 """
+
 from __future__ import annotations
 
 import threading
 import time
 import types
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _wait_for(pred, timeout: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -84,17 +85,18 @@ def _base_worker_env(monkeypatch) -> None:
 # Phase 3 — quota observation crosses the boundary with NO harness controller-side
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_worker_quota_observation_ingests_without_harness(tmp_path):
     """A controller with no Claude binary/credentials ingests a worker-supplied
     usage payload and serves it through the SAME store the API reads — proving the
     observe→persist→read path needs no local harness."""
+    from config import config
     from src.services.quota_window_coordinator import (
         QuotaWindowStore,
         build_quota_coordinator_from_config,
         ingest_worker_quota_observation,
     )
-    from config import config
 
     db_path = str(tmp_path / "quota.db")
     monkey_db = config.quota.db_path
@@ -141,11 +143,18 @@ async def test_worker_harness_error_is_distinct_from_empty_window(tmp_path):
 
     # First a good observation, then a harness error.
     await ingest_worker_quota_observation(
-        provider="claude", node_id="w1", usage=_valid_usage(),
-        observed_at="2029-12-31T23:00:00Z", db_path=db_path,
+        provider="claude",
+        node_id="w1",
+        usage=_valid_usage(),
+        observed_at="2029-12-31T23:00:00Z",
+        db_path=db_path,
     )
     err = await ingest_worker_quota_observation(
-        provider="claude", node_id="w1", usage=None, error="ConnectError", db_path=db_path,
+        provider="claude",
+        node_id="w1",
+        usage=None,
+        error="ConnectError",
+        db_path=db_path,
     )
     assert err["accepted"] is False
     assert err["reason"] == "harness_error"
@@ -185,6 +194,7 @@ def test_ingest_only_coordinator_has_no_spawning_adapter(tmp_path):
 # Phase 4/5 — activity transport is explicit + failures are observable
 # ---------------------------------------------------------------------------
 
+
 def test_activity_forward_failure_is_observable_not_swallowed():
     """A transport failure must be counted/visible (stats), and the daemon must
     survive — the old bare ``except: pass`` hid a broken control-plane path."""
@@ -192,16 +202,24 @@ def test_activity_forward_failure_is_observable_not_swallowed():
 
     http = _FakeHTTP(always_fail=True)
     fwd = _ActivityForwarder(http, node_id="w1")
-    fwd.offer({
-        "event": "task_activity", "session_id": "s" * 12,
-        "task_id": "task_1", "label": "Using Bash",
-    })
+    fwd.offer(
+        {
+            "event": "task_activity",
+            "session_id": "s" * 12,
+            "task_id": "task_1",
+            "label": "Using Bash",
+        }
+    )
     assert _wait_for(lambda: fwd.stats()["failed"] >= 1), "failure was not observable"
     # thread still alive: a second offer is still processed (fails again, counted).
-    fwd.offer({
-        "event": "task_activity", "session_id": "s" * 12,
-        "task_id": "task_1", "label": "Thinking",
-    })
+    fwd.offer(
+        {
+            "event": "task_activity",
+            "session_id": "s" * 12,
+            "task_id": "task_1",
+            "label": "Thinking",
+        }
+    )
     assert _wait_for(lambda: fwd.stats()["failed"] >= 2)
 
 
@@ -210,10 +228,14 @@ def test_activity_forward_success_counts():
 
     http = _FakeHTTP()
     fwd = _ActivityForwarder(http, node_id="w1")
-    fwd.offer({
-        "event": "task_activity", "session_id": "s" * 12,
-        "task_id": "task_1", "label": "Using Bash",
-    })
+    fwd.offer(
+        {
+            "event": "task_activity",
+            "session_id": "s" * 12,
+            "task_id": "task_1",
+            "label": "Using Bash",
+        }
+    )
     assert _wait_for(lambda: fwd.stats()["sent"] == 1)
     assert http.calls[0][0] == "/events/activity"
 
@@ -226,7 +248,8 @@ def test_setup_forwarding_enabled_despite_local_controller_url():
 
     stub = types.SimpleNamespace(
         cfg=types.SimpleNamespace(
-            shares_controller_fs=False, node_id="w1",
+            shares_controller_fs=False,
+            node_id="w1",
             controller_url="http://127.0.0.1:9002",
         ),
         _http=_FakeHTTP(),
@@ -246,7 +269,8 @@ def test_setup_forwarding_disabled_only_with_explicit_shared_fs():
 
     stub = types.SimpleNamespace(
         cfg=types.SimpleNamespace(
-            shares_controller_fs=True, node_id="w1",
+            shares_controller_fs=True,
+            node_id="w1",
             controller_url="http://10.9.9.9:9002",  # remote-looking, still skipped
         ),
         _http=_FakeHTTP(),
@@ -262,6 +286,7 @@ def test_setup_forwarding_disabled_only_with_explicit_shared_fs():
 # ---------------------------------------------------------------------------
 # Worker config — addressing must not imply shared FS; explicit knobs
 # ---------------------------------------------------------------------------
+
 
 def test_worker_config_addressing_does_not_imply_shared_fs(monkeypatch):
     from src.worker.config import WorkerConfig

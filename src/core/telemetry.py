@@ -14,10 +14,10 @@ import itertools
 import re
 import socket
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, timezone, UTC
-from typing import Any, Dict, Literal, Optional
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -103,8 +103,8 @@ def telemetry_subprocess_env(context: TelemetryContext | None) -> dict[str, str]
     return {key: value for key, value in values.items() if value}
 
 
-_telemetry_context: contextvars.ContextVar[TelemetryContext | None] = (
-    contextvars.ContextVar("telemetry_context", default=None)
+_telemetry_context: contextvars.ContextVar[TelemetryContext | None] = contextvars.ContextVar(
+    "telemetry_context", default=None
 )
 
 
@@ -145,73 +145,163 @@ EVENT_ATTRIBUTE_ALLOWLIST: dict[str, frozenset[str]] = {
     "turn.timeout_requested": frozenset({"timeout_kind", "timeout_ms"}),
     "turn.cancel_requested": frozenset({"reason_code"}),
     "turn.result_recorded": frozenset({"status", "error_code"}),
-    "turn.completed": frozenset({
-        "status", "timeout_status", "exit_code", "backend_session_id_end",
-    }),
-    "invocation.created": frozenset({
-        "attempt", "spawn_reason", "action", "parent_invocation_id",
-        "retry_of_invocation_id",
-    }),
+    "turn.completed": frozenset(
+        {
+            "status",
+            "timeout_status",
+            "exit_code",
+            "backend_session_id_end",
+        }
+    ),
+    "invocation.created": frozenset(
+        {
+            "attempt",
+            "spawn_reason",
+            "action",
+            "parent_invocation_id",
+            "retry_of_invocation_id",
+        }
+    ),
     "invocation.started": frozenset({"action"}),
-    "invocation.retry_scheduled": frozenset({
-        "retry_reason", "delay_ms", "next_attempt", "retry_of_invocation_id",
-    }),
-    "invocation.duplicate_detected": frozenset({
-        "duplicate_of_invocation_id", "confidence", "rule",
-    }),
-    "invocation.completed": frozenset({
-        "status", "duration_ms", "exit_code", "error_code",
-    }),
-    "process.spawned": frozenset({
-        "process_instance_id", "parent_process_instance_id", "process_role",
-        "executable_name",
-    }),
+    "invocation.retry_scheduled": frozenset(
+        {
+            "retry_reason",
+            "delay_ms",
+            "next_attempt",
+            "retry_of_invocation_id",
+        }
+    ),
+    "invocation.duplicate_detected": frozenset(
+        {
+            "duplicate_of_invocation_id",
+            "confidence",
+            "rule",
+        }
+    ),
+    "invocation.completed": frozenset(
+        {
+            "status",
+            "duration_ms",
+            "exit_code",
+            "error_code",
+        }
+    ),
+    "process.spawned": frozenset(
+        {
+            "process_instance_id",
+            "parent_process_instance_id",
+            "process_role",
+            "executable_name",
+        }
+    ),
     "process.timeout_detected": frozenset({"timeout_kind", "timeout_ms"}),
     "process.termination_requested": frozenset({"reason_code"}),
-    "process.exited": frozenset({
-        "process_instance_id", "exit_code", "signal", "duration_ms",
-    }),
+    "process.exited": frozenset(
+        {
+            "process_instance_id",
+            "exit_code",
+            "signal",
+            "duration_ms",
+        }
+    ),
     "process.exit_unknown": frozenset({"process_instance_id", "reason_code"}),
     "context.compacted": frozenset({"before_tokens", "after_tokens", "trigger"}),
-    "model.request.started": frozenset({
-        "sequence", "provider_request_id", "work_category",
-    }),
-    "model.request.usage": frozenset({
-        "sequence", "provider_request_id", "work_category", "input_tokens",
-        "output_tokens", "cache_read_tokens", "cache_creation_tokens",
-        "reasoning_tokens", "context_tokens", "input_token_semantics",
-        "usage_granularity", "usage_source", "usage_coverage",
-        "counter_semantics", "context_window_tokens", "context_entry_tokens", "adapter_version", "provider_reported_cost_usd", "sdk_cumulative_cost_usd",
-    }),
-    "model.session_usage": frozenset({
-        "input_tokens", "output_tokens", "cache_read_tokens",
-        "cache_creation_tokens", "reasoning_tokens", "total_tokens",
-        "context_window_tokens", "usage_source", "counter_semantics",
-        "rate_limit_primary_used_percent", "rate_limit_primary_window_minutes",
-        "rate_limit_primary_resets_at", "rate_limit_secondary_used_percent",
-        "rate_limit_secondary_window_minutes", "rate_limit_secondary_resets_at",
-        "rate_limit_plan_type", "rate_limit_reached_type",
-    }),
-    "model.request.completed": frozenset({
-        "sequence", "provider_request_id", "status", "duration_ms",
-    }),
-    "model.request.failed": frozenset({
-        "sequence", "provider_request_id", "error_code",
-    }),
+    "model.request.started": frozenset(
+        {
+            "sequence",
+            "provider_request_id",
+            "work_category",
+        }
+    ),
+    "model.request.usage": frozenset(
+        {
+            "sequence",
+            "provider_request_id",
+            "work_category",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
+            "reasoning_tokens",
+            "context_tokens",
+            "input_token_semantics",
+            "usage_granularity",
+            "usage_source",
+            "usage_coverage",
+            "counter_semantics",
+            "context_window_tokens",
+            "context_entry_tokens",
+            "adapter_version",
+            "provider_reported_cost_usd",
+            "sdk_cumulative_cost_usd",
+        }
+    ),
+    "model.session_usage": frozenset(
+        {
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "context_window_tokens",
+            "usage_source",
+            "counter_semantics",
+            "rate_limit_primary_used_percent",
+            "rate_limit_primary_window_minutes",
+            "rate_limit_primary_resets_at",
+            "rate_limit_secondary_used_percent",
+            "rate_limit_secondary_window_minutes",
+            "rate_limit_secondary_resets_at",
+            "rate_limit_plan_type",
+            "rate_limit_reached_type",
+        }
+    ),
+    "model.request.completed": frozenset(
+        {
+            "sequence",
+            "provider_request_id",
+            "status",
+            "duration_ms",
+        }
+    ),
+    "model.request.failed": frozenset(
+        {
+            "sequence",
+            "provider_request_id",
+            "error_code",
+        }
+    ),
     "tool.call.started": frozenset({"tool_name", "tool_category", "sequence"}),
-    "tool.call.completed": frozenset({
-        "tool_name", "tool_category", "sequence", "duration_ms", "status",
-    }),
-    "tool.call.failed": frozenset({
-        "tool_name", "tool_category", "sequence", "duration_ms", "error_code",
-    }),
+    "tool.call.completed": frozenset(
+        {
+            "tool_name",
+            "tool_category",
+            "sequence",
+            "duration_ms",
+            "status",
+        }
+    ),
+    "tool.call.failed": frozenset(
+        {
+            "tool_name",
+            "tool_category",
+            "sequence",
+            "duration_ms",
+            "error_code",
+        }
+    ),
     "subagent.started": frozenset({"sequence", "agent_type"}),
     "subagent.completed": frozenset({"sequence", "status", "duration_ms"}),
     "subagent.failed": frozenset({"sequence", "error_code", "duration_ms"}),
     "telemetry.coverage": frozenset({"area", "coverage", "reason_code", "adapter_version"}),
-    "telemetry.parse_error": frozenset({
-        "backend_event_type", "error_code", "adapter_version",
-    }),
+    "telemetry.parse_error": frozenset(
+        {
+            "backend_event_type",
+            "error_code",
+            "adapter_version",
+        }
+    ),
     "telemetry.batch_dropped": frozenset({"event_count", "reason_code"}),
     "telemetry.reconciled": frozenset({"reason_code", "status"}),
 }
@@ -250,7 +340,8 @@ def _validate_scalar(value: Any) -> JsonScalar | list[JsonScalar]:
         if all(
             item is None
             or isinstance(item, (int, float, bool))
-            or isinstance(item, str) and len(item) <= 256
+            or isinstance(item, str)
+            and len(item) <= 256
             for item in value
         ):
             return value

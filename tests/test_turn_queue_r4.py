@@ -2,10 +2,10 @@
 dead session with live exits; operator resolution is a real exit; probe
 refusal classes; not-submitted attestation; /proc parsing; late-capture
 session guard. Offline only."""
+
 import asyncio
 import os
 import subprocess
-import threading
 import time
 from types import SimpleNamespace
 
@@ -13,16 +13,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
-import src.worker.agent as agent_mod
 from src.backends.claude_driver import ClaudeSDKClientDriver, _SDKSession
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
-    NODE, TOKEN, _ClientHTTP, _FakeBackend, _row, _run_one, _seed_session_turn, _seed_turn,
-    _spooled, _worker, db, real_claude,
+    NODE,
+    TOKEN,
+    _ClientHTTP,
+    _FakeBackend,
+    _row,
+    _run_one,
+    _seed_session_turn,
+    _seed_turn,
+    _spooled,
+    _worker,
+    db,
+    real_claude,
 )
 from tests.test_turn_queue_carrier_recovery import _claims, admin  # noqa: F401
 from tests.test_turn_queue_r2 import _managed_in_thread, _wait_query
 from tests.test_turn_queue_sdk_ownership import (
-    _FakeClient, _assistant, _emit_autonomous, _result, _start_fake_session,
+    _assistant,
+    _FakeClient,
+    _result,
+    _start_fake_session,
 )
 
 _END = object()
@@ -100,7 +112,9 @@ def test_R4_next_managed_turn_replaces_the_dead_session(monkeypatch):
 
     def fake_start(self):  # boot a fake-client loop instead of spawning a CLI
         booted = _start_fake_session(fresh_fake)
-        self.__dict__.update({k: v for k, v in booted.__dict__.items() if k not in ("session_key",)})
+        self.__dict__.update(
+            {k: v for k, v in booted.__dict__.items() if k not in ("session_key",)}
+        )
         started.append(self)
 
     monkeypatch.setattr(_SDKSession, "start", fake_start)
@@ -112,11 +126,14 @@ def test_R4_next_managed_turn_replaces_the_dead_session(monkeypatch):
     assert dead._reader_ended and not dead._closed
     drv = ClaudeSDKClientDriver()
     drv._sessions = {"sess-1": dead}
-    session = SimpleNamespace(session_id="sess-1", repo_path="/tmp", backend_session_id="n", effort=None)
+    session = SimpleNamespace(
+        session_id="sess-1", repo_path="/tmp", backend_session_id="n", effort=None
+    )
     try:
         new = drv._get_or_create(session, None, None, {})
         assert new is not dead and dead._closed is True and started == [new]
         from src.core.turn_liveness import turn_control
+
         assert new.send("second", turn=turn_control("u-second")).output == "SECOND OK"
     finally:
         for s in started:
@@ -142,7 +159,9 @@ def test_R4_flag_off_session_with_ended_reader_is_not_evicted(monkeypatch):
     time.sleep(0.3)
     drv = ClaudeSDKClientDriver()
     drv._sessions = {"sess-1": dead}
-    session = SimpleNamespace(session_id="sess-1", repo_path="/tmp", backend_session_id="n", effort=None)
+    session = SimpleNamespace(
+        session_id="sess-1", repo_path="/tmp", backend_session_id="n", effort=None
+    )
     try:
         assert drv._get_or_create(session, None, None, {}) is dead and dead._closed is False
     finally:
@@ -152,13 +171,18 @@ def test_R4_flag_off_session_with_ended_reader_is_not_evicted(monkeypatch):
 # =========================================================================== #
 # MINOR-1 — operator resolve is a real exit (CLI alive, prompt never echoed)
 # =========================================================================== #
-def test_R4_operator_resolution_frees_session_for_next_managed_turn(db, tmp_path, real_claude, admin, monkeypatch):
-    real_claude.fake.defer_echo = True          # the CLI never begins our turn
+def test_R4_operator_resolution_frees_session_for_next_managed_turn(
+    db, tmp_path, real_claude, admin, monkeypatch
+):
+    real_claude.fake.defer_echo = True  # the CLI never begins our turn
     # Inject the test clock at the carrier, which now owns turn limits.
     import src.core.turn_liveness as _tc
+
     _orig_tc = _tc.turn_control
     _stall = {"s": 0.3}
-    monkeypatch.setattr(_tc, "turn_control", lambda u, **kw: _orig_tc(u, stall_override=_stall["s"], **kw))
+    monkeypatch.setattr(
+        _tc, "turn_control", lambda u, **kw: _orig_tc(u, stall_override=_stall["s"], **kw)
+    )
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
     w._backends = {"claude": real_claude.backend}
@@ -168,14 +192,23 @@ def test_R4_operator_resolution_frees_session_for_next_managed_turn(db, tmp_path
     assert _row(db, "t-1")["status"] == "recovery_required"
     assert real_claude.sess.is_quiescent() is False  # still owed by the (alive) CLI
     api, ah = admin
-    assert api.post("/api/turn-requests/t-1/resolve-recovery",
-                    json={"decision": "failed", "acknowledge_uncertain": True}, headers=ah).status_code == 200
-    asyncio.run(w._reconcile_managed_claims())       # learns the row is terminal (409)
+    assert (
+        api.post(
+            "/api/turn-requests/t-1/resolve-recovery",
+            json={"decision": "failed", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 200
+    )
+    asyncio.run(w._reconcile_managed_claims())  # learns the row is terminal (409)
     assert _claims(w) == []
     assert real_claude.sess.is_quiescent() is True, "operator resolution did not free the session"
     # Next managed turn on the same session succeeds.
     real_claude.fake.defer_echo = False
-    real_claude.fake.replies["next prompt"] = [_assistant("n", sid="n2"), _result("NEXT OK", sid="n2")]
+    real_claude.fake.replies["next prompt"] = [
+        _assistant("n", sid="n2"),
+        _result("NEXT OK", sid="n2"),
+    ]
     _stall["s"] = 5.0
     _seed_turn_for_session(db, "t-2", "sess-1", "next prompt")
     _run_one(w, "t-2")
@@ -184,11 +217,23 @@ def test_R4_operator_resolution_frees_session_for_next_managed_turn(db, tmp_path
 
 def _seed_turn_for_session(db, task_id, sid, prompt):
     db.enqueue_turn(
-        task_id=task_id, session_id=sid, backend="claude", action="resume_session",
-        payload={"task_id": task_id, "prompt": prompt,
-                 "session": {"session_id": sid, "backend": "claude", "repo_path": "",
-                             "backend_session_id": "native-prev"}},
-        turn_source="human", turn_kind="instruction", machine_id=NODE,
+        task_id=task_id,
+        session_id=sid,
+        backend="claude",
+        action="resume_session",
+        payload={
+            "task_id": task_id,
+            "prompt": prompt,
+            "session": {
+                "session_id": sid,
+                "backend": "claude",
+                "repo_path": "",
+                "backend_session_id": "native-prev",
+            },
+        },
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
     )
     db.activate_turn(task_id)
 
@@ -196,12 +241,22 @@ def _seed_turn_for_session(db, task_id, sid, prompt):
 # =========================================================================== #
 # MINOR-2 — only 409/404 are definitive for the held/recovery probe
 # =========================================================================== #
-@pytest.mark.parametrize("code,dropped", [(401, False), (403, False), (400, False), (404, True), (409, True)])
+@pytest.mark.parametrize(
+    "code,dropped", [(401, False), (403, False), (400, False), (404, True), (409, True)]
+)
 def test_R4_held_probe_refusal_classes(db, tmp_path, code, dropped):
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
-    w._claim_record("h-1", claim_token="tok-h", session_id="s", invoked=True, incarnation_id="old",
-                    backend="claude", recovery_acked=True, backend_identity={"pid": os.getpid()})
+    w._claim_record(
+        "h-1",
+        claim_token="tok-h",
+        session_id="s",
+        invoked=True,
+        incarnation_id="old",
+        backend="claude",
+        recovery_acked=True,
+        backend_identity={"pid": os.getpid()},
+    )
     http.faults["/tasks/h-1/enter-recovery"] = [code]
     asyncio.run(w._reconcile_managed_claims())
     assert ("h-1" not in _claims(w)) is dropped
@@ -210,7 +265,9 @@ def test_R4_held_probe_refusal_classes(db, tmp_path, code, dropped):
 # =========================================================================== #
 # MINOR-3 — deadline before submission ⇒ released as not-invoked (pending)
 # =========================================================================== #
-def test_R4_not_submitted_attestation_returns_turn_to_pending(db, tmp_path, real_claude, monkeypatch):
+def test_R4_not_submitted_attestation_returns_turn_to_pending(
+    db, tmp_path, real_claude, monkeypatch
+):
     sess = real_claude.sess
     real_orig = sess._submit_turn
 
@@ -221,6 +278,7 @@ def test_R4_not_submitted_attestation_returns_turn_to_pending(db, tmp_path, real
     monkeypatch.setattr(sess, "_submit_turn", slow_submit)
     # Inject the test clock at the carrier, which now owns turn limits.
     import src.core.turn_liveness as _tc
+
     _orig_tc = _tc.turn_control
     monkeypatch.setattr(_tc, "turn_control", lambda u, **kw: _orig_tc(u, stall_override=0.2, **kw))
     http = _ClientHTTP(TestClient(ts.app))
@@ -260,10 +318,25 @@ def test_R4_proc_stat_parse_survives_paren_in_process_name(tmp_path):
 
 def test_R4_late_capture_refuses_session_mismatch(db, tmp_path):
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
-    w._claim_record("t-x", claim_token="tok-x", session_id="sess-A", invoked=True,
-                    incarnation_id="i", backend="claude", turn_uuid="u-x")
-    outcome = SimpleNamespace(late_managed=True, managed_turn_uuid="u-x", output="o", is_error=False,
-                              error_text="", error_class="", backend_session_id="", raw_ndjson="")
+    w._claim_record(
+        "t-x",
+        claim_token="tok-x",
+        session_id="sess-A",
+        invoked=True,
+        incarnation_id="i",
+        backend="claude",
+        turn_uuid="u-x",
+    )
+    outcome = SimpleNamespace(
+        late_managed=True,
+        managed_turn_uuid="u-x",
+        output="o",
+        is_error=False,
+        error_text="",
+        error_class="",
+        backend_session_id="",
+        raw_ndjson="",
+    )
     assert w._capture_late_managed_result("sess-B", outcome) is False
     assert _spooled(w) == []
     assert w._capture_late_managed_result("sess-A", outcome) is True

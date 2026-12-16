@@ -15,6 +15,7 @@ DB and the worker registered/deregistered — i.e. the daemon wiring works.
 Run:  python scripts/test_worker_loopback.py
 Exits non-zero on failure.
 """
+
 import json
 import os
 import signal
@@ -64,18 +65,26 @@ def main() -> int:
     base_env["AI_TEAM_TEST_MODE"] = "1"
 
     worker_env = dict(base_env)
-    worker_env.update({
-        "WORKER_NODE_ID": NODE_ID,
-        "WORKER_TOKEN": TOKEN,
-        "WORKER_TAILSCALE_IP": "127.0.0.1",
-        "WORKER_API_PORT": str(PORT_NUDGE),
-        "CONTROLLER_URL": f"http://127.0.0.1:{PORT_SERVER}",
-        "WORKER_BACKENDS": "claude,opencode",
-        "WORKER_MAX_CONCURRENT": "1",
-    })
+    worker_env.update(
+        {
+            "WORKER_NODE_ID": NODE_ID,
+            "WORKER_TOKEN": TOKEN,
+            "WORKER_TAILSCALE_IP": "127.0.0.1",
+            "WORKER_API_PORT": str(PORT_NUDGE),
+            "CONTROLLER_URL": f"http://127.0.0.1:{PORT_SERVER}",
+            "WORKER_BACKENDS": "claude,opencode",
+            "WORKER_MAX_CONCURRENT": "1",
+        }
+    )
 
-    server = subprocess.Popen([sys.executable, "server_main.py"], cwd=ROOT, env=base_env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    server = subprocess.Popen(
+        [sys.executable, "server_main.py"],
+        cwd=ROOT,
+        env=base_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
     worker = None
     failures = []
     try:
@@ -90,23 +99,37 @@ def main() -> int:
         # poll filter) pointed at a NON-git temp dir -> opencode rejects the
         # non-repo cwd and fails fast & free, no paid CLI invoked.
         import sqlite3
+
         norepo = os.path.join(tmp, "norepo")
         os.makedirs(norepo, exist_ok=True)
         conn = sqlite3.connect(db_path)
         conn.execute(
             "INSERT INTO mesh_tasks (id, session_id, machine_id, backend, action, payload, status, created_at, updated_at) "
             "VALUES (?,?,?,?,?,?, 'pending', ?, ?)",
-            ("task_loopback", "sess_loop", NODE_ID, "opencode", "run_oneoff",
-             json.dumps({"prompt": "noop", "metadata": {"cwd": norepo}}),
-             "2026-01-01T00:00:00", "2026-01-01T00:00:00"),
+            (
+                "task_loopback",
+                "sess_loop",
+                NODE_ID,
+                "opencode",
+                "run_oneoff",
+                json.dumps({"prompt": "noop", "metadata": {"cwd": norepo}}),
+                "2026-01-01T00:00:00",
+                "2026-01-01T00:00:00",
+            ),
         )
         conn.commit()
         conn.close()
         print("[ok] injected pending task")
 
         # Start the real worker daemon.
-        worker = subprocess.Popen([sys.executable, "worker_main.py"], cwd=ROOT, env=worker_env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        worker = subprocess.Popen(
+            [sys.executable, "worker_main.py"],
+            cwd=ROOT,
+            env=worker_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
 
         # Wait for the worker to register.
         registered = False
@@ -115,7 +138,8 @@ def main() -> int:
             try:
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{PORT_SERVER}/nodes",
-                    headers={"Authorization": f"Bearer {TOKEN}"})
+                    headers={"Authorization": f"Bearer {TOKEN}"},
+                )
                 lst = json.loads(urllib.request.urlopen(req, timeout=5).read())
                 if any(n["node_id"] == NODE_ID for n in lst):
                     registered = True
@@ -131,15 +155,18 @@ def main() -> int:
         terminal = None
         for _ in range(30):
             conn = sqlite3.connect(db_path)
-            row = conn.execute("SELECT status, error, claimed_by FROM mesh_tasks WHERE id=?",
-                               ("task_loopback",)).fetchone()
+            row = conn.execute(
+                "SELECT status, error, claimed_by FROM mesh_tasks WHERE id=?", ("task_loopback",)
+            ).fetchone()
             conn.close()
             if row and row[0] in ("completed", "failed", "failed_node_offline"):
                 terminal = row
                 break
             time.sleep(0.5)
         if terminal:
-            print(f"[ok] task terminal: status={terminal[0]} claimed_by={terminal[2]} error={terminal[1]!r}")
+            print(
+                f"[ok] task terminal: status={terminal[0]} claimed_by={terminal[2]} error={terminal[1]!r}"
+            )
             if terminal[2] != NODE_ID:
                 failures.append(f"task not claimed by worker (claimed_by={terminal[2]})")
             # Either terminal state proves the pipeline ran; we just need the
@@ -149,8 +176,9 @@ def main() -> int:
             print("[FAIL] task never reached terminal state")
 
         # SIGTERM -> drain -> deregister.
-        worker.send_signal(signal.SIGTERM if os.name != "nt" else signal.CTRL_BREAK_EVENT) \
-            if False else worker.terminate()
+        worker.send_signal(
+            signal.SIGTERM if os.name != "nt" else signal.CTRL_BREAK_EVENT
+        ) if False else worker.terminate()
         try:
             worker.wait(timeout=40)
         except subprocess.TimeoutExpired:

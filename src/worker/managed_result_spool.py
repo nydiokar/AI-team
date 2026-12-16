@@ -21,27 +21,28 @@ This module is deliberately transport-free: it knows nothing about HTTP. The
 worker reserves an envelope allowance before start, spools before POST, and calls
 :meth:`prune_on_receipt` only with a receipt it has independently parsed.
 """
+
 from __future__ import annotations
 
-import json
+import builtins
 import hashlib
+import json
 import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-from collections.abc import Iterator
-import builtins
+from typing import Any
 
 logger = logging.getLogger("worker.managed_result_spool")
 
 # --- bounds (design §6) --------------------------------------------------- #
-MAX_ENVELOPE_BYTES = 8 * 1024 * 1024          # 8 MiB per serialized result
-MAX_RETAINED_BYTES = 128 * 1024 * 1024        # 128 MiB retained per carrier
-MAX_CONCURRENT_DELIVERIES = 2                  # informational; caller enforces
-MAX_DEAD_LETTERS = 256                         # m3: bounded dead-letter count
+MAX_ENVELOPE_BYTES = 8 * 1024 * 1024  # 8 MiB per serialized result
+MAX_RETAINED_BYTES = 128 * 1024 * 1024  # 128 MiB retained per carrier
+MAX_CONCURRENT_DELIVERIES = 2  # informational; caller enforces
+MAX_DEAD_LETTERS = 256  # m3: bounded dead-letter count
 MAX_OVERSIZE_ARTIFACT_BYTES = 128 * 1024 * 1024
 
 # Validated identifier syntax for spool paths — reject anything that could
@@ -172,7 +173,10 @@ class ManagedResultSpool:
             pass
 
     def _path(self, task_id: str, claim_token: str) -> Path:
-        return self.dir / f"{_validate_id('task_id', task_id)}.{_validate_id('claim_token', claim_token)}.json"
+        return (
+            self.dir
+            / f"{_validate_id('task_id', task_id)}.{_validate_id('claim_token', claim_token)}.json"
+        )
 
     @property
     def dead_dir(self) -> Path:
@@ -232,7 +236,8 @@ class ManagedResultSpool:
                 return False
             os.replace(src, self.dead_dir / src.name)
             _atomic_write_json(
-                self.dead_dir, self.dead_dir / (src.name + ".reason"),
+                self.dead_dir,
+                self.dead_dir / (src.name + ".reason"),
                 {"task_id": task_id, "reason": (reason or "")[:500]},
             )
             _fsync_dir(self.dir)
@@ -258,7 +263,9 @@ class ManagedResultSpool:
         key = (task_id, claim_token)
         if key in self._reserved:
             # Idempotent for the same attempt (a repeated start of one claim).
-            return SpoolReservation(task_id=task_id, claim_token=claim_token, nbytes=self._reserved[key])
+            return SpoolReservation(
+                task_id=task_id, claim_token=claim_token, nbytes=self._reserved[key]
+            )
         # Reserve against the retained footprint PLUS every outstanding
         # reservation plus this envelope.
         outstanding = sum(self._reserved.values())
@@ -322,7 +329,10 @@ class ManagedResultSpool:
         return final
 
     def preserve_oversize(
-        self, task_id: str, claim_token: str, envelope: dict[str, Any],
+        self,
+        task_id: str,
+        claim_token: str,
+        envelope: dict[str, Any],
     ) -> Path:
         """Keep the complete result for operator recovery when it cannot be POSTed.
 
@@ -361,7 +371,9 @@ class ManagedResultSpool:
             self._evict_resolved_oversize(artifact_dir)
             return final
         except (OSError, TypeError, ValueError) as exc:
-            raise ResultSpoolError(f"failed to preserve oversize result for {task_id}: {exc}") from exc
+            raise ResultSpoolError(
+                f"failed to preserve oversize result for {task_id}: {exc}"
+            ) from exc
         finally:
             if tmp is not None and os.path.exists(tmp):
                 try:
@@ -391,14 +403,17 @@ class ManagedResultSpool:
         except FileNotFoundError:
             return False
         except OSError as exc:
-            raise ResultSpoolError(f"failed to resolve oversize artifact {path.name}: {exc}") from exc
+            raise ResultSpoolError(
+                f"failed to resolve oversize artifact {path.name}: {exc}"
+            ) from exc
         return True
 
     def _evict_resolved_oversize(self, artifact_dir: Path) -> None:
         """Keep the whole oversize dir within ``MAX_OVERSIZE_ARTIFACT_BYTES`` by
         dropping RESOLVED artifacts oldest-first (unresolved ones never)."""
         resolved: list[Path] = sorted(
-            artifact_dir.glob("*.json.resolved"), key=lambda p: p.stat().st_mtime,
+            artifact_dir.glob("*.json.resolved"),
+            key=lambda p: p.stat().st_mtime,
         )
         total: int = sum(p.stat().st_size for p in artifact_dir.iterdir() if p.is_file())
         for old in resolved:
@@ -466,9 +481,7 @@ class ManagedResultSpool:
             out.append(item)
         return out
 
-    def iter_spooled(
-        self, after: str | None = None
-    ) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    def iter_spooled(self, after: str | None = None) -> Iterator[tuple[str, str, dict[str, Any]]]:
         """[A82 Stage 7] Lazily yield ``(task_id, claim_token, envelope)``, one
         file read per step — a full pass (boot replay) holds one envelope at a
         time, never the whole retained budget."""
@@ -530,7 +543,9 @@ class ManagedClaimStore:
         except OSError:
             logger.warning("event=managed_claim_remove_failed task_id=%s", task_id)
 
-    def list(self, limit: int | None = None, after: str | None = None) -> builtins.list[dict[str, Any]]:
+    def list(
+        self, limit: int | None = None, after: str | None = None
+    ) -> builtins.list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         if not self.dir.exists():
             return out

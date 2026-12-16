@@ -5,27 +5,44 @@ Adopts the A87 adversarial probes (P1-P6b, originally written to FAIL on
 blocker/major/minor fixes they exposed. Offline only: fake SDK client,
 in-process TestClient, file-backed temp SQLite. No real Claude/Codex.
 """
+
 import asyncio
 import json
-import os
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
 import src.worker.agent as agent_mod
-from src.control.db import MeshDB
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
-    NODE, NOW, TOKEN, _ClientHTTP, _FakeBackend, _RecordingHTTP, _row, _run_one,
-    _seed_session_turn, _seed_turn, _sess, _spooled, _worker, _register_node,
-    db, real_claude,
+    NODE,
+    NOW,
+    TOKEN,
+    _ClientHTTP,
+    _FakeBackend,
+    _RecordingHTTP,
+    _register_node,
+    _row,
+    _run_one,
+    _seed_session_turn,
+    _seed_turn,
+    _sess,
+    _spooled,
+    _worker,
+    db,
+    real_claude,
 )
 from tests.test_turn_queue_sdk_ownership import (
-    _FakeClient, _assistant, _emit_autonomous, _result, _start_fake_session,
-    _task_notification, _task_updated,
+    _assistant,
+    _emit_autonomous,
+    _FakeClient,
+    _result,
+    _start_fake_session,
+    _task_notification,
+    _task_updated,
 )
 
 H = {"Authorization": f"Bearer {TOKEN}"}
@@ -71,19 +88,23 @@ def test_P1_control_rows_bypass_slots_while_work_stays_bounded(tmp_path):
     close/cancel controls remain schedulable when the work slots are full."""
     w = _worker(tmp_path, None, managed=False)
     w.cfg.max_concurrent = 1
-    rows = [{"id": "turn-waiting", "action": "resume_session"},
-            {"id": "close-1", "action": "close_session", "session_id": "s"},
-            {"id": "cancel-1", "action": "cancel_codex"}]
+    rows = [
+        {"id": "turn-waiting", "action": "resume_session"},
+        {"id": "close-1", "action": "close_session", "session_id": "s"},
+        {"id": "cancel-1", "action": "cancel_codex"},
+    ]
     assert _poll_once(w, rows) == ["close-1", "cancel-1"]
 
 
 def test_P1b_flag_on_capacity_gate_exempts_control_rows(tmp_path):
     w = _worker(tmp_path, _RecordingHTTP(), managed=True)
     w.cfg.max_concurrent = 1
-    rows = [{"id": "turn-waiting", "action": "resume_session"},   # dedup
-            {"id": "turn-new", "action": "resume_session"},       # capacity-gated
-            {"id": "close-1", "action": "close_session", "session_id": "s"},
-            {"id": "cancel-1", "action": "cancel_codex"}]
+    rows = [
+        {"id": "turn-waiting", "action": "resume_session"},  # dedup
+        {"id": "turn-new", "action": "resume_session"},  # capacity-gated
+        {"id": "close-1", "action": "close_session", "session_id": "s"},
+        {"id": "cancel-1", "action": "cancel_codex"},
+    ]
     assert _poll_once(w, rows) == ["close-1", "cancel-1"]
 
 
@@ -134,12 +155,18 @@ def test_P2b_start_never_confirmed_releases_with_not_invoked_attestation(db, tmp
     row = _row(db, "t-2")
     assert backend.rows == []
     assert row["status"] == "pending", "started-but-never-invoked turn must return to pending"
-    assert row["claim_token"] is None and row["claim_incarnation"] is None and row["started_at"] is None
+    assert (
+        row["claim_token"] is None
+        and row["claim_incarnation"] is None
+        and row["started_at"] is None
+    )
     assert json.loads(row["payload"])["prompt"] == "keep me"
     assert _claims(w) == []
 
 
-def test_P2c_unreachable_release_keeps_token_durably_then_reconciler_releases(db, tmp_path, monkeypatch):
+def test_P2c_unreachable_release_keeps_token_durably_then_reconciler_releases(
+    db, tmp_path, monkeypatch
+):
     monkeypatch.setattr(agent_mod, "_execute_task", _FakeBackend())
     client = TestClient(ts.app)
     http = _LoseStart(client, lose=99, lose_release=1)
@@ -176,10 +203,19 @@ def dead_process_identity() -> dict[str, Any]:
 
 
 def _crashing_backend(ident: dict[str, Any] = None):
-    async def run(task_row, backends, http=None, telemetry_sink=None, node_id="", ownership=None, on_process=None):
+    async def run(
+        task_row,
+        backends,
+        http=None,
+        telemetry_sink=None,
+        node_id="",
+        ownership=None,
+        on_process=None,
+    ):
         if on_process is not None:
             on_process(ident if ident is not None else dead_process_identity())  # the backend child
         raise _Crash("worker process died mid-turn")
+
     return run
 
 
@@ -242,6 +278,7 @@ def test_B2b_crash_before_invoke_returns_turn_to_pending_at_boot(db, tmp_path, m
     async def crash_after_start():
         rows = await w1._fetch_pending()
         assert await w1._claim_and_start_managed("t-5") is not None  # started, not invoked
+
     asyncio.run(crash_after_start())
     assert _row(db, "t-5")["status"] == "running"
     w2 = _worker(tmp_path, _ClientHTTP(client), incarnation="inc-new")
@@ -251,12 +288,19 @@ def test_B2b_crash_before_invoke_returns_turn_to_pending_at_boot(db, tmp_path, m
     assert backend.rows == []
 
 
-def test_B2c_enter_recovery_retried_until_acked_then_resolved_by_quiescence(db, tmp_path, monkeypatch):
+def test_B2c_enter_recovery_retried_until_acked_then_resolved_by_quiescence(
+    db, tmp_path, monkeypatch
+):
     class _Uncertain(_FakeBackend):
         async def __call__(self, *a, **k):
             await super().__call__(*a, **k)
-            return {"success": False, "output": "", "errors": ["uncorrelated"],
-                    "error_class": "recovery_required", "execution_time": 0.0}
+            return {
+                "success": False,
+                "output": "",
+                "errors": ["uncorrelated"],
+                "error_class": "recovery_required",
+                "execution_time": 0.0,
+            }
 
     monkeypatch.setattr(agent_mod, "_execute_task", _Uncertain())
     http = _ClientHTTP(TestClient(ts.app))
@@ -276,8 +320,13 @@ def test_B2c_enter_recovery_retried_until_acked_then_resolved_by_quiescence(db, 
 def test_B2d_recovery_held_while_backend_not_quiescent(db, tmp_path, monkeypatch):
     class _Uncertain(_FakeBackend):
         async def __call__(self, *a, **k):
-            return {"success": False, "output": "", "errors": ["deadline"],
-                    "error_class": "recovery_required", "execution_time": 0.0}
+            return {
+                "success": False,
+                "output": "",
+                "errors": ["deadline"],
+                "error_class": "recovery_required",
+                "execution_time": 0.0,
+            }
 
     monkeypatch.setattr(agent_mod, "_execute_task", _Uncertain())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
@@ -287,7 +336,12 @@ def test_B2d_recovery_held_while_backend_not_quiescent(db, tmp_path, monkeypatch
     assert asyncio.run(w._reconcile_managed_claims()) == 0
     assert _row(db, "t-7")["status"] == "recovery_required"
     assert _claims(w) == ["t-7"]
-    assert w._managed_shutdown_release_ok({"id": "t-7", "queue_protocol": 1, "status": "recovery_required"}) is False
+    assert (
+        w._managed_shutdown_release_ok(
+            {"id": "t-7", "queue_protocol": 1, "status": "recovery_required"}
+        )
+        is False
+    )
 
 
 # =========================================================================== #
@@ -298,14 +352,25 @@ def admin(monkeypatch):
     from src.control import control_api
 
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "admin-tok")
-    return TestClient(control_api.build_control_api(object())), {"Authorization": "Bearer admin-tok"}
+    return TestClient(control_api.build_control_api(object())), {
+        "Authorization": "Bearer admin-tok"
+    }
 
 
 def _claim(client, tid, start=True):
     _register_node(client)
-    tok = client.post(f"/tasks/{tid}/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=H).json()["claim_token"]
+    tok = client.post(
+        f"/tasks/{tid}/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=H
+    ).json()["claim_token"]
     if start:
-        assert client.post(f"/tasks/{tid}/start-managed", json={"node_id": NODE, "claim_token": tok, "incarnation_id": "i"}, headers=H).status_code == 200
+        assert (
+            client.post(
+                f"/tasks/{tid}/start-managed",
+                json={"node_id": NODE, "claim_token": tok, "incarnation_id": "i"},
+                headers=H,
+            ).status_code
+            == 200
+        )
     return tok
 
 
@@ -316,27 +381,73 @@ def test_B2e_operator_resolve_route_exits_every_held_state(db, admin):
     # No auth ⇒ 401.
     assert api.post(url.format("x"), json={"decision": "failed"}).status_code == 401
     # claimed (never started) ⇒ requeue only.
-    _seed_turn(db, "o-1", "so-1"); _claim(c, "o-1", start=False)
-    assert api.post(url.format("o-1"), json={"decision": "failed", "acknowledge_uncertain": True}, headers=ah).status_code == 409
+    _seed_turn(db, "o-1", "so-1")
+    _claim(c, "o-1", start=False)
+    assert (
+        api.post(
+            url.format("o-1"),
+            json={"decision": "failed", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 409
+    )
     r = api.post(url.format("o-1"), json={"decision": "requeue"}, headers=ah)
-    assert r.status_code == 200 and _row(db, "o-1")["status"] == "pending" and _row(db, "o-1")["claim_token"] is None
+    assert (
+        r.status_code == 200
+        and _row(db, "o-1")["status"] == "pending"
+        and _row(db, "o-1")["claim_token"] is None
+    )
     # running ⇒ acknowledgement required; never requeue; never completed.
-    _seed_turn(db, "o-2", "so-2"); _claim(c, "o-2")
+    _seed_turn(db, "o-2", "so-2")
+    _claim(c, "o-2")
     assert api.post(url.format("o-2"), json={"decision": "failed"}, headers=ah).status_code == 409
-    assert api.post(url.format("o-2"), json={"decision": "requeue", "acknowledge_uncertain": True}, headers=ah).status_code == 409
-    assert api.post(url.format("o-2"), json={"decision": "completed", "acknowledge_uncertain": True}, headers=ah).status_code == 422
-    r = api.post(url.format("o-2"), json={"decision": "failed", "acknowledge_uncertain": True, "note": "box died"}, headers=ah)
+    assert (
+        api.post(
+            url.format("o-2"),
+            json={"decision": "requeue", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 409
+    )
+    assert (
+        api.post(
+            url.format("o-2"),
+            json={"decision": "completed", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 422
+    )
+    r = api.post(
+        url.format("o-2"),
+        json={"decision": "failed", "acknowledge_uncertain": True, "note": "box died"},
+        headers=ah,
+    )
     assert r.status_code == 200
     row = _row(db, "o-2")
     assert row["status"] == "failed" and "operator" in row["error"] and "box died" in row["error"]
     assert db.get_active_turn("so-2") is None
     # recovery_required ⇒ cancelled.
-    _seed_turn(db, "o-3", "so-3"); tok = _claim(c, "o-3")
+    _seed_turn(db, "o-3", "so-3")
+    tok = _claim(c, "o-3")
     assert db.enter_recovery("o-3", tok, reason="x")
-    assert api.post(url.format("o-3"), json={"decision": "cancelled", "acknowledge_uncertain": True}, headers=ah).status_code == 200
+    assert (
+        api.post(
+            url.format("o-3"),
+            json={"decision": "cancelled", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 200
+    )
     assert _row(db, "o-3")["status"] == "cancelled"
     # Terminal / pending ⇒ nothing to resolve.
-    assert api.post(url.format("o-3"), json={"decision": "failed", "acknowledge_uncertain": True}, headers=ah).status_code == 409
+    assert (
+        api.post(
+            url.format("o-3"),
+            json={"decision": "failed", "acknowledge_uncertain": True},
+            headers=ah,
+        ).status_code
+        == 409
+    )
     assert "claim_token" not in r.text
 
 
@@ -345,12 +456,37 @@ def test_B2f_quiescence_evidence_must_be_verifiable(db):
     _seed_turn(db, "q-1", "sq-1")
     tok = _claim(c, "q-1")  # claim incarnation "i"; registered incarnation is NODE's register
     assert db.enter_recovery("q-1", tok, reason="x")
-    base = {"node_id": NODE, "claim_token": tok, "quiescent": True, "terminal": True, "terminal_status": "failed"}
+    base = {
+        "node_id": NODE,
+        "claim_token": tok,
+        "quiescent": True,
+        "terminal": True,
+        "terminal_status": "failed",
+    }
     # backend_quiescent from an incarnation that is not the claim's ⇒ refused.
-    assert c.post("/tasks/q-1/quiescence", json={**base, "stop_evidence": "backend_quiescent", "observer_incarnation": "zzz"}, headers=H).status_code == 409
+    assert (
+        c.post(
+            "/tasks/q-1/quiescence",
+            json={**base, "stop_evidence": "backend_quiescent", "observer_incarnation": "zzz"},
+            headers=H,
+        ).status_code
+        == 409
+    )
     # carrier_restarted claimed by the SAME incarnation that holds the claim ⇒ refused.
-    assert c.post("/tasks/q-1/quiescence", json={**base, "stop_evidence": "carrier_restarted", "observer_incarnation": "i"}, headers=H).status_code == 409
-    assert c.post("/tasks/q-1/quiescence", json={**base, "stop_evidence": "made_up"}, headers=H).status_code == 409
+    assert (
+        c.post(
+            "/tasks/q-1/quiescence",
+            json={**base, "stop_evidence": "carrier_restarted", "observer_incarnation": "i"},
+            headers=H,
+        ).status_code
+        == 409
+    )
+    assert (
+        c.post(
+            "/tasks/q-1/quiescence", json={**base, "stop_evidence": "made_up"}, headers=H
+        ).status_code
+        == 409
+    )
     assert _row(db, "q-1")["status"] == "recovery_required"
 
 
@@ -358,7 +494,7 @@ def test_B2f_quiescence_evidence_must_be_verifiable(db):
 # P3 / M2 — non-quiescent session: released BEFORE start, prompt preserved
 # =========================================================================== #
 def test_P3_not_quiescent_session_releases_before_start_and_runs_later(db, tmp_path, real_claude):
-    real_claude.sess._bg_task_status["bg-1"] = "running"   # previous turn's background job
+    real_claude.sess._bg_task_status["bg-1"] = "running"  # previous turn's background job
     real_claude.fake.replies["user prompt"] = [_assistant("x", sid="n-3"), _result("y", sid="n-3")]
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
@@ -380,8 +516,13 @@ def test_P3b_conflict_detected_at_loop_reservation_returns_to_pending(db, tmp_pa
     class _Conflict(_FakeBackend):
         async def __call__(self, *a, **k):
             await super().__call__(*a, **k)
-            return {"success": False, "output": "", "errors": ["not quiescent"],
-                    "error_class": "managed_conflict", "execution_time": 0.0}
+            return {
+                "success": False,
+                "output": "",
+                "errors": ["not quiescent"],
+                "error_class": "managed_conflict",
+                "execution_time": 0.0,
+            }
 
     monkeypatch.setattr(agent_mod, "_execute_task", _Conflict())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
@@ -418,6 +559,7 @@ def test_P4_managed_deadline_late_reply_reaches_sink_as_late_managed():
 
 def test_P4b_late_reply_completes_the_held_turn_via_carrier(db, tmp_path, real_claude, monkeypatch):
     import src.core.turn_liveness as _tc
+
     _orig_tc = _tc.turn_control
     monkeypatch.setattr(_tc, "turn_control", lambda u, **kw: _orig_tc(u, stall_override=0.3, **kw))
     http = _ClientHTTP(TestClient(ts.app))
@@ -431,8 +573,12 @@ def test_P4b_late_reply_completes_the_held_turn_via_carrier(db, tmp_path, real_c
     assert _row(db, "t-9")["status"] == "recovery_required"
     # Reconciler must NOT resolve while the late reply is still owed.
     assert asyncio.run(w._reconcile_managed_claims()) == 0
-    _emit_autonomous(real_claude.sess, real_claude.fake, _assistant("late", sid="native-late"),
-                     _result("LATE ANSWER", sid="native-late"))
+    _emit_autonomous(
+        real_claude.sess,
+        real_claude.fake,
+        _assistant("late", sid="native-late"),
+        _result("LATE ANSWER", sid="native-late"),
+    )
     # The late reply is spooled by the session's background reader thread: wait
     # for it (bounded) instead of a fixed sleep, which flakes under parallel load.
     deadline = time.monotonic() + 10.0
@@ -461,12 +607,15 @@ def test_P5_autonomous_continuation_not_served_as_managed_reply():
     proactive: list[str] = []
     sess._on_proactive = lambda k, o: proactive.append(o.output)
     try:
-        _emit_autonomous(sess, fake, _task_updated("bg", "running"), _task_notification("bg", "completed"))
+        _emit_autonomous(
+            sess, fake, _task_updated("bg", "running"), _task_notification("bg", "completed")
+        )
         time.sleep(0.1)
         out: dict[str, Any] = {}
 
         def run():
             out["o"] = sess.send("user prompt", turn=turn_control("u-p5"))
+
         t = threading.Thread(target=run)
         t.start()
         time.sleep(0.1)
@@ -490,11 +639,16 @@ def test_P6_legacy_result_route_refuses_managed_running_row(db):
     c = TestClient(ts.app)
     _seed_turn(db, "t-6", "sess-6")
     tok = _claim(c, "t-6")
-    r = c.post("/tasks/t-6/result", json={"node_id": NODE, "success": True, "output": "forged"}, headers=H)
+    r = c.post(
+        "/tasks/t-6/result", json={"node_id": NODE, "success": True, "output": "forged"}, headers=H
+    )
     assert r.status_code == 409
     assert _row(db, "t-6")["status"] == "running"
     assert db.enter_recovery("t-6", tok, reason="x")
-    assert c.post("/tasks/t-6/result", json={"node_id": NODE, "success": False}, headers=H).status_code == 409
+    assert (
+        c.post("/tasks/t-6/result", json={"node_id": NODE, "success": False}, headers=H).status_code
+        == 409
+    )
     assert _row(db, "t-6")["status"] == "recovery_required"
     assert c.post("/tasks/t-6/release", json={"node_id": NODE}, headers=H).status_code == 409
 
@@ -513,13 +667,28 @@ def test_P6c_legacy_db_helpers_are_fenced_and_legacy_claim_has_no_token(db):
     tok = _claim(c, "t-8", start=False)
     assert db.release_task("t-8", NODE) is False
     assert db.release_node_claims(NODE) == []
-    assert all(r["id"] != "t-8" for r in db.list_stale_claims(lease_sec=-1, live_state_max_age_sec=0, active_task_max_runtime_sec=0))
+    assert all(
+        r["id"] != "t-8"
+        for r in db.list_stale_claims(
+            lease_sec=-1, live_state_max_age_sec=0, active_task_max_runtime_sec=0
+        )
+    )
     db.fail_task("t-8", "reaper")
     assert _row(db, "t-8")["status"] == "claimed" and _row(db, "t-8")["claim_token"] == tok
     # Legacy claim response never carries a claim_token key.
     from src.core.interfaces import Session, SessionStatus
-    db.upsert_session(Session(session_id="sl", backend="claude", repo_path="", status=SessionStatus.IDLE,
-                              created_at=NOW, updated_at=NOW, machine_id=NODE))
+
+    db.upsert_session(
+        Session(
+            session_id="sl",
+            backend="claude",
+            repo_path="",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
     db.enqueue_task("leg", "sl", NODE, "claude", "run_oneoff", {"prompt": "p"})
     r = c.post("/tasks/leg/claim", json={"node_id": NODE}, headers=H)
     assert r.status_code == 200 and "claim_token" not in r.json()["task"]
@@ -533,8 +702,17 @@ def test_m2_result_and_quiescence_bodies_capped_and_strict(db):
     _seed_turn(db, "m-2", "sm-2")
     tok = _claim(c, "m-2")
     base = {"node_id": NODE, "claim_token": tok, "success": True, "output": "ok"}
-    assert c.post("/tasks/m-2/result-managed", json={**base, "evil": 1}, headers=H).status_code == 422
-    assert c.post("/tasks/m-2/quiescence", json={"node_id": NODE, "claim_token": tok, "evil": 1}, headers=H).status_code == 422
+    assert (
+        c.post("/tasks/m-2/result-managed", json={**base, "evil": 1}, headers=H).status_code == 422
+    )
+    assert (
+        c.post(
+            "/tasks/m-2/quiescence",
+            json={"node_id": NODE, "claim_token": tok, "evil": 1},
+            headers=H,
+        ).status_code
+        == 422
+    )
     big = {**base, "output": "x" * (ts._MANAGED_BODY_MAX_BYTES + 1)}
     r = c.post("/tasks/m-2/result-managed", json=big, headers=H)
     assert r.status_code == 413 and r.json()["detail"]["reason"] == "payload_too_large"
@@ -571,14 +749,22 @@ def test_m4_orphan_tmp_files_cleaned_at_boot(tmp_path):
     assert not list(w._claim_store.dir.glob(".spool-*.tmp"))
 
 
-def test_m5_permanent_carrier_keeps_lazy_durable_state_across_reinitialization(tmp_path, monkeypatch):
+def test_m5_permanent_carrier_keeps_lazy_durable_state_across_reinitialization(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("WORKER_STATE_DIR", str(tmp_path / "state"))
     w = _worker(tmp_path, None, managed=False)
     w._init_managed_state()
     assert w._result_spool is not None and w._claim_store is not None
     assert not (tmp_path / "state").exists(), "empty spool storage stays lazy"
-    w._claim_record("restore", claim_token="tok", session_id="s", invoked=False,
-                    incarnation_id="old", backend="claude")
+    w._claim_record(
+        "restore",
+        claim_token="tok",
+        session_id="s",
+        invoked=False,
+        incarnation_id="old",
+        backend="claude",
+    )
     w._init_managed_state()
     assert w._result_spool is not None and w._claim_store is not None
     assert w._claim_store.get("restore")["claim_token"] == "tok"

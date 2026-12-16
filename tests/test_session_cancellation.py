@@ -1,4 +1,5 @@
 """Gateway stateless cancellation reaches the exact native turn before returning."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,10 +15,16 @@ from src.orchestrator import TaskOrchestrator
 
 def _task(task_id: str, *, timeout_sec: int) -> Task:
     return Task(
-        id=task_id, type=TaskType.ANALYZE, priority=TaskPriority.MEDIUM,
-        status=TaskStatus.PENDING, created=datetime.now().isoformat(),
-        title="Stateless work", target_files=[], prompt="Do work",
-        success_criteria=[], context="",
+        id=task_id,
+        type=TaskType.ANALYZE,
+        priority=TaskPriority.MEDIUM,
+        status=TaskStatus.PENDING,
+        created=datetime.now().isoformat(),
+        title="Stateless work",
+        target_files=[],
+        prompt="Do work",
+        success_criteria=[],
+        context="",
         metadata={"backend": "codex", "timeout_sec": timeout_sec},
     )
 

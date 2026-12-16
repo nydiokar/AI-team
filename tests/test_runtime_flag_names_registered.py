@@ -6,6 +6,7 @@ that was removed from ``RUNTIME_FLAG_DEFINITIONS`` — which is exactly what a
 rollout-flag retirement risks (delete the definition, miss one caller → runtime
 crash on a rarely-hit path). This test turns that into a test-time failure.
 """
+
 from __future__ import annotations
 
 import re
@@ -39,7 +40,6 @@ def test_scan_finds_registry_reads() -> None:
 
 def test_every_flag_read_is_registered() -> None:
     unknown: dict[str, list[str]] = {
-        name: files for name, files in _flag_reads().items()
-        if name not in RUNTIME_FLAG_DEFINITIONS
+        name: files for name, files in _flag_reads().items() if name not in RUNTIME_FLAG_DEFINITIONS
     }
     assert not unknown, f"flag reads with no RUNTIME_FLAG_DEFINITIONS entry: {unknown}"

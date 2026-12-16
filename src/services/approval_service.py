@@ -26,16 +26,17 @@ Separation of concerns
 - The DISPATCH callback is INJECTED (no orchestrator import) so there is no import
   cycle; the orchestrator/control layer wires "on approve, do X".
 """
+
 from __future__ import annotations
 
+import builtins
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
-import builtins
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +105,20 @@ class ApprovalService:
         # truth for the event name + correlation).
         if session_id:
             self._workflow.approval_requested(
-                session_id=session_id, action=action,
-                task_id=task_id, requested_by=requested_by,
+                session_id=session_id,
+                action=action,
+                task_id=task_id,
+                requested_by=requested_by,
             )
         # [A29] Record the approval on the case substrate (deferred A26 seam):
         # link approval→flow + append `approval.requested`. Best-effort/isolated
         # and flag-guarded — it can NEVER affect the approval gate itself.
         self._record_approval_flow(
-            approval_id=approval_id, task_id=task_id, case_id=case_id,
-            event_type="approval.requested", actor="system",
+            approval_id=approval_id,
+            task_id=task_id,
+            case_id=case_id,
+            event_type="approval.requested",
+            actor="system",
             to_state="pending",
         )
         # The id is what the caller needs; carry it in reason ONLY here where it
@@ -148,17 +154,26 @@ class ApprovalService:
                 return
             # Idempotent link (unique-keyed); safe to repeat across request/resolve.
             self._db.create_flow_link(
-                flow_run_id, "approval", approval_id, "approval",
+                flow_run_id,
+                "approval",
+                approval_id,
+                "approval",
                 created_by="system",
             )
             self._db.append_flow_event(
-                flow_run_id, event_type, actor,
-                to_state=to_state, entity_type="approval", entity_id=approval_id,
+                flow_run_id,
+                event_type,
+                actor,
+                to_state=to_state,
+                entity_type="approval",
+                entity_id=approval_id,
             )
         except Exception as e:
             logger.warning(
                 "event=approval_flow_record_failed approval_id=%s type=%s err=%s",
-                approval_id, event_type, e,
+                approval_id,
+                event_type,
+                e,
             )
 
     # -- resolve -----------------------------------------------------------
@@ -208,13 +223,16 @@ class ApprovalService:
         resolved_case_id = None
         try:
             import json as _json
+
             resolved_case_id = _json.loads(existing.get("payload") or "{}").get("case_id")
         except Exception:
             resolved_case_id = None
         self._record_approval_flow(
-            approval_id=approval_id, task_id=existing.get("task_id"),
+            approval_id=approval_id,
+            task_id=existing.get("task_id"),
             case_id=resolved_case_id,
-            event_type="approval.resolved", actor="operator",
+            event_type="approval.resolved",
+            actor="operator",
             to_state=decision,
         )
 

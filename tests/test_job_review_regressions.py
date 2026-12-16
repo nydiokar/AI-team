@@ -1,4 +1,5 @@
 """Adversarial A109/A110 checks; no live worker or model invocation."""
+
 from __future__ import annotations
 
 import asyncio
@@ -13,15 +14,22 @@ from src.control import task_server
 from src.control.telemetry_store import TelemetryStore
 from src.core.telemetry import build_event
 from src.core.telemetry_projection import PROJECTION_VERSION
+from tests.test_job_completion_reliability import _register
 from tests.test_telemetry_store import _events
 from tests.test_turn_queue_4d import _env
-from tests.test_job_completion_reliability import _register
 from tests.test_turn_queue_producer1 import _no_cli_spawn, _submit  # noqa: F401
 
 
 def _event(name: str, tid: str, attrs: dict | None = None):
-    return build_event(name, turn_id=tid, session_id="sess-1", node_id="gateway",
-        emitter_process_instance_id="review", source="gateway", attributes=attrs or {})
+    return build_event(
+        name,
+        turn_id=tid,
+        session_id="sess-1",
+        node_id="gateway",
+        emitter_process_instance_id="review",
+        source="gateway",
+        attributes=attrs or {},
+    )
 
 
 def test_rebuild_preserves_canonical_withdrawal_over_old_cancelled_events(tmp_path, monkeypatch):
@@ -29,10 +37,12 @@ def test_rebuild_preserves_canonical_withdrawal_over_old_cancelled_events(tmp_pa
     tid = _submit(orch, operation_id="review-history")
     db.withdraw_turn(tid, actor="review")
     store = TelemetryStore(db)
-    store.insert_events([
-        _event("turn.accepted", tid, {"task_id": tid}),
-        _event("turn.completed", tid, {"status": "cancelled"}),
-    ])
+    store.insert_events(
+        [
+            _event("turn.accepted", tid, {"task_id": tid}),
+            _event("turn.completed", tid, {"status": "cancelled"}),
+        ]
+    )
     assert store.get_turn(tid)["final_status"] == "withdrawn"
     assert store.list_turns(session_id="sess-1") == []
     assert db.get_session_turn_counts(["sess-1"]) == {}
@@ -41,10 +51,17 @@ def test_rebuild_preserves_canonical_withdrawal_over_old_cancelled_events(tmp_pa
 def test_bad_historical_event_is_flagged_without_starving_other_repairs(tmp_path, monkeypatch):
     db, _ = _env(tmp_path, monkeypatch)
     store = TelemetryStore(db)
-    store.insert_events([_event("turn.accepted", "bad-history"),
-                         _event("turn.accepted", "good-history")])
-    store.insert_events([_event("invocation.created", "bad-history", {"attempt": "invalid"}).model_copy(
-        update={"invocation_id": "bad-invocation"})], rebuild=False)
+    store.insert_events(
+        [_event("turn.accepted", "bad-history"), _event("turn.accepted", "good-history")]
+    )
+    store.insert_events(
+        [
+            _event("invocation.created", "bad-history", {"attempt": "invalid"}).model_copy(
+                update={"invocation_id": "bad-invocation"}
+            )
+        ],
+        rebuild=False,
+    )
     with db._write() as conn:
         conn.execute("UPDATE llm_turns SET projection_version=2")
     assert store.repair_turn_lifecycle(limit=5) == 2
@@ -62,8 +79,10 @@ def test_retention_winning_during_replay_preserves_retained_usage(tmp_path, monk
     def prune_after_read(tid):
         events = original(tid)
         with db._write() as conn:
-            conn.execute("UPDATE llm_turns SET events_pruned_at='2026-11-05',metrics_json=? WHERE turn_id=?",
-                         (json.dumps({"retained_usage": 777}), tid))
+            conn.execute(
+                "UPDATE llm_turns SET events_pruned_at='2026-11-05',metrics_json=? WHERE turn_id=?",
+                (json.dumps({"retained_usage": 777}), tid),
+            )
         return events
 
     monkeypatch.setattr(store, "_all_events", prune_after_read)
@@ -103,8 +122,9 @@ async def test_failed_history_repair_does_not_drop_current_telemetry(tmp_path, m
     task_server._drain_projection()
     task_server._enqueue_projection([tid], [])
     monkeypatch.setattr(task_server, "get_db", lambda: db)
-    monkeypatch.setattr(TelemetryStore, "repair_turn_lifecycle",
-        Mock(side_effect=ValueError("invalid old event")))
+    monkeypatch.setattr(
+        TelemetryStore, "repair_turn_lifecycle", Mock(side_effect=ValueError("invalid old event"))
+    )
     original_drain = task_server._drain_projection
     drained = asyncio.Event()
 

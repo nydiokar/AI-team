@@ -5,15 +5,15 @@ The Docker image bakes ``AI_TEAM_GIT_SHA`` at build time (the image has no
 Cached for the process lifetime: it describes the code that was loaded, not
 whatever the checkout was moved to afterwards.
 """
+
 from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterable
 from functools import cache
 from importlib import metadata
 from pathlib import Path
-from typing import Optional
-from collections.abc import Iterable
 
 from pydantic import BaseModel
 
@@ -31,7 +31,11 @@ def _git_head_sha() -> str | None:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--short=7", "HEAD"],
-            cwd=_REPO_ROOT, capture_output=True, text=True, timeout=5, check=True,
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None

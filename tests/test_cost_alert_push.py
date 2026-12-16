@@ -6,23 +6,28 @@ seam both completion paths share). It is detached, throttled, deduped per
 into or delays task completion. PushService transport is stubbed — no network,
 no paid backend (TEST COST GUARD).
 """
+
 import asyncio
 import threading
 import time
 import types
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from test_cost_read_model import _seed
 
 from src.services import cost_alerts
 from src.services import notification_service as ns
 from src.services.push_service import PushService
 
-from test_cost_read_model import _seed
-
 DAY = datetime(2026, 8, 3, 15, 0, tzinfo=UTC)
-ALERT = {"rule": "daily_budget", "scope": "today (UTC)", "value_usd": 12.5,
-         "budget_usd": 10.0, "pct": 125.0}
+ALERT = {
+    "rule": "daily_budget",
+    "scope": "today (UTC)",
+    "value_usd": 12.5,
+    "budget_usd": 10.0,
+    "pct": 125.0,
+}
 
 
 class _Orch:
@@ -63,8 +68,11 @@ def calls(monkeypatch):
 
 
 def _knob(monkeypatch, value="10"):
-    for name in ("COST_ALERT_DAILY_BUDGET_USD", "COST_ALERT_SESSION_BURN_USD",
-                 "COST_ALERT_CASE_TOTAL_USD"):
+    for name in (
+        "COST_ALERT_DAILY_BUDGET_USD",
+        "COST_ALERT_SESSION_BURN_USD",
+        "COST_ALERT_CASE_TOTAL_USD",
+    ):
         monkeypatch.delenv(name, raising=False)
     if value is not None:
         monkeypatch.setenv("COST_ALERT_DAILY_BUDGET_USD", value)
@@ -73,7 +81,7 @@ def _knob(monkeypatch, value="10"):
 async def _drain():
     me = asyncio.current_task()
     while True:
-        for _ in range(3):              # let due call_later callbacks run
+        for _ in range(3):  # let due call_later callbacks run
             await asyncio.sleep(0)
         pending = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
         if not pending:
@@ -88,6 +96,7 @@ def _outcomes(svc, n, *, between=None):
             await _drain()
             if between:
                 between(i)
+
     asyncio.run(_go())
 
 
@@ -102,8 +111,8 @@ def test_crossed_budget_pushes_once_per_rule_scope_day(monkeypatch, pushes, call
     _knob(monkeypatch)
     svc = _svc()
     _outcomes(svc, 5)
-    assert len(calls) == 5                      # checked every time (no throttle)
-    assert len(pushes) == 1                     # but pushed exactly once
+    assert len(calls) == 5  # checked every time (no throttle)
+    assert len(pushes) == 1  # but pushed exactly once
     p = pushes[0]
     assert p["title"] == "💸 Budget alert"
     assert "Daily spend" in p["body"] and "$12.50" in p["body"] and "$10.00" in p["body"]
@@ -112,10 +121,13 @@ def test_crossed_budget_pushes_once_per_rule_scope_day(monkeypatch, pushes, call
 
 def test_distinct_scopes_each_push_once(monkeypatch, pushes):
     _knob(monkeypatch)
-    alerts = [dict(ALERT, rule="case_total", scope="case-aaaaaaaa"),
-              dict(ALERT, rule="case_total", scope="case-bbbbbbbb")]
-    monkeypatch.setattr(cost_alerts, "check_cost_alerts",
-                        lambda db, *, now=None: {"alerts": alerts})
+    alerts = [
+        dict(ALERT, rule="case_total", scope="case-aaaaaaaa"),
+        dict(ALERT, rule="case_total", scope="case-bbbbbbbb"),
+    ]
+    monkeypatch.setattr(
+        cost_alerts, "check_cost_alerts", lambda db, *, now=None: {"alerts": alerts}
+    )
     _outcomes(_svc(), 3)
     assert len(pushes) == 2
 
@@ -155,13 +167,14 @@ def test_failing_check_or_fanout_never_raises_into_outcome(monkeypatch, pushes):
 
     monkeypatch.setattr(cost_alerts, "check_cost_alerts", _boom_check)
     svc = _svc()
-    _outcomes(svc, 2)                            # must not raise
-    assert svc._cost_alert_inflight is False     # guard released after failure
+    _outcomes(svc, 2)  # must not raise
+    assert svc._cost_alert_inflight is False  # guard released after failure
 
-    monkeypatch.setattr(cost_alerts, "check_cost_alerts",
-                        lambda db, *, now=None: {"alerts": [dict(ALERT)]})
+    monkeypatch.setattr(
+        cost_alerts, "check_cost_alerts", lambda db, *, now=None: {"alerts": [dict(ALERT)]}
+    )
     monkeypatch.setattr(PushService, "fanout", _boom_fanout)
-    _outcomes(svc, 2)                            # must not raise either
+    _outcomes(svc, 2)  # must not raise either
 
 
 def test_available_raising_never_raises_into_outcome(monkeypatch, pushes, calls):
@@ -206,7 +219,7 @@ def test_check_runs_off_the_event_loop(monkeypatch, pushes):
         return loop_thread, elapsed
 
     loop_thread, elapsed = asyncio.run(_go())
-    assert elapsed < 0.2                          # completion not delayed by the check
+    assert elapsed < 0.2  # completion not delayed by the check
     assert to_thread_funcs and to_thread_funcs[0] is _slow_check
     assert threads and threads[0] != loop_thread
     assert len(pushes) == 1
@@ -215,7 +228,7 @@ def test_check_runs_off_the_event_loop(monkeypatch, pushes):
 def test_throttle_bounds_read_model_calls(monkeypatch, pushes, calls):
     _knob(monkeypatch)
     svc = _svc(interval=60.0)
-    _outcomes(svc, 10)                            # a completion burst
+    _outcomes(svc, 10)  # a completion burst
     assert len(calls) == 1
     assert len(pushes) == 1
 
@@ -227,7 +240,7 @@ def test_inflight_check_is_not_doubled(monkeypatch, pushes):
     gate = threading.Event()
     trailing_finished = threading.Event()
     n: list = []
-    running: list = [0, 0]                       # [current, max]
+    running: list = [0, 0]  # [current, max]
 
     def _blocking(db, *, now=None):
         running[0] += 1
@@ -246,7 +259,7 @@ def test_inflight_check_is_not_doubled(monkeypatch, pushes):
         for i in range(5):
             await svc.notify_task_outcome(f"t{i}", _result())
             await asyncio.sleep(0.01)
-        assert len(n) == 1                       # nothing started mid-check
+        assert len(n) == 1  # nothing started mid-check
         gate.set()
         # A scheduled timer is not an asyncio Task: _drain alone can return
         # before the trailing check starts on a busy loop.
@@ -276,8 +289,8 @@ def test_crossing_on_a_throttled_completion_is_still_pushed(monkeypatch, pushes)
         loop = asyncio.get_running_loop()
         real_call_later = loop.call_later
 
-        def _spy(delay, cb, *a, **k):            # record the real delay, then fire
-            delays.append(delay)                 # as if the window had elapsed
+        def _spy(delay, cb, *a, **k):  # record the real delay, then fire
+            delays.append(delay)  # as if the window had elapsed
 
             def _elapsed():
                 svc._cost_alert_last_check -= delay
@@ -289,13 +302,13 @@ def test_crossing_on_a_throttled_completion_is_still_pushed(monkeypatch, pushes)
         await svc.notify_task_outcome("A", _result())
         await _drain()
         assert (len(seen), len(pushes)) == (1, 0)
-        for t in ("B", "C", "D"):                # burst inside the window
+        for t in ("B", "C", "D"):  # burst inside the window
             await svc.notify_task_outcome(t, _result())
         await _drain()
 
     asyncio.run(_go())
-    assert len(delays) == 1 and 59.0 < delays[0] <= 60.0   # one trailing check, at window end
-    assert len(seen) == 2                        # bounded: leading + one trailing
+    assert len(delays) == 1 and 59.0 < delays[0] <= 60.0  # one trailing check, at window end
+    assert len(seen) == 2  # bounded: leading + one trailing
     assert len(pushes) == 1
 
 

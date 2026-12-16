@@ -15,26 +15,28 @@ What is intentionally not on the hot path anymore:
 - local prompt "smartening"
 - local agent-template orchestration for Claude/Codex turns
 """
+
 import json
+import logging
 import os
 import re
-import logging
 import subprocess
 import threading
-from typing import Dict, List, Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 # Hide the transient console window ollama child processes spawn on Windows.
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 if TYPE_CHECKING:
     try:
-        import ollama
+        import ollama  # noqa: F401 — probe that the optional client imports successfully
     except ImportError:
         pass
-from src.core import ILlamaMediator, Task, TaskResult, TaskType
 from config import config
+from src.core import ILlamaMediator, Task, TaskResult
 
 logger = logging.getLogger(__name__)
+
 
 class LlamaMediator(ILlamaMediator):
     """Optional local helper layer.
@@ -43,7 +45,7 @@ class LlamaMediator(ILlamaMediator):
     the product's main decision-maker. The live product should prefer the native
     backend runtime of Claude Code / Codex over local prompt engineering.
     """
-    
+
     def __init__(self):
         self.client: Any | None = None  # ollama.Client when available
         self.ollama_available = False
@@ -68,7 +70,8 @@ class LlamaMediator(ILlamaMediator):
                 return
 
             try:
-                import ollama
+                import ollama  # noqa: F401 — probe that the optional client imports successfully
+
                 self.client = ollama.Client(host=f"http://{config.llama.host}:{config.llama.port}")
                 self.model_installed = self._is_model_installed(config.llama.model)
                 logger.info("LLAMA/Ollama client initialized successfully")
@@ -78,7 +81,7 @@ class LlamaMediator(ILlamaMediator):
             except Exception as e:
                 logger.warning(f"Failed to initialize Ollama client: {e}")
                 self.ollama_available = False
-    
+
     def _check_ollama_availability(self) -> bool:
         """Check if Ollama is running and accessible."""
         try:
@@ -91,7 +94,7 @@ class LlamaMediator(ILlamaMediator):
             return result.returncode == 0
         except Exception:
             return False
-    
+
     def _is_model_installed(self, model_name: str) -> bool:
         """Check if specified model is installed locally to avoid long pulls."""
         if not self.ollama_available:
@@ -100,7 +103,9 @@ class LlamaMediator(ILlamaMediator):
             result = subprocess.run(
                 ["ollama", "list"],
                 capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 creationflags=_NO_WINDOW,
             )
@@ -108,7 +113,7 @@ class LlamaMediator(ILlamaMediator):
             return model_name.split(":")[0] in output
         except Exception:
             return False
-    
+
     def parse_task(self, task_content: str) -> dict[str, Any]:
         """Parse task content using LLAMA or fallback to simple parsing."""
         self._ensure_initialized()
@@ -124,9 +129,11 @@ class LlamaMediator(ILlamaMediator):
             return self._parse_with_llama(task_content)
         else:
             if self.ollama_available and not self.model_installed:
-                logger.info("LLAMA model not installed; using fallback parser to avoid long downloads")
+                logger.info(
+                    "LLAMA model not installed; using fallback parser to avoid long downloads"
+                )
             return self._parse_with_fallback(task_content)
-    
+
     def _parse_with_llama(self, task_content: str) -> dict[str, Any]:
         """Parse using LLAMA/Ollama."""
         try:
@@ -137,10 +144,10 @@ class LlamaMediator(ILlamaMediator):
             3. Main prompt/request (the core task description)
             4. Priority level (high, medium, low)
             5. Task title
-            
+
             Task file content:
             {task_content}
-            
+
             Respond with valid JSON only, no additional text:
             {{
                 "type": "task_type_here",
@@ -150,43 +157,44 @@ class LlamaMediator(ILlamaMediator):
                 "title": "title here"
             }}
             """
-            
+
             if not self.client:
                 raise RuntimeError("Ollama client not available")
             response = self.client.generate(
                 model=config.llama.model,
                 prompt=prompt,
-                format='json',
-                options={'temperature': 0.1}  # Low temperature for consistent parsing
+                format="json",
+                options={"temperature": 0.1},  # Low temperature for consistent parsing
             )
-            
-            result = json.loads(response['response'])
+
+            result = json.loads(response["response"])
             logger.info("Successfully parsed task with LLAMA")
             return result
-            
+
         except Exception as e:
             logger.warning(f"LLAMA parsing failed, falling back to simple parser: {e}")
             return self._parse_with_fallback(task_content)
-    
+
     def _parse_with_fallback(self, task_content: str) -> dict[str, Any]:
         """Simple rule-based parsing fallback."""
-        
+
         # Split into frontmatter and body
-        parts = task_content.split('---', 2)
-        
+        parts = task_content.split("---", 2)
+
         result = {
             "type": "analyze",  # Default type
             "target_files": [],
             "main_request": "",
             "priority": "medium",
             "title": "Task",
-            "metadata": {}
+            "metadata": {},
         }
-        
+
         try:
             # Parse YAML frontmatter if available
             if len(parts) >= 3:
                 import yaml
+
                 try:
                     frontmatter = yaml.safe_load(parts[1])
                     if frontmatter:
@@ -198,37 +206,41 @@ class LlamaMediator(ILlamaMediator):
                 except yaml.YAMLError:
                     logger.warning("Invalid YAML frontmatter, using defaults")
                     frontmatter = {}
-                
+
                 body = parts[2].strip()
             else:
                 body = task_content
-            
+
             # Extract title (first # heading)
-            title_match = re.search(r'^# (.+)$', body, re.MULTILINE)
+            title_match = re.search(r"^# (.+)$", body, re.MULTILINE)
             if title_match:
                 result["title"] = title_match.group(1).strip()
-            
+
             # Extract target files
-            target_files_match = re.search(r'\*\*Target Files:\*\*\s*\n((?:- .+\n?)+)', body, re.MULTILINE)
+            target_files_match = re.search(
+                r"\*\*Target Files:\*\*\s*\n((?:- .+\n?)+)", body, re.MULTILINE
+            )
             if target_files_match:
                 files_text = target_files_match.group(1)
                 result["target_files"] = [
-                    line.strip('- ').strip() 
-                    for line in files_text.split('\n') 
-                    if line.strip().startswith('-')
+                    line.strip("- ").strip()
+                    for line in files_text.split("\n")
+                    if line.strip().startswith("-")
                 ]
-            
+
             # Extract main prompt
-            prompt_match = re.search(r'\*\*Prompt:\*\*\s*\n(.+?)(?=\n\*\*[A-Za-z]|\n##|\Z)', body, re.DOTALL)
+            prompt_match = re.search(
+                r"\*\*Prompt:\*\*\s*\n(.+?)(?=\n\*\*[A-Za-z]|\n##|\Z)", body, re.DOTALL
+            )
             if prompt_match:
                 result["main_request"] = prompt_match.group(1).strip()
             else:
                 # Fallback: use the whole body as request
                 result["main_request"] = body[:500] + "..." if len(body) > 500 else body
-            
+
             logger.info("Successfully parsed task with fallback parser")
             return result
-            
+
         except Exception as e:
             logger.error(f"Fallback parsing failed: {e}")
             # Return minimal valid structure
@@ -237,9 +249,9 @@ class LlamaMediator(ILlamaMediator):
                 "target_files": [],
                 "main_request": "Parse task content and proceed with analysis",
                 "priority": "medium",
-                "title": "Auto-generated Task"
+                "title": "Auto-generated Task",
             }
-    
+
     def create_claude_prompt(self, parsed_task: dict[str, Any]) -> str:
         """Create a Claude-oriented prompt template.
 
@@ -250,9 +262,9 @@ class LlamaMediator(ILlamaMediator):
         # Keep this intentionally simple and self-contained. We no longer read
         # prompt templates from disk or try to orchestrate backend behavior via
         # local agent files.
-        task_type = (parsed_task.get('type') or 'analyze').lower()
-        user_intent = parsed_task.get('main_request', 'Complete the requested task')
-        target_files = parsed_task.get('target_files', [])
+        task_type = (parsed_task.get("type") or "analyze").lower()
+        user_intent = parsed_task.get("main_request", "Complete the requested task")
+        target_files = parsed_task.get("target_files", [])
         prompt = (
             f"{user_intent}\n\n"
             f"Task type: {task_type}\n"
@@ -267,8 +279,7 @@ class LlamaMediator(ILlamaMediator):
             logger.info(f"event=truncate_prompt before_chars={len(prompt)} after_chars={max_chars}")
             prompt = prompt[:max_chars]
         return prompt
-    
-    
+
     def summarize_result(self, result: TaskResult, original_task: Task) -> str:
         """Create concise summary for user notification"""
         self._ensure_initialized()
@@ -276,55 +287,53 @@ class LlamaMediator(ILlamaMediator):
             return self._summarize_with_llama(result, original_task)
         else:
             return self._summarize_with_template(result, original_task)
-    
+
     def _summarize_with_llama(self, result: TaskResult, original_task: Task) -> str:
         """Use LLAMA to create a summary"""
         try:
             prompt = f"""
             Summarize this task execution for a busy developer:
-            
+
             Original task: {original_task.title}
             Task type: {original_task.type.value}
             Success: {result.success}
             Execution time: {result.execution_time:.2f}s
-            
+
             Result output:
             {result.output[:1000]}...
-            
+
             Provide a concise summary (max 200 words) with:
             1. What was accomplished (1-2 sentences)
             2. Key findings or changes (max 3 bullet points)
             3. Status: SUCCESS/PARTIAL/FAILED
             4. Next steps if any
-            
+
             Keep it actionable and focused:
             """
-            
+
             if not self.client:
                 raise RuntimeError("Ollama client not available")
             response = self.client.generate(
-                model=config.llama.model,
-                prompt=prompt,
-                options={'temperature': 0.2}
+                model=config.llama.model, prompt=prompt, options={"temperature": 0.2}
             )
-            
-            return response['response'].strip()
-            
+
+            return response["response"].strip()
+
         except Exception as e:
             logger.warning(f"LLAMA summarization failed, using template: {e}")
             return self._summarize_with_template(result, original_task)
-    
+
     def _summarize_with_template(self, result: TaskResult, original_task: Task) -> str:
         """Create summary using a template"""
-        
+
         status = "SUCCESS" if result.success else "FAILED"
-        
+
         summary = f"""Task: {original_task.title}
 Status: {status}
 Duration: {result.execution_time:.1f}s
 
 """
-        
+
         if result.success:
             summary += "✓ Task completed successfully"
             if result.files_modified:
@@ -333,18 +342,18 @@ Duration: {result.execution_time:.1f}s
             summary += "✗ Task failed"
             if result.errors:
                 summary += f"\n✗ Errors: {'; '.join(result.errors[:2])}"
-        
+
         if result.output:
             # Extract key information from output with size cap
             preview_source = result.output
             max_input = getattr(config.llama, "max_summary_input_chars", 40_000)
             if len(preview_source) > max_input:
                 preview_source = preview_source[:max_input]
-            output_preview = preview_source[:200].replace('\n', ' ')
+            output_preview = preview_source[:200].replace("\n", " ")
             summary += f"\n\nOutput: {output_preview}..."
-        
+
         return summary
-    
+
     def get_status(self, probe: bool = True) -> dict[str, Any]:
         """Get mediator status for debugging"""
         if probe:

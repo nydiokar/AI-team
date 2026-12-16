@@ -20,6 +20,7 @@ Validation policy (see MODEL_PICKER_PLAN.md R5/R6):
     passed through with a warning, never silently rewritten — this is what
     makes free-text `/model <name>` usable.
 """
+
 from __future__ import annotations
 
 import logging
@@ -30,7 +31,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 class ModelOption:
     """One selectable model. `name` is both the button label value and the
     exact string passed to the backend's model flag."""
+
     name: str
     is_default: bool = False
     supported_efforts: tuple[str, ...] | None = None
@@ -68,6 +70,7 @@ def validate_effort(backend: str, effort: str | None) -> str | None:
         return None
     value = effort.strip().lower()
     return value if value in _EFFORTS.get(backend, ()) else None
+
 
 # OpenCode CLI and server share one seed only for offline fallbacks; the live
 # catalog is discovered from the installed CLI (see _opencode_options).
@@ -137,7 +140,9 @@ def _read_opencode_model_list() -> list[ModelOption]:
         with tempfile.TemporaryFile() as out:
             proc = subprocess.Popen(
                 [exe, "models", "--standalone"],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.DEVNULL,
             )
             try:
                 proc.wait(timeout=_OPENCODE_MODEL_TIMEOUT_SEC)
@@ -186,7 +191,9 @@ def _opencode_options() -> list[ModelOption]:
                 if discovered:
                     _OPENCODE_MODEL_CACHE = (now, discovered)
                 elif _OPENCODE_MODEL_CACHE[1]:
-                    logger.warning("event=opencode_model_discovery_empty keeping_last_good_catalog=true")
+                    logger.warning(
+                        "event=opencode_model_discovery_empty keeping_last_good_catalog=true"
+                    )
                     _OPENCODE_MODEL_CACHE = (now, _OPENCODE_MODEL_CACHE[1])
                 else:
                     _OPENCODE_MODEL_CACHE = (now, [])
@@ -230,7 +237,9 @@ def available_options(backend: str) -> list[ModelOption]:
                     merged = _merge_codex_options(discovered)
                 elif previous:
                     merged = previous
-                    logger.warning("event=codex_model_discovery_empty keeping_last_good_catalog=true")
+                    logger.warning(
+                        "event=codex_model_discovery_empty keeping_last_good_catalog=true"
+                    )
                 else:
                     merged = []
                 _CODEX_MODEL_CACHE = (now, merged)
@@ -239,7 +248,11 @@ def available_options(backend: str) -> list[ModelOption]:
 
 def default_model(backend: str) -> str | None:
     """Return the catalog default model name for a backend, or None."""
-    catalog = available_options(backend) if backend in ("codex", "opencode", "opencode-server") else options(backend)
+    catalog = (
+        available_options(backend)
+        if backend in ("codex", "opencode", "opencode-server")
+        else options(backend)
+    )
     for opt in catalog:
         if opt.is_default:
             return opt.name
@@ -291,14 +304,16 @@ def validate(backend: str, name: str | None) -> str | None:
     if backend in _STRICT_BACKENDS:
         logger.warning(
             "event=model_unknown_rejected backend=%s model=%r — falling back to default",
-            backend, name,
+            backend,
+            name,
         )
         return None
     # Advisory backend (opencode*): trust the caller; the worker's provider set
     # is unknown to the gateway. Pass through with a warning.
     logger.warning(
         "event=model_unknown_passthrough backend=%s model=%r — not in catalog, using as-is",
-        backend, name,
+        backend,
+        name,
     )
     return name
 
@@ -307,6 +322,7 @@ def _config_default(backend: str) -> str | None:
     """Read the gateway-wide default model for a backend from config, if set."""
     try:
         from config import config as _cfg
+
         if backend == "claude":
             return getattr(_cfg.claude, "default_model", None)
         if backend == "codex":

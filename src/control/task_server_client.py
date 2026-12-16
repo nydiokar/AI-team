@@ -16,6 +16,7 @@ Design notes:
   - list_nodes() is cached with a short TTL so per-task dispatch doesn't hammer
     the server; this restores cheap node discovery lost by un-embedding.
 """
+
 from __future__ import annotations
 
 import json
@@ -24,11 +25,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import JsonValue
 
-from src.control.mesh_health import MeshHealth, get_mesh_health
+from src.control.mesh_health import MeshHealth
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,7 @@ class TaskServerClient:
     ) -> Any | None:
         url = f"{self._base}{path}"
         if params:
-            url += "?" + urllib.parse.urlencode(
-                {k: v for k, v in params.items() if v is not None}
-            )
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         req = urllib.request.Request(url, headers=self._headers(), method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self._timeout) as resp:
@@ -134,7 +133,11 @@ class TaskServerClient:
         whole mesh look empty.
         """
         now = time.monotonic()
-        if use_cache and self._node_cache is not None and (now - self._node_cache_at) < self._node_cache_ttl:
+        if (
+            use_cache
+            and self._node_cache is not None
+            and (now - self._node_cache_at) < self._node_cache_ttl
+        ):
             return self._node_cache
 
         body = self._get("/nodes")
@@ -183,17 +186,20 @@ class TaskServerClient:
         Pass `command` to have the worker spawn it (output captured to log), or
         `attach_pid` to attach to an already-running process (output: log_path only).
         """
-        return self._post("/jobs", {
-            "node_id": node_id,
-            "label": label,
-            "session_id": session_id,
-            "command": command,
-            "cwd": cwd,
-            "attach_pid": attach_pid,
-            "log_path": log_path,
-            "notify": notify,
-            "notify_agent": notify_agent,
-        })
+        return self._post(
+            "/jobs",
+            {
+                "node_id": node_id,
+                "label": label,
+                "session_id": session_id,
+                "command": command,
+                "cwd": cwd,
+                "attach_pid": attach_pid,
+                "log_path": log_path,
+                "notify": notify,
+                "notify_agent": notify_agent,
+            },
+        )
 
     def list_jobs(
         self,
@@ -222,10 +228,15 @@ class TaskServerClient:
                 raise ValueError("jobs availability protocol unavailable")
             result = result.get("jobs")
         if reliable and (
-            not isinstance(result, list) or len(result) > limit or
-            any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or
-                not row["id"] or row.get("status") not in ("running", "done", "failed", "lost")
-                for row in result)
+            not isinstance(result, list)
+            or len(result) > limit
+            or any(
+                not isinstance(row, dict)
+                or not isinstance(row.get("id"), str)
+                or not row["id"]
+                or row.get("status") not in ("running", "done", "failed", "lost")
+                for row in result
+            )
         ):
             raise ValueError("jobs response unavailable or malformed")
         return result or []
@@ -239,7 +250,9 @@ class TaskServerClient:
         from .job_completion import JOB_COMPLETION_BATCH, JobCompletionPage
 
         query = urllib.parse.urlencode({"after_id": after_id, "limit": JOB_COMPLETION_BATCH})
-        req = urllib.request.Request(f"{self._base}/jobs/completions?{query}", headers=self._headers())
+        req = urllib.request.Request(
+            f"{self._base}/jobs/completions?{query}", headers=self._headers()
+        )
         with urllib.request.urlopen(req, timeout=self._timeout) as response:
             body = response.read(1048577)
         if len(body) > 1048576:

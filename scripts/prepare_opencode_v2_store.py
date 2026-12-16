@@ -11,7 +11,7 @@ from pathlib import Path
 
 def prepare(source: Path, target: Path) -> None:
     """Copy the native database with its committed WAL, leaving the source intact."""
-    origin = (source.expanduser().resolve() / "opencode" / "opencode.db")
+    origin = source.expanduser().resolve() / "opencode" / "opencode.db"
     if not origin.is_file():
         raise ValueError("source XDG data directory does not contain opencode/opencode.db")
     # Create exclusively and keep any failed snapshot off the worker PATH.

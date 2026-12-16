@@ -3,6 +3,7 @@
 Guards the regression that shipped raw JSON-lines into the Web UI conversation
 (codex/opencode) and the per-backend usage normalization. Each backend emits a
 DIFFERENT event stream; these fixtures mirror the real on-disk shapes."""
+
 import pytest
 
 from src.services.result_text import (
@@ -10,24 +11,30 @@ from src.services.result_text import (
     extract_usage_from_ndjson,
 )
 
-CODEX = "\n".join([
-    '{"type":"thread.started","thread_id":"abc"}',
-    '{"type":"turn.started"}',
-    '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Ready to work."}}',
-    '{"type":"turn.completed","usage":{"input_tokens":9891,"cached_input_tokens":9600,"output_tokens":13,"reasoning_output_tokens":0}}',
-])
+CODEX = "\n".join(
+    [
+        '{"type":"thread.started","thread_id":"abc"}',
+        '{"type":"turn.started"}',
+        '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Ready to work."}}',
+        '{"type":"turn.completed","usage":{"input_tokens":9891,"cached_input_tokens":9600,"output_tokens":13,"reasoning_output_tokens":0}}',
+    ]
+)
 
-CLAUDE = "\n".join([
-    '{"type":"system","subtype":"init","session_id":"s1"}',
-    '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."}]}}',
-    '{"type":"result","subtype":"success","result":"All done — 3 files changed.","usage":{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":900,"cache_creation_input_tokens":100}}',
-])
+CLAUDE = "\n".join(
+    [
+        '{"type":"system","subtype":"init","session_id":"s1"}',
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."}]}}',
+        '{"type":"result","subtype":"success","result":"All done — 3 files changed.","usage":{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":900,"cache_creation_input_tokens":100}}',
+    ]
+)
 
-OPENCODE = "\n".join([
-    '{"type":"step_start","part":{"id":"p1"}}',
-    '{"type":"text","part":{"type":"text","text":"Works fine. What are you working on?"}}',
-    '{"type":"step_finish","part":{"tokens":{"total":8195,"input":8169,"output":10,"reasoning":16,"cache":{"write":0,"read":5}}}}',
-])
+OPENCODE = "\n".join(
+    [
+        '{"type":"step_start","part":{"id":"p1"}}',
+        '{"type":"text","part":{"type":"text","text":"Works fine. What are you working on?"}}',
+        '{"type":"step_finish","part":{"tokens":{"total":8195,"input":8169,"output":10,"reasoning":16,"cache":{"write":0,"read":5}}}}',
+    ]
+)
 
 
 def test_codex_text():

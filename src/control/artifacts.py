@@ -16,12 +16,13 @@ like the SPA file resolver (``control_api._mount_web_ui``) — an ``id`` contain
 ``..`` or an absolute path that would escape the directory resolves to None rather
 than reading an arbitrary file.
 """
+
 from __future__ import annotations
 
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +84,7 @@ def list_artifacts(results_dir: Path, limit: int = 50) -> list[dict[str, Any]]:
     """
     if not results_dir.is_dir():
         return []
-    files = [
-        p for p in results_dir.glob("*.json")
-        if p.name != _INDEX_NAME and p.is_file()
-    ]
+    files = [p for p in results_dir.glob("*.json") if p.name != _INDEX_NAME and p.is_file()]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
     out: list[dict[str, Any]] = []
@@ -160,7 +158,7 @@ def to_remote_files(artifact: dict[str, Any]) -> list[dict[str, Any]]:
 def _row_to_summary(row: dict[str, Any]) -> dict[str, Any]:
     files = _loads_list(row.get("files_modified_json"))
     file_changes = _loads_list(row.get("file_changes_json"))
-    status = (row.get("status") or "")
+    status = row.get("status") or ""
     return {
         "task_id": row.get("id") or row.get("task_id"),
         "artifact_path": row.get("artifact_path") or "",
@@ -207,7 +205,7 @@ def get_artifact_db(db: Any, task_id: str) -> dict[str, Any] | None:
         return None
     if not row:
         return None
-    status = (row.get("status") or "")
+    status = row.get("status") or ""
     exec_time = None
     if row.get("result"):
         try:

@@ -20,6 +20,7 @@ ancient turns aren't blank. New turns never touch it.
 SECURITY: ``session_id`` is an opaque hex slug — a ``..`` or path separator
 resolves to None, never an arbitrary read (same as the SPA resolver).
 """
+
 from __future__ import annotations
 
 import json
@@ -27,7 +28,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Literal
 
 from src.backends.codex_failures import LEGACY_TURN_FAILURE, MISSING_TURN_REASON
 from src.core.failure_markers import user_failure_message
@@ -40,7 +41,6 @@ _MAX_ENROLLED_SNAPSHOT_BYTES = 1_048_576
 
 class TranscriptRecoveryUnavailable(Exception):
     """The retained session snapshot could not be safely served."""
-
 
 
 def _shift_iso(ts: str, delta_seconds: float) -> str:
@@ -181,6 +181,7 @@ def _usage_from_artifact(art: dict[str, Any]) -> dict[str, Any] | None:
             return usage
     try:
         from src.services.result_text import extract_usage_from_ndjson
+
         return extract_usage_from_ndjson(art.get("raw_stdout") or "")
     except Exception:
         return None
@@ -268,7 +269,8 @@ def _failed_turn(row: dict, reply: str) -> tuple[str, dict]:
 
 
 def _turns_from_db(
-    session_id: str, limit: int,
+    session_id: str,
+    limit: int,
 ) -> list[dict[str, Any]] | Literal["enrolled_empty"] | None:
     """Project the session's task ledger into conversation turns.
 
@@ -282,6 +284,7 @@ def _turns_from_db(
     """
     try:
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return None
@@ -302,9 +305,7 @@ def _turns_from_db(
     # it only for that row so an older blank legacy row cannot borrow a newer
     # instruction. This is a read-only compatibility bridge.
     missing_prompt_task_ids: set[str] = {
-        str(row.get("task_id") or "")
-        for row in rows
-        if not (row.get("prompt") or "").strip()
+        str(row.get("task_id") or "") for row in rows if not (row.get("prompt") or "").strip()
     }
     if missing_prompt_task_ids:
         try:
@@ -317,7 +318,9 @@ def _turns_from_db(
                         row["prompt"] = last_user_message
                         break
         except Exception as exc:
-            logger.debug("transcript_session_snapshot_read_failed session_id=%s err=%s", session_id, exc)
+            logger.debug(
+                "transcript_session_snapshot_read_failed session_id=%s err=%s", session_id, exc
+            )
 
     turns: list[dict[str, Any]] = []
     for r in rows:
@@ -348,7 +351,7 @@ def _turns_from_db(
             # interrupt. Project canonical cancellation honestly without
             # rewriting historical diagnostic evidence or provider failures.
             if result.startswith(SALVAGE_ERROR_BANNER):
-                progress = result[len(SALVAGE_ERROR_BANNER):].removeprefix("\n\n---\n\n")
+                progress = result[len(SALVAGE_ERROR_BANNER) :].removeprefix("\n\n---\n\n")
                 result = _build_salvaged_reply("cancelled", progress)
             elif not result:
                 result = "Stopped by you."
@@ -360,7 +363,11 @@ def _turns_from_db(
         # chat never showed it. Skip it here too rather than render a blank user
         # turn with just a failure string. A FAILED turn that DOES have a prompt is
         # a real turn (user asked, it failed) and is kept.
-        if not instruction and not success and not (failure and r.get("action") == "proactive_turn"):
+        if (
+            not instruction
+            and not success
+            and not (failure and r.get("action") == "proactive_turn")
+        ):
             continue
 
         files = []
@@ -382,26 +389,28 @@ def _turns_from_db(
         # A proactive turn is an autonomous message the agent produced after a
         # background job finished — no user prompt. Flag it so the UI can render
         # it as an assistant-only bubble rather than a turn with a blank user side.
-        proactive = (r.get("action") == "proactive_turn")
-        turns.append({
-            "task_id": r.get("task_id") or "",
-            "proactive": proactive,
-            # Back-compat single timestamp (completion-preferred, used for sort).
-            "timestamp": completed or created or "",
-            # Distinct anchors so the UI can stamp the USER bubble with when the
-            # turn started and the ASSISTANT bubble with when the reply landed.
-            "started_at": created or completed or "",
-            "completed_at": completed or created or "",
-            "success": success,
-            # [A82 Stage 6] ledger status, so the UI can tell an in-flight
-            # exchange from a finished one and dedupe it against queue cards.
-            "status": status,
-            "instruction": "" if r.get("turn_kind") == "watched_job" else instruction,
-            "result": result,
-            **({"failure": failure} if failure else {}),
-            "file_count": len(files) if isinstance(files, (list, tuple)) else 0,
-            "usage": usage,
-        })
+        proactive = r.get("action") == "proactive_turn"
+        turns.append(
+            {
+                "task_id": r.get("task_id") or "",
+                "proactive": proactive,
+                # Back-compat single timestamp (completion-preferred, used for sort).
+                "timestamp": completed or created or "",
+                # Distinct anchors so the UI can stamp the USER bubble with when the
+                # turn started and the ASSISTANT bubble with when the reply landed.
+                "started_at": created or completed or "",
+                "completed_at": completed or created or "",
+                "success": success,
+                # [A82 Stage 6] ledger status, so the UI can tell an in-flight
+                # exchange from a finished one and dedupe it against queue cards.
+                "status": status,
+                "instruction": "" if r.get("turn_kind") == "watched_job" else instruction,
+                "result": result,
+                **({"failure": failure} if failure else {}),
+                "file_count": len(files) if isinstance(files, (list, tuple)) else 0,
+                "usage": usage,
+            }
+        )
 
     for notice in notices:
         text = f"Watched job {notice['label'] or notice['id']} {notice['status']}."
@@ -410,12 +419,21 @@ def _turns_from_db(
         if notice.get("consumed_at"):
             text += " Result consumed; no pending continuation."
         timestamp = notice.get("finished_at") or ""
-        turns.append({
-            "task_id": notice["id"], "kind": "system_notice",
-            "timestamp": timestamp, "started_at": timestamp, "completed_at": timestamp,
-            "success": notice["status"] == "done", "instruction": "", "result": text,
-            "status": notice["status"], "file_count": 0, "usage": None,
-        })
+        turns.append(
+            {
+                "task_id": notice["id"],
+                "kind": "system_notice",
+                "timestamp": timestamp,
+                "started_at": timestamp,
+                "completed_at": timestamp,
+                "success": notice["status"] == "done",
+                "instruction": "",
+                "result": text,
+                "status": notice["status"],
+                "file_count": 0,
+                "usage": None,
+            }
+        )
 
     # Conversation order = when each turn STARTED (the user sent it), never when it
     # completed. Sorting completion-preferred made a slow turn sent first appear
@@ -484,7 +502,9 @@ def _turn_from_history(
 
 
 def _recover_enrolled_transcript(
-    session_path: Path, session_id: str, limit: int,
+    session_path: Path,
+    session_id: str,
+    limit: int,
 ) -> list[dict[str, Any]]:
     """Use bounded, positive completion evidence from this session's snapshot."""
     from src.control.db import get_db
@@ -505,10 +525,13 @@ def _recover_enrolled_transcript(
     if not isinstance(record, dict) or not isinstance(record.get("task_history", []), list):
         raise TranscriptRecoveryUnavailable
     entries = [
-        entry for entry in record.get("task_history", [])
+        entry
+        for entry in record.get("task_history", [])
         if isinstance(entry, dict)
-        and all(isinstance(entry.get(key), str) and entry[key].strip()
-                for key in ("task_id", "timestamp", "result_summary"))
+        and all(
+            isinstance(entry.get(key), str) and entry[key].strip()
+            for key in ("task_id", "timestamp", "result_summary")
+        )
         and isinstance(entry.get("user_message") or "", str)
     ]
     if not entries:
@@ -517,7 +540,9 @@ def _recover_enrolled_transcript(
         db = get_db()
         if db is None:
             raise TranscriptRecoveryUnavailable
-        blocked = db.unconsumed_transcript_task_ids(session_id, list(dict.fromkeys(e["task_id"] for e in entries)))
+        blocked = db.unconsumed_transcript_task_ids(
+            session_id, list(dict.fromkeys(e["task_id"] for e in entries))
+        )
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         raise TranscriptRecoveryUnavailable from exc
     turns = [_turn_from_history(entry, {}) for entry in entries if entry["task_id"] not in blocked]

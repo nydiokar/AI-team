@@ -1,4 +1,5 @@
 """Read snapshot consistency, SQL cancellation and thread-local cleanup."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -16,6 +17,7 @@ def isolated_server_registry(monkeypatch) -> None:
     # Task-server lifespan registers a self-node. Never leave it in another
     # test's registry or change which authority its DB fallback observes.
     from src.control import node_registry
+
     monkeypatch.setattr(node_registry, "_registry", None)
 
 
@@ -28,8 +30,13 @@ def db(tmp_path) -> Iterator[MeshDB]:
 
 def test_expensive_sql_is_interrupted_and_connection_recovers(db) -> None:
     original_timeout = db._conn().execute("PRAGMA busy_timeout").fetchone()[0]
-    with pytest.raises(sqlite3.OperationalError, match="interrupted"), db.read_snapshot(budget_sec=.001):
-        db._conn().execute("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n").fetchone()
+    with (
+        pytest.raises(sqlite3.OperationalError, match="interrupted"),
+        db.read_snapshot(budget_sec=0.001),
+    ):
+        db._conn().execute(
+            "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n"
+        ).fetchone()
     assert not db._conn().in_transaction
     assert db._conn().execute("PRAGMA busy_timeout").fetchone()[0] == original_timeout
     # A later managed write and read must not inherit the expired handler.
@@ -52,6 +59,7 @@ def test_jobs_arrays_share_snapshot_with_writer_before_second_select(db, monkeyp
     db.register_job(job_id="race", node_id="n", label="old")
     original = db.list_jobs
     calls = 0
+
     def read(**kwargs):
         nonlocal calls
         calls += 1
@@ -63,6 +71,7 @@ def test_jobs_arrays_share_snapshot_with_writer_before_second_select(db, monkeyp
             finally:
                 writer.close()
         return original(**kwargs)
+
     monkeypatch.setattr(db, "list_jobs", read)
     result = list_controller_jobs(db)
     assert result["running"][0]["label"] == result["recent"][0]["label"] == "old"
@@ -73,6 +82,7 @@ def test_jobs_arrays_share_snapshot_with_writer_before_second_select(db, monkeyp
 def test_snapshot_handler_is_thread_local(db) -> None:
     ready, release = threading.Event(), threading.Event()
     errors: list[str] = []
+
     def other() -> None:
         try:
             with db.read_snapshot():
@@ -81,6 +91,7 @@ def test_snapshot_handler_is_thread_local(db) -> None:
                 assert db._conn().execute("SELECT 1").fetchone()[0] == 1
         except (sqlite3.Error, AssertionError) as exc:
             errors.append(str(exc))
+
     thread = threading.Thread(target=other)
     thread.start()
     try:
@@ -93,7 +104,6 @@ def test_snapshot_handler_is_thread_local(db) -> None:
     assert not thread.is_alive() and not errors
 
 
-
 def test_session_http_page_and_evidence_share_snapshot(db, tmp_path, monkeypatch) -> None:
     from types import SimpleNamespace
 
@@ -104,21 +114,34 @@ def test_session_http_page_and_evidence_share_snapshot(db, tmp_path, monkeypatch
     from src.core.interfaces import Session, SessionStatus
     from src.services.session_service import SessionService
     from src.services.session_store import SessionStore
-    db.upsert_session(Session(session_id="owner", backend="claude", repo_path="/tmp",
-                              status=SessionStatus.AWAITING_INPUT, created_at="1", updated_at="1"))
+
+    db.upsert_session(
+        Session(
+            session_id="owner",
+            backend="claude",
+            repo_path="/tmp",
+            status=SessionStatus.AWAITING_INPUT,
+            created_at="1",
+            updated_at="1",
+        )
+    )
     monkeypatch.setattr(db_module, "get_db", lambda: db)
     monkeypatch.setattr(control_api, "_db", lambda: db)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "snapshot-token")
     original = db.running_job_sessions
     committed = False
+
     def evidence(ids):
         nonlocal committed
         if not committed:
             with sqlite3.connect(str(db._path)) as writer:
                 writer.execute("UPDATE sessions SET status='busy' WHERE session_id='owner'")
-                writer.execute("INSERT INTO jobs(id,session_id,node_id,label,status,started_at,created_at,updated_at) VALUES ('new','owner','n','new','running','2','2','2')")
+                writer.execute(
+                    "INSERT INTO jobs(id,session_id,node_id,label,status,started_at,created_at,updated_at) VALUES ('new','owner','n','new','running','2','2','2')"
+                )
             committed = True
         return original(ids)
+
     monkeypatch.setattr(db, "running_job_sessions", evidence)
     orch = SimpleNamespace(session_service=SessionService(SessionStore()), quota_coordinator=None)
     with TestClient(control_api.build_control_api(orch)) as client:
@@ -130,13 +153,17 @@ def test_session_http_page_and_evidence_share_snapshot(db, tmp_path, monkeypatch
     assert committed and not db._conn().in_transaction
 
 
-@pytest.mark.parametrize("path,error", [
-    ("/api/jobs", "jobs_unavailable"), ("/api/sessions", "sessions_unavailable"),
-    ("/api/work/affiliations/sessions?format=compact", "affiliations_unavailable"),
-    ("/api/work/affiliations/sessions", "affiliations_unavailable"),
-    ("/jobs/completions", "job_completion_unavailable"),
-    ("/jobs", "jobs_unavailable"),
-])
+@pytest.mark.parametrize(
+    "path,error",
+    [
+        ("/api/jobs", "jobs_unavailable"),
+        ("/api/sessions", "sessions_unavailable"),
+        ("/api/work/affiliations/sessions?format=compact", "affiliations_unavailable"),
+        ("/api/work/affiliations/sessions", "affiliations_unavailable"),
+        ("/jobs/completions", "job_completion_unavailable"),
+        ("/jobs", "jobs_unavailable"),
+    ],
+)
 def test_budget_errors_are_structured_and_release_admission(db, monkeypatch, path, error) -> None:
     from types import SimpleNamespace
 
@@ -146,6 +173,7 @@ def test_budget_errors_are_structured_and_release_admission(db, monkeypatch, pat
     from src.control import db as db_module
     from src.services.session_service import SessionService
     from src.services.session_store import SessionStore
+
     monkeypatch.setattr(db_module, "get_db", lambda: db)
     monkeypatch.setattr(control_api, "_db", lambda: db)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "snapshot-token")

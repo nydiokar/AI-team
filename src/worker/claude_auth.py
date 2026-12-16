@@ -3,6 +3,7 @@
 Only fixed provider login and status commands are started. PTYs let an operator
 complete each provider's remote browser/device flow without exposing a shell.
 """
+
 from __future__ import annotations
 
 import json
@@ -67,8 +68,11 @@ class BackendAuthSession:
         process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(
-                [executable, *spec[1]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                start_new_session=True, close_fds=True,
+                [executable, *spec[1]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
             )
             assert process.stdout is not None
             output = bytearray()
@@ -122,8 +126,12 @@ class BackendAuthSession:
                 self._dispose_locked(self._login)
             if self._login is not None:
                 if self._login.backend == backend:
-                    return {"login_id": self._login.login_id, "backend": backend,
-                            "status": "running", "input_supported": spec[2]}
+                    return {
+                        "login_id": self._login.login_id,
+                        "backend": backend,
+                        "status": "running",
+                        "input_supported": spec[2],
+                    }
                 raise BackendAuthError("login_in_progress")
             executable = shutil.which(backend)
             if not executable:
@@ -172,8 +180,12 @@ class BackendAuthSession:
             self._timer = threading.Timer(_MAX_LIFETIME_SEC, self._expire, args=(login_id,))
             self._timer.daemon = True
             self._timer.start()
-            return {"login_id": login_id, "backend": backend, "status": "running",
-                    "input_supported": spec[2]}
+            return {
+                "login_id": login_id,
+                "backend": backend,
+                "status": "running",
+                "input_supported": spec[2],
+            }
 
     def poll(self, login_id: str, offset: int) -> dict[str, object]:
         if offset < 0 or offset > 2**31 - 1:
@@ -187,12 +199,14 @@ class BackendAuthSession:
                 self._collect_locked()
                 try:
                     result = self.status(login.backend)
-                    login.authenticated = None if result["state"] == "unavailable" else result["state"] == "signed_in"
+                    login.authenticated = (
+                        None if result["state"] == "unavailable" else result["state"] == "signed_in"
+                    )
                 except (OSError, subprocess.TimeoutExpired):
                     login.authenticated = None
                 login.auth_checked = True
             first_offset = login.output_offset - len(login.output)
-            output = bytes(login.output[max(0, offset - first_offset):])
+            output = bytes(login.output[max(0, offset - first_offset) :])
             return {
                 "login_id": login_id,
                 "backend": login.backend,

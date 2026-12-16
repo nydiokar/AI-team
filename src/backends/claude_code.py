@@ -10,20 +10,19 @@ orchestrator, so they must NOT use asyncio internally.
 The backend_session_id is extracted from Claude's JSON output field `session_id`
 and stored in the gateway Session record for subsequent resumes.
 """
+
 import hashlib
-import json
 import logging
 import os
 import subprocess
-import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-from src.core.process_utils import ensure_node_on_path
 from src.core.interfaces import CodingBackend, ExecutionResult, Session
+from src.core.process_utils import ensure_node_on_path
 from src.core.telemetry import TelemetryContext, new_telemetry_id, telemetry_subprocess_env
 from src.core.turn_liveness import TurnControl, turn_control
 
@@ -38,9 +37,12 @@ def _resolve_model(session: Session) -> str | None:
     """Resolve the model for this session via the shared catalog logic."""
     try:
         from config.models import resolve_model
+
         return resolve_model(session)
     except Exception:
         return None
+
+
 _STATUS_LABELS = {
     "A": "created",
     "M": "modified",
@@ -59,7 +61,9 @@ def _run_git(cwd: str, args: list[str], timeout: int = 10) -> str | None:
             ["git", *args],
             cwd=cwd,
             capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             creationflags=_NO_WINDOW,
         )
@@ -157,12 +161,18 @@ def _current_diff_stats(cwd: str, path: str, status_code: str) -> dict[str, int 
     return {"added": None, "deleted": None}
 
 
-def _compute_turn_changes(cwd: str, before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+def _compute_turn_changes(
+    cwd: str, before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]
+) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
     for path in sorted(after.keys()):
         prev = before.get(path)
         curr = after[path]
-        if prev and prev.get("status") == curr.get("status") and prev.get("fingerprint") == curr.get("fingerprint"):
+        if (
+            prev
+            and prev.get("status") == curr.get("status")
+            and prev.get("fingerprint") == curr.get("fingerprint")
+        ):
             continue
         status = curr.get("status", "")
         code = _status_code(status)
@@ -194,6 +204,7 @@ class ClaudeCodeBackend(CodingBackend):
         # legacy print/resume CLI driver and driver selection were deleted.
         # `driver_type` is accepted for signature compatibility and ignored.
         from src.backends.claude_driver import ClaudeSDKClientDriver
+
         self._driver = ClaudeSDKClientDriver()
         logger.info("event=backend_init driver=sdk")
 
@@ -223,6 +234,7 @@ class ClaudeCodeBackend(CodingBackend):
             return
         try:
             from src.core.telemetry_adapters.claude_stream_json import ClaudeStreamJsonAdapter
+
             adapter = ClaudeStreamJsonAdapter(
                 telemetry_context,
                 emitter_process_instance_id=new_telemetry_id("proc"),
@@ -237,8 +249,7 @@ class ClaudeCodeBackend(CodingBackend):
                 telemetry_sink.emit_many(events)
         except Exception:
             logger.debug(
-                "event=claude_telemetry_post_process_failed "
-                "turn_id=%s invocation_id=%s",
+                "event=claude_telemetry_post_process_failed turn_id=%s invocation_id=%s",
                 getattr(telemetry_context, "turn_id", "?"),
                 getattr(telemetry_context, "invocation_id", "?"),
                 exc_info=True,
@@ -247,23 +258,35 @@ class ClaudeCodeBackend(CodingBackend):
     def _log_driver_turn(self, action: str, session_id: str) -> None:
         logger.info("event=driver_turn action=%s session_id=%s driver=sdk", action, session_id)
 
-    def _finish(self, session: Session, result: ExecutionResult, before_snapshot: dict[str, dict[str, str]], telemetry_context, telemetry_sink) -> ExecutionResult:
+    def _finish(
+        self,
+        session: Session,
+        result: ExecutionResult,
+        before_snapshot: dict[str, dict[str, str]],
+        telemetry_context,
+        telemetry_sink,
+    ) -> ExecutionResult:
         """Shared post-turn processing for the session ops: observe driver /
         cache state, diff the worktree, and emit telemetry."""
         self._observe_driver_state(session, result)
         result = self._observe_cache_health(session, result)
         if session.repo_path:
             after_snapshot = _snapshot_worktree(session.repo_path)
-            result.file_changes = _compute_turn_changes(session.repo_path, before_snapshot, after_snapshot)
+            result.file_changes = _compute_turn_changes(
+                session.repo_path, before_snapshot, after_snapshot
+            )
             result.files_modified = [item["path"] for item in result.file_changes]
         self._maybe_emit_telemetry(result, telemetry_context, telemetry_sink)
         return result
 
-    def create_session(self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def create_session(
+        self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None
+    ) -> ExecutionResult:
         """[A102] Start the native session if needed and run the first prompt
         (``session.last_user_message``), tagged with ``turn.turn_uuid`` for echo
         correlation. ``turn`` carries the carrier's liveness policy."""
         from src.core.test_guard import assert_live_calls_allowed
+
         assert_live_calls_allowed("claude")
         self._log_driver_turn("create_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
@@ -280,7 +303,15 @@ class ClaudeCodeBackend(CodingBackend):
         )
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
 
-    def resume_session(self, session: Session, message: str, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def resume_session(
+        self,
+        session: Session,
+        message: str,
+        *,
+        turn: TurnControl,
+        telemetry_context=None,
+        telemetry_sink=None,
+    ) -> ExecutionResult:
         """[A102] Resume the live session with ``message``: busy/not quiescent ⇒
         typed ``OwnershipConflictError`` before submit (never interrupt); submit
         tagged with ``turn.turn_uuid``; lost ack ⇒ reconcile by id, never
@@ -288,6 +319,7 @@ class ClaudeCodeBackend(CodingBackend):
         result ⇒ ``RecoveryRequiredError`` with a late result delivered via the
         proactive sink. (All of that is enforced by the driver's single send.)"""
         from src.core.test_guard import assert_live_calls_allowed
+
         assert_live_calls_allowed("claude")
         self._log_driver_turn("resume_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
@@ -304,10 +336,13 @@ class ClaudeCodeBackend(CodingBackend):
         )
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
 
-    def compact_session(self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def compact_session(
+        self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None
+    ) -> ExecutionResult:
         """[A102] `/compact` on the continuous SDK driver (see
         ``ClaudeSDKClientDriver.compact_session``)."""
         from src.core.test_guard import assert_live_calls_allowed
+
         assert_live_calls_allowed("claude")
         self._log_driver_turn("compact_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
@@ -322,7 +357,6 @@ class ClaudeCodeBackend(CodingBackend):
             proc_env=proc_env,
         )
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
-
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Per-session sender tool on the SDK driver only."""
@@ -340,7 +374,15 @@ class ClaudeCodeBackend(CodingBackend):
         probe = getattr(self._driver, "is_session_quiescent", None)
         return bool(callable(probe) and probe(session.session_id))
 
-    def run_oneoff(self, cwd: str, message: str, *, turn: TurnControl | None = None, telemetry_context=None, telemetry_sink=None) -> ExecutionResult:
+    def run_oneoff(
+        self,
+        cwd: str,
+        message: str,
+        *,
+        turn: TurnControl | None = None,
+        telemetry_context=None,
+        telemetry_sink=None,
+    ) -> ExecutionResult:
         """[R1] A thin one-off: a throwaway SDK session running ``message`` as its
         first prompt (``create_session`` semantics), with its own ``turn_control``."""
         turn = turn or turn_control(str(uuid.uuid4()))
@@ -400,6 +442,7 @@ class ClaudeCodeBackend(CodingBackend):
     def mark_sessions_lost(self) -> None:
         """Called on worker restart — all live SDK sessions are orphaned."""
         from src.backends.claude_driver import ClaudeSDKClientDriver
+
         if isinstance(self._driver, ClaudeSDKClientDriver):
             # Clear the session map; driver_status is updated by the orchestrator
             for sid in list(self._driver._sessions.keys()):
@@ -445,7 +488,8 @@ class ClaudeCodeBackend(CodingBackend):
     @staticmethod
     def _observe_cache_health(session: Session, result: ExecutionResult) -> ExecutionResult:
         """Parse cache stats from result and mutate session health fields in-place."""
-        from src.backends.claude_driver import parse_cache_stats_from_ndjson, CacheStats
+        from src.backends.claude_driver import parse_cache_stats_from_ndjson
+
         stats = parse_cache_stats_from_ndjson(result.raw_stdout)
         if stats is None:
             return result
@@ -462,4 +506,3 @@ class ClaudeCodeBackend(CodingBackend):
         else:
             session.cache_health = "healthy"
         return result
-

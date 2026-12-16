@@ -6,6 +6,7 @@ Real pieces: file-backed ``MeshDB``, the in-process task server, the REAL
 ``CodexBackend`` + ``CodexAppServerClient``, and the real-protocol fake
 app-server from ``test_codex_managed_turns``. No paid CLI is reachable.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +22,13 @@ from src.services.session_service import SessionService
 from src.services.session_store import SessionStore
 from tests.test_codex_managed_turns import h, managed_rows, owners  # noqa: F401  (fixture)
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (db fixture)
-    NODE, NOW, _ClientHTTP, _row, _sess, _worker, db,
+    NODE,
+    NOW,
+    _ClientHTTP,
+    _row,
+    _sess,
+    _worker,
+    db,
 )
 
 
@@ -35,14 +42,31 @@ def _codex_carrier(tmp_path, http, backend, incarnation: str = "inc-1"):
 
 def _seed(db: MeshDB, h, task_id: str, sid: str = "sess-c", prompt: str = "do it") -> None:
     if db._conn().execute("SELECT 1 FROM sessions WHERE session_id = ?", (sid,)).fetchone() is None:
-        db.upsert_session(Session(session_id=sid, backend="codex", repo_path=h.repo, status=SessionStatus.IDLE,
-                                  created_at=NOW, updated_at=NOW, machine_id=NODE))
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="codex",
+                repo_path=h.repo,
+                status=SessionStatus.IDLE,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id=NODE,
+            )
+        )
         db.enroll_session(sid)
     db.enqueue_turn(
-        task_id=task_id, session_id=sid, backend="codex", action="resume_session",
-        payload={"task_id": task_id, "prompt": prompt,
-                 "session": {"session_id": sid, "backend": "codex", "repo_path": h.repo}},
-        turn_source="human", turn_kind="instruction", machine_id=NODE,
+        task_id=task_id,
+        session_id=sid,
+        backend="codex",
+        action="resume_session",
+        payload={
+            "task_id": task_id,
+            "prompt": prompt,
+            "session": {"session_id": sid, "backend": "codex", "repo_path": h.repo},
+        },
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
     )
     db.activate_turn(task_id)
 
@@ -79,7 +103,8 @@ def test_codex_managed_turn_end_to_end_commits_native_thread(db, h):
     _run(w, "t-c2")
     assert _row(db, "t-c2")["status"] == "completed"
     assert h.requests("thread/resume") == [] or all(
-        r["params"]["threadId"] == thread_id for r in h.requests("thread/resume"))
+        r["params"]["threadId"] == thread_id for r in h.requests("thread/resume")
+    )
     assert len(h.requests("thread/start")) == 1
 
 
@@ -92,10 +117,20 @@ def test_codex_reopen_resumes_the_archived_thread(db, h, unarchive_fails: bool) 
     assert thread_id
 
     def dispatch_close(session: Session) -> None:
-        db.enqueue_task("t-close", session.session_id, NODE, "codex", "close_session", {
-            "session": {"session_id": session.session_id, "backend": "codex",
-                        "backend_session_id": session.backend_session_id},
-        })
+        db.enqueue_task(
+            "t-close",
+            session.session_id,
+            NODE,
+            "codex",
+            "close_session",
+            {
+                "session": {
+                    "session_id": session.session_id,
+                    "backend": "codex",
+                    "backend_session_id": session.backend_session_id,
+                },
+            },
+        )
 
     service = SessionService(SessionStore(), remote_close_dispatcher=dispatch_close)
     assert service.close_session("sess-c").ok
@@ -107,7 +142,9 @@ def test_codex_reopen_resumes_the_archived_thread(db, h, unarchive_fails: bool) 
     assert restored.session.previous_backend_session_ids == [thread_id]
 
     if unarchive_fails:
-        h.ctl(unarchive_error={"code": -32603, "message": "Could not move rollout: token=test-secret"})
+        h.ctl(
+            unarchive_error={"code": -32603, "message": "Could not move rollout: token=test-secret"}
+        )
     before_reopen = len(h.requests())
     _seed(db, h, "t-reopened", prompt="continue")
     _run(w, "t-reopened")
@@ -121,7 +158,10 @@ def test_codex_reopen_resumes_the_archived_thread(db, h, unarchive_fails: bool) 
     else:
         assert row["status"] == "completed", row
         assert [call["method"] for call in calls] == [
-            "thread/resume", "thread/unarchive", "thread/resume", "turn/start",
+            "thread/resume",
+            "thread/unarchive",
+            "thread/resume",
+            "turn/start",
         ]
     assert all(call["params"]["threadId"] == thread_id for call in calls)
     assert _sess(db, "sess-c")["backend_session_id"] == thread_id
@@ -137,7 +177,11 @@ def test_codex_unattributable_turn_held_then_resolved_by_native_quiescence(db, h
     assert _row(db, "t-r1")["status"] == "recovery_required"
     assert h.requests("turn/interrupt") == []
     rec = w._claim_store.get("t-r1")
-    assert rec and rec["invoked"] and rec["backend_identity"]["pid"] == h.requests("turn/start")[0]["pid"]
+    assert (
+        rec
+        and rec["invoked"]
+        and rec["backend_identity"]["pid"] == h.requests("turn/start")[0]["pid"]
+    )
 
     # Native turn still active on the live app-server: the reconciler holds.
     asyncio.run(w._reconcile_managed_claims())

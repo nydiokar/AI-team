@@ -30,6 +30,7 @@ The stdio server logic still lives in ``scripts/mcp_{jobs,manager}.py`` (unchang
 These launchers only locate and exec those scripts under the current interpreter, so
 there is a single source of truth for the tool behaviour.
 """
+
 from __future__ import annotations
 
 import os

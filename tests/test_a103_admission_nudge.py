@@ -11,28 +11,17 @@ Tests:
   A103-03  nudge failure on activation does NOT break the activation outcome
   A103-04  an A104 inbox-wake admission does NOT nudge; its activation nudges once
 """
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, UTC
-from unittest.mock import AsyncMock, patch
-
-import pytest
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import src.control.node_inspector as node_inspector_mod
 from src.control import turn_admission as ta
 from src.control import turn_scheduler as ts
 from src.control.db import MeshDB
-from src.core.interfaces import Session, SessionStatus
-
-# reuse setup helpers from producer tests (session + orchestrator creation)
-from tests.test_turn_queue_producer1 import (  # noqa: F401  (autouse fixtures)
-    _no_cli_spawn,
-    _register_carrier,
-    _sess,
-    _setup,
-    _submit,
-)
 from tests.inbox_seed import seed_finished_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401  (autouse fixture)
     _case,
@@ -43,11 +32,21 @@ from tests.test_agent_inbox_delivery import (  # noqa: F401  (autouse fixture)
 )
 from tests.test_turn_queue_4b import _pass
 
+# reuse setup helpers from producer tests (session + orchestrator creation)
+from tests.test_turn_queue_producer1 import (  # noqa: F401  (autouse fixtures)
+    _no_cli_spawn,
+    _register_carrier,
+    _sess,
+    _setup,
+    _submit,
+)
+
 NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC).isoformat()
 
 # ---------------------------------------------------------------------------
 # Scheduler helpers (mirrors test_turn_queue_scheduler.py)
 # ---------------------------------------------------------------------------
+
 
 class _Prep:
     """Minimal fake prepare: returns a claimable turn for carrier 'worker-a'."""
@@ -61,12 +60,11 @@ class _Prep:
 
 
 def _run_scheduler_pass(db: MeshDB) -> ts.SchedulerPassResult:
-    return asyncio.run(
-        ts.run_scheduler_pass(db, _Prep(), allowance=ta.SharedWaitingAllowance())
-    )
+    return asyncio.run(ts.run_scheduler_pass(db, _Prep(), allowance=ta.SharedWaitingAllowance()))
 
 
 # A103-01 ------------------------------------------------------------------- #
+
 
 def test_A103_01_admission_does_not_nudge_carrier(tmp_path, monkeypatch):
     """Admitting a managed turn must NOT fire _nudge_worker.
@@ -86,6 +84,7 @@ def test_A103_01_admission_does_not_nudge_carrier(tmp_path, monkeypatch):
 
 # A103-02 ------------------------------------------------------------------- #
 
+
 def test_A103_02_activation_nudges_carrier_machine_id(tmp_path, monkeypatch):
     """Scheduler activation (queued → pending) fires _nudge_worker exactly once
     and targets the row's carrier machine_id.
@@ -102,9 +101,7 @@ def test_A103_02_activation_nudges_carrier_machine_id(tmp_path, monkeypatch):
 
     # Run the scheduler pass: queued → pending.
     result = _run_scheduler_pass(db)
-    assert result.activated == 1, (
-        f"expected 1 activation, got {result.activated}"
-    )
+    assert result.activated == 1, f"expected 1 activation, got {result.activated}"
 
     # Now nudge must have fired exactly once targeting the carrier.
     nudge_mock.assert_called_once()
@@ -116,6 +113,7 @@ def test_A103_02_activation_nudges_carrier_machine_id(tmp_path, monkeypatch):
 
 
 # A103-03 ------------------------------------------------------------------- #
+
 
 def test_A103_03_nudge_failure_does_not_break_activation(tmp_path, monkeypatch):
     """A nudge-path exception on activation must not affect the activation outcome.
@@ -138,16 +136,16 @@ def test_A103_03_nudge_failure_does_not_break_activation(tmp_path, monkeypatch):
 
     # The row must now be status='pending' (claimable).
     rows = [
-        dict(r) for r in db._conn().execute(
-            "SELECT status FROM mesh_tasks WHERE queue_protocol = 1"
-        ).fetchall()
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT status FROM mesh_tasks WHERE queue_protocol = 1")
+        .fetchall()
     ]
-    assert rows == [{"status": "pending"}], (
-        f"row must be pending after activation, got {rows}"
-    )
+    assert rows == [{"status": "pending"}], f"row must be pending after activation, got {rows}"
 
 
 # A103-04 ------------------------------------------------------------------- #
+
 
 def test_A103_04_inbox_wake_admission_does_not_nudge_activation_does(tmp_path, monkeypatch):
     """The A104 inbox-wake branch of managed producer admission must not nudge

@@ -32,32 +32,43 @@ def _event(
 
 
 def test_context_normalization_does_not_double_count_inclusive_cache():
-    assert normalize_context_tokens(
-        input_tokens=100,
-        cache_read_tokens=80,
-        cache_creation_tokens=10,
-        input_token_semantics="includes_cache",
-    ) == 100
-    assert normalize_context_tokens(
-        input_tokens=100,
-        cache_read_tokens=80,
-        cache_creation_tokens=10,
-        input_token_semantics="excludes_cache",
-    ) == 190
-    assert normalize_context_tokens(
-        input_tokens=100,
-        cache_read_tokens=80,
-        cache_creation_tokens=10,
-        input_token_semantics="unknown",
-    ) is None
+    assert (
+        normalize_context_tokens(
+            input_tokens=100,
+            cache_read_tokens=80,
+            cache_creation_tokens=10,
+            input_token_semantics="includes_cache",
+        )
+        == 100
+    )
+    assert (
+        normalize_context_tokens(
+            input_tokens=100,
+            cache_read_tokens=80,
+            cache_creation_tokens=10,
+            input_token_semantics="excludes_cache",
+        )
+        == 190
+    )
+    assert (
+        normalize_context_tokens(
+            input_tokens=100,
+            cache_read_tokens=80,
+            cache_creation_tokens=10,
+            input_token_semantics="unknown",
+        )
+        is None
+    )
 
 
 def test_queued_request_has_no_execution_start_or_running_status():
     start = utc_now()
-    projection = project_turn([
-        _event("turn.accepted", at=start, attributes={"task_id": "turn_1"}),
-        _event("turn.queued", at=start + timedelta(seconds=1)),
-    ])
+    projection = project_turn(
+        [
+            _event("turn.accepted", at=start, attributes={"task_id": "turn_1"}),
+            _event("turn.queued", at=start + timedelta(seconds=1)),
+        ]
+    )
     turn = projection["turn"]
     assert turn["final_status"] == "queued"
     assert turn["started_at"] is None
@@ -67,22 +78,37 @@ def test_queued_request_has_no_execution_start_or_running_status():
 
 def test_worker_invocation_start_excludes_queue_wait():
     start = utc_now()
-    turn = project_turn([
-        _event("turn.accepted", at=start),
-        _event("invocation.started", at=start + timedelta(seconds=60), invocation_id="inv_1"),
-        _event("turn.completed", at=start + timedelta(seconds=65), attributes={"status": "success"}),
-    ])["turn"]
+    turn = project_turn(
+        [
+            _event("turn.accepted", at=start),
+            _event("invocation.started", at=start + timedelta(seconds=60), invocation_id="inv_1"),
+            _event(
+                "turn.completed", at=start + timedelta(seconds=65), attributes={"status": "success"}
+            ),
+        ]
+    )["turn"]
     assert turn["final_status"] == "success"
-    assert turn["started_at"] == _event("invocation.started", at=start + timedelta(seconds=60)).model_dump(mode="json")["event_time"]
+    assert (
+        turn["started_at"]
+        == _event("invocation.started", at=start + timedelta(seconds=60)).model_dump(mode="json")[
+            "event_time"
+        ]
+    )
     assert turn["metrics"]["wall_time_ms"] == 5000
 
 
 def test_terminal_never_ran_turn_has_no_execution_duration():
     start = utc_now()
-    turn = project_turn([
-        _event("turn.accepted", at=start),
-        _event("turn.completed", at=start + timedelta(seconds=60), attributes={"status": "withdrawn"}),
-    ])["turn"]
+    turn = project_turn(
+        [
+            _event("turn.accepted", at=start),
+            _event(
+                "turn.completed",
+                at=start + timedelta(seconds=60),
+                attributes={"status": "withdrawn"},
+            ),
+        ]
+    )["turn"]
     assert turn["final_status"] == "withdrawn"
     assert turn["started_at"] is None
     assert turn["metrics"]["wall_time_ms"] is None
@@ -423,10 +449,7 @@ def test_required_diagnostic_metrics_are_projected_without_fabricating_unknowns(
     assert metrics["coverage_score"] == 100.0
     assert metrics["subagent_count"] is None
     assert metrics["context_growth_between_turns"] is None
-    assert (
-        metrics["context_discontinuity_reason"]
-        == "backend_session_identity_unavailable"
-    )
+    assert metrics["context_discontinuity_reason"] == "backend_session_identity_unavailable"
 
 
 def test_aggregate_usage_is_reported_as_unattributed_work():

@@ -52,7 +52,9 @@ def test_mesh_completion_spools_when_db_unavailable(tmp_path: Path) -> None:
         result = _result(task.id)
 
         with patch("src.control.db.get_db", return_value=None):
-            orch._mesh_complete_task(task, result, artifact_path="results/task_reconcile_spool.json")
+            orch._mesh_complete_task(
+                task, result, artifact_path="results/task_reconcile_spool.json"
+            )
 
         spool_path = tmp_path / "reconcile" / f"{task.id}.json"
         assert spool_path.exists()
@@ -74,7 +76,9 @@ def test_reconcile_spooled_mesh_completion_writes_mesh_task(tmp_path: Path) -> N
         db = MeshDB(str(tmp_path / "mesh.db"))
 
         with patch("src.control.db.get_db", return_value=None):
-            orch._mesh_complete_task(task, result, artifact_path="results/task_reconcile_replay.json")
+            orch._mesh_complete_task(
+                task, result, artifact_path="results/task_reconcile_replay.json"
+            )
 
         with patch("src.control.db.get_db", return_value=db):
             stats = orch.reconcile_spooled_mesh_completions()

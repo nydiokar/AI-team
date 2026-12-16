@@ -9,6 +9,7 @@ CONTROL_API_HOST is honored verbatim as a deliberate operator override.
 
 Run: `pytest tests/test_control_api_bind_hosts.py` (plain pytest — cost guard).
 """
+
 from __future__ import annotations
 
 from src.orchestrator import resolve_control_api_hosts

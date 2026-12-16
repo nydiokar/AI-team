@@ -14,9 +14,10 @@ P1-07 end-to-end: admit → scheduler (real prepare) → carrier claim/complete 
 P1-08 web route: enrolled 200 envelope, no mark_busy, typed 503 / 429 + Retry-After
 P1-09 Telegram: enrolled reply is "Queued", session not set BUSY; refusal is honest
 """
+
 import asyncio
 import types
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 import pytest
 
@@ -58,10 +59,17 @@ def _sess(sid="sess-1"):
 def _setup(tmp_path, monkeypatch, *, enroll=True, machine="worker-a"):
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
-    db.upsert_session(Session(
-        session_id="sess-1", backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=machine,
-    ))
+    db.upsert_session(
+        Session(
+            session_id="sess-1",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=machine,
+        )
+    )
     if enroll:
         db.enroll_session("sess-1")
     else:
@@ -87,9 +95,15 @@ def _setup(tmp_path, monkeypatch, *, enroll=True, machine="worker-a"):
 def _register_carrier(db, node_id, managed=("claude",), incarnation_id="inc-1"):
     # [4e review F3] claims are fenced to the node's registered incarnation:
     # register the incarnation the test carriers present.
-    db.upsert_node(node_id=node_id, tailscale_ip="", api_port=9001, backends=["claude"],
-                   max_concurrent=2, managed_backends=list(managed),
-                   incarnation_id=incarnation_id)
+    db.upsert_node(
+        node_id=node_id,
+        tailscale_ip="",
+        api_port=9001,
+        backends=["claude"],
+        max_concurrent=2,
+        managed_backends=list(managed),
+        incarnation_id=incarnation_id,
+    )
 
 
 def _submit(o, **kw):
@@ -101,8 +115,12 @@ def _submit(o, **kw):
 
 
 def _managed_rows(db):
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE queue_protocol = 1 ORDER BY queue_sequence").fetchall()]
+    return [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE queue_protocol = 1 ORDER BY queue_sequence")
+        .fetchall()
+    ]
 
 
 # P1-01 --------------------------------------------------------------------- #
@@ -142,10 +160,12 @@ def test_telegram_protected_owner_identity_persists_on_managed_turn(tmp_path, mo
         source_ref="telegram-message-17",
         actor_identity="telegram:1",
         invocation_id="telegram-invoke-17",
-        obligations=[{
-            "obligation_id": "owner-objective",
-            "requirement": "Check the requested result exactly",
-        }],
+        obligations=[
+            {
+                "obligation_id": "owner-objective",
+                "requirement": "Check the requested result exactly",
+            }
+        ],
     )
 
     class _Message:
@@ -170,12 +190,15 @@ def test_telegram_protected_owner_identity_persists_on_managed_turn(tmp_path, mo
 # unconditionally (LegacyExecutionRetiredError), proven by
 # test_turn_queue_stage8a.py::test_S8_11b.
 
+
 def _refuse_admission(monkeypatch) -> None:
     """Make ``_enqueue_task`` refuse at its choke point, before any admission."""
+
     async def _refused(self, task):
         raise HarnessAdmissionBlocked(task.id, "local_execution_disabled")
 
     monkeypatch.setattr(TaskOrchestrator, "_enqueue_task", _refused)
+
 
 # P1-03 --------------------------------------------------------------------- #
 def test_P1_03_harness_gate_refuses_before_admission(tmp_path, monkeypatch):
@@ -201,8 +224,7 @@ def test_P1_04_case_join_lineage_once_and_replay_is_side_effect_free(tmp_path, m
     links = [l for l in db.list_flow_links(flow_run_id=case_id) if l["entity_type"] == "task"]
     assert len(links) == 1 and len(db.list_flow_runs()) == runs_before
     with pytest.raises(tq.OwnershipConflictError):
-        _submit(o, description="a different request", join_case_id=case_id,
-                operation_id="op-join")
+        _submit(o, description="a different request", join_case_id=case_id, operation_id="op-join")
 
 
 def test_P1_04b_open_case_attach_sets_membership(tmp_path, monkeypatch):
@@ -213,8 +235,16 @@ def test_P1_04b_open_case_attach_sets_membership(tmp_path, monkeypatch):
 
 
 # P1-05 --------------------------------------------------------------------- #
-@pytest.mark.parametrize("source", ["manager_continuation", "watched_job", "cache_heartbeat",
-                                    "manager_respawn", "manager_quota_resume"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "manager_continuation",
+        "watched_job",
+        "cache_heartbeat",
+        "manager_respawn",
+        "manager_quota_resume",
+    ],
+)
 def test_P1_05_unconverted_producers_fail_closed(tmp_path, monkeypatch, source):
     db, o = _setup(tmp_path, monkeypatch)
     with pytest.raises(tq.ManagedUnsupportedError):
@@ -256,6 +286,7 @@ def test_P1_07_end_to_end_admit_schedule_claim_complete(tmp_path, monkeypatch):
     pend = db.get_pending_managed_turns(node_id="worker-a", backends=["claude"])
     assert [p["id"] for p in pend] == [t1]
     import json
+
     payload = json.loads(db.get_task(t1)["payload"])
     assert payload["prompt"] == "first instruction" and payload["task_id"] == t1
     assert payload["action"] == "create_session"
@@ -263,8 +294,13 @@ def test_P1_07_end_to_end_admit_schedule_claim_complete(tmp_path, monkeypatch):
     assert db.get_task(t2)["status"] == "queued"
     tok = db.claim_turn(t1, "worker-a", "worker_daemon", "inc-1")
     db.start_turn(t1, tok, incarnation_id="inc-1")
-    db.complete_turn(task_id=t1, claim_token=tok, result={"success": True, "output": "ok"},
-                     status="completed", native_session_id="native-1")
+    db.complete_turn(
+        task_id=t1,
+        claim_token=tok,
+        result={"success": True, "output": "ok"},
+        status="completed",
+        native_session_id="native-1",
+    )
     assert _sess().backend_session_id == "native-1"
     res = asyncio.run(ts.run_scheduler_pass(db, o._prepare_managed_turn, allowance=shared))
     assert res.activated == 1 and db.get_task(t2)["status"] == "pending"
@@ -275,6 +311,7 @@ def test_P1_07b_unpinned_session_assigned_to_configured_local_carrier(tmp_path, 
     """Adopted A87 finding 4: never the hostname — the registered local
     carrier id (WORKER_NODE_ID) that will actually claim."""
     import socket
+
     from config import config
 
     db, o = _setup(tmp_path, monkeypatch, machine=None)
@@ -282,8 +319,9 @@ def test_P1_07b_unpinned_session_assigned_to_configured_local_carrier(tmp_path, 
     monkeypatch.setattr(config.mesh, "local_carrier_node_id", "local-daemon")
     t1 = _submit(o, operation_id="a")
     assert db.get_task(t1)["machine_id"] == "local-daemon"
-    asyncio.run(ts.run_scheduler_pass(db, o._prepare_managed_turn,
-                                      allowance=ta.SharedWaitingAllowance()))
+    asyncio.run(
+        ts.run_scheduler_pass(db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance())
+    )
     row = db.get_task(t1)
     assert row["status"] == "pending" and row["machine_id"] == "local-daemon"
     assert row["machine_id"] != socket.gethostname()
@@ -293,6 +331,7 @@ def test_P1_07c_no_claimable_carrier_refuses_admission(tmp_path, monkeypatch):
     """Adopted A87 finding 4: a turn nobody can claim is refused (typed 503),
     with no row and no Case lineage side effect."""
     import socket
+
     from config import config
 
     db, o = _setup(tmp_path, monkeypatch, machine=None)
@@ -302,8 +341,9 @@ def test_P1_07c_no_claimable_carrier_refuses_admission(tmp_path, monkeypatch):
         _submit(o, join_case_id=case_id)
     assert ei.value.status_code == 503
     # host-pinned with no carrier registered under the hostname: refused too
-    db._conn().execute("UPDATE sessions SET machine_id = ? WHERE session_id='sess-1'",
-                       (socket.gethostname(),))
+    db._conn().execute(
+        "UPDATE sessions SET machine_id = ? WHERE session_id='sess-1'", (socket.gethostname(),)
+    )
     with pytest.raises(tq.CarrierUnavailableError):
         _submit(o, join_case_id=case_id)
     # pinned to a node that registered legacy-only (no managed backends)
@@ -321,10 +361,26 @@ def test_P1_07d_registration_persists_managed_capability(tmp_path, monkeypatch):
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     reg = NodeRegistry()
-    reg.register(NodeInfo(node_id="n1", tailscale_ip="", api_port=9001, capabilities=NodeCapabilities(
-        backends=["claude", "codex"], queue_protocols=[0, 1], managed_backends=["claude"])))
-    reg.register(NodeInfo(node_id="n0", tailscale_ip="", api_port=9001, capabilities=NodeCapabilities(
-        backends=["claude"], queue_protocols=[0], managed_backends=["claude"])))
+    reg.register(
+        NodeInfo(
+            node_id="n1",
+            tailscale_ip="",
+            api_port=9001,
+            capabilities=NodeCapabilities(
+                backends=["claude", "codex"], queue_protocols=[0, 1], managed_backends=["claude"]
+            ),
+        )
+    )
+    reg.register(
+        NodeInfo(
+            node_id="n0",
+            tailscale_ip="",
+            api_port=9001,
+            capabilities=NodeCapabilities(
+                backends=["claude"], queue_protocols=[0], managed_backends=["claude"]
+            ),
+        )
+    )
     assert db.node_managed_backends("n1") == ["claude"]
     assert db.node_managed_backends("n0") == []  # not protocol-1 ⇒ not managed
 
@@ -342,18 +398,23 @@ class _WebOrch:
         self.calls = []
         self.busy_marks = []
         orig = self.session_service.mark_busy
-        self.session_service.mark_busy = lambda sid, **k: (self.busy_marks.append(sid), orig(sid, **k))[1]
+        self.session_service.mark_busy = lambda sid, **k: (
+            self.busy_marks.append(sid),
+            orig(sid, **k),
+        )[1]
 
     async def submit_instruction(self, **kw):
         self.calls.append(kw)
         if isinstance(self.outcome, Exception):
             raise self.outcome
-        return tq.TurnAdmission("turn_abc", status="queued", revision=1,
-                                queue_sequence=1, idempotent_replay=False)
+        return tq.TurnAdmission(
+            "turn_abc", status="queued", revision=1, queue_sequence=1, idempotent_replay=False
+        )
 
 
 def _client(monkeypatch, orch):
     from fastapi.testclient import TestClient
+
     from src.control import control_api
 
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "tok")
@@ -364,8 +425,15 @@ def _web(tmp_path, monkeypatch, outcome=None):
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     orch = _WebOrch(db, outcome)
-    s = Session(session_id="sess-1", backend="claude", repo_path="/tmp/repo",
-                status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a")
+    s = Session(
+        session_id="sess-1",
+        backend="claude",
+        repo_path="/tmp/repo",
+        status=SessionStatus.IDLE,
+        created_at=NOW,
+        updated_at=NOW,
+        machine_id="worker-a",
+    )
     orch.session_service.store.save(s)
     db.upsert_session(s)
     db.enroll_session("sess-1")
@@ -374,8 +442,11 @@ def _web(tmp_path, monkeypatch, outcome=None):
 
 def test_P1_08_web_enrolled_envelope_and_no_busy(tmp_path, monkeypatch):
     orch, c = _web(tmp_path, monkeypatch)
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok", "Idempotency-Key": "k1"},
-               json={"description": "hello", "session_id": "sess-1"})
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok", "Idempotency-Key": "k1"},
+        json={"description": "hello", "session_id": "sess-1"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True and body["task_id"] == "turn_abc" and "session" in body
@@ -384,15 +455,21 @@ def test_P1_08_web_enrolled_envelope_and_no_busy(tmp_path, monkeypatch):
     assert orch.session_service.store.get("sess-1").status == SessionStatus.IDLE
 
 
-@pytest.mark.parametrize("err,status", [
-    (tq.BackingStoreError("db down"), 503),
-    (tq.CapacityError("full", retry_after=1), 429),
-    (tq.ByteCapError("big"), 413),
-])
+@pytest.mark.parametrize(
+    "err,status",
+    [
+        (tq.BackingStoreError("db down"), 503),
+        (tq.CapacityError("full", retry_after=1), 429),
+        (tq.ByteCapError("big"), 413),
+    ],
+)
 def test_P1_08b_web_typed_refusals(tmp_path, monkeypatch, err, status):
     orch, c = _web(tmp_path, monkeypatch, outcome=err)
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok"},
-               json={"description": "hello", "session_id": "sess-1"})
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok"},
+        json={"description": "hello", "session_id": "sess-1"},
+    )
     assert r.status_code == status
     assert r.json().get("ok") is not True
     if status == 429:
@@ -405,8 +482,11 @@ def test_P1_08c_instructions_body_capped_before_parse(tmp_path, monkeypatch):
 
     orch, c = _web(tmp_path, monkeypatch)
     huge = b'{"description": "' + b"x" * (control_api._INSTRUCTIONS_MAX_REQUEST_BYTES + 10) + b'"}'
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok",
-                                             "Content-Type": "application/json"}, content=huge)
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok", "Content-Type": "application/json"},
+        content=huge,
+    )
     assert r.status_code == 413 and orch.calls == []
 
 
@@ -415,8 +495,14 @@ def _tg(outcome):
     from src.telegram.interface import TelegramInterface
 
     tg = TelegramInterface.__new__(TelegramInterface)
-    sess = Session(session_id="sess-1", backend="claude", repo_path="/tmp/repo",
-                   status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW)
+    sess = Session(
+        session_id="sess-1",
+        backend="claude",
+        repo_path="/tmp/repo",
+        status=SessionStatus.IDLE,
+        created_at=NOW,
+        updated_at=NOW,
+    )
     sent = []
     saved = []
 
@@ -437,8 +523,9 @@ def _tg(outcome):
 
 
 def test_P1_09_telegram_enrolled_is_queued_not_busy():
-    adm = tq.TurnAdmission("turn_t", status="queued", revision=1, queue_sequence=3,
-                           idempotent_replay=False)
+    adm = tq.TurnAdmission(
+        "turn_t", status="queued", revision=1, queue_sequence=3, idempotent_replay=False
+    )
     tg, sess, sent, saved = _tg(adm)
     asyncio.run(tg._submit_buffered_instruction(chat_id=1, user_id=1, message_text="do it now"))
     assert sess.status == SessionStatus.IDLE and not sess.last_task_id and saved == []
@@ -459,8 +546,12 @@ def test_P1_10_web_upload_into_enrolled_session_refused_before_side_effects(tmp_
 
     monkeypatch.setattr(control_api, "_upload_staging_root", lambda: tmp_path / "uploads")
     orch, c = _web(tmp_path, monkeypatch)
-    r = c.post("/api/sessions/sess-1/upload", headers={"Authorization": "Bearer tok"},
-               files={"file": ("a.txt", b"hi")}, data={"instruction": "read it"})
+    r = c.post(
+        "/api/sessions/sess-1/upload",
+        headers={"Authorization": "Bearer tok"},
+        files={"file": ("a.txt", b"hi")},
+        data={"instruction": "read it"},
+    )
     assert r.status_code == 200 and r.json()["delivery"] == "attached"
     assert orch.busy_marks == [] and len(orch.calls) == 1
     assert orch.calls[0]["turn_queue_enrolled"] is True
@@ -470,18 +561,30 @@ def test_P1_10_web_upload_into_enrolled_session_refused_before_side_effects(tmp_
 def test_P1_10b_telegram_document_into_enrolled_session_refused(tmp_path, monkeypatch):
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
-    db.upsert_session(Session(session_id="sess-1", backend="claude", repo_path="/tmp/repo",
-                              status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW))
+    db.upsert_session(
+        Session(
+            session_id="sess-1",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+    )
     db.enroll_session("sess-1")
-    tg, sess, sent, saved = _tg(tq.TurnAdmission("x", status="queued", revision=1,
-                                                 queue_sequence=1, idempotent_replay=False))
+    tg, sess, sent, saved = _tg(
+        tq.TurnAdmission(
+            "x", status="queued", revision=1, queue_sequence=1, idempotent_replay=False
+        )
+    )
     replies = []
 
     async def reply_text(text, **k):
         replies.append(text)
 
     update = types.SimpleNamespace(
-        effective_chat=types.SimpleNamespace(id=1), effective_user=types.SimpleNamespace(id=1),
+        effective_chat=types.SimpleNamespace(id=1),
+        effective_user=types.SimpleNamespace(id=1),
         message=types.SimpleNamespace(reply_text=reply_text, document=None, photo=None, caption=""),
     )
     tg._check_user_permission = lambda *_a: True
@@ -508,9 +611,14 @@ def test_P1_11c_enrollment_exists_one_marker_read_per_web_request(tmp_path, monk
     orch, c = _web(tmp_path, monkeypatch)  # sess-1 enrolled ⇒ presence True
     reads = []
     real = orch.db.is_session_enrolled
-    monkeypatch.setattr(orch.db, "is_session_enrolled", lambda sid: (reads.append(sid), real(sid))[1])
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok"},
-               json={"description": "hello", "session_id": "sess-1"})
+    monkeypatch.setattr(
+        orch.db, "is_session_enrolled", lambda sid: (reads.append(sid), real(sid))[1]
+    )
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok"},
+        json={"description": "hello", "session_id": "sess-1"},
+    )
     assert r.status_code == 200 and reads == ["sess-1"]
     assert orch.calls[0]["turn_queue_enrolled"] is True
 
@@ -518,8 +626,16 @@ def test_P1_11c_enrollment_exists_one_marker_read_per_web_request(tmp_path, monk
 def test_P1_11d_presence_flag_lifecycle(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     assert db.any_session_enrolled() is False
-    db.upsert_session(Session(session_id="x", backend="claude", repo_path="/tmp/repo",
-                              status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW))
+    db.upsert_session(
+        Session(
+            session_id="x",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+    )
     db.enroll_session("x")
     assert db.any_session_enrolled() is True
     assert MeshDB(str(tmp_path / "mesh.db")).any_session_enrolled() is True  # loaded at start
@@ -531,8 +647,9 @@ def test_P1_07e_carrier_gone_before_activation_backs_off(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     t1 = _submit(o, operation_id="a")
     db._conn().execute("UPDATE nodes SET managed_backends = '[]' WHERE node_id = 'worker-a'")
-    res = asyncio.run(ts.run_scheduler_pass(db, o._prepare_managed_turn,
-                                            allowance=ta.SharedWaitingAllowance()))
+    res = asyncio.run(
+        ts.run_scheduler_pass(db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance())
+    )
     row = db.get_task(t1)
     assert res.activated == 0 and row["status"] == "queued"
     assert row["blocked_reason"].startswith("prepare_failed: CarrierUnavailableError")
@@ -545,8 +662,14 @@ def test_P1_12_concurrent_same_operation_writes_lineage_once(tmp_path, monkeypat
     case_id = db.open_case(objective="obj", session_id="mgr-x", role="manager")
 
     async def both():
-        kw = dict(description="d", session_id="sess-1", cwd="/tmp/repo", source="runtime",
-                  join_case_id=case_id, operation_id="dup")
+        kw = dict(
+            description="d",
+            session_id="sess-1",
+            cwd="/tmp/repo",
+            source="runtime",
+            join_case_id=case_id,
+            operation_id="dup",
+        )
         return await asyncio.gather(o.submit_instruction(**kw), o.submit_instruction(**kw))
 
     a, b = asyncio.run(both())
@@ -563,8 +686,11 @@ def test_P1_12b_refused_admission_leaves_no_lineage(tmp_path, monkeypatch):
         _submit(o, description=f"m{i}", join_case_id=case_id, operation_id=f"op{i}")
     with pytest.raises(tq.CapacityError):
         _submit(o, description="m20", join_case_id=case_id, operation_id="op20")
-    links = [l["entity_id"] for l in db.list_flow_links(flow_run_id=case_id)
-             if l["entity_type"] == "task"]
+    links = [
+        l["entity_id"]
+        for l in db.list_flow_links(flow_run_id=case_id)
+        if l["entity_type"] == "task"
+    ]
     assert len(links) == 20 and all(db.get_task(x) is not None for x in links)
 
 
@@ -573,20 +699,31 @@ def test_P1_13_compat_cap_admits_worst_case_valid_request(tmp_path, monkeypatch)
     """A previously valid 262144-char prompt of non-BMP text, JSON ASCII-escaped
     (≈3 MiB), must not be refused by the pre-parse cap; a larger body is 413."""
     import json as _json
+
     from src.control import control_api
 
     orch, c = _web(tmp_path, monkeypatch)
-    body = _json.dumps({"description": "😀" * control_api._MAX_INSTRUCTION_CHARS,
-                        "session_id": "sess-1",
-                        "continue_inline": "😀" * control_api._CONTINUE_INLINE_MAX},
-                       ensure_ascii=True).encode()
+    body = _json.dumps(
+        {
+            "description": "😀" * control_api._MAX_INSTRUCTION_CHARS,
+            "session_id": "sess-1",
+            "continue_inline": "😀" * control_api._CONTINUE_INLINE_MAX,
+        },
+        ensure_ascii=True,
+    ).encode()
     assert len(body) > 3 * 1024 * 1024
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok",
-                                             "Content-Type": "application/json"}, content=body)
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok", "Content-Type": "application/json"},
+        content=body,
+    )
     assert r.status_code == 200, r.text[:200]
     over = b" " * (control_api._INSTRUCTIONS_MAX_REQUEST_BYTES + 1)
-    r = c.post("/api/instructions", headers={"Authorization": "Bearer tok",
-                                             "Content-Type": "application/json"}, content=over)
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok", "Content-Type": "application/json"},
+        content=over,
+    )
     assert r.status_code == 413
 
 
@@ -617,12 +754,19 @@ def test_P1_13b_stalled_body_read_times_out_408_before_route(monkeypatch):
         async def send(m):
             sent.append(m)
 
-        scope = {"type": "http", "method": "POST", "path": "/api/instructions",
-                 "raw_path": b"/api/instructions", "root_path": "", "scheme": "http",
-                 "query_string": b"", "http_version": "1.1", "server": ("t", 80),
-                 "client": ("c", 1),
-                 "headers": [(b"authorization", b"Bearer tok"),
-                             (b"content-type", b"application/json")]}
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/instructions",
+            "raw_path": b"/api/instructions",
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "http_version": "1.1",
+            "server": ("t", 80),
+            "client": ("c", 1),
+            "headers": [(b"authorization", b"Bearer tok"), (b"content-type", b"application/json")],
+        }
         t0 = asyncio.get_running_loop().time()
         await asyncio.wait_for(app(scope, receive, send), 5)
         return asyncio.get_running_loop().time() - t0

@@ -22,6 +22,7 @@ fleet 50 waiting (``PER_SESSION_WAITING_CAP``, ``config.system.max_queue_size``)
 lock/DB deadline (``ADMISSION_DEADLINE_SEC``) and 5 s body-read deadline
 (``_BODY_READ_DEADLINE_SEC``), < 256 MiB incremental RSS for admission only.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -32,9 +33,9 @@ import sqlite3
 import statistics
 import threading
 import time
-from contextlib import suppress
-from typing import Any, Dict, List, Optional, Tuple
 from collections.abc import Callable
+from contextlib import suppress
+from typing import Any
 
 import pytest
 
@@ -46,7 +47,9 @@ from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from tests.test_turn_queue_4b import _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _no_cli_spawn, _register_carrier,
+    NOW,
+    _no_cli_spawn,
+    _register_carrier,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -78,10 +81,18 @@ class _LiveServer:
     def __init__(self, app: Any) -> None:
         import uvicorn
 
-        self.server = uvicorn.Server(uvicorn.Config(
-            app, host="127.0.0.1", port=0, log_level="warning", lifespan="off",
-            loop="asyncio", http="h11", timeout_keep_alive=2,
-        ))
+        self.server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=0,
+                log_level="warning",
+                lifespan="off",
+                loop="asyncio",
+                http="h11",
+                timeout_keep_alive=2,
+            )
+        )
         self.loop: asyncio.AbstractEventLoop | None = None
         self.port = 0
         self.thread = threading.Thread(target=self._run, name="a82-pressure-server", daemon=True)
@@ -120,8 +131,14 @@ class _LiveServer:
 
 
 class _Resp:
-    def __init__(self, status: int, headers: dict[str, str], body: bytes,
-                 elapsed: float, sent_at_response: int) -> None:
+    def __init__(
+        self,
+        status: int,
+        headers: dict[str, str],
+        body: bytes,
+        elapsed: float,
+        sent_at_response: int,
+    ) -> None:
         self.status = status
         self.headers = headers
         self.body = body
@@ -140,10 +157,20 @@ class _Resp:
             return ""
 
 
-async def _http(port: int, method: str, path: str, *, body: bytes = b"",
-                headers: dict[str, str] | None = None, pieces: list[bytes] | None = None,
-                piece_delay: float = 0.0, chunked: bool = False, stall_after: int | None = None,
-                content_length: int | None = None, timeout: float = 60.0) -> _Resp:
+async def _http(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
+    pieces: list[bytes] | None = None,
+    piece_delay: float = 0.0,
+    chunked: bool = False,
+    stall_after: int | None = None,
+    content_length: int | None = None,
+    timeout: float = 60.0,
+) -> _Resp:
     """Raw HTTP/1.1 client: exact control over Content-Length, chunking, trickle
     and stall. Records how many body bytes had been SENT when the first
     response byte arrived (proves rejection before the whole body was read)."""
@@ -154,9 +181,12 @@ async def _http(port: int, method: str, path: str, *, body: bytes = b"",
     if chunked:
         hdrs["Transfer-Encoding"] = "chunked"
     else:
-        hdrs["Content-Length"] = str(content_length if content_length is not None
-                                     else sum(len(p) for p in pieces))
-    head = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n"
+        hdrs["Content-Length"] = str(
+            content_length if content_length is not None else sum(len(p) for p in pieces)
+        )
+    head = (
+        f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n"
+    )
     sent = 0
 
     async def send() -> None:
@@ -168,7 +198,9 @@ async def _http(port: int, method: str, path: str, *, body: bytes = b"",
                 if stall_after is not None and sent + len(piece) > stall_after:
                     piece = piece[: max(0, stall_after - sent)]
                 if piece:
-                    writer.write((f"{len(piece):x}\r\n".encode() + piece + b"\r\n") if chunked else piece)
+                    writer.write(
+                        (f"{len(piece):x}\r\n".encode() + piece + b"\r\n") if chunked else piece
+                    )
                     await writer.drain()
                     sent += len(piece)
                 if stall_after is not None and sent >= stall_after:
@@ -197,7 +229,9 @@ async def _http(port: int, method: str, path: str, *, body: bytes = b"",
     head_raw, _, payload = raw.partition(b"\r\n\r\n")
     lines = head_raw.decode("latin-1").split("\r\n")
     status = int(lines[0].split(" ", 2)[1]) if lines and lines[0] else 0
-    headers_out = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:])}
+    headers_out = {
+        k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:])
+    }
     return _Resp(status, headers_out, payload, elapsed, sent_at)
 
 
@@ -288,10 +322,17 @@ def _gateway(tmp_path: Any, monkeypatch: Any, sessions: int = 5) -> tuple[MeshDB
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     for i in range(sessions):
-        db.upsert_session(Session(
-            session_id=f"sess-{i}", backend="claude", repo_path="/tmp/repo",
-            status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-        ))
+        db.upsert_session(
+            Session(
+                session_id=f"sess-{i}",
+                backend="claude",
+                repo_path="/tmp/repo",
+                status=SessionStatus.IDLE,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id="worker-a",
+            )
+        )
         db.enroll_session(f"sess-{i}")
     _register_carrier(db, "worker-a")
     o = TaskOrchestrator.__new__(TaskOrchestrator)
@@ -318,9 +359,14 @@ def _turn_body(text: str, op: str) -> bytes:
 
 
 def _waiting(db: MeshDB) -> dict[str, int]:
-    rows = db._conn().execute(
-        "SELECT session_id, COUNT(*) FROM mesh_tasks WHERE queue_protocol = 1 "
-        "AND status IN ('queued', 'pending') GROUP BY session_id").fetchall()
+    rows = (
+        db._conn()
+        .execute(
+            "SELECT session_id, COUNT(*) FROM mesh_tasks WHERE queue_protocol = 1 "
+            "AND status IN ('queued', 'pending') GROUP BY session_id"
+        )
+        .fetchall()
+    )
     return {str(r[0]): int(r[1]) for r in rows}
 
 
@@ -352,11 +398,18 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
         threads0 = threading.active_count()
 
         async def burst() -> list[_Resp]:
-            return await asyncio.gather(*[
-                _http(srv.port, "POST", f"/api/sessions/sess-{i % 5}/turn-requests",
-                      body=_turn_body(text, f"burst-{i}"), headers=H)
-                for i in range(100)
-            ])
+            return await asyncio.gather(
+                *[
+                    _http(
+                        srv.port,
+                        "POST",
+                        f"/api/sessions/sess-{i % 5}/turn-requests",
+                        body=_turn_body(text, f"burst-{i}"),
+                        headers=H,
+                    )
+                    for i in range(100)
+                ]
+            )
 
         with _Sampler(srv) as sampler:
             t0 = time.monotonic()
@@ -373,14 +426,18 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
         assert rss_peak_delta < 256.0
         durations = [r.elapsed for r in res]
         burst_metrics = {
-            "statuses": statuses, "wall_sec": round(wall, 3),
+            "statuses": statuses,
+            "wall_sec": round(wall, 3),
             "peak_concurrent_mutations": probe.peak,
             "request_sec_p50": round(_pct(durations, 0.5), 3),
             "request_sec_p95": round(_pct(durations, 0.95), 3),
             "request_sec_max": round(max(durations), 3),
             "rss_peak_delta_mib": round(rss_peak_delta, 1),
-            "ru_maxrss_delta_mib": round((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - maxrss0) / 1024.0, 1),
-            "threads_before": threads0, "threads_peak": max(sampler.threads),
+            "ru_maxrss_delta_mib": round(
+                (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - maxrss0) / 1024.0, 1
+            ),
+            "threads_before": threads0,
+            "threads_peak": max(sampler.threads),
             "executor_threads_after": _executor_threads(),
             "sqlite_connections_opened": len(conns),
             "loop_lag_ms_p95": round(_pct(sampler.lag, 0.95) * 1000, 1),
@@ -388,13 +445,30 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
             "loop_tasks_peak": max(sampler.tasks or [0]),
         }
         assert burst_metrics["loop_lag_ms_max"] < 1000
+
         # Fill to the caps sequentially (no concurrency refusals): per-session
         # 20 first on sess-0, then the fleet 50.
         async def sequential() -> tuple[list[_Resp], list[_Resp]]:
-            sess0 = [await _http(srv.port, "POST", "/api/sessions/sess-0/turn-requests",
-                                 body=_turn_body("s0", f"s0-{i}"), headers=H) for i in range(25)]
-            fleet = [await _http(srv.port, "POST", f"/api/sessions/sess-{1 + i % 4}/turn-requests",
-                                 body=_turn_body("f", f"fleet-{i}"), headers=H) for i in range(60)]
+            sess0 = [
+                await _http(
+                    srv.port,
+                    "POST",
+                    "/api/sessions/sess-0/turn-requests",
+                    body=_turn_body("s0", f"s0-{i}"),
+                    headers=H,
+                )
+                for i in range(25)
+            ]
+            fleet = [
+                await _http(
+                    srv.port,
+                    "POST",
+                    f"/api/sessions/sess-{1 + i % 4}/turn-requests",
+                    body=_turn_body("f", f"fleet-{i}"),
+                    headers=H,
+                )
+                for i in range(60)
+            ]
             return sess0, fleet
 
         sess0, fleet = asyncio.run(sequential())
@@ -407,8 +481,13 @@ def test_PR01_burst_100_max_size_requests(tmp_path: Any, monkeypatch: Any) -> No
     totals = db.managed_waiting_totals()
     assert totals["bytes"] <= tq.MAX_INTENT_BYTES_FLEET
     assert ta._ADMISSION_PERMITS._value == ta.MAX_CONCURRENT_ADMISSIONS  # type: ignore[attr-defined]
-    burst_metrics.update({"waiting_per_session": per, "waiting_total": sum(per.values()),
-                          "stored_intent_bytes": totals["bytes"]})
+    burst_metrics.update(
+        {
+            "waiting_per_session": per,
+            "waiting_total": sum(per.values()),
+            "stored_intent_bytes": totals["bytes"],
+        }
+    )
     _record("PR01_burst", burst_metrics)
 
 
@@ -420,9 +499,17 @@ def test_PR01b_fleet_stored_intent_bound(tmp_path: Any, monkeypatch: Any) -> Non
     ``max_queue_size``): the 100 MiB persisted-intent bound must still hold."""
     db = MeshDB(str(tmp_path / "mesh.db"))
     for i in range(4):
-        db.upsert_session(Session(
-            session_id=f"b-{i}", backend="claude", repo_path="/tmp/repo",
-            status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a"))
+        db.upsert_session(
+            Session(
+                session_id=f"b-{i}",
+                backend="claude",
+                repo_path="/tmp/repo",
+                status=SessionStatus.IDLE,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id="worker-a",
+            )
+        )
         db.enroll_session(f"b-{i}")
     row_text = "y" * (1000 * 1024)  # stored twice (payload + prompt): ~2 MiB intent/row
     accepted = 0
@@ -431,9 +518,16 @@ def test_PR01b_fleet_stored_intent_bound(tmp_path: Any, monkeypatch: Any) -> Non
     t0 = time.monotonic()
     for n in range(80):
         try:
-            db.enqueue_turn(session_id=f"b-{n % 4}", body=row_text, operation_id=f"big-{n}",
-                            turn_source="human", turn_kind="instruction", machine_id="worker-a",
-                            require_enrolled=True, fleet_cap=1000)
+            db.enqueue_turn(
+                session_id=f"b-{n % 4}",
+                body=row_text,
+                operation_id=f"big-{n}",
+                turn_source="human",
+                turn_kind="instruction",
+                machine_id="worker-a",
+                require_enrolled=True,
+                fleet_cap=1000,
+            )
             accepted += 1
         except tq.TurnQueueError as err:
             refused = err
@@ -444,11 +538,16 @@ def test_PR01b_fleet_stored_intent_bound(tmp_path: Any, monkeypatch: Any) -> Non
     assert "byte budget" in str(refused.detail)
     assert totals["bytes"] <= tq.MAX_INTENT_BYTES_FLEET
     assert totals["bytes"] + 2 * len(row_text) > tq.MAX_INTENT_BYTES_FLEET
-    _record("PR01b_intent_bytes", {
-        "accepted_rows": accepted, "stored_intent_mib": round(totals["bytes"] / 2**20, 2),
-        "refusal": refused.code, "sec": round(time.monotonic() - t0, 2),
-        "rss_delta_mib": round((_rss_kib() - rss0) / 1024.0, 1),
-    })
+    _record(
+        "PR01b_intent_bytes",
+        {
+            "accepted_rows": accepted,
+            "stored_intent_mib": round(totals["bytes"] / 2**20, 2),
+            "refusal": refused.code,
+            "sec": round(time.monotonic() - t0, 2),
+            "rss_delta_mib": round((_rss_kib() - rss0) / 1024.0, 1),
+        },
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -462,59 +561,115 @@ def test_PR02_body_bounds_before_whole_body_read(tmp_path: Any, monkeypatch: Any
     compat_cap = control_api._INSTRUCTIONS_MAX_REQUEST_BYTES
     out: dict[str, Any] = {"compat_cap_bytes": compat_cap}
     with _LiveServer(_control_app(o, monkeypatch)) as srv:
+
         async def run() -> None:
             path = "/api/sessions/sess-0/turn-requests"
             # (a) declared oversize: refused on the header, body never sent.
-            r = await _http(srv.port, "POST", path, headers=H, pieces=[b""],
-                            content_length=new_cap + 1, timeout=10)
+            r = await _http(
+                srv.port,
+                "POST",
+                path,
+                headers=H,
+                pieces=[b""],
+                content_length=new_cap + 1,
+                timeout=10,
+            )
             assert r.status == 413 and r.sent_at_response == 0
             out["new_declared_oversize"] = {"status": r.status, "sec": round(r.elapsed, 3)}
             # (b) chunked oversize: 8 KiB chunks, total 1 MiB; refusal must
             # arrive while the client is still sending (not a whole-body read).
             chunks = [b"a" * 8192] * 128
-            r = await _http(srv.port, "POST", path, headers=H, pieces=chunks, chunked=True,
-                            piece_delay=0.005, timeout=20)
+            r = await _http(
+                srv.port,
+                "POST",
+                path,
+                headers=H,
+                pieces=chunks,
+                chunked=True,
+                piece_delay=0.005,
+                timeout=20,
+            )
             assert r.status == 413
             assert r.sent_at_response <= new_cap + 64 * 1024, r.sent_at_response
-            out["new_chunked_oversize"] = {"status": r.status, "sent_kib_at_response":
-                                           round(r.sent_at_response / 1024, 1)}
+            out["new_chunked_oversize"] = {
+                "status": r.status,
+                "sent_kib_at_response": round(r.sent_at_response / 1024, 1),
+            }
             # (c) body text 16 KiB boundary (UTF-8 bytes of the decoded value).
-            ok = await _http(srv.port, "POST", path, headers=H,
-                             body=_turn_body("é" * 8192, "edge-ok"))
-            big = await _http(srv.port, "POST", path, headers=H,
-                              body=_turn_body("é" * 8192 + "x", "edge-big"))
+            ok = await _http(
+                srv.port, "POST", path, headers=H, body=_turn_body("é" * 8192, "edge-ok")
+            )
+            big = await _http(
+                srv.port, "POST", path, headers=H, body=_turn_body("é" * 8192 + "x", "edge-big")
+            )
             assert ok.status == 202 and big.status == 422
             out["body_text_16kib"] = {"at_cap": ok.status, "over_cap": big.status}
             # (d) compatibility route: declared + chunked oversize.
-            r = await _http(srv.port, "POST", "/api/instructions", headers=H, pieces=[b""],
-                            content_length=compat_cap + 1, timeout=10)
+            r = await _http(
+                srv.port,
+                "POST",
+                "/api/instructions",
+                headers=H,
+                pieces=[b""],
+                content_length=compat_cap + 1,
+                timeout=10,
+            )
             assert r.status == 413 and r.sent_at_response == 0
             big_chunks = [b"b" * 65536] * ((compat_cap // 65536) + 16)
-            r = await _http(srv.port, "POST", "/api/instructions", headers=H, pieces=big_chunks,
-                            chunked=True, piece_delay=0.002, timeout=30)
+            r = await _http(
+                srv.port,
+                "POST",
+                "/api/instructions",
+                headers=H,
+                pieces=big_chunks,
+                chunked=True,
+                piece_delay=0.002,
+                timeout=30,
+            )
             assert r.status == 413 and r.sent_at_response <= compat_cap + 256 * 1024
-            out["compat_chunked_oversize"] = {"status": r.status, "sent_mib_at_response":
-                                              round(r.sent_at_response / 2**20, 2)}
+            out["compat_chunked_oversize"] = {
+                "status": r.status,
+                "sent_mib_at_response": round(r.sent_at_response / 2**20, 2),
+            }
             # (e) stalled body: 10 of 1000 declared bytes, then silence → 408
             # at the 5 s body-read deadline (not held open).
-            r = await _http(srv.port, "POST", path, headers=H, body=b"x" * 1000,
-                            stall_after=10, timeout=20)
+            r = await _http(
+                srv.port, "POST", path, headers=H, body=b"x" * 1000, stall_after=10, timeout=20
+            )
             assert r.status == 408 and r.reason == "body_read_timeout"
-            assert control_api._BODY_READ_DEADLINE_SEC - 0.2 <= r.elapsed <= control_api._BODY_READ_DEADLINE_SEC + TOL
+            assert (
+                control_api._BODY_READ_DEADLINE_SEC - 0.2
+                <= r.elapsed
+                <= control_api._BODY_READ_DEADLINE_SEC + TOL
+            )
             out["stalled_body"] = {"status": r.status, "sec": round(r.elapsed, 3)}
             # (f) slow but complete body inside the deadline → accepted.
             body = _turn_body("slow", "slow-ok")
-            pieces = [body[i:i + 8] for i in range(0, len(body), 8)]
-            r = await _http(srv.port, "POST", path, headers=H, pieces=pieces,
-                            piece_delay=3.0 / len(pieces), timeout=20)
+            pieces = [body[i : i + 8] for i in range(0, len(body), 8)]
+            r = await _http(
+                srv.port,
+                "POST",
+                path,
+                headers=H,
+                pieces=pieces,
+                piece_delay=3.0 / len(pieces),
+                timeout=20,
+            )
             assert r.status == 202
             out["trickled_3s_body"] = {"status": r.status, "sec": round(r.elapsed, 3)}
             # (g) the deadline is TOTAL, not idle: a trickle that never pauses
             # long but outlasts 5 s is cut at ~5 s.
             long_body = _turn_body("z" * 4000, "too-slow")
-            pieces = [long_body[i:i + 64] for i in range(0, len(long_body), 64)]
-            r = await _http(srv.port, "POST", path, headers=H, pieces=pieces,
-                            piece_delay=8.0 / len(pieces), timeout=20)
+            pieces = [long_body[i : i + 64] for i in range(0, len(long_body), 64)]
+            r = await _http(
+                srv.port,
+                "POST",
+                path,
+                headers=H,
+                pieces=pieces,
+                piece_delay=8.0 / len(pieces),
+                timeout=20,
+            )
             assert r.status == 408 and r.elapsed <= control_api._BODY_READ_DEADLINE_SEC + TOL
             out["trickle_past_deadline"] = {"status": r.status, "sec": round(r.elapsed, 3)}
 
@@ -540,16 +695,26 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
             reads: list[float] = []
 
             async def run() -> list[_Resp]:
-                reqs = [asyncio.create_task(_http(
-                    srv.port, "POST", f"/api/sessions/sess-{i % 5}/turn-requests",
-                    body=_turn_body("held", f"{tag}-{i}"), headers=H, timeout=30))
-                    for i in range(10)]
+                reqs = [
+                    asyncio.create_task(
+                        _http(
+                            srv.port,
+                            "POST",
+                            f"/api/sessions/sess-{i % 5}/turn-requests",
+                            body=_turn_body("held", f"{tag}-{i}"),
+                            headers=H,
+                            timeout=30,
+                        )
+                    )
+                    for i in range(10)
+                ]
                 await asyncio.sleep(2.0)
                 permits_mid.append(ta._ADMISSION_PERMITS._value)  # type: ignore[attr-defined]
                 for _ in range(5):  # liveness under the held lock
                     r1 = await _http(srv.port, "GET", "/health", headers=H, timeout=5)
-                    r2 = await _http(srv.port, "GET", "/api/sessions/sess-0/turn-requests",
-                                     headers=H, timeout=5)
+                    r2 = await _http(
+                        srv.port, "GET", "/api/sessions/sess-0/turn-requests", headers=H, timeout=5
+                    )
                     assert r1.status == 200 and r2.status == 200
                     reads.extend([r1.elapsed, r2.elapsed])
                 return list(await asyncio.gather(*reqs))
@@ -562,8 +727,10 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
             assert len(failed) + len(fast) == len(res), [r.status for r in res]
             assert all(r.reason == "backing_store" for r in failed)
             assert len(failed) <= ta.MAX_CONCURRENT_ADMISSIONS and failed
-            assert all(tq.ADMISSION_DEADLINE_SEC - 0.3 <= r.elapsed <= tq.ADMISSION_DEADLINE_SEC + TOL
-                       for r in failed), [round(r.elapsed, 2) for r in failed]
+            assert all(
+                tq.ADMISSION_DEADLINE_SEC - 0.3 <= r.elapsed <= tq.ADMISSION_DEADLINE_SEC + TOL
+                for r in failed
+            ), [round(r.elapsed, 2) for r in failed]
             assert all(r.elapsed < 1.5 for r in fast)
             assert permits_mid == [0]  # held by the blocked threads, not released early
             assert max(reads) < 1.0 and max(sampler.lag or [0.0]) < 0.5
@@ -592,9 +759,16 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
 
         async def both() -> _Resp:
             body = _turn_body("both", "both-1")
-            pieces = [body[i:i + 6] for i in range(0, len(body), 6)]
-            return await _http(srv.port, "POST", "/api/sessions/sess-1/turn-requests",
-                               headers=H, pieces=pieces, piece_delay=3.0 / len(pieces), timeout=30)
+            pieces = [body[i : i + 6] for i in range(0, len(body), 6)]
+            return await _http(
+                srv.port,
+                "POST",
+                "/api/sessions/sess-1/turn-requests",
+                headers=H,
+                pieces=pieces,
+                piece_delay=3.0 / len(pieces),
+                timeout=30,
+            )
 
         n_calls = len(probe.calls)
         r = asyncio.run(both())
@@ -602,18 +776,33 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
         db_sec = probe.calls[n_calls]
         assert r.status == 503 and r.reason == "backing_store"
         assert db_sec <= tq.ADMISSION_DEADLINE_SEC + TOL
-        assert 3.0 + tq.ADMISSION_DEADLINE_SEC - 0.5 <= r.elapsed <= 3.0 + tq.ADMISSION_DEADLINE_SEC + TOL
+        assert (
+            3.0 + tq.ADMISSION_DEADLINE_SEC - 0.5
+            <= r.elapsed
+            <= 3.0 + tq.ADMISSION_DEADLINE_SEC + TOL
+        )
         out["body_plus_db"] = {"total_sec": round(r.elapsed, 3), "db_sec": round(db_sec, 3)}
 
         # Lock released: admissions commit and the scheduler activates heads.
         async def after() -> list[_Resp]:
-            return [await _http(srv.port, "POST", f"/api/sessions/sess-{i}/turn-requests",
-                                body=_turn_body("after", f"after-{i}"), headers=H) for i in range(3)]
+            return [
+                await _http(
+                    srv.port,
+                    "POST",
+                    f"/api/sessions/sess-{i}/turn-requests",
+                    body=_turn_body("after", f"after-{i}"),
+                    headers=H,
+                )
+                for i in range(3)
+            ]
 
         assert [x.status for x in asyncio.run(after())] == [202, 202, 202]
         holder.close()
-    res = asyncio.run(tsched.run_scheduler_pass(
-        db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance()))
+    res = asyncio.run(
+        tsched.run_scheduler_pass(
+            db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance()
+        )
+    )
     assert res.activated == 3
     out["after_release_activated"] = res.activated
     _record("PR03_held_lock", out)
@@ -624,14 +813,30 @@ def test_PR03_held_write_lock(tmp_path: Any, monkeypatch: Any) -> None:
 # --------------------------------------------------------------------------- #
 def _seed_history(db: MeshDB, n_completed: int, waiting_sessions: int, per_session: int) -> None:
     for i in range(waiting_sessions):
-        db.upsert_session(Session(
-            session_id=f"h-{i}", backend="claude", repo_path="/tmp/repo",
-            status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a"))
+        db.upsert_session(
+            Session(
+                session_id=f"h-{i}",
+                backend="claude",
+                repo_path="/tmp/repo",
+                status=SessionStatus.IDLE,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id="worker-a",
+            )
+        )
         db.enroll_session(f"h-{i}")
     _register_carrier(db, "worker-a")
-    db.enqueue_turn(task_id="tmpl", session_id="h-0", backend="claude", action="resume_session",
-                    payload={"task_id": "tmpl", "prompt": "p"}, turn_source="human",
-                    turn_kind="instruction", machine_id="worker-a", operation_id="tmpl")
+    db.enqueue_turn(
+        task_id="tmpl",
+        session_id="h-0",
+        backend="claude",
+        action="resume_session",
+        payload={"task_id": "tmpl", "prompt": "p"},
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id="worker-a",
+        operation_id="tmpl",
+    )
     conn = db._conn()
     cols = [r[1] for r in conn.execute("PRAGMA table_info(mesh_tasks)").fetchall()]
     tmpl = dict(conn.execute("SELECT * FROM mesh_tasks WHERE id = 'tmpl'").fetchone())
@@ -639,17 +844,31 @@ def _seed_history(db: MeshDB, n_completed: int, waiting_sessions: int, per_sessi
     rows = []
     for k in range(n_completed):
         r = dict(tmpl)
-        r.update(id=f"done-{k}", session_id=f"h-{k % waiting_sessions}", status="completed",
-                 queue_sequence=10_000_000 + k, idempotency_key=f"done-{k}",
-                 coalesce_key=None, completed_at=NOW)
+        r.update(
+            id=f"done-{k}",
+            session_id=f"h-{k % waiting_sessions}",
+            status="completed",
+            queue_sequence=10_000_000 + k,
+            idempotency_key=f"done-{k}",
+            coalesce_key=None,
+            completed_at=NOW,
+        )
         rows.append(tuple(r[c] for c in cols))
     conn.execute("BEGIN")
-    conn.executemany(f"INSERT INTO mesh_tasks ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", rows)
+    conn.executemany(
+        f"INSERT INTO mesh_tasks ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", rows
+    )
     conn.execute("COMMIT")
     conn.execute("ANALYZE")
     for i in range(waiting_sessions * per_session):
-        db.enqueue_turn(session_id=f"h-{i % waiting_sessions}", body=f"w{i}", operation_id=f"w-{i}",
-                        turn_source="human", turn_kind="instruction", machine_id="worker-a")
+        db.enqueue_turn(
+            session_id=f"h-{i % waiting_sessions}",
+            body=f"w{i}",
+            operation_id=f"w-{i}",
+            turn_source="human",
+            turn_kind="instruction",
+            machine_id="worker-a",
+        )
 
 
 def _traced(db: MeshDB, fn: Callable[[], Any]) -> list[str]:
@@ -676,15 +895,30 @@ def _plan_problems(db: MeshDB, stmts: list[str]) -> list[str]:
             continue
         # A temp b-tree is acceptable only over the BOUNDED waiting/open subset
         # (partial indexes; ≤ fleet cap rows), never over history.
-        bounded = any(ix in " ".join(plan) for ix in (
-            "idx_mesh_turns_waiting", "idx_mesh_turns_session_open"))
+        bounded = any(
+            ix in " ".join(plan) for ix in ("idx_mesh_turns_waiting", "idx_mesh_turns_session_open")
+        )
         managed = "queue_protocol = 1" in sql
         import re as _re
 
         aliases = {"mesh_tasks"} | {
-            a for a in _re.findall(r"mesh_tasks\s+(?:AS\s+)?(\w+)", sql)
-            if a.upper() not in ("INDEXED", "WHERE", "JOIN", "LEFT", "ON", "SET", "GROUP",
-                                 "ORDER", "LIMIT", "VALUES", "INNER", "CROSS")
+            a
+            for a in _re.findall(r"mesh_tasks\s+(?:AS\s+)?(\w+)", sql)
+            if a.upper()
+            not in (
+                "INDEXED",
+                "WHERE",
+                "JOIN",
+                "LEFT",
+                "ON",
+                "SET",
+                "GROUP",
+                "ORDER",
+                "LIMIT",
+                "VALUES",
+                "INNER",
+                "CROSS",
+            )
         }
         for line in plan:
             parts = line.split()
@@ -692,8 +926,14 @@ def _plan_problems(db: MeshDB, stmts: list[str]) -> list[str]:
             full_scan = on_tasks and parts[0] == "SCAN" and " USING " not in line
             # A managed statement reaching mesh_tasks through a protocol-agnostic
             # session/time index walks that session's whole HISTORY.
-            history_walk = managed and any(ix in line for ix in (
-                "idx_mesh_tasks_session ", "idx_mesh_tasks_session_created", "idx_mesh_tasks_created"))
+            history_walk = managed and any(
+                ix in line
+                for ix in (
+                    "idx_mesh_tasks_session ",
+                    "idx_mesh_tasks_session_created",
+                    "idx_mesh_tasks_created",
+                )
+            )
             if full_scan or (on_tasks and history_walk):
                 problems.append(f"{line} :: {sql[:160]}")
             elif "TEMP B-TREE" in line:
@@ -708,7 +948,9 @@ BOUNDED_TEMP: list[str] = []
 
 
 @pytest.mark.parametrize("n_completed", [1000, 100_000])
-def test_PR04_history_does_not_change_plans_or_cost(tmp_path: Any, monkeypatch: Any, n_completed: int) -> None:
+def test_PR04_history_does_not_change_plans_or_cost(
+    tmp_path: Any, monkeypatch: Any, n_completed: int
+) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     t0 = time.monotonic()
@@ -725,8 +967,15 @@ def test_PR04_history_does_not_change_plans_or_cost(tmp_path: Any, monkeypatch: 
         db.requeue_turns_on_dead_carriers(25)
         db.session_turn_queue_states([f"h-{i}" for i in range(10)])
         db.list_turn_requests("h-0", after_sequence=0, limit=50)
-        db.enqueue_turn(session_id="h-1", body="probe", operation_id=f"probe-{n_completed}", fleet_cap=1000,
-                        turn_source="human", turn_kind="instruction", machine_id="worker-a")
+        db.enqueue_turn(
+            session_id="h-1",
+            body="probe",
+            operation_id=f"probe-{n_completed}",
+            fleet_cap=1000,
+            turn_source="human",
+            turn_kind="instruction",
+            machine_id="worker-a",
+        )
         with suppress(tq.TurnQueueError):
             db.unenroll_session_drained("h-9")  # refused (waiting rows): plan still traced
 
@@ -743,7 +992,8 @@ def test_PR04_history_does_not_change_plans_or_cost(tmp_path: Any, monkeypatch: 
         timings.append(time.monotonic() - t1)
     heads_10 = len(_traced(db, lambda: db.select_eligible_turn_heads(25)))
     METRICS.setdefault("PR04_history", {})[str(n_completed)] = {
-        "seed_sec": round(seed_sec, 2), "statements_traced": len(stmts),
+        "seed_sec": round(seed_sec, 2),
+        "statements_traced": len(stmts),
         "heads_query_statements": heads_10,
         "bounded_temp_btrees": sorted(set(BOUNDED_TEMP)),
         "scheduler_pass_reads_ms_median": round(statistics.median(timings) * 1000, 2),
@@ -753,7 +1003,8 @@ def test_PR04_history_does_not_change_plans_or_cost(tmp_path: Any, monkeypatch: 
         small, large = (METRICS["PR04_history"][k] for k in ("1000", "100000"))
         assert small["heads_query_statements"] == large["heads_query_statements"]
         assert large["scheduler_pass_reads_ms_median"] <= max(
-            3 * small["scheduler_pass_reads_ms_median"], 20.0)
+            3 * small["scheduler_pass_reads_ms_median"], 20.0
+        )
 
 
 def test_PR04b_case_eligibility_queries_stay_batched(tmp_path: Any, monkeypatch: Any) -> None:
@@ -778,8 +1029,16 @@ def test_PR05_lifecycle_not_starved_by_admission_pressure(tmp_path: Any, monkeyp
 
     db, o = _gateway(tmp_path, monkeypatch)
     # One turn ready for the carrier before the storm.
-    t1 = str(db.enqueue_turn(session_id="sess-4", body="run me", operation_id="ready",
-                             turn_source="human", turn_kind="instruction", machine_id="worker-a"))
+    t1 = str(
+        db.enqueue_turn(
+            session_id="sess-4",
+            body="run me",
+            operation_id="ready",
+            turn_source="human",
+            turn_kind="instruction",
+            machine_id="worker-a",
+        )
+    )
     db.activate_turn(t1)
     probe = _MutationProbe(db, delay=1.0)  # every queue mutation holds its permit ~1 s
     monkeypatch.setattr(ts_mod, "get_db", lambda: db)
@@ -787,38 +1046,92 @@ def test_PR05_lifecycle_not_starved_by_admission_pressure(tmp_path: Any, monkeyp
     monkeypatch.setattr(ts_mod, "_worker_token", lambda: TOKEN)
     out: dict[str, Any] = {}
     with _LiveServer(_control_app(o, monkeypatch)) as gw, _LiveServer(ts_mod.app) as carrier_api:
+
         async def run() -> None:
-            reg = await _http(carrier_api.port, "POST", "/nodes/register", headers=H, body=json.dumps({
-                "node_id": "worker-a", "tailscale_ip": "127.0.0.1", "api_port": 0,
-                "incarnation_id": "inc-1", "capabilities": {
-                    "backends": ["claude"], "queue_protocols": [0, 1], "managed_backends": ["claude"]},
-            }).encode())
+            reg = await _http(
+                carrier_api.port,
+                "POST",
+                "/nodes/register",
+                headers=H,
+                body=json.dumps(
+                    {
+                        "node_id": "worker-a",
+                        "tailscale_ip": "127.0.0.1",
+                        "api_port": 0,
+                        "incarnation_id": "inc-1",
+                        "capabilities": {
+                            "backends": ["claude"],
+                            "queue_protocols": [0, 1],
+                            "managed_backends": ["claude"],
+                        },
+                    }
+                ).encode(),
+            )
             assert reg.status == 200, reg.body
-            storm = [asyncio.create_task(_http(
-                gw.port, "POST", f"/api/sessions/sess-{i % 4}/turn-requests",
-                body=_turn_body("storm", f"storm-{i}"), headers=H, timeout=60)) for i in range(60)]
+            storm = [
+                asyncio.create_task(
+                    _http(
+                        gw.port,
+                        "POST",
+                        f"/api/sessions/sess-{i % 4}/turn-requests",
+                        body=_turn_body("storm", f"storm-{i}"),
+                        headers=H,
+                        timeout=60,
+                    )
+                )
+                for i in range(60)
+            ]
             await asyncio.sleep(0.3)
             assert probe.active == ta.MAX_CONCURRENT_ADMISSIONS  # saturated
             lat: dict[str, float] = {}
-            r = await _http(carrier_api.port, "POST", "/nodes/heartbeat", headers=H, body=json.dumps(
-                {"node_id": "worker-a"}).encode())
+            r = await _http(
+                carrier_api.port,
+                "POST",
+                "/nodes/heartbeat",
+                headers=H,
+                body=json.dumps({"node_id": "worker-a"}).encode(),
+            )
             lat["heartbeat"] = r.elapsed
             assert r.status == 200, r.body
-            r = await _http(carrier_api.port, "POST", f"/tasks/{t1}/claim-managed", headers=H,
-                            body=json.dumps({"node_id": "worker-a", "incarnation_id": "inc-1"}).encode())
+            r = await _http(
+                carrier_api.port,
+                "POST",
+                f"/tasks/{t1}/claim-managed",
+                headers=H,
+                body=json.dumps({"node_id": "worker-a", "incarnation_id": "inc-1"}).encode(),
+            )
             lat["claim"] = r.elapsed
             assert r.status == 200, r.body
             tok = r.json()["claim_token"]
-            r = await _http(carrier_api.port, "POST", f"/tasks/{t1}/start-managed", headers=H,
-                            body=json.dumps({"node_id": "worker-a", "claim_token": tok,
-                                             "incarnation_id": "inc-1"}).encode())
+            r = await _http(
+                carrier_api.port,
+                "POST",
+                f"/tasks/{t1}/start-managed",
+                headers=H,
+                body=json.dumps(
+                    {"node_id": "worker-a", "claim_token": tok, "incarnation_id": "inc-1"}
+                ).encode(),
+            )
             lat["start"] = r.elapsed
             assert r.status == 200, r.body
-            r = await _http(carrier_api.port, "POST", f"/tasks/{t1}/result-managed", headers=H,
-                            body=json.dumps({"node_id": "worker-a", "claim_token": tok,
-                                             "success": True,
-                                             "output": "done", "errors": [], "files_modified": [],
-                                             "execution_time": 0.1, "return_code": 0}).encode())
+            r = await _http(
+                carrier_api.port,
+                "POST",
+                f"/tasks/{t1}/result-managed",
+                headers=H,
+                body=json.dumps(
+                    {
+                        "node_id": "worker-a",
+                        "claim_token": tok,
+                        "success": True,
+                        "output": "done",
+                        "errors": [],
+                        "files_modified": [],
+                        "execution_time": 0.1,
+                        "return_code": 0,
+                    }
+                ).encode(),
+            )
             lat["result"] = r.elapsed
             assert r.status == 200, r.body
             r = await _http(gw.port, "GET", "/api/sessions/sess-4/turn-requests", headers=H)

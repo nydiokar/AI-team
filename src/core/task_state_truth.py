@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -135,7 +135,8 @@ def derive_task_execution_state(
             confidence="high",
             reason=(
                 f"managed turn outcome is uncertain and holds the session: {blocked[:200]}"
-                if blocked else "managed turn outcome is uncertain and holds the session"
+                if blocked
+                else "managed turn outcome is uncertain and holds the session"
             ),
             authoritative_source="mesh_task_status",
             observed_at=_first_text(task_row, "updated_at", "started_at"),
@@ -317,7 +318,10 @@ def derive_task_execution_state(
                 observed_at=_first_text(task_row, "started_at", "claimed_at") or None,
                 raw_refs=raw_refs,
             )
-        if claimed_at is not None and (current_time - claimed_at).total_seconds() <= claim_lease_sec:
+        if (
+            claimed_at is not None
+            and (current_time - claimed_at).total_seconds() <= claim_lease_sec
+        ):
             return DerivedExecutionState(
                 state="claimed",
                 confidence="medium",
@@ -461,7 +465,6 @@ def _live_state_has_task(live_state: dict[str, object], task_id: str) -> bool:
         return True
     if isinstance(details, list):
         return any(
-            isinstance(item, dict) and str(item.get("task_id") or "") == task_id
-            for item in details
+            isinstance(item, dict) and str(item.get("task_id") or "") == task_id for item in details
         )
     return False

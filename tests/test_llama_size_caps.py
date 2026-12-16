@@ -2,16 +2,16 @@
 """
 Tests for LLAMA context/size management caps and truncation behavior.
 """
-from pathlib import Path
+
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import logging
-import re
 
-from src.bridges.llama_mediator import LlamaMediator
 from config import config
+from src.bridges.llama_mediator import LlamaMediator
 
 
 def test_parse_truncation_logs(monkeypatch, caplog):
@@ -49,5 +49,3 @@ def test_prompt_truncation_logs(monkeypatch, caplog):
     logs = "\n".join([rec.getMessage() for rec in caplog.records])
     assert "event=truncate_prompt" in logs
     assert "after_chars=500" in logs
-
-

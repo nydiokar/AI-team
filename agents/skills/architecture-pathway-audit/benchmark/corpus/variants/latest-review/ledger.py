@@ -1,5 +1,6 @@
 """F1 from MeshDB at 49c4dfa62: apply the spec filter after the oldest 5,000 rows."""
 
+
 def append_review(conn, spec, passed):
     conn.execute("INSERT INTO flow_events (spec, passed) VALUES (?, ?)", (spec, passed))
 

@@ -11,7 +11,7 @@ updates:
     groups:
       python-development-tools:
         patterns:
-          - black
+          - pre-commit
           - mypy
           - pytest*
           - ruff

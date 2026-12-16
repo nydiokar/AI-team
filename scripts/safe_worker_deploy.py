@@ -18,8 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
-
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,7 +75,9 @@ def _assert_env_file_private(env_file: str) -> None:
         )
 
 
-def _run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
     print("+", " ".join(cmd))
     cp = subprocess.run(
         cmd,
@@ -151,7 +152,9 @@ def _check_tools(backends: list[str]) -> None:
         else:
             node_ok = shutil.which("node", path=path_value) is not None
         if not node_ok:
-            problems.append("codex requested but node.exe/node is not available; set CODEX_NODE_PATH")
+            problems.append(
+                "codex requested but node.exe/node is not available; set CODEX_NODE_PATH"
+            )
         if shutil.which("codex", path=path_value) is None:
             problems.append("codex requested but codex executable is not on PATH")
     if "claude" in backends and shutil.which("claude") is None:
@@ -164,13 +167,16 @@ def _check_tools(backends: list[str]) -> None:
             from src.backends.opencode_v2 import V2_VERSION
 
             try:
-                checked = subprocess.run([executable, "--version"], check=True, capture_output=True,
-                                         text=True, timeout=5)
+                checked = subprocess.run(
+                    [executable, "--version"], check=True, capture_output=True, text=True, timeout=5
+                )
                 version = checked.stdout.strip().removeprefix("opencode ").removeprefix("v")
             except (OSError, subprocess.SubprocessError):
                 version = ""
             if version != V2_VERSION:
-                problems.append(f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH")
+                problems.append(
+                    f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH"
+                )
     if problems:
         raise RuntimeError("; ".join(problems))
 
@@ -197,10 +203,36 @@ print("worker_startup_preflight_ok")
 
 
 def _preflight(backends: list[str]) -> None:
-    _required_env(["WORKER_NODE_ID", "WORKER_TOKEN", "WORKER_TAILSCALE_IP", "CONTROLLER_URL", "WORKER_BACKENDS"])
-    _run([sys.executable, "-m", "py_compile", "worker_main.py", "src/worker/agent.py", "src/worker/config.py"])
-    _run([sys.executable, "-m", "py_compile", "src/backends/codex_native.py", "src/backends/claude_code.py",
-          "src/backends/opencode.py", "src/backends/opencode_v2.py"])
+    _required_env(
+        [
+            "WORKER_NODE_ID",
+            "WORKER_TOKEN",
+            "WORKER_TAILSCALE_IP",
+            "CONTROLLER_URL",
+            "WORKER_BACKENDS",
+        ]
+    )
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            "worker_main.py",
+            "src/worker/agent.py",
+            "src/worker/config.py",
+        ]
+    )
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            "src/backends/codex_native.py",
+            "src/backends/claude_code.py",
+            "src/backends/opencode.py",
+            "src/backends/opencode_v2.py",
+        ]
+    )
     _worker_startup_preflight()
     _http_get("/health")
     _check_tools(backends)
@@ -210,7 +242,9 @@ def _pm2_delete(app: str) -> None:
     _run([_pm2_cmd(), "delete", app], check=False)
 
 
-def _canary_environment(node_id: str, port: int, base_env: dict[str, str] | None = None) -> dict[str, str]:
+def _canary_environment(
+    node_id: str, port: int, base_env: dict[str, str] | None = None
+) -> dict[str, str]:
     """Build the canary environment without letting .env overwrite its identity.
 
     worker_main.py loads a configured AI_TEAM_ENV_FILE with override=True. The
@@ -265,7 +299,11 @@ def _wait_for_node(node_id: str, timeout_sec: int) -> dict[str, Any]:
         if row:
             last = row
             live = row.get("live_state") or {}
-            if row.get("status") == "online" and isinstance(live, dict) and live.get("canary") is True:
+            if (
+                row.get("status") == "online"
+                and isinstance(live, dict)
+                and live.get("canary") is True
+            ):
                 return row
         time.sleep(2)
     raise RuntimeError(f"canary {node_id!r} did not become healthy; last={last}")
@@ -299,8 +337,16 @@ def main() -> int:
     parser.add_argument("--canary-suffix", default="-canary")
     parser.add_argument("--canary-port-offset", type=int, default=100)
     parser.add_argument("--health-timeout", type=int, default=90)
-    parser.add_argument("--no-promote", action="store_true", help="start and verify canary, then leave real worker untouched")
-    parser.add_argument("--keep-canary", action="store_true", help="with --no-promote, leave the healthy canary running")
+    parser.add_argument(
+        "--no-promote",
+        action="store_true",
+        help="start and verify canary, then leave real worker untouched",
+    )
+    parser.add_argument(
+        "--keep-canary",
+        action="store_true",
+        help="with --no-promote, leave the healthy canary running",
+    )
     args = parser.parse_args()
 
     _load_env()

@@ -19,9 +19,8 @@ carries its rate as a single source-of-truth row here; a model absent from this
 table renders an honest ``known=False`` estimate. Bump the table when a provider
 revises pricing — it is the single source of truth for cost math in the gateway.
 """
-from __future__ import annotations
 
-from typing import Dict, List, Optional
+from __future__ import annotations
 
 from pydantic import BaseModel
 
@@ -31,6 +30,7 @@ _CACHE_READ_MULTIPLIER: float = 0.10
 
 class PriceRates(BaseModel):
     """Per-million-token USD rates for one model family."""
+
     input: float
     output: float
     cache_write: float
@@ -74,8 +74,8 @@ _PRICE_TABLE: dict[str, PriceRates] = {
     "gpt-6.1-terra": PriceRates(input=1.0, output=5.0, cache_write=1.25, cache_read=0.05),
     "gpt-6-luna": _family(0.1, 0.5),
     "gpt-5.6-sol": _family(5.0, 30.0),
-    "gpt-5.6-terra": _family(2.0, 12.0),    # 2026-07-30 cut from $2.50/$15
-    "gpt-5.6-luna": _family(0.2, 1.2),      # 2026-07-30 cut from $1/$6
+    "gpt-5.6-terra": _family(2.0, 12.0),  # 2026-07-30 cut from $2.50/$15
+    "gpt-5.6-luna": _family(0.2, 1.2),  # 2026-07-30 cut from $1/$6
     "gpt-5.5": _family(5.0, 30.0),
     "gpt-5.3-codex": _family(1.75, 14.0),
 }
@@ -83,6 +83,7 @@ _PRICE_TABLE: dict[str, PriceRates] = {
 
 class TokenTotals(BaseModel):
     """Per-session token totals (mirrors db.get_session_token_totals + grand sum)."""
+
     input: int = 0
     output: int = 0
     cache_read: int = 0
@@ -92,9 +93,10 @@ class TokenTotals(BaseModel):
 
 class CostEstimate(BaseModel):
     """Approximate USD cost for a set of token totals under one model's rates."""
+
     known: bool
-    model_priced: str | None = None      # the model id the rates were keyed on
-    reason: str | None = None            # populated when known is False
+    model_priced: str | None = None  # the model id the rates were keyed on
+    reason: str | None = None  # populated when known is False
     currency: str = "USD"
     usd_total: float | None = None
     usd_input: float | None = None
@@ -139,13 +141,9 @@ def estimate_cost(model: str | None, totals: TokenTotals) -> CostEstimate:
     per_million: float = 1_000_000.0
     usd_input: float = round(totals.input / per_million * rates.input, 6)
     usd_output: float = round(totals.output / per_million * rates.output, 6)
-    usd_cache_write: float = round(
-        totals.cache_creation / per_million * rates.cache_write, 6
-    )
+    usd_cache_write: float = round(totals.cache_creation / per_million * rates.cache_write, 6)
     usd_cache_read: float = round(totals.cache_read / per_million * rates.cache_read, 6)
-    usd_total: float = round(
-        usd_input + usd_output + usd_cache_write + usd_cache_read, 6
-    )
+    usd_total: float = round(usd_input + usd_output + usd_cache_write + usd_cache_read, 6)
     return CostEstimate(
         known=True,
         model_priced=model,

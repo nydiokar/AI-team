@@ -9,6 +9,7 @@ PATH-resolvable launcher command.
 These tests assert the registration writes the neutral launcher name and that the
 launcher can locate the stdio server scripts without a hard-coded absolute path.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -16,8 +17,6 @@ import json
 import os
 import sys
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,7 +81,7 @@ def test_codex_registration_is_path_neutral(tmp_path, monkeypatch):
     setup_mcp._register_codex(REPO_ROOT / "scripts" / "mcp_jobs.py")
 
     content = (codex_dir / "config.toml").read_text()
-    assert '[mcp_servers.jobs]' in content
+    assert "[mcp_servers.jobs]" in content
     assert 'command = "ai-team-mcp-jobs"' in content
     # No absolute path / interpreter path leaked into the TOML.
     assert sys.executable not in content

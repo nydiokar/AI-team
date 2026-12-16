@@ -19,9 +19,12 @@ async def test_mcp_stdio_discovery_and_invocation(server: str, tmp_path: Path) -
         command=sys.executable,
         args=[str(script)],
         env={
-            "HOME": str(tmp_path), "AI_TEAM_TEST_MODE": "1",
-            "AI_TEAM_SESSION_ID": "", "SESSION_ID": "",
-            "DASHBOARD_TOKEN": "", "WORKER_TOKEN": "",
+            "HOME": str(tmp_path),
+            "AI_TEAM_TEST_MODE": "1",
+            "AI_TEAM_SESSION_ID": "",
+            "SESSION_ID": "",
+            "DASHBOARD_TOKEN": "",
+            "WORKER_TOKEN": "",
             "PYTHONPATH": os.pathsep.join(sys.path),
         },
     )
@@ -34,7 +37,10 @@ async def test_mcp_stdio_discovery_and_invocation(server: str, tmp_path: Path) -
             assert initialized.capabilities.tools is not None
             tools = await session.list_tools()
             assert tools.tools
-            assert all(tool.model_dump(by_alias=True)["inputSchema"]["type"] == "object" for tool in tools.tools)
+            assert all(
+                tool.model_dump(by_alias=True)["inputSchema"]["type"] == "object"
+                for tool in tools.tools
+            )
             if server != "sender":
                 result = await session.call_tool("whoami", {})
                 assert not result.model_dump(by_alias=True)["isError"]
@@ -57,20 +63,38 @@ async def test_sdk_mcp_bridge_invokes_actual_sender_adapter() -> None:
     bridge = SdkMcpBridge("offline-sender", definition["instance"])
     try:
         with anyio.fail_after(10):
-            initialized = await bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2024-11-05", "capabilities": {},
-                "clientInfo": {"name": "offline", "version": "1"},
-            }})
+            initialized = await bridge.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "offline", "version": "1"},
+                    },
+                }
+            )
             assert initialized is not None and "result" in initialized
             await bridge.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
             listed = await bridge.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             assert listed is not None
             assert listed["result"]["tools"][0]["name"] == "send_instruction"
-            result = await bridge.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-                "name": "send_instruction", "arguments": {
-                    "target_session_id": "offline", "body": "test", "operation_id": "offline-1",
-                },
-            }})
+            result = await bridge.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "send_instruction",
+                        "arguments": {
+                            "target_session_id": "offline",
+                            "body": "test",
+                            "operation_id": "offline-1",
+                        },
+                    },
+                }
+            )
             assert result is not None
             assert result["result"]["isError"]
             assert "not provisioned" in result["result"]["content"][0]["text"]
@@ -99,14 +123,29 @@ async def test_sdk_mcp_bridge_cancels_inflight_tool_on_close() -> None:
     request = None
     try:
         with anyio.fail_after(10):
-            await bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2024-11-05", "capabilities": {},
-                "clientInfo": {"name": "offline", "version": "1"},
-            }})
+            await bridge.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "offline", "version": "1"},
+                    },
+                }
+            )
             await bridge.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            request = asyncio.create_task(bridge.handle({
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "wait", "arguments": {}},
-            }))
+            request = asyncio.create_task(
+                bridge.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "wait", "arguments": {}},
+                    }
+                )
+            )
             await started.wait()
             await bridge.aclose()
             await stopped.wait()

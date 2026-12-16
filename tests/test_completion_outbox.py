@@ -28,6 +28,7 @@ Deleted with A104 Phase 5 (the Case ``continuation_mode`` birth marker and the
 (``case_continuation_mode`` no longer exists) and T11 (``continuation_mode``
 immutable via ``update_flow_run`` — the column is no longer written or read).
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -37,7 +38,6 @@ import pytest
 import src.control.db as db_mod
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
-
 from tests.inbox_seed import seed_child
 
 REQUESTER = "mgr-sess"
@@ -53,12 +53,18 @@ def _case(db: MeshDB) -> str:
 
 
 def _inbox_rows(db: MeshDB) -> list[dict[str, Any]]:
-    return [dict(r) for r in db._conn().execute(
-        "SELECT * FROM agent_inbox ORDER BY about_task_id").fetchall()]
+    return [
+        dict(r)
+        for r in db._conn().execute("SELECT * FROM agent_inbox ORDER BY about_task_id").fetchall()
+    ]
 
 
 def _status(db: MeshDB, task_id: str) -> str:
-    return db._conn().execute("SELECT status FROM mesh_tasks WHERE id = ?", (task_id,)).fetchone()["status"]
+    return (
+        db._conn()
+        .execute("SELECT status FROM mesh_tasks WHERE id = ?", (task_id,))
+        .fetchone()["status"]
+    )
 
 
 def _no_legacy_outbox(db: MeshDB) -> bool:
@@ -66,10 +72,17 @@ def _no_legacy_outbox(db: MeshDB) -> bool:
 
 
 # --- T01/T02/T03: the committed invariant --------------------------------- #
-@pytest.mark.parametrize("status,outcome", [
-    ("completed", "success"), ("failed", "failed"), ("cancelled", "cancelled"),
-])
-def test_terminal_child_writes_exactly_one_outbox_row(db: MeshDB, status: str, outcome: str) -> None:
+@pytest.mark.parametrize(
+    "status,outcome",
+    [
+        ("completed", "success"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+    ],
+)
+def test_terminal_child_writes_exactly_one_outbox_row(
+    db: MeshDB, status: str, outcome: str
+) -> None:
     case_id = _case(db)
     seed_child(db, case_id, "t1", requester=REQUESTER, token="tok-1")
     # A cancelled terminal cannot be produced by a plain complete_turn without a
@@ -78,7 +91,11 @@ def test_terminal_child_writes_exactly_one_outbox_row(db: MeshDB, status: str, o
     rows = _inbox_rows(db)
     assert len(rows) == 1
     (row,) = rows
-    assert (row["about_task_id"], row["recipient_session_id"], row["case_id"]) == ("t1", REQUESTER, case_id)
+    assert (row["about_task_id"], row["recipient_session_id"], row["case_id"]) == (
+        "t1",
+        REQUESTER,
+        case_id,
+    )
     assert (row["outcome"], row["state"], row["attempts"]) == (outcome, "pending", 0)
     assert _status(db, "t1") == status  # terminal write committed too
     assert _no_legacy_outbox(db)
@@ -100,7 +117,9 @@ def test_outbox_failure_rolls_back_the_terminal_write(db: MeshDB) -> None:
     with pytest.raises(Exception):
         db.complete_turn("t4", "tok-1", {"output": "x"}, status="completed")
     # NEITHER write committed: the task is still running, no message.
-    trow = db._conn().execute("SELECT status, effects_state FROM mesh_tasks WHERE id='t4'").fetchone()
+    trow = (
+        db._conn().execute("SELECT status, effects_state FROM mesh_tasks WHERE id='t4'").fetchone()
+    )
     assert trow["status"] == "running"
     assert trow["effects_state"] is None
     assert _inbox_rows(db) == []
@@ -154,10 +173,17 @@ def test_non_child_turn_of_outbox_case_writes_no_row(db: MeshDB) -> None:
     """T09: the requester's OWN turn carrying the Case scope (sender == the
     session it runs on) is the awaiter, not a child — no self-addressed message."""
     now = db_mod._now()
-    db.upsert_session(Session(
-        session_id=REQUESTER, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.BUSY, created_at=now, updated_at=now, machine_id="worker-a",
-    ))
+    db.upsert_session(
+        Session(
+            session_id=REQUESTER,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.BUSY,
+            created_at=now,
+            updated_at=now,
+            machine_id="worker-a",
+        )
+    )
     case_id = _case(db)
     seed_child(db, case_id, "t9", requester=REQUESTER, token="tok-1", link=False)
     with db._write() as conn:
@@ -175,6 +201,9 @@ def test_resolve_recovery_child_writes_one_row_atomically(db: MeshDB) -> None:
     rows = _inbox_rows(db)
     assert len(rows) == 1
     assert (rows[0]["about_task_id"], rows[0]["recipient_session_id"], rows[0]["outcome"]) == (
-        "t10", REQUESTER, "success")
+        "t10",
+        REQUESTER,
+        "success",
+    )
     assert _status(db, "t10") == "completed"
     assert _no_legacy_outbox(db)

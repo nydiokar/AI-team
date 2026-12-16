@@ -89,7 +89,9 @@ class Source(BaseModel):
     manager: bool = False
 
 
-def _legacy_source_text(conn: sqlite3.Connection, session_id: str, task_id: str, label: str, prompt: str) -> str:
+def _legacy_source_text(
+    conn: sqlite3.Connection, session_id: str, task_id: str, label: str, prompt: str
+) -> str:
     # Old transcript imports could copy task.title into a prompt. The writer
     # formatted that title as "Task: {description[:50]}..." even for short input.
     if not label.startswith("Task: ") or not label.endswith("...") or len(label) > 59:
@@ -180,8 +182,10 @@ def _source(conn: sqlite3.Connection, session_id: str) -> Source:
 
 
 def live_discovery_needed(db: MeshDB) -> bool:
-    return db._conn().execute(
-        f"""
+    return (
+        db._conn()
+        .execute(
+            f"""
         SELECT 1 FROM sessions s LEFT JOIN session_metadata m USING(session_id)
         WHERE s.created_at >= (SELECT applied_at FROM schema_version WHERE version = 55)
           AND (m.session_id IS NULL OR (m.state = 'awaiting_source' AND EXISTS (
@@ -190,20 +194,27 @@ def live_discovery_needed(db: MeshDB) -> bool:
           )))
         LIMIT 1
         """
-    ).fetchone() is not None
+        )
+        .fetchone()
+        is not None
+    )
 
 
 def backfill_can_run(db: MeshDB) -> bool:
-    return bool(db._conn().execute(
-        """
+    return bool(
+        db._conn()
+        .execute(
+            """
         SELECT enabled AND NOT EXISTS (
             SELECT 1 FROM mesh_tasks
             WHERE status = 'queued' AND (not_before IS NULL OR not_before <= ?)
             LIMIT 1 OFFSET 7
         ) FROM session_metadata_backfill WHERE id = 1
         """,
-        (datetime.now(UTC).isoformat(),),
-    ).fetchone()[0])
+            (datetime.now(UTC).isoformat(),),
+        )
+        .fetchone()[0]
+    )
 
 
 def discover(db: MeshDB, *, historical: bool) -> int:
@@ -237,8 +248,12 @@ def discover(db: MeshDB, *, historical: bool) -> int:
 
 
 def claim(
-    db: MeshDB, *, historical: bool, session_id: str | None = None,
-    lease_seconds: float = LEASE_SECONDS, concurrency: int = 1,
+    db: MeshDB,
+    *,
+    historical: bool,
+    session_id: str | None = None,
+    lease_seconds: float = LEASE_SECONDS,
+    concurrency: int = 1,
 ) -> sqlite3.Row | None:
     now = time.time()
     candidate_sql = """
@@ -280,9 +295,15 @@ def _publish(session_id: str) -> None:
 
 
 def complete(
-    db: MeshDB, job: sqlite3.Row, *, source: Source | None = None,
-    result: Metadata | None = None, model: str | None = None,
-    failure: MetadataFailure | None = None, delay: float = 0, corrective: bool = False,
+    db: MeshDB,
+    job: sqlite3.Row,
+    *,
+    source: Source | None = None,
+    result: Metadata | None = None,
+    model: str | None = None,
+    failure: MetadataFailure | None = None,
+    delay: float = 0,
+    corrective: bool = False,
 ) -> None:
     historical = bool(job["historical"])
     state = "staged" if historical else "applied"
@@ -316,14 +337,23 @@ def complete(
               )
             """,
             (
-                state, time.time() + delay, failure.reason if failure else None,
-                source.ref if source else None, source.revision if source else None, digest,
-                SOURCE_POLICY, model, prompt_hash(targeted=bool(source and source.manager), corrective=corrective), datetime.now(UTC).isoformat(),
+                state,
+                time.time() + delay,
+                failure.reason if failure else None,
+                source.ref if source else None,
+                source.revision if source else None,
+                digest,
+                SOURCE_POLICY,
+                model,
+                prompt_hash(targeted=bool(source and source.manager), corrective=corrective),
+                datetime.now(UTC).isoformat(),
                 result.title if result and historical else None,
                 result.summary if result and historical else None,
                 result.title if result and not historical else None,
                 result.summary if result and not historical else None,
-                int(result is not None and not historical), job["session_id"], job["generation"],
+                int(result is not None and not historical),
+                job["session_id"],
+                job["generation"],
             ),
         ).rowcount
     if changed and state == "applied":
@@ -348,8 +378,13 @@ def _load_source(db: MeshDB, job: sqlite3.Row) -> Source | Metadata:
 
 class MetadataWorker:
     def __init__(
-        self, db: MeshDB, provider: LlamaMetadataProvider | None, *,
-        historical: bool, interval: float, runtime: MetadataRuntime | None = None,
+        self,
+        db: MeshDB,
+        provider: LlamaMetadataProvider | None,
+        *,
+        historical: bool,
+        interval: float,
+        runtime: MetadataRuntime | None = None,
     ) -> None:
         self.db = db
         self.provider = provider
@@ -368,7 +403,9 @@ class MetadataWorker:
         start = time.monotonic()
         self.runtime.requests += 1
         try:
-            result = await self.provider.generate(source.text, manager_objective=source.manager, corrective=corrective)
+            result = await self.provider.generate(
+                source.text, manager_objective=source.manager, corrective=corrective
+            )
             self.runtime.corrected += int(corrective)
             return result
         except MetadataFailure as exc:
@@ -399,26 +436,44 @@ class MetadataWorker:
                     self.failures = 0
                     self.runtime.provider = "available"
             await asyncio.to_thread(
-                complete, self.db, job, source=source, result=result,
-                model=self.provider.model if source and self.provider else None, corrective=corrective,
+                complete,
+                self.db,
+                job,
+                source=source,
+                result=result,
+                model=self.provider.model if source and self.provider else None,
+                corrective=corrective,
             )
         except MetadataFailure as exc:
             delay = 0.0
             if exc.transient:
                 self.failures += 1
-                backoff = min(MAX_PROVIDER_BACKOFF, 2 ** min(5, self.failures) * 5 * random.uniform(0.8, 1.2))
+                backoff = min(
+                    MAX_PROVIDER_BACKOFF, 2 ** min(5, self.failures) * 5 * random.uniform(0.8, 1.2)
+                )
                 self.circuit_until = max(self.circuit_until, time.monotonic() + backoff)
                 self.runtime.provider = "backoff"
                 delay = backoff
             elif exc.reason in {
-                "authentication", "model_configuration",
-                "runtime_context", "provider_contract", "token_count_mismatch",
+                "authentication",
+                "model_configuration",
+                "runtime_context",
+                "provider_contract",
+                "token_count_mismatch",
             }:
                 self.circuit_until = time.monotonic() + CONFIGURATION_RECHECK
                 self.runtime.provider = exc.reason
                 delay = CONFIGURATION_RECHECK
                 logger.warning("session_metadata_provider_blocked reason=%s", exc.reason)
-            await asyncio.to_thread(complete, self.db, job, source=source, failure=exc, delay=delay, corrective=corrective)
+            await asyncio.to_thread(
+                complete,
+                self.db,
+                job,
+                source=source,
+                failure=exc,
+                delay=delay,
+                corrective=corrective,
+            )
 
     async def _process_claim(self, job: sqlite3.Row) -> None:
         try:
@@ -441,14 +496,30 @@ class MetadataWorker:
                             await asyncio.to_thread(discover, self.db, historical=False)
                         if self.provider and time.monotonic() >= self.circuit_until:
                             lease = max(LEASE_SECONDS, self.provider.timeout * 10 + 30)
-                            limit = self.runtime.concurrency if self.runtime.provider == "available" else 1
-                            job = await asyncio.to_thread(
-                                claim, self.db, historical=False, lease_seconds=lease, concurrency=limit,
+                            limit = (
+                                self.runtime.concurrency
+                                if self.runtime.provider == "available"
+                                else 1
                             )
-                            if job is None and self.historical and await asyncio.to_thread(backfill_can_run, self.db):
+                            job = await asyncio.to_thread(
+                                claim,
+                                self.db,
+                                historical=False,
+                                lease_seconds=lease,
+                                concurrency=limit,
+                            )
+                            if (
+                                job is None
+                                and self.historical
+                                and await asyncio.to_thread(backfill_can_run, self.db)
+                            ):
                                 await asyncio.to_thread(discover, self.db, historical=True)
                                 job = await asyncio.to_thread(
-                                    claim, self.db, historical=True, lease_seconds=lease, concurrency=limit,
+                                    claim,
+                                    self.db,
+                                    historical=True,
+                                    lease_seconds=lease,
+                                    concurrency=limit,
                                 )
                             if job is not None:
                                 work.create_task(self._process_claim(job))
@@ -460,7 +531,9 @@ class MetadataWorker:
                 await self.provider.close()
 
 
-def provider_from_environment[Provider: LlamaMetadataProvider](provider_class: type[Provider]) -> Provider:
+def provider_from_environment[Provider: LlamaMetadataProvider](
+    provider_class: type[Provider],
+) -> Provider:
     return provider_class(
         os.getenv("SESSION_METADATA_BASE_URL", "http://100.112.245.29:8085/v1"),
         os.getenv("SESSION_METADATA_MODEL", "qwen35-4b"),
@@ -483,8 +556,11 @@ async def run_metadata_worker(db: MeshDB, runtime: MetadataRuntime) -> None:
         logger.warning("session_metadata_configuration_invalid")
         provider = None
     await MetadataWorker(
-        db, provider, historical=os.getenv("SESSION_METADATA_BACKFILL") == "1",
-        interval=interval, runtime=runtime,
+        db,
+        provider,
+        historical=os.getenv("SESSION_METADATA_BACKFILL") == "1",
+        interval=interval,
+        runtime=runtime,
     ).run()
 
 
@@ -510,8 +586,18 @@ def update_metadata(db: MeshDB, session_id: str, *, title: str | None, regenerat
                 generation = session_metadata.generation + ?
             """,
             (
-                session_id, session[0], session[1], time.time(), title, "pending",
-                regenerate, regenerate, regenerate, regenerate, regenerate, int(regenerate),
+                session_id,
+                session[0],
+                session[1],
+                time.time(),
+                title,
+                "pending",
+                regenerate,
+                regenerate,
+                regenerate,
+                regenerate,
+                regenerate,
+                int(regenerate),
             ),
         )
     _publish(session_id)
@@ -524,15 +610,16 @@ def _excerpt(text: str, limit: int, *, sentence: bool = False) -> str:
     if sentence:
         endings = list(re.finditer(r"[.!?](?= |$)", text[:limit]))
         if endings and endings[-1].end() >= limit // 2:
-            return text[:endings[-1].end()]
-    prefix = text[:limit - 1]
+            return text[: endings[-1].end()]
+    prefix = text[: limit - 1]
     return (prefix.rsplit(" ", 1)[0] if " " in prefix else prefix) + "…"
 
 
 def _fallback_text(source: str) -> Metadata | None:
     source = html.unescape(source)
     source = "".join(
-        " " if char.isspace() else char for char in source
+        " " if char.isspace() else char
+        for char in source
         if char.isspace() or not unicodedata.category(char).startswith("C")
     )
     key = os.getenv("SESSION_METADATA_API_KEY")
@@ -612,8 +699,11 @@ def _fallback_sources(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Met
         FROM sources
         """,
         {
-            "ids": json.dumps(ids), "limit": PREVIEW_CHARS,
-            "inline_start": _INLINE_START, "inline_boundary": _INLINE_BOUNDARY, "inline_end": _INLINE_END,
+            "ids": json.dumps(ids),
+            "limit": PREVIEW_CHARS,
+            "inline_start": _INLINE_START,
+            "inline_boundary": _INLINE_BOUNDARY,
+            "inline_end": _INLINE_END,
         },
     )
     result: dict[str, Metadata] = {}
@@ -643,12 +733,16 @@ def display_metadata(db: MeshDB, ids: list[str]) -> dict[str, dict[str, object]]
             AND NOT EXISTS (
                 SELECT 1 FROM mesh_tasks t WHERE t.session_id = s.session_id AND ({_INTENT})
             )
-        WHERE s.session_id IN ({','.join('?' for _ in ids)})
+        WHERE s.session_id IN ({",".join("?" for _ in ids)})
         """,
         ids,
     )
     display = {
-        row["session_id"]: {"title": row["title"], "summary": row["summary"], "manual": bool(row["manual"])}
+        row["session_id"]: {
+            "title": row["title"],
+            "summary": row["summary"],
+            "manual": bool(row["manual"]),
+        }
         for row in rows
     }
     missing = [session_id for session_id, item in display.items() if not item["summary"]]
@@ -656,7 +750,9 @@ def display_metadata(db: MeshDB, ids: list[str]) -> dict[str, dict[str, object]]
     for session_id in missing:
         item = display[session_id]
         if preview := fallbacks.get(session_id):
-            item.update(title=item["title"] or preview.title, summary=preview.summary, kind="fallback")
+            item.update(
+                title=item["title"] or preview.title, summary=preview.summary, kind="fallback"
+            )
         elif item["title"]:
             item["kind"] = "missing"
         else:
@@ -672,7 +768,9 @@ def queue_health(db: MeshDB) -> dict[str, object]:
     ).fetchone()[0]
     return {
         "states": dict(rows.fetchall()),
-        "oldest_pending_seconds": round(max(0, time.time() - oldest), 1) if oldest is not None else None,
+        "oldest_pending_seconds": round(max(0, time.time() - oldest), 1)
+        if oldest is not None
+        else None,
         "backfill_can_run": backfill_can_run(db),
         "prompt_sha256": PROMPT_SHA256,
         "ordinary_prompt_sha256": ORDINARY_PROMPT_SHA256,

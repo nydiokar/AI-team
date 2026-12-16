@@ -10,6 +10,7 @@ expiry→recovery, late capture, cancel-only-ours, quiescence) are the safety ne
 in ``test_opencode_managed_turns.py``; this file covers the thin HTTP/lifecycle
 seams. No real opencode binary is required; all transport is mocked.
 """
+
 import json
 import threading
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from src.core.turn_liveness import turn_control
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_session(
     session_id: str = "gw-session-1",
@@ -44,6 +46,7 @@ def _make_session(
 # HTTP transport
 # ---------------------------------------------------------------------------
 
+
 def test_server_http_timeout_leaves_v2_admission_for_reconciliation():
     backend = OpenCodeServerBackend()
     key = backend._server_key("/repo")
@@ -51,7 +54,9 @@ def test_server_http_timeout_leaves_v2_admission_for_reconciliation():
     backend._procs[key] = proc
     backend._base_urls[key] = "http://127.0.0.1:4096"
     with patch.object(backend, "_open_url", side_effect=TimeoutError) as request:
-        response, err = backend._http(key, "POST", "/api/session/ses_1/prompt", {"text": "test"}, timeout=7)
+        response, err = backend._http(
+            key, "POST", "/api/session/ses_1/prompt", {"text": "test"}, timeout=7
+        )
 
     assert response == {} and "timed out" in err
     assert backend._procs[key] is proc
@@ -63,6 +68,7 @@ def test_server_http_timeout_leaves_v2_admission_for_reconciliation():
 # Natural turn / compaction entry points (converged, turn-driven)
 # ---------------------------------------------------------------------------
 
+
 def test_server_resume_transport_failure_preserves_backend_session_id(tmp_path):
     b = OpenCodeServerBackend()
     session = _make_session(
@@ -72,8 +78,17 @@ def test_server_resume_transport_failure_preserves_backend_session_id(tmp_path):
     )
     # The single turn body reported a non-success result; the native identity
     # must be preserved (never silently blanked).
-    with patch.object(b, "_send_message", return_value=ExecutionResult(
-            False, "", backend_session_id="ses_old", errors=["recovery"], error_class="recovery_required")):
+    with patch.object(
+        b,
+        "_send_message",
+        return_value=ExecutionResult(
+            False,
+            "",
+            backend_session_id="ses_old",
+            errors=["recovery"],
+            error_class="recovery_required",
+        ),
+    ):
         result = b.resume_session(session, "continue", turn=turn_control("u-resume"))
 
     assert result.success is False
@@ -100,6 +115,7 @@ def test_server_resume_lost_native_session_is_server_unavailable_and_preserves_i
 # ---------------------------------------------------------------------------
 # Server lifecycle
 # ---------------------------------------------------------------------------
+
 
 def test_server_close_preserves_native_session_history():
     backend = OpenCodeServerBackend()
@@ -129,9 +145,10 @@ def test_v1_binary_never_launches_the_backend(tmp_path, monkeypatch):
     backend = OpenCodeServerBackend()
     with (
         patch("src.core.test_guard.assert_live_calls_allowed", return_value=None),
-        patch("src.backends.opencode.subprocess.run", return_value=CompletedProcess(
-            ["opencode", "--version"], 0, stdout="1.18.32\n"
-        )),
+        patch(
+            "src.backends.opencode.subprocess.run",
+            return_value=CompletedProcess(["opencode", "--version"], 0, stdout="1.18.32\n"),
+        ),
         patch("src.backends.opencode.subprocess.Popen") as popen,
     ):
         error = backend._ensure_server(backend._server_key(str(tmp_path)), str(tmp_path))
@@ -143,15 +160,25 @@ def test_v1_binary_never_launches_the_backend(tmp_path, monkeypatch):
 # Activity / telemetry emission (structural, redacted)
 # ---------------------------------------------------------------------------
 
+
 def test_server_activity_emits_safe_tool_label_without_arguments(monkeypatch):
     backend = OpenCodeServerBackend()
     stop = threading.Event()
     ready = threading.Event()
     session_id = "ses_live"
     events = [
-        {"type": "session.tool.input.started", "data": {"sessionID": session_id, "id": "call-1", "name": "bash"}},
-        {"type": "session.tool.called", "data": {"sessionID": session_id, "id": "call-1",
-                                               "input": {"command": "SECRET_COMMAND"}}},
+        {
+            "type": "session.tool.input.started",
+            "data": {"sessionID": session_id, "id": "call-1", "name": "bash"},
+        },
+        {
+            "type": "session.tool.called",
+            "data": {
+                "sessionID": session_id,
+                "id": "call-1",
+                "input": {"command": "SECRET_COMMAND"},
+            },
+        },
     ]
 
     class _Stream:
@@ -173,16 +200,28 @@ def test_server_activity_emits_safe_tool_label_without_arguments(monkeypatch):
     emitted = []
     monkeypatch.setattr(backend, "_base_urls", {"/repo": "http://localhost"})
     monkeypatch.setattr(backend, "_open_url", lambda *_a, **_k: _Stream())
-    monkeypatch.setattr("src.core.observability.emit_event", lambda *a, **kw: emitted.append((a, kw)))
+    monkeypatch.setattr(
+        "src.core.observability.emit_event", lambda *a, **kw: emitted.append((a, kw))
+    )
     context = TelemetryContext(
-        turn_id="task-live", invocation_id="inv-live", node_id="worker", session_id="gateway-session"
+        turn_id="task-live",
+        invocation_id="inv-live",
+        node_id="worker",
+        session_id="gateway-session",
     )
     turn = turn_control("u-activity")
     backend._read_activity_events("/repo", session_id, context, None, stop, ready, turn, {})
-    assert emitted == [(('task_activity',), {
-        'session_id': 'gateway-session', 'task_id': 'task-live',
-        'turn_id': 'task-live', 'label': 'Using Bash',
-    })]
+    assert emitted == [
+        (
+            ("task_activity",),
+            {
+                "session_id": "gateway-session",
+                "task_id": "task-live",
+                "turn_id": "task-live",
+                "label": "Using Bash",
+            },
+        )
+    ]
     assert "SECRET_COMMAND" not in str(emitted)
 
 
@@ -201,7 +240,10 @@ def test_server_tool_telemetry_is_structural_and_redacts_arguments():
     backend = OpenCodeServerBackend()
     backend._emit_tool_telemetry(context, sink, "bash", "call-1", "running", progress)
     backend._emit_tool_telemetry(context, sink, "bash", "call-1", "completed", progress)
-    assert [event.event_name for event in sink.events] == ["tool.call.started", "tool.call.completed"]
+    assert [event.event_name for event in sink.events] == [
+        "tool.call.started",
+        "tool.call.completed",
+    ]
     assert all("command" not in str(event.attributes).lower() for event in sink.events)
     assert sink.events[1].attributes["duration_ms"] >= 0
 
@@ -224,6 +266,8 @@ def test_server_malformed_sse_is_reported_as_transport_error(monkeypatch):
     reader_state = {}
     monkeypatch.setattr(backend, "_base_urls", {"/repo": "http://localhost"})
     monkeypatch.setattr(backend, "_open_url", lambda *_a, **_k: _Stream())
-    backend._read_activity_events("/repo", "ses_live", None, None, stop, ready, turn_control("u-mal"), reader_state)
+    backend._read_activity_events(
+        "/repo", "ses_live", None, None, stop, ready, turn_control("u-mal"), reader_state
+    )
     assert ready.is_set()
     assert "malformed" in reader_state["error"]

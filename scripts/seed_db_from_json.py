@@ -33,8 +33,8 @@ logger = logging.getLogger(__name__)
 
 
 def main(dry_run: bool = False) -> None:
-    from src.control.db import MeshDB
     from config import config as cfg
+    from src.control.db import MeshDB
 
     db_path = Path(cfg.mesh.db_path)
     if not db_path.is_absolute():
@@ -59,7 +59,9 @@ def main(dry_run: bool = False) -> None:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if dry_run:
-                logger.info("  [dry] session %s status=%s", data.get("session_id"), data.get("status"))
+                logger.info(
+                    "  [dry] session %s status=%s", data.get("session_id"), data.get("status")
+                )
                 seeded_sessions += 1
                 continue
             # Build a minimal object duck-typed for upsert_session
@@ -99,7 +101,9 @@ def main(dry_run: bool = False) -> None:
             session_info = data.get("session") or {}
             session_id = session_info.get("session_id") or None
             machine_id = session_info.get("machine_id") or None
-            backend = session_info.get("backend") or data.get("runtime", {}).get("backend") or "claude"
+            backend = (
+                session_info.get("backend") or data.get("runtime", {}).get("backend") or "claude"
+            )
             created_at = data.get("timestamp") or data.get("created_at") or ""
             artifact_path = str(Path("results") / f"{task_id}.json")
 
@@ -187,34 +191,37 @@ class _DictSession:
     """Duck-typed wrapper so a raw dict can be passed to upsert_session."""
 
     def __init__(self, d: dict) -> None:
-        self.session_id          = d["session_id"]
-        self.backend             = d["backend"]
-        self.repo_path           = d["repo_path"]
-        self.status              = _StatusValue(d["status"])
-        self.created_at          = d["created_at"]
-        self.updated_at          = d["updated_at"]
-        self.machine_id          = d.get("machine_id", "")
-        self.backend_session_id  = d.get("backend_session_id", "")
-        self.last_task_id        = d.get("last_task_id", "")
-        self.last_artifact_path  = d.get("last_artifact_path", "")
-        self.last_summary        = d.get("last_summary", "")
-        self.last_user_message   = d.get("last_user_message", "")
+        self.session_id = d["session_id"]
+        self.backend = d["backend"]
+        self.repo_path = d["repo_path"]
+        self.status = _StatusValue(d["status"])
+        self.created_at = d["created_at"]
+        self.updated_at = d["updated_at"]
+        self.machine_id = d.get("machine_id", "")
+        self.backend_session_id = d.get("backend_session_id", "")
+        self.last_task_id = d.get("last_task_id", "")
+        self.last_artifact_path = d.get("last_artifact_path", "")
+        self.last_summary = d.get("last_summary", "")
+        self.last_user_message = d.get("last_user_message", "")
         self.last_result_summary = d.get("last_result_summary", "")
         self.last_files_modified = d.get("last_files_modified", [])
-        self.telegram_chat_id    = d.get("telegram_chat_id")
-        self.telegram_thread_id  = d.get("telegram_thread_id")
-        self.owner_user_id       = d.get("owner_user_id")
-        self.task_history        = d.get("task_history", [])
+        self.telegram_chat_id = d.get("telegram_chat_id")
+        self.telegram_thread_id = d.get("telegram_thread_id")
+        self.owner_user_id = d.get("owner_user_id")
+        self.task_history = d.get("task_history", [])
 
 
 class _StatusValue:
     """Wraps a string status so upsert_session's .value access works."""
+
     def __init__(self, v: str) -> None:
         self.value = v
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Seed mesh DB from JSON state files")
-    parser.add_argument("--dry-run", action="store_true", help="Print what would be done without writing")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print what would be done without writing"
+    )
     args = parser.parse_args()
     main(dry_run=args.dry_run)

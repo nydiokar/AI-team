@@ -27,12 +27,12 @@ Scope: this is the Claude per-tool allowlist. Codex/OpenCode gate at the SERVER
 level and already pick up a new tool on a configured server with no code change, so
 they do not consume this overlay (documented in the A108 packet).
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import re
-from typing import Dict, List, Optional
 
 from src.backends.claude_role_adapter import static_profile_tools
 from src.core.roles import (
@@ -68,6 +68,7 @@ def static_role_profiles() -> dict[str, str]:
 def _dynamic_enabled() -> bool:
     try:
         from src.control.db import runtime_flag_enabled
+
         return runtime_flag_enabled(_GATE_FLAG)
     except Exception as exc:  # noqa: BLE001 — never let a flag read break a session boot
         logger.warning("event=tool_profiles_gate_read_failed err=%s", exc)
@@ -77,6 +78,7 @@ def _dynamic_enabled() -> bool:
 def _raw_overlay() -> str:
     try:
         from src.control.db import runtime_flag_value
+
         return (runtime_flag_value(_OVERLAY_FLAG) or "").strip()
     except Exception as exc:  # noqa: BLE001
         logger.warning("event=tool_profiles_overlay_read_failed err=%s", exc)

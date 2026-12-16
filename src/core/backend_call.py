@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 from src.core.interfaces import ExecutionResult, ExecutionTelemetry
 from src.core.turn_liveness import TurnControl
@@ -45,7 +45,5 @@ def call_backend(
         and telemetry_context is not None
         and result.telemetry is None
     ):
-        result.telemetry = ExecutionTelemetry(
-            invocation_id=telemetry_context.invocation_id
-        )
+        result.telemetry = ExecutionTelemetry(invocation_id=telemetry_context.invocation_id)
     return result

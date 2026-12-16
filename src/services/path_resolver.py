@@ -1,12 +1,12 @@
 """
 Path resolution and suggestion helpers for bounded repo/session execution.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
-from typing import List, Optional
 
 from config import config
 
@@ -175,7 +175,9 @@ class PathResolver:
 
         direct = self._available_dirs_for_parent(parent)
         if direct:
-            close = get_close_matches(target_name, [Path(p).name for p in direct], n=limit, cutoff=0.3)
+            close = get_close_matches(
+                target_name, [Path(p).name for p in direct], n=limit, cutoff=0.3
+            )
             for match in close:
                 for item in direct:
                     if Path(item).name == match and item not in suggestions:
@@ -187,7 +189,11 @@ class PathResolver:
         try:
             if not parent.exists() or not parent.is_dir():
                 return []
-            return [str(p.resolve()) for p in sorted(parent.iterdir(), key=lambda item: item.name.lower()) if p.is_dir()]
+            return [
+                str(p.resolve())
+                for p in sorted(parent.iterdir(), key=lambda item: item.name.lower())
+                if p.is_dir()
+            ]
         except Exception:
             return []
 

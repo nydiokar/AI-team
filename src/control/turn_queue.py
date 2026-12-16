@@ -19,12 +19,12 @@ Design decisions honoured here (A82 §15):
 Nothing here is wired into admission/scheduler/sender/UI — those are Stages 4-6
 and stay out of scope. This is the schema + transaction contract layer only.
 """
+
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
-
 
 # --------------------------------------------------------------------------- #
 # Managed protocol-1 turn states (design §3 state machine)
@@ -469,8 +469,15 @@ class TurnAdmission(str):
     the Stage-2 mapping shape; any other subscript is ordinary ``str`` indexing.
     Only ever constructed AFTER the admitting transaction committed."""
 
-    _FIELDS = ("id", "status", "revision", "queue_sequence", "idempotent_replay", "coalesced",
-               "lineage_pending")
+    _FIELDS = (
+        "id",
+        "status",
+        "revision",
+        "queue_sequence",
+        "idempotent_replay",
+        "coalesced",
+        "lineage_pending",
+    )
 
     id: str
     status: str
@@ -553,13 +560,18 @@ def decide_retry(
         return RetryDecision(action="wait", reason="pause_not_eligible")
     if str(failed_status or "") not in RETRYABLE_FAILED_STATUSES:
         return RetryDecision(
-            action="drop", release_pause=True, reason=f"not_retryable:{failed_status}",
+            action="drop",
+            release_pause=True,
+            reason=f"not_retryable:{failed_status}",
         )
     waiting = [str(b) for b in (earlier_waiting or []) if b]
     if waiting:
         return RetryDecision(
-            action="supersede", supersede_retry=True, release_pause=True,
-            head=waiting[0], reason="superseded_by_real_instruction",
+            action="supersede",
+            supersede_retry=True,
+            release_pause=True,
+            head=waiting[0],
+            reason="superseded_by_real_instruction",
         )
     return RetryDecision(action="retry", admit_retry=True, head=None, reason="retry_head")
 
@@ -589,8 +601,12 @@ def emit_turn_queue_changed(
         from src.core.observability import emit_event
 
         emit_event(
-            TURN_QUEUE_CHANGED_EVENT, session_id=sid, task_id=None,
-            turn_id=turn_id, change=change, status=status,
+            TURN_QUEUE_CHANGED_EVENT,
+            session_id=sid,
+            task_id=None,
+            turn_id=turn_id,
+            change=change,
+            status=status,
         )
     except Exception:  # noqa: BLE001 — the UI safety net still converges
         pass

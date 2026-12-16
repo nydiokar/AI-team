@@ -3,10 +3,8 @@ Worker daemon configuration — read from environment variables.
 """
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List
-
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -35,6 +33,7 @@ class WorkerConfig:
     # lives) and shipped to the controller. Free control request, not a turn.
     quota_observe_enabled: bool = False
     quota_observe_interval_sec: int = 300
+
     @classmethod
     def from_env(cls) -> "WorkerConfig":
         node_id = os.environ["WORKER_NODE_ID"]
@@ -46,13 +45,8 @@ class WorkerConfig:
         api_port = int(os.getenv("WORKER_API_PORT") or 9001)
         max_concurrent = int(os.getenv("WORKER_MAX_CONCURRENT") or 2)
         projects_root = os.getenv("WORKER_PROJECTS_ROOT", "")
-        accept_unpinned = (
-            os.getenv("WORKER_ACCEPT_UNPINNED", "true").strip().lower()
-            not in _FALSE
-        )
-        shares_controller_fs = (
-            os.getenv("WORKER_SHARES_CONTROLLER_FS", "").strip().lower() in _TRUE
-        )
+        accept_unpinned = os.getenv("WORKER_ACCEPT_UNPINNED", "true").strip().lower() not in _FALSE
+        shares_controller_fs = os.getenv("WORKER_SHARES_CONTROLLER_FS", "").strip().lower() in _TRUE
 
         # Quota observation defaults ON for a worker carrying any observable
         # provider whenever the controller's coordinator is enabled;
@@ -62,9 +56,7 @@ class WorkerConfig:
             observable_providers_for_backends,
         )
 
-        coordinator_on = (
-            os.getenv("QUOTA_COORDINATOR_ENABLED", "").strip().lower() in _TRUE
-        )
+        coordinator_on = os.getenv("QUOTA_COORDINATOR_ENABLED", "").strip().lower() in _TRUE
         observe_override = os.getenv("WORKER_QUOTA_OBSERVE", "").strip().lower()
         if observe_override in _TRUE:
             quota_observe_enabled = True

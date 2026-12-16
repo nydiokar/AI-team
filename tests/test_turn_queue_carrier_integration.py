@@ -8,14 +8,12 @@ Only the backend execution (`_execute_task`) is faked, so no paid CLI is ever
 invoked. Also covers the m1/m2 route hardening and flag-OFF legacy isolation.
 """
 
-from functools import partial
-from tests.turn_control_helpers import session_turn, session_compaction
 import asyncio
 import json
 import urllib.error
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,7 +23,11 @@ import src.worker.agent as agent_mod
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
 from src.worker.agent import WorkerAgent
-from src.worker.managed_result_spool import MAX_ENVELOPE_BYTES, ManagedClaimStore, ManagedResultSpool
+from src.worker.managed_result_spool import (
+    MAX_ENVELOPE_BYTES,
+    ManagedClaimStore,
+    ManagedResultSpool,
+)
 
 NODE = "Horse"
 TOKEN = "tok"
@@ -54,21 +56,34 @@ class _ManagedCapableBackend:
     """Placeholder backend instance that declares a managed execution path
     (execution itself is faked via `_execute_task` in most tests)."""
 
-
     def is_quiescent(self, session) -> bool:
         return True
 
 
-def _register_node(client: TestClient, *, queue_protocols=(0, 1), managed_backends=("claude",),
-                   incarnation_id: str = "i") -> None:
+def _register_node(
+    client: TestClient,
+    *,
+    queue_protocols=(0, 1),
+    managed_backends=("claude",),
+    incarnation_id: str = "i",
+) -> None:
     # [4e review F3] Managed claims are fenced to the REGISTERED incarnation:
     # register the one the test then presents.
-    r = client.post("/nodes/register", json={
-        "node_id": NODE, "tailscale_ip": "127.0.0.1", "api_port": 0,
-        "incarnation_id": incarnation_id,
-        "capabilities": {"backends": ["claude", "codex"], "queue_protocols": list(queue_protocols),
-                         "managed_backends": list(managed_backends)},
-    }, headers={"Authorization": f"Bearer {TOKEN}"})
+    r = client.post(
+        "/nodes/register",
+        json={
+            "node_id": NODE,
+            "tailscale_ip": "127.0.0.1",
+            "api_port": 0,
+            "incarnation_id": incarnation_id,
+            "capabilities": {
+                "backends": ["claude", "codex"],
+                "queue_protocols": list(queue_protocols),
+                "managed_backends": list(managed_backends),
+            },
+        },
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
     assert r.status_code == 200, r.text
 
 
@@ -109,17 +124,33 @@ class _ClientHTTP:
 
     def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
         self.calls.append(("GET", path, params))
-        resp = self.client.get(path, params=params or {}, headers={"Authorization": f"Bearer {TOKEN}"})
+        resp = self.client.get(
+            path, params=params or {}, headers={"Authorization": f"Bearer {TOKEN}"}
+        )
         return self._raise_or_return(path, resp)
 
 
-def _worker(tmp_path, http, *, managed: bool = True, incarnation: str = "inc-1",
-            max_retained: int | None = None) -> WorkerAgent:
+def _worker(
+    tmp_path,
+    http,
+    *,
+    managed: bool = True,
+    incarnation: str = "inc-1",
+    max_retained: int | None = None,
+) -> WorkerAgent:
     w = WorkerAgent.__new__(WorkerAgent)
     w.cfg = SimpleNamespace(
-        node_id=NODE, backends=["claude"], max_concurrent=2, accept_unpinned=True,
-        managed_turns=managed, tailscale_ip="127.0.0.1", api_port=0,
-        projects_root="", controller_url="http://test", worker_token=TOKEN, list_repos=lambda: [],
+        node_id=NODE,
+        backends=["claude"],
+        max_concurrent=2,
+        accept_unpinned=True,
+        managed_turns=managed,
+        tailscale_ip="127.0.0.1",
+        api_port=0,
+        projects_root="",
+        controller_url="http://test",
+        worker_token=TOKEN,
+        list_repos=lambda: [],
     )
     w._http = http
     w._incarnation_id = incarnation
@@ -148,17 +179,34 @@ def _worker(tmp_path, http, *, managed: bool = True, incarnation: str = "inc-1",
     return w
 
 
-def _seed_turn(db: MeshDB, task_id: str = "t-1", session_id: str = "sess-1",
-               prompt: str = "frozen prompt", backend: str = "claude") -> None:
-    db.upsert_session(Session(
-        session_id=session_id, backend=backend, repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=NODE,
-    ))
+def _seed_turn(
+    db: MeshDB,
+    task_id: str = "t-1",
+    session_id: str = "sess-1",
+    prompt: str = "frozen prompt",
+    backend: str = "claude",
+) -> None:
+    db.upsert_session(
+        Session(
+            session_id=session_id,
+            backend=backend,
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
     db.enroll_session(session_id)
     db.enqueue_turn(
-        task_id=task_id, session_id=session_id, backend=backend,
-        action="resume_session", payload={"task_id": task_id, "prompt": prompt},
-        turn_source="human", turn_kind="instruction", machine_id=NODE,
+        task_id=task_id,
+        session_id=session_id,
+        backend=backend,
+        action="resume_session",
+        payload={"task_id": task_id, "prompt": prompt},
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
     )
     db.activate_turn(task_id)
 
@@ -171,14 +219,27 @@ class _FakeBackend:
         self.rows: list[dict[str, Any]] = []
         self.native_id = native_id
 
-    async def __call__(self, task_row, backends, http=None, telemetry_sink=None, node_id="", ownership=None, on_process=None):
+    async def __call__(
+        self,
+        task_row,
+        backends,
+        http=None,
+        telemetry_sink=None,
+        node_id="",
+        ownership=None,
+        on_process=None,
+    ):
         self.rows.append({**task_row, "_ownership": ownership})
         if on_process is not None and getattr(self, "pid", None):
             on_process({"pid": self.pid, "create_time": 1000.0})
         return {
-            "success": True, "output": f"answer to {task_row['payload']['prompt']}",
-            "errors": [], "files_modified": [], "execution_time": 0.01,
-            "timestamp": NOW, "return_code": 0,
+            "success": True,
+            "output": f"answer to {task_row['payload']['prompt']}",
+            "errors": [],
+            "files_modified": [],
+            "execution_time": 0.01,
+            "timestamp": NOW,
+            "return_code": 0,
             "backend_session_id": self.native_id,
         }
 
@@ -192,7 +253,9 @@ def _row(db: MeshDB, task_id: str) -> dict[str, Any]:
 
 
 def _sess(db: MeshDB, sid: str) -> dict[str, Any]:
-    return dict(db._conn().execute("SELECT * FROM sessions WHERE session_id = ?", (sid,)).fetchone())
+    return dict(
+        db._conn().execute("SELECT * FROM sessions WHERE session_id = ?", (sid,)).fetchone()
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -220,7 +283,11 @@ def test_INT01_managed_turn_end_to_end_remote_native_id(db, tmp_path, monkeypatc
     # Polled managed, claimed via the managed route with a token, started fenced.
     posted = [c[1] for c in http.calls if c[0] == "POST"]
     assert posted[0] == "/nodes/register"
-    assert posted[1:4] == ["/tasks/t-1/claim-managed", "/tasks/t-1/start-managed", "/tasks/t-1/result-managed"]
+    assert posted[1:4] == [
+        "/tasks/t-1/claim-managed",
+        "/tasks/t-1/start-managed",
+        "/tasks/t-1/result-managed",
+    ]
     assert "/tasks/t-1/claim" not in posted and "/tasks/t-1/result" not in posted
     assert any(c[1] == "/tasks/pending-managed" for c in http.calls)
     # Executed the claim response (frozen payload + token), not the poll snapshot.
@@ -231,7 +298,12 @@ def test_INT01_managed_turn_end_to_end_remote_native_id(db, tmp_path, monkeypatc
     own = ran["_ownership"]
     assert own is not None, "managed row not executed with typed ownership"
     assert (own.task_id, own.session_id, own.node_id, own.claim_token, own.incarnation_id) == (
-        "t-1", "sess-1", NODE, ran["claim_token"], "inc-1")
+        "t-1",
+        "sess-1",
+        NODE,
+        ran["claim_token"],
+        "inc-1",
+    )
     assert ran["claim_token"] not in repr(own), "claim token leaked into repr"
     # Atomic complete_turn: terminal + result + native id + active identity.
     row = _row(db, "t-1")
@@ -256,7 +328,9 @@ def test_INT01_managed_turn_end_to_end_remote_native_id(db, tmp_path, monkeypatc
 # --------------------------------------------------------------------------- #
 # INT02 — failed delivery keeps spool + ownership; boot replay re-delivers
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("fault", [503, "timeout", {"status": "ok"}], ids=["5xx", "timeout", "2xx-unmatched"])
+@pytest.mark.parametrize(
+    "fault", [503, "timeout", {"status": "ok"}], ids=["5xx", "timeout", "2xx-unmatched"]
+)
 def test_INT02_failed_delivery_held_until_boot_replay_receipt(db, tmp_path, monkeypatch, fault):
     backend = _FakeBackend("native-remote-xyz")
     monkeypatch.setattr(agent_mod, "_execute_task", backend)
@@ -398,10 +472,17 @@ def test_INT05_flag_off_legacy_poll_and_claim_only(db, tmp_path, monkeypatch):
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http, managed=False)
     _seed_turn(db, "t-m", "sess-m")  # a managed row exists but must stay invisible
-    db.upsert_session(Session(  # un-enrolled legacy session
-        session_id="sess-l", backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=NODE,
-    ))
+    db.upsert_session(
+        Session(  # un-enrolled legacy session
+            session_id="sess-l",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
     db.enqueue_task("t-legacy", "sess-l", NODE, "claude", "run_oneoff", {"prompt": "legacy"})
 
     async def scenario():
@@ -411,7 +492,12 @@ def test_INT05_flag_off_legacy_poll_and_claim_only(db, tmp_path, monkeypatch):
 
     asyncio.run(scenario())
     paths = [c[1] for c in http.calls]
-    assert paths == ["/tasks/pending", "/tasks/pending-managed", "/tasks/t-legacy/claim", "/tasks/t-legacy/result"]
+    assert paths == [
+        "/tasks/pending",
+        "/tasks/pending-managed",
+        "/tasks/t-legacy/claim",
+        "/tasks/t-legacy/result",
+    ]
     assert http.calls[2][2] == {"node_id": NODE}
     assert backend.rows[0]["payload"]["prompt"] == "legacy"
     assert _row(db, "t-m")["status"] == "pending"
@@ -434,10 +520,16 @@ def test_INT05_flag_off_legacy_poll_and_claim_only(db, tmp_path, monkeypatch):
 def _claim_start(client: TestClient, task_id: str, node: str = NODE) -> str:
     h = {"Authorization": f"Bearer {TOKEN}"}
     _register_node(client)
-    r = client.post(f"/tasks/{task_id}/claim-managed", json={"node_id": node, "incarnation_id": "i"}, headers=h)
+    r = client.post(
+        f"/tasks/{task_id}/claim-managed", json={"node_id": node, "incarnation_id": "i"}, headers=h
+    )
     assert r.status_code == 200, r.text
     tok = r.json()["claim_token"]
-    r = client.post(f"/tasks/{task_id}/start-managed", json={"node_id": node, "claim_token": tok, "incarnation_id": "i"}, headers=h)
+    r = client.post(
+        f"/tasks/{task_id}/start-managed",
+        json={"node_id": node, "claim_token": tok, "incarnation_id": "i"},
+        headers=h,
+    )
     assert r.status_code == 200, r.text
     return tok
 
@@ -448,10 +540,17 @@ def test_INT06_stale_receipt_requires_recorded_token(db):
     _seed_turn(db, "t-6", "sess-6")
     tok = _claim_start(client, "t-6")
     body = {"node_id": NODE, "claim_token": tok, "success": True, "output": "ok"}
-    assert client.post("/tasks/t-6/result-managed", json=body, headers=h).json()["status"] == "accepted"
+    assert (
+        client.post("/tasks/t-6/result-managed", json=body, headers=h).json()["status"]
+        == "accepted"
+    )
     # Genuine late replay for the SAME token → stale receipt (task+token).
     r = client.post("/tasks/t-6/result-managed", json=body, headers=h)
-    assert r.status_code == 200 and r.json() == {"status": "accepted (stale)", "task_id": "t-6", "claim_token": tok}
+    assert r.status_code == 200 and r.json() == {
+        "status": "accepted (stale)",
+        "task_id": "t-6",
+        "claim_token": tok,
+    }
     # Forged/superseded token on a terminal row → refused, token NOT echoed.
     forged = {**body, "claim_token": "forged-token"}
     r = client.post("/tasks/t-6/result-managed", json=forged, headers=h)
@@ -472,19 +571,51 @@ def test_INT07_quiescence_requires_real_bound_evidence(db):
     assert client.post(url, json={**base, "result": {"anything": 1}}, headers=h).status_code == 422
     # Bare boolean / missing native identity / success-without-result refused.
     assert client.post(url, json={**base, "quiescent": True}, headers=h).status_code == 409
-    assert client.post(url, json={**base, "quiescent": True, "terminal": True,
-                                  "terminal_status": "cancelled"}, headers=h).status_code == 409
-    assert client.post(url, json={**base, "quiescent": True, "terminal": True, "native_session_id": "n",
-                                  "terminal_status": "completed"}, headers=h).status_code == 409
+    assert (
+        client.post(
+            url,
+            json={**base, "quiescent": True, "terminal": True, "terminal_status": "cancelled"},
+            headers=h,
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            url,
+            json={
+                **base,
+                "quiescent": True,
+                "terminal": True,
+                "native_session_id": "n",
+                "terminal_status": "completed",
+            },
+            headers=h,
+        ).status_code
+        == 409
+    )
     # Wrong carrier / wrong token refused.
-    assert client.post(url, json={**base, "node_id": "Other", "result": {"success": True}},
-                       headers=h).status_code == 409
-    assert client.post(url, json={**base, "claim_token": "nope", "result": {"success": True}},
-                       headers=h).status_code == 409
+    assert (
+        client.post(
+            url, json={**base, "node_id": "Other", "result": {"success": True}}, headers=h
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            url, json={**base, "claim_token": "nope", "result": {"success": True}}, headers=h
+        ).status_code
+        == 409
+    )
     assert _row(db, "t-7")["status"] == "recovery_required"
     # A real durable terminal result reconciles atomically (native id committed).
-    r = client.post(url, json={**base, "result": {"success": True, "output": "spooled",
-                                                  "backend_session_id": "native-q"}}, headers=h)
+    r = client.post(
+        url,
+        json={
+            **base,
+            "result": {"success": True, "output": "spooled", "backend_session_id": "native-q"},
+        },
+        headers=h,
+    )
     assert r.status_code == 200 and r.json()["resolved_status"] == "completed"
     assert _row(db, "t-7")["status"] == "completed"
     assert _sess(db, "sess-7")["backend_session_id"] == "native-q"
@@ -496,10 +627,18 @@ def test_INT08_quiescence_observation_without_result_resolves_failed_or_cancelle
     _seed_turn(db, "t-8", "sess-8")
     tok = _claim_start(client, "t-8")
     assert db.enter_recovery("t-8", tok, reason="deadline")
-    r = client.post("/tasks/t-8/quiescence", json={
-        "node_id": NODE, "claim_token": tok, "quiescent": True, "terminal": True,
-        "terminal_status": "cancelled", "native_session_id": "native-8",
-    }, headers=h)
+    r = client.post(
+        "/tasks/t-8/quiescence",
+        json={
+            "node_id": NODE,
+            "claim_token": tok,
+            "quiescent": True,
+            "terminal": True,
+            "terminal_status": "cancelled",
+            "native_session_id": "native-8",
+        },
+        headers=h,
+    )
     assert r.status_code == 200 and r.json()["resolved_status"] == "cancelled"
     assert db.get_active_turn("sess-8") is None
 
@@ -509,16 +648,34 @@ def test_INT09_restarted_incarnation_cannot_start_old_claim(db):
     h = {"Authorization": f"Bearer {TOKEN}"}
     _seed_turn(db, "t-9", "sess-9")
     _register_node(client, incarnation_id="old")
-    r = client.post("/tasks/t-9/claim-managed", json={"node_id": NODE, "incarnation_id": "old"}, headers=h)
+    r = client.post(
+        "/tasks/t-9/claim-managed", json={"node_id": NODE, "incarnation_id": "old"}, headers=h
+    )
     tok = r.json()["claim_token"]
-    assert r.json()["task"]["backend"] == "claude" and r.json()["task"]["action"] == "resume_session"
-    r = client.post("/tasks/t-9/start-managed", json={"node_id": NODE, "claim_token": tok, "incarnation_id": "new"}, headers=h)
+    assert (
+        r.json()["task"]["backend"] == "claude" and r.json()["task"]["action"] == "resume_session"
+    )
+    r = client.post(
+        "/tasks/t-9/start-managed",
+        json={"node_id": NODE, "claim_token": tok, "incarnation_id": "new"},
+        headers=h,
+    )
     assert r.status_code == 409
-    ok = client.post("/tasks/t-9/start-managed", json={"node_id": NODE, "claim_token": tok, "incarnation_id": "old"}, headers=h)
-    again = client.post("/tasks/t-9/start-managed", json={"node_id": NODE, "claim_token": tok, "incarnation_id": "old"}, headers=h)
+    ok = client.post(
+        "/tasks/t-9/start-managed",
+        json={"node_id": NODE, "claim_token": tok, "incarnation_id": "old"},
+        headers=h,
+    )
+    again = client.post(
+        "/tasks/t-9/start-managed",
+        json={"node_id": NODE, "claim_token": tok, "incarnation_id": "old"},
+        headers=h,
+    )
     assert ok.status_code == again.status_code == 200 and ok.json() == again.json()
     # Release after start is forbidden.
-    r = client.post("/tasks/t-9/release-managed", json={"node_id": NODE, "claim_token": tok}, headers=h)
+    r = client.post(
+        "/tasks/t-9/release-managed", json={"node_id": NODE, "claim_token": tok}, headers=h
+    )
     assert r.status_code == 409
     assert _row(db, "t-9")["status"] == "running"
 
@@ -536,17 +693,29 @@ def test_INT10_managed_rows_gated_on_registered_capability(db):
     # Registered legacy-only (no protocol 1): still nothing, claim refused.
     _register_node(client, queue_protocols=(0,), managed_backends=())
     assert client.get("/tasks/pending-managed", params=q, headers=h).json() == []
-    r = client.post("/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h)
+    r = client.post(
+        "/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h
+    )
     assert r.status_code == 409
     # Protocol 1 but only codex registered as managed: a claude row is not offered.
     _register_node(client, managed_backends=("codex",))
     assert client.get("/tasks/pending-managed", params=q, headers=h).json() == []
-    assert client.post("/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h).status_code == 409
+    assert (
+        client.post(
+            "/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h
+        ).status_code
+        == 409
+    )
     # Registered protocol 1 for claude: offered and claimable.
     _register_node(client)
     rows = client.get("/tasks/pending-managed", params={"node_id": NODE}, headers=h).json()
     assert [r["id"] for r in rows] == ["t-10"]
-    assert client.post("/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h).status_code == 200
+    assert (
+        client.post(
+            "/tasks/t-10/claim-managed", json={"node_id": NODE, "incarnation_id": "i"}, headers=h
+        ).status_code
+        == 200
+    )
     assert _row(db, "t-10")["status"] == "claimed"
 
 
@@ -554,10 +723,7 @@ class _UnsupportedBackend:
     """Unregistered adapter is never advertised."""
 
 
-
 def test_INT10b_worker_advertises_only_backends_with_a_managed_path(tmp_path):
-    from src.backends.opencode import OpenCodeServerBackend
-    from src.core.interfaces import CodingBackend
 
     # [A82 step 4a] Codex (test_codex_managed_turns) and [step 4b]
     # OpenCodeServerBackend (test_opencode_managed_turns) implement the contract;
@@ -574,8 +740,17 @@ def test_INT10b_worker_advertises_only_backends_with_a_managed_path(tmp_path):
     assert asyncio.run(w._fetch_pending_managed({"node_id": NODE})) == []
     assert all(c[1] != "/tasks/pending-managed" for c in reg.calls)
     # A managed row for an unsupported backend is never claimed by the carrier.
-    asyncio.run(w._handle_task({"id": "t-x", "backend": "codex", "queue_protocol": 1,
-                                "session_id": "s", "action": "resume_session"}))
+    asyncio.run(
+        w._handle_task(
+            {
+                "id": "t-x",
+                "backend": "codex",
+                "queue_protocol": 1,
+                "session_id": "s",
+                "action": "resume_session",
+            }
+        )
+    )
     assert not any("claim" in c[1] for c in reg.calls)
 
 
@@ -588,9 +763,9 @@ def real_claude(monkeypatch):
     real `_SDKSession` driven by a fake claude_agent_sdk client. The pool lookup
     is pinned to that session so no subprocess can ever be spawned."""
     pytest.importorskip("claude_agent_sdk")
+    import src.core.test_guard as tg
     from src.backends.claude_code import ClaudeCodeBackend
     from src.backends.claude_driver import ClaudeSDKClientDriver
-    import src.core.test_guard as tg
     from tests.test_turn_queue_sdk_ownership import _FakeClient, _start_fake_session
 
     fake = _FakeClient()
@@ -614,6 +789,7 @@ def real_claude(monkeypatch):
 
         def get(self, key, default=None):
             return sess
+
     monkeypatch.setattr(tg, "assert_live_calls_allowed", lambda name: None)
     backend = ClaudeCodeBackend("sdk")
     backend._driver._sessions = _Pool()
@@ -635,17 +811,36 @@ def real_claude(monkeypatch):
 
 
 def _seed_session_turn(db: MeshDB, task_id: str, sid: str, prompt: str) -> None:
-    db.upsert_session(Session(
-        session_id=sid, backend="claude", repo_path="", status=SessionStatus.IDLE,
-        created_at=NOW, updated_at=NOW, machine_id=NODE,
-    ))
+    db.upsert_session(
+        Session(
+            session_id=sid,
+            backend="claude",
+            repo_path="",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
     db.enroll_session(sid)
     db.enqueue_turn(
-        task_id=task_id, session_id=sid, backend="claude", action="resume_session",
-        payload={"task_id": task_id, "prompt": prompt,
-                 "session": {"session_id": sid, "backend": "claude", "repo_path": "",
-                             "backend_session_id": "native-prev"}},
-        turn_source="human", turn_kind="instruction", machine_id=NODE,
+        task_id=task_id,
+        session_id=sid,
+        backend="claude",
+        action="resume_session",
+        payload={
+            "task_id": task_id,
+            "prompt": prompt,
+            "session": {
+                "session_id": sid,
+                "backend": "claude",
+                "repo_path": "",
+                "backend_session_id": "native-prev",
+            },
+        },
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
     )
     db.activate_turn(task_id)
 
@@ -661,7 +856,10 @@ def _run_one(w: WorkerAgent, task_id: str) -> None:
 def test_INT11_managed_row_reaches_send_managed_on_real_driver(db, tmp_path, real_claude):
     from tests.test_turn_queue_sdk_ownership import _assistant, _result
 
-    real_claude.fake.replies["managed prompt"] = [_assistant("hi", sid="native-new"), _result("managed reply", sid="native-new")]
+    real_claude.fake.replies["managed prompt"] = [
+        _assistant("hi", sid="native-new"),
+        _result("managed reply", sid="native-new"),
+    ]
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
     w._backends = {"claude": real_claude.backend}
     _seed_session_turn(db, "t-11", "sess-11", "managed prompt")
@@ -685,6 +883,7 @@ def test_INT12_foreign_turn_result_not_served_managed_turn_gets_its_own(db, tmp_
     reported as recovery."""
     import threading
     import time as _t
+
     from tests.test_turn_queue_sdk_ownership import _assistant, _emit_autonomous, _result
 
     real_claude.fake.defer_echo = True
@@ -699,11 +898,18 @@ def test_INT12_foreign_turn_result_not_served_managed_turn_gets_its_own(db, tmp_
         if real_claude.fake.queries_sent:
             break
         _t.sleep(0.05)
-    _emit_autonomous(real_claude.sess, real_claude.fake, _assistant("auto"), _result("AUTONOMOUS OUTPUT"))
+    _emit_autonomous(
+        real_claude.sess, real_claude.fake, _assistant("auto"), _result("AUTONOMOUS OUTPUT")
+    )
     _t.sleep(0.2)
     assert _row(db, "t-12")["status"] == "running", "foreign result closed the managed turn"
-    _emit_autonomous(real_claude.sess, real_claude.fake, real_claude.fake.echo_for(),
-                     _assistant("mine", sid="n-12"), _result("MY REPLY", sid="n-12"))
+    _emit_autonomous(
+        real_claude.sess,
+        real_claude.fake,
+        real_claude.fake.echo_for(),
+        _assistant("mine", sid="n-12"),
+        _result("MY REPLY", sid="n-12"),
+    )
     th.join(5)
     assert not th.is_alive()
     assert real_claude.calls == {"send": 1, "session_turn": 1}
@@ -714,8 +920,11 @@ def test_INT12_foreign_turn_result_not_served_managed_turn_gets_its_own(db, tmp_
     assert [o.output for o in real_claude.proactive] == ["AUTONOMOUS OUTPUT"]
     assert real_claude.fake.interrupts == 0
     # The recovery route stays token-fenced: a foreign token moves nothing.
-    r = TestClient(ts.app).post("/tasks/t-12/enter-recovery", json={"node_id": NODE, "claim_token": "x"},
-                                headers={"Authorization": f"Bearer {TOKEN}"})
+    r = TestClient(ts.app).post(
+        "/tasks/t-12/enter-recovery",
+        json={"node_id": NODE, "claim_token": "x"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
     assert r.status_code == 409
 
 
@@ -731,13 +940,34 @@ def test_INT13_pre_cutover_legacy_row_never_runs_on_a_managed_worker(db, tmp_pat
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)  # the common carrier contract is permanent
     w._backends = {"claude": real_claude.backend}
-    db.upsert_session(Session(session_id="sess-13", backend="claude", repo_path="",
-                              status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=NODE))
-    enqueue_pre_cutover(db, "t-13", "sess-13", NODE, "claude", "resume_session", {
-        "prompt": "legacy prompt",
-        "session": {"session_id": "sess-13", "backend": "claude", "repo_path": "",
-                    "backend_session_id": "native-prev"},
-    })
+    db.upsert_session(
+        Session(
+            session_id="sess-13",
+            backend="claude",
+            repo_path="",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+        )
+    )
+    enqueue_pre_cutover(
+        db,
+        "t-13",
+        "sess-13",
+        NODE,
+        "claude",
+        "resume_session",
+        {
+            "prompt": "legacy prompt",
+            "session": {
+                "session_id": "sess-13",
+                "backend": "claude",
+                "repo_path": "",
+                "backend_session_id": "native-prev",
+            },
+        },
+    )
     _run_one(w, "t-13")
 
     assert real_claude.calls == {"send": 0, "session_turn": 0}
@@ -777,18 +1007,32 @@ def test_INT14_interface_default_is_fail_closed():
             pass
 
     b = _LegacyOnly()
-    own = ManagedTurnOwnership(task_id="t", session_id="s", node_id=NODE, claim_token="secret-tok", turn_uuid="u")
+    own = ManagedTurnOwnership(
+        task_id="t", session_id="s", node_id=NODE, claim_token="secret-tok", turn_uuid="u"
+    )
     assert b.is_quiescent(None) is False
     with pytest.raises(ManagedUnsupportedError):
-        b.compact_session(None, turn=__import__("src.core.turn_liveness", fromlist=["turn_control"]).turn_control("u"))
+        b.compact_session(
+            None,
+            turn=__import__("src.core.turn_liveness", fromlist=["turn_control"]).turn_control("u"),
+        )
     assert "secret-tok" not in repr(own)
     # Carrier dispatch with ownership: typed refusal, NO legacy fallback ran.
-    row = {"id": "t", "backend": "codex", "action": "resume_session", "payload": {
-        "prompt": "p", "session": {"session_id": "s", "backend": "codex", "backend_session_id": "n"}}}
+    row = {
+        "id": "t",
+        "backend": "codex",
+        "action": "resume_session",
+        "payload": {
+            "prompt": "p",
+            "session": {"session_id": "s", "backend": "codex", "backend_session_id": "n"},
+        },
+    }
     out = asyncio.run(agent_mod._execute_task(row, {"codex": b}, ownership=own))
     assert ran == [] and out["success"] is False
     assert out["error_class"] == "TypeError"
-    out = asyncio.run(agent_mod._execute_task({**row, "action": "run_oneoff"}, {"codex": b}, ownership=own))
+    out = asyncio.run(
+        agent_mod._execute_task({**row, "action": "run_oneoff"}, {"codex": b}, ownership=own)
+    )
     assert ran == [] and out["error_class"] == "managed_unsupported"
     # Session execution without a claimed attempt fails before any invocation.
     out = asyncio.run(agent_mod._execute_task(row, {"codex": b}))
@@ -817,7 +1061,10 @@ def test_INT15_oversize_result_is_recovery_hold_with_bounded_diagnostic(db, tmp_
     assert "/tasks/t-15/result-managed" not in posted, "oversize result was reported"
     row = _row(db, "t-15")
     assert row["status"] == "recovery_required"
-    assert row["blocked_reason"].startswith("managed_result_oversize") and len(row["blocked_reason"]) <= 500
+    assert (
+        row["blocked_reason"].startswith("managed_result_oversize")
+        and len(row["blocked_reason"]) <= 500
+    )
     assert row["result"] in (None, ""), "no truncated result may be committed"
     assert db.get_active_turn("sess-15")["id"] == "t-15"
     assert w._managed_claims_blocked == "oversize_result:t-15"
@@ -849,7 +1096,12 @@ def test_native_recovery_admission_bound_leaves_claim_held(db):
     held = [slots.acquire(blocking=False) for _ in range(4)]
     route = "/tasks/t-recovery-bound/enter-recovery"
     headers = {"Authorization": f"Bearer {TOKEN}"}
-    body = {"node_id": NODE, "claim_token": token, "incarnation_id": "i", "verify_incarnation": True}
+    body = {
+        "node_id": NODE,
+        "claim_token": token,
+        "incarnation_id": "i",
+        "verify_incarnation": True,
+    }
     try:
         assert all(held)
         assert client.post(route, json=body, headers=headers).status_code == 503
@@ -878,25 +1130,59 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
     db.start_turn(task_id, token, incarnation_id="i")
     assert db.enter_recovery(task_id, token, "original acknowledgement lost")
     worker._claim_record(
-        task_id, claim_token=token, session_id="sess-opencode", backend="opencode-server",
-        invoked=True, recovery_acked=True, turn_uuid="turn-original", reason="acknowledgement lost",
-        native_recovery={"backend_session_id": native_id, "repo_path": "/tmp/repo",
-                         "action": "resume_session", "scope": "/private", "predecessor": ""},
+        task_id,
+        claim_token=token,
+        session_id="sess-opencode",
+        backend="opencode-server",
+        invoked=True,
+        recovery_acked=True,
+        turn_uuid="turn-original",
+        reason="acknowledgement lost",
+        native_recovery={
+            "backend_session_id": native_id,
+            "repo_path": "/tmp/repo",
+            "action": "resume_session",
+            "scope": "/private",
+            "predecessor": "",
+        },
     )
-    legacy = worker_api.post(f"/tasks/{task_id}/quiescence", json={
-        "node_id": NODE, "claim_token": token, "observer_incarnation": "i",
-        "quiescent": True, "terminal": True, "terminal_status": "failed",
-        "stop_evidence": "backend_quiescent",
-    }, headers={"Authorization": f"Bearer {TOKEN}"})
+    legacy = worker_api.post(
+        f"/tasks/{task_id}/quiescence",
+        json={
+            "node_id": NODE,
+            "claim_token": token,
+            "observer_incarnation": "i",
+            "quiescent": True,
+            "terminal": True,
+            "terminal_status": "failed",
+            "stop_evidence": "backend_quiescent",
+        },
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
     observation_path = f"/tasks/{task_id}/native-recovery"
     carrier_headers = {"Authorization": f"Bearer {TOKEN}"}
     assert worker_api.post(observation_path, json={}).status_code == 401
-    assert worker_api.post(observation_path, headers=carrier_headers,
-                           json={"partial": "x" * (64 * 1024)}).status_code == 413
-    assert worker_api.post(observation_path, headers=carrier_headers, json={
-        "node_id": NODE, "claim_token": token, "incarnation_id": "i", "native_id": native_id,
-        "observation": "ambiguity", "revision": False,
-    }).status_code == 422
+    assert (
+        worker_api.post(
+            observation_path, headers=carrier_headers, json={"partial": "x" * (64 * 1024)}
+        ).status_code
+        == 413
+    )
+    assert (
+        worker_api.post(
+            observation_path,
+            headers=carrier_headers,
+            json={
+                "node_id": NODE,
+                "claim_token": token,
+                "incarnation_id": "i",
+                "native_id": native_id,
+                "observation": "ambiguity",
+                "revision": False,
+            },
+        ).status_code
+        == 422
+    )
     assert legacy.status_code == 428
     assert worker._claim_store.get(task_id)["native_recovery"]["backend_session_id"] == native_id
     assert db.get_task(task_id)["status"] == "recovery_required"
@@ -910,11 +1196,19 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
         if len(calls) == 1:
             raise RecoveryObservationError("native transport timeout")
         if len(calls) == 2:
-            raise RecoveryObservationError("native checkpoint mismatch", kind="ambiguity",
-                                           native_state="active", partial="partial work")
+            raise RecoveryObservationError(
+                "native checkpoint mismatch",
+                kind="ambiguity",
+                native_state="active",
+                partial="partial work",
+            )
         if len(calls) == 5:
-            raise RecoveryObservationError("later native execution is active", native_state="active")
-        raise RecoveryObservationError("settled without ownership", kind="ambiguity", native_state="quiescent")
+            raise RecoveryObservationError(
+                "later native execution is active", native_state="active"
+            )
+        raise RecoveryObservationError(
+            "settled without ownership", kind="ambiguity", native_state="quiescent"
+        )
 
     worker._backends["opencode-server"] = SimpleNamespace(recover_turn=recover)
     monkeypatch.setattr(control_api, "_db", lambda: db)
@@ -935,7 +1229,9 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
     # before the persisted due time.
     successor = _worker(tmp_path, http, incarnation="successor")
     _register_node(worker_api, managed_backends=("opencode-server",), incarnation_id="successor")
-    successor._backends["opencode-server"] = SimpleNamespace(recover_turn=recover, forget_turn=lambda *_: True)
+    successor._backends["opencode-server"] = SimpleNamespace(
+        recover_turn=recover, forget_turn=lambda *_: True
+    )
     reopened = MeshDB(str(db._path))
     assert reopened.list_native_recoveries("", 25)[0]["reason"] == "native transport timeout"
     asyncio.run(successor._reconcile_managed_claims())
@@ -946,7 +1242,12 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
     asyncio.run(successor._reconcile_managed_claims())
     interim = dashboard.get(inbox, headers=auth).json()["items"][0]
     assert (interim["native_state"], interim["partial"]) == ("active", "partial work")
-    assert dashboard.post(resolve, headers=auth, json={**body, "native_revision": interim["revision"]}).status_code == 409
+    assert (
+        dashboard.post(
+            resolve, headers=auth, json={**body, "native_revision": interim["revision"]}
+        ).status_code
+        == 409
+    )
     assert db.synthesize_managed_terminal(task_id) == "skipped"
     assert db.get_task(task_id)["status"] == "recovery_required"
 
@@ -954,23 +1255,38 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
     successor._held_probe_at.clear()
     asyncio.run(successor._reconcile_managed_claims())
     row = dashboard.get(inbox, headers=auth).json()["items"][0]
-    assert (row["state"], row["native_state"], row["reason"]) == ("attention", "quiescent", "native checkpoint mismatch")
+    assert (row["state"], row["native_state"], row["reason"]) == (
+        "attention",
+        "quiescent",
+        "native checkpoint mismatch",
+    )
     assert calls == [False, False, True]
     for _ in range(3):
         successor._held_probe_at.clear()
         asyncio.run(successor._reconcile_managed_claims())
     assert calls == [False, False, True]
 
-    assert dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 200
-    assert dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 409
-    assert dashboard.post(resolve, headers=auth, json={**body, "native_revision": row["revision"]}).status_code == 409
+    assert (
+        dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 200
+    )
+    assert (
+        dashboard.post(approve, headers=auth, json={"revision": row["revision"]}).status_code == 409
+    )
+    assert (
+        dashboard.post(
+            resolve, headers=auth, json={**body, "native_revision": row["revision"]}
+        ).status_code
+        == 409
+    )
     successor._held_probe_at.clear()
     asyncio.run(successor._reconcile_managed_claims())
     row = dashboard.get(inbox, headers=auth).json()["items"][0]
     assert calls[-1] is False
 
     def resolve_once(_):
-        return dashboard.post(resolve, headers=auth, json={**body, "native_revision": row["revision"]}).status_code
+        return dashboard.post(
+            resolve, headers=auth, json={**body, "native_revision": row["revision"]}
+        ).status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(resolve_once, range(2))) == [200, 409]
@@ -989,11 +1305,22 @@ def test_opencode_attention_survives_restart_and_fences_operator_actions(db, tmp
 
     # A genuine result racing the decision remains evidence without a second
     # canonical completion or overwriting the operator disposition.
-    late = {"node_id": NODE, "claim_token": token, "success": True, "output": "late answer",
-            "backend_session_id": native_id}
+    late = {
+        "node_id": NODE,
+        "claim_token": token,
+        "success": True,
+        "output": "late answer",
+        "backend_session_id": native_id,
+    }
     for _ in range(2):
-        assert worker_api.post(f"/tasks/{task_id}/result-managed", json=late,
-                               headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+        assert (
+            worker_api.post(
+                f"/tasks/{task_id}/result-managed",
+                json=late,
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            ).status_code
+            == 200
+        )
     assert dashboard.get(inbox, headers=auth).json()["recent"][0]["late_preview"] == "late answer"
     assert db.get_task(task_id)["status"] == "failed"
 
@@ -1011,13 +1338,28 @@ def test_native_recovery_backoff_exhaustion_and_stale_observation(db, monkeypatc
 
     def reserve(instance):
         return instance.reserve_native_recovery(
-            task_id, token, NODE, "i", native_id, reason="acknowledgement lost", observe_only=False, partial="",
+            task_id,
+            token,
+            NODE,
+            "i",
+            native_id,
+            reason="acknowledgement lost",
+            observe_only=False,
+            partial="",
         )
 
     def report(instance, revision, kind="transient", native_state="unknown"):
         return instance.record_native_recovery(
-            task_id, token, NODE, "i", native_id, revision, kind=kind, native_state=native_state,
-            reason="offline", partial="",
+            task_id,
+            token,
+            NODE,
+            "i",
+            native_id,
+            revision,
+            kind=kind,
+            native_state=native_state,
+            reason="offline",
+            partial="",
         )
 
     for attempt in range(4):
@@ -1027,7 +1369,7 @@ def test_native_recovery_backoff_exhaustion_and_stale_observation(db, monkeypatc
         assert not reserve(db)["run"]
         assert report(db, observation["revision"]) == ("sess-budget", "recovery_required")
         assert not reserve(db)["run"]
-        now[0] += 5 * 2 ** attempt
+        now[0] += 5 * 2**attempt
     assert not reserve(db)["run"]
     row = db.list_native_recoveries("", 25)[0]
     assert row["state"] == "attention"
@@ -1064,25 +1406,48 @@ def test_v2_native_compaction_recovery_commits_original_result_once(db, tmp_path
     backend._procs["private"] = object()
     worker._backends["opencode-server"] = backend
     worker._claim_record(
-        task_id, claim_token=token, session_id=session_id, backend="opencode-server",
-        invoked=True, recovery_acked=True, turn_uuid=turn_uuid,
-        native_recovery={"backend_session_id": native_id, "repo_path": str(tmp_path), "action": "resume_session",
-                         "scope": str(tmp_path), "predecessor": "msg_checkpoint"},
+        task_id,
+        claim_token=token,
+        session_id=session_id,
+        backend="opencode-server",
+        invoked=True,
+        recovery_acked=True,
+        turn_uuid=turn_uuid,
+        native_recovery={
+            "backend_session_id": native_id,
+            "repo_path": str(tmp_path),
+            "action": "resume_session",
+            "scope": str(tmp_path),
+            "predecessor": "msg_checkpoint",
+        },
     )
 
     def bind(entry, session, _start):
         assert session.backend_session_id == native_id
         entry.key, entry.oc_session_id = "private", native_id
-        return None
+        return
 
     history = [
         {"id": "msg_idle", "type": "idle", "outcome": "succeeded"},
-        {"id": "msg_answer", "type": "assistant", "finish": "stop",
-         "content": [{"type": "text", "text": "owned answer"}]},
-        {"id": "msg_compaction", "type": "compaction", "status": "completed", "reason": "auto",
-         "summary": "[redacted]"},
-        {"id": "msg_instruction", "type": "synthetic", "text": "[redacted]",
-         "metadata": {"instruction": {"paths": ["[redacted]"]}}},
+        {
+            "id": "msg_answer",
+            "type": "assistant",
+            "finish": "stop",
+            "content": [{"type": "text", "text": "owned answer"}],
+        },
+        {
+            "id": "msg_compaction",
+            "type": "compaction",
+            "status": "completed",
+            "reason": "auto",
+            "summary": "[redacted]",
+        },
+        {
+            "id": "msg_instruction",
+            "type": "synthetic",
+            "text": "[redacted]",
+            "metadata": {"instruction": {"paths": ["[redacted]"]}},
+        },
         {"id": managed_message_id(turn_uuid), "type": "user", "metadata": {OWNER_KEY: turn_uuid}},
         {"id": "msg_checkpoint", "type": "idle", "outcome": "succeeded"},
     ]
@@ -1098,8 +1463,13 @@ def test_v2_native_compaction_recovery_commits_original_result_once(db, tmp_path
         if route.endswith("/inbox"):
             return {"data": []}, None
         assert "/message?order=desc" in route
-        return {"data": history, "cursor": {"next": cursor(history[-1], "next"),
-                                            "previous": cursor(history[0], "previous")}}, None
+        return {
+            "data": history,
+            "cursor": {
+                "next": cursor(history[-1], "next"),
+                "previous": cursor(history[0], "previous"),
+            },
+        }, None
 
     monkeypatch.setattr(backend, "_managed_native_session", bind)
     monkeypatch.setattr(backend, "_http", native_http)
@@ -1113,7 +1483,9 @@ def test_v2_native_compaction_recovery_commits_original_result_once(db, tmp_path
     monkeypatch.setattr(control_api, "_db", lambda: db)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "dashboard")
     dashboard = TestClient(control_api.build_control_api(object()))
-    page = dashboard.get("/api/recovery-attention", headers={"Authorization": "Bearer dashboard"}).json()
+    page = dashboard.get(
+        "/api/recovery-attention", headers={"Authorization": "Bearer dashboard"}
+    ).json()
     assert page["items"] == []
     assert page["recent"][0]["result_preview"] == "owned answer"
 

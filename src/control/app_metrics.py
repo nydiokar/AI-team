@@ -23,11 +23,11 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone, UTC
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Deque, Literal, Optional
-from collections.abc import Sequence
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -57,6 +57,7 @@ _task: Optional["asyncio.Task[None]"] = None
 
 
 # --------------------------------------------------------------------------- request timing
+
 
 def record_request(component: str, method: str, route: str, status: int, elapsed_ms: float) -> None:
     """Fold one finished request into the current window. O(1), lock held for microseconds."""
@@ -103,7 +104,10 @@ class RequestTimingMiddleware:
             recorded = True
             route = getattr(scope.get("route"), "path", None) or "unmatched"
             record_request(
-                self.component, scope["method"], route, status,
+                self.component,
+                scope["method"],
+                route,
+                status,
                 (time.perf_counter() - started) * 1000,
             )
 
@@ -120,6 +124,7 @@ class RequestTimingMiddleware:
 
 
 # --------------------------------------------------------------------------- host sampling
+
 
 class _Raw(BaseModel):
     t: float
@@ -188,8 +193,11 @@ def _read_raw(devno: tuple[int, int] | None) -> _Raw | None:
         stat = _read("/proc/stat").splitlines()
         cpu = [int(x) for x in stat[0].split()[1:9]]
         blocked = next(int(l.split()[1]) for l in stat if l.startswith("procs_blocked"))
-        vm = {l.split()[0]: int(l.split()[1]) for l in _read("/proc/vmstat").splitlines()
-              if l.startswith(("pswpin", "pswpout", "pgmajfault"))}
+        vm = {
+            l.split()[0]: int(l.split()[1])
+            for l in _read("/proc/vmstat").splitlines()
+            if l.startswith(("pswpin", "pswpout", "pgmajfault"))
+        }
         mem = _read("/proc/meminfo")
         self_stat = _read("/proc/self/stat").rsplit(")", 1)[1].split()
         try:
@@ -224,7 +232,8 @@ def _sample(prev: _Raw, cur: _Raw) -> HostSample:
     idle, iowait = dc[3], dc[4]
     dd: list[int] = (
         [c - p for c, p in zip(cur.disk, prev.disk)]
-        if cur.disk and len(cur.disk) == len(prev.disk) else [0] * 7
+        if cur.disk and len(cur.disk) == len(prev.disk)
+        else [0] * 7
     )
     reads, sec_r, ms_r, writes, sec_w, ms_w, ms_io = dd
     ops: int = reads + writes
@@ -252,6 +261,7 @@ def _sample(prev: _Raw, cur: _Raw) -> HostSample:
 
 
 # --------------------------------------------------------------------------- rollup
+
 
 class RouteRollup(BaseModel):
     component: str
@@ -294,8 +304,12 @@ def _bucket_quantile(row: list[float], q: float) -> float:
     return row[2]
 
 
-def _rollup(window_s: float, lags_ms: list[float], samples: list[HostSample],
-            routes: dict[RouteKey, list[float]]) -> Rollup:
+def _rollup(
+    window_s: float,
+    lags_ms: list[float],
+    samples: list[HostSample],
+    routes: dict[RouteKey, list[float]],
+) -> Rollup:
     lags: list[float] = sorted(lags_ms)
     fields: list[str] = list(HostSample.model_fields)
     host_avg: dict[str, float] = {}
@@ -307,9 +321,15 @@ def _rollup(window_s: float, lags_ms: list[float], samples: list[HostSample],
             host_max[f] = round(max(vals), 2)
     per_route: list[RouteRollup] = [
         RouteRollup(
-            component=k[0], method=k[1], route=k[2], n=int(r[0]),
-            p50_ms=round(_bucket_quantile(r, 0.5), 1), p95_ms=round(_bucket_quantile(r, 0.95), 1),
-            max_ms=round(r[2], 1), slow=int(sum(r[_SLOW_FROM:])), err5xx=int(r[3]),
+            component=k[0],
+            method=k[1],
+            route=k[2],
+            n=int(r[0]),
+            p50_ms=round(_bucket_quantile(r, 0.5), 1),
+            p95_ms=round(_bucket_quantile(r, 0.95), 1),
+            max_ms=round(r[2], 1),
+            slow=int(sum(r[_SLOW_FROM:])),
+            err5xx=int(r[3]),
         )
         for k, r in routes.items()
     ]
@@ -378,30 +398,50 @@ def verdict(rollups: Sequence[Rollup]) -> HealthVerdict:
     mem_free: float = min(r.host_avg.get("mem_avail_mb", 1e9) for r in win)
 
     host: list[tuple[int, str, str, str]] = [
-        (max(_level(avg("disk_util_pct"), 60, 90), _level(avg("cpu_iowait_pct"), 25, 50)), "disk",
-         "Host disk is saturated",
-         f"disk {avg('disk_util_pct'):.0f}% busy, iowait {avg('cpu_iowait_pct'):.0f}%, "
-         f"{avg('disk_await_ms'):.0f} ms/op{victim}"),
-        (max(_level(-mem_free, -600, -300), _level(avg("swap_in_pages_s"), 100, 1000)), "memory",
-         "Host is low on memory",
-         f"{mem_free:.0f} MB available, swapping in {avg('swap_in_pages_s'):.0f} pages/s{victim}"),
-        (_level(peak("temp_c"), 80, 85), "thermal", "Host is running hot (throttling likely)",
-         f"SoC {peak('temp_c'):.0f} °C{victim}"),
-        (_level(avg("cpu_busy_pct"), 75, 90), "cpu", "Host CPU is saturated",
-         f"CPU {avg('cpu_busy_pct'):.0f}% busy{victim}"),
+        (
+            max(_level(avg("disk_util_pct"), 60, 90), _level(avg("cpu_iowait_pct"), 25, 50)),
+            "disk",
+            "Host disk is saturated",
+            f"disk {avg('disk_util_pct'):.0f}% busy, iowait {avg('cpu_iowait_pct'):.0f}%, "
+            f"{avg('disk_await_ms'):.0f} ms/op{victim}",
+        ),
+        (
+            max(_level(-mem_free, -600, -300), _level(avg("swap_in_pages_s"), 100, 1000)),
+            "memory",
+            "Host is low on memory",
+            f"{mem_free:.0f} MB available, swapping in {avg('swap_in_pages_s'):.0f} pages/s{victim}",
+        ),
+        (
+            _level(peak("temp_c"), 80, 85),
+            "thermal",
+            "Host is running hot (throttling likely)",
+            f"SoC {peak('temp_c'):.0f} °C{victim}",
+        ),
+        (
+            _level(avg("cpu_busy_pct"), 75, 90),
+            "cpu",
+            "Host CPU is saturated",
+            f"CPU {avg('cpu_busy_pct'):.0f}% busy{victim}",
+        ),
     ]
     worst = max(host, key=lambda h: h[0])  # max() keeps the first on ties → disk > memory > …
     if worst[0] > 0:
-        return HealthVerdict(status="bad" if worst[0] == 2 else "warn", cause=worst[1],  # type: ignore[arg-type]
-                             headline=worst[2], detail=worst[3])
+        return HealthVerdict(
+            status="bad" if worst[0] == 2 else "warn",
+            cause=worst[1],  # type: ignore[arg-type]
+            headline=worst[2],
+            detail=worst[3],
+        )
 
     loop_level: int = _level(lag_p95, 250, 1000)
     slow_level: int = _level(slow, 5, 15)
     if loop_level > 0 and loop_level >= slow_level:
         return HealthVerdict(
-            status="bad" if loop_level == 2 else "warn", cause="event_loop",
+            status="bad" if loop_level == 2 else "warn",
+            cause="event_loop",
             headline="Gateway event loop is stalling",
-            detail=f"loop lag p95 {lag_p95:.0f} ms while the host is healthy — app-side{victim}")
+            detail=f"loop lag p95 {lag_p95:.0f} ms while the host is healthy — app-side{victim}",
+        )
     if slow_level > 0:
         tally: dict[tuple[str, str, str], int] = {}
         p95: dict[tuple[str, str, str], float] = {}
@@ -413,9 +453,11 @@ def verdict(rollups: Sequence[Rollup]) -> HealthVerdict:
         top = max(tally, key=lambda k: tally[k]) if tally else None
         worst_route = f"; worst: {top[1]} {top[2]} (p95 {p95[top]:.0f} ms)" if top else ""
         return HealthVerdict(
-            status="bad" if slow_level == 2 else "warn", cause="slow_routes",
+            status="bad" if slow_level == 2 else "warn",
+            cause="slow_routes",
             headline="Slow endpoints while host and loop are healthy",
-            detail=f"{slow} requests >1 s in ~{len(win)} min{worst_route} — slow handler/DB or the network path")
+            detail=f"{slow} requests >1 s in ~{len(win)} min{worst_route} — slow handler/DB or the network path",
+        )
     return HealthVerdict(status="ok", cause="ok", headline="", detail="")
 
 
@@ -425,9 +467,12 @@ def current_verdict() -> HealthVerdict:
 
 # --------------------------------------------------------------------------- sampler task
 
+
 def _make_sink(path: Path) -> RotatingFileHandler:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return RotatingFileHandler(path, maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8")
+    return RotatingFileHandler(
+        path, maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8"
+    )
 
 
 def _write(sink: RotatingFileHandler, roll: Rollup) -> None:
@@ -477,7 +522,9 @@ def start(logs_dir: str) -> None:
     except OSError:
         logger.warning("event=app_metrics_sink_unavailable logs_dir=%s", logs_dir)
     _task = asyncio.get_running_loop().create_task(_run(sink, devno), name="app-metrics")
-    logger.info("event=app_metrics_started rollup_s=%d ring=%d", int(_TICK_S * _ROLLUP_EVERY), _RING_SIZE)
+    logger.info(
+        "event=app_metrics_started rollup_s=%d ring=%d", int(_TICK_S * _ROLLUP_EVERY), _RING_SIZE
+    )
 
 
 async def stop() -> None:
@@ -493,7 +540,7 @@ async def stop() -> None:
 
 def snapshot(minutes: int) -> dict[str, object]:
     """Last ``minutes`` rollups (oldest first) for the read endpoint."""
-    rolls: list[Rollup] = list(_ring)[-max(1, minutes):]
+    rolls: list[Rollup] = list(_ring)[-max(1, minutes) :]
     return {
         "enabled": _task is not None and not _task.done(),
         "rollup_seconds": int(_TICK_S * _ROLLUP_EVERY),

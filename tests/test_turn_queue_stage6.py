@@ -21,11 +21,12 @@ S6-10 scheduler activation + carrier transitions emit post-commit events
 S6-11 transcript never shows a waiting/withdrawn prompt; carries status
 S6-12 status consumers: task truth + task lifecycle + stale-BUSY scan
 """
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Tuple
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -58,21 +59,33 @@ def _no_cli_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Env:
-    def __init__(self, db: MeshDB, orch: TaskOrchestrator, client: TestClient,
-                 events: list[tuple[str, dict[str, Any]]]) -> None:
+    def __init__(
+        self,
+        db: MeshDB,
+        orch: TaskOrchestrator,
+        client: TestClient,
+        events: list[tuple[str, dict[str, Any]]],
+    ) -> None:
         self.db = db
         self.orch = orch
         self.client = client
         self.events = events
 
     def create(self, body: str, op: str) -> Any:
-        return self.client.post(f"/api/sessions/{SID}/turn-requests", headers=AUTH,
-                                json={"body": body, "operation_id": op})
+        return self.client.post(
+            f"/api/sessions/{SID}/turn-requests",
+            headers=AUTH,
+            json={"body": body, "operation_id": op},
+        )
 
     def schedule(self) -> sched.SchedulerPassResult:
-        return asyncio.run(sched.run_scheduler_pass(
-            self.db, self.orch._prepare_managed_turn, allowance=ta.SharedWaitingAllowance(),
-        ))
+        return asyncio.run(
+            sched.run_scheduler_pass(
+                self.db,
+                self.orch._prepare_managed_turn,
+                allowance=ta.SharedWaitingAllowance(),
+            )
+        )
 
     def queue_events(self) -> list[dict[str, Any]]:
         return [f for name, f in self.events if name == "turn_queue_changed"]
@@ -88,13 +101,27 @@ def env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _Env:
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     monkeypatch.setattr(control_api, "_db", lambda: db)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
-    db.upsert_session(Session(
-        session_id=SID, backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+    db.upsert_session(
+        Session(
+            session_id=SID,
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session(SID)
-    db.upsert_node(node_id="worker-a", tailscale_ip="", api_port=9001, backends=["claude"],
-                   max_concurrent=2, managed_backends=["claude"], incarnation_id="inc-1")
+    db.upsert_node(
+        node_id="worker-a",
+        tailscale_ip="",
+        api_port=9001,
+        backends=["claude"],
+        max_concurrent=2,
+        managed_backends=["claude"],
+        incarnation_id="inc-1",
+    )
     o: TaskOrchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
     o.session_store = SessionStore()
     o.session_service = SessionService(o.session_store, repo_path_validator=lambda _p: None)
@@ -122,9 +149,21 @@ def _claim_start(db: MeshDB, tid: str) -> str:
 
 
 SUMMARY_KEYS = {
-    "id", "turn_id", "session_id", "status", "revision", "queue_sequence", "queue_position",
-    "turn_source", "turn_kind", "sender_session_id", "blocked_reason", "created_at",
-    "activated_at", "started_at", "preview",
+    "id",
+    "turn_id",
+    "session_id",
+    "status",
+    "revision",
+    "queue_sequence",
+    "queue_position",
+    "turn_source",
+    "turn_kind",
+    "sender_session_id",
+    "blocked_reason",
+    "created_at",
+    "activated_at",
+    "started_at",
+    "preview",
 }
 
 
@@ -155,8 +194,12 @@ def test_S6_01_create_202_receipt_and_replay_returns_current_state(env: _Env) ->
     assert receipt["accepted_at"] and receipt["idempotent_replay"] is False
     assert env.db.get_task(tid)["status"] == "queued"  # committed before the ack
     # Edit, then replay the ORIGINAL create: same id, CURRENT revision/body.
-    assert env.client.patch(f"/api/turn-requests/{tid}", headers={**AUTH, "If-Match": "1"},
-                            json={"body": "revised"}).status_code == 200
+    assert (
+        env.client.patch(
+            f"/api/turn-requests/{tid}", headers={**AUTH, "If-Match": "1"}, json={"body": "revised"}
+        ).status_code
+        == 200
+    )
     replay = env.create("first", "op-1")
     assert replay.status_code == 202
     assert replay.json()["turn_id"] == tid and replay.json()["idempotent_replay"] is True
@@ -187,12 +230,15 @@ def test_S6_02_list_is_bounded_fifo_previews_only(env: _Env) -> None:
         assert turn["preview"] != f"{i}-{big}"  # never the full prompt in a list
     assert body["turns"][0]["status"] == "pending" and body["turns"][1]["status"] == "queued"
     page2 = env.client.get(
-        f"/api/sessions/{SID}/turn-requests?limit=2&cursor={body['next_cursor']}", headers=AUTH,
+        f"/api/sessions/{SID}/turn-requests?limit=2&cursor={body['next_cursor']}",
+        headers=AUTH,
     ).json()
     assert [t["id"] for t in page2["turns"]] == ids[2:]
     assert page2["turns"][0]["queue_position"] == 3 and page2["next_cursor"] is None
-    assert env.client.get(f"/api/sessions/{SID}/turn-requests?limit=101",
-                          headers=AUTH).status_code == 422
+    assert (
+        env.client.get(f"/api/sessions/{SID}/turn-requests?limit=101", headers=AUTH).status_code
+        == 422
+    )
     assert env.client.get("/api/sessions/nope/turn-requests", headers=AUTH).status_code == 404
     assert env.client.get(f"/api/sessions/{SID}/turn-requests").status_code == 401
 
@@ -204,23 +250,28 @@ def test_S6_03_detail_and_edit_conflicts_never_overwrite_consumed_prompt(env: _E
     detail = env.client.get(f"/api/turn-requests/{b}", headers=AUTH).json()
     assert detail["body"] == "bravo" and detail["queue_position"] == 2
     assert "claim_token" not in detail and "payload" not in detail
-    ok = env.client.patch(f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"},
-                          json={"body": "bravo v2"})
+    ok = env.client.patch(
+        f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "bravo v2"}
+    )
     assert ok.status_code == 200 and ok.json()["revision"] == 2 and ok.json()["body"] == "bravo v2"
     assert ok.json()["queue_sequence"] == 2  # edit preserves sequence
-    stale = env.client.patch(f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"},
-                             json={"body": "lost update"})
+    stale = env.client.patch(
+        f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "lost update"}
+    )
     assert stale.status_code == 409
     current: dict[str, Any] = stale.json()["detail"]["current"]
     assert current["id"] == b and current["revision"] == 2 and current["status"] == "queued"
     # The head is consumed (activated): an edit is refused and the prompt kept.
     assert env.schedule().activated == 1
-    late = env.client.patch(f"/api/turn-requests/{a}", headers={**AUTH, "If-Match": "1"},
-                            json={"body": "too late"})
+    late = env.client.patch(
+        f"/api/turn-requests/{a}", headers={**AUTH, "If-Match": "1"}, json={"body": "too late"}
+    )
     assert late.status_code == 409 and late.json()["detail"]["current"]["status"] == "pending"
     assert env.db.get_turn_request(a)["body"] == "alpha"
-    assert env.client.patch(f"/api/turn-requests/{b}", headers=AUTH,
-                            json={"body": "x"}).status_code == 422  # If-Match required
+    assert (
+        env.client.patch(f"/api/turn-requests/{b}", headers=AUTH, json={"body": "x"}).status_code
+        == 422
+    )  # If-Match required
     assert env.client.get("/api/turn-requests/missing", headers=AUTH).status_code == 404
 
 
@@ -236,7 +287,9 @@ def test_S6_04_withdraw_only_the_selected_queued_item(env: _Env) -> None:
     stale = env.client.post(f"/api/turn-requests/{c}/withdraw", headers={**AUTH, "If-Match": "7"})
     assert stale.status_code == 409 and env.db.get_task(c)["status"] == "queued"
     assert env.schedule().activated == 1  # a is consumed
-    consumed = env.client.post(f"/api/turn-requests/{a}/withdraw", headers={**AUTH, "If-Match": "1"})
+    consumed = env.client.post(
+        f"/api/turn-requests/{a}/withdraw", headers={**AUTH, "If-Match": "1"}
+    )
     assert consumed.status_code == 409 and env.db.get_task(a)["status"] == "pending"
 
 
@@ -268,8 +321,10 @@ def test_S6_05b_pause_without_active_turn_holds_and_resume_releases(env: _Env) -
     assert paused.status_code == 200 and paused.json()["paused"] is True
     t: str = env.create("x", "op-x").json()["turn_id"]
     assert env.schedule().activated == 0 and env.db.get_task(t)["status"] == "queued"
-    assert env.client.post(f"/api/sessions/{SID}/turn-requests/resume",
-                           headers=AUTH).json()["paused"] is False
+    assert (
+        env.client.post(f"/api/sessions/{SID}/turn-requests/resume", headers=AUTH).json()["paused"]
+        is False
+    )
     assert env.schedule().activated == 1
 
 
@@ -285,7 +340,9 @@ def test_S6_06_resume_does_not_clear_recovery_or_provider_holds(env: _Env) -> No
     assert env.db.get_task(a)["status"] == "recovery_required"
     assert env.schedule().activated == 0 and env.db.get_task(b)["status"] == "queued"
     # A provider deadline (not_before) on the waiting head survives a resume too.
-    env.db._conn().execute("UPDATE mesh_tasks SET not_before = '2999-01-01T00:00:00+00:00' WHERE id = ?", (b,))
+    env.db._conn().execute(
+        "UPDATE mesh_tasks SET not_before = '2999-01-01T00:00:00+00:00' WHERE id = ?", (b,)
+    )
     env.db._conn().commit()
     env.client.post(f"/api/sessions/{SID}/turn-requests/resume", headers=AUTH)
     assert env.db.get_task(b)["not_before"].startswith("2999")
@@ -297,7 +354,9 @@ def test_S6_07_oversize_recovery_hold_resolved_through_the_api(env: _Env) -> Non
     b: str = env.create("b", "op-b").json()["turn_id"]
     assert env.schedule().activated == 1
     tok: str = _claim_start(env.db, a)
-    reason: str = "managed_result_oversize: artifact=/spool/oversize/a.json; node=worker-a; output_chars=9"
+    reason: str = (
+        "managed_result_oversize: artifact=/spool/oversize/a.json; node=worker-a; output_chars=9"
+    )
     assert env.db.enter_recovery(a, tok, reason=reason)
     page = env.client.get(f"/api/sessions/{SID}/turn-requests", headers=AUTH).json()
     assert page["active_status"] == "recovery_required"
@@ -306,8 +365,11 @@ def test_S6_07_oversize_recovery_hold_resolved_through_the_api(env: _Env) -> Non
     url: str = f"/api/turn-requests/{a}/resolve-recovery"
     no_ack = env.client.post(url, headers=AUTH, json={"decision": "failed"})
     assert no_ack.status_code == 409 and env.db.get_task(a)["status"] == "recovery_required"
-    res = env.client.post(url, headers=AUTH, json={"decision": "failed", "acknowledge_uncertain": True,
-                                                   "note": "read the artifact"})
+    res = env.client.post(
+        url,
+        headers=AUTH,
+        json={"decision": "failed", "acknowledge_uncertain": True, "note": "read the artifact"},
+    )
     assert res.status_code == 200 and res.json() == {"ok": True, "task_id": a, "status": "failed"}
     assert env.db.get_task(a)["status"] == "failed"
     assert env.schedule().activated == 1 and env.db.get_task(b)["status"] == "pending"
@@ -315,10 +377,14 @@ def test_S6_07_oversize_recovery_hold_resolved_through_the_api(env: _Env) -> Non
 
 # S6-08 --------------------------------------------------------------------- #
 def test_S6_08_compat_instructions_canonical_id_and_truthful_session(
-    env: _Env, monkeypatch: pytest.MonkeyPatch,
+    env: _Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    r = env.client.post("/api/instructions", headers={**AUTH, "Idempotency-Key": "k-1"},
-                        json={"description": "hello", "session_id": SID})
+    r = env.client.post(
+        "/api/instructions",
+        headers={**AUTH, "Idempotency-Key": "k-1"},
+        json={"description": "hello", "session_id": SID},
+    )
     assert r.status_code == 200
     body: dict[str, Any] = r.json()
     assert set(body) == {"ok", "task_id", "session"} and body["ok"] is True
@@ -326,11 +392,18 @@ def test_S6_08_compat_instructions_canonical_id_and_truthful_session(
     assert env.db.get_task(tid)["queue_protocol"] == 1  # the canonical ledger id
     session: dict[str, Any] = body["session"]
     assert session["status"] == "idle"  # queued is not BUSY
-    assert session["turn_queue"] == {"queued": 1, "active_turn_id": None, "active_status": None,
-                                     "paused": False, "hold": None}
+    assert session["turn_queue"] == {
+        "queued": 1,
+        "active_turn_id": None,
+        "active_status": None,
+        "paused": False,
+        "hold": None,
+    }
     assert env.schedule().activated == 1
     _claim_start(env.db, tid)
-    listed = {s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]}
+    listed = {
+        s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]
+    }
     assert listed[SID]["turn_queue"]["active_status"] == "running"
     assert listed[SID]["turn_queue"]["active_turn_id"] == tid
     # A later REJECTED admission must not mark the session idle or drop the active turn.
@@ -340,21 +413,33 @@ def test_S6_08_compat_instructions_canonical_id_and_truthful_session(
         raise CapacityError("full", retry_after=1)
 
     monkeypatch.setattr(env.orch, "submit_instruction", _refuse)
-    refused = env.client.post("/api/instructions", headers=AUTH,
-                              json={"description": "more", "session_id": SID})
+    refused = env.client.post(
+        "/api/instructions", headers=AUTH, json={"description": "more", "session_id": SID}
+    )
     assert refused.status_code == 429
-    after = {s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]}
+    after = {
+        s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]
+    }
     assert after[SID]["turn_queue"]["active_status"] == "running"
     assert after[SID]["status"] == listed[SID]["status"]
 
 
 def test_S6_08b_unenrolled_sessions_carry_no_queue_block(env: _Env) -> None:
-    env.db.upsert_session(Session(
-        session_id="legacy", backend="claude", repo_path="/tmp/repo",
-        status=SessionStatus.BUSY, created_at=NOW, updated_at=NOW, machine_id="worker-a",
-    ))
+    env.db.upsert_session(
+        Session(
+            session_id="legacy",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SessionStatus.BUSY,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     env.db.unenroll_session_drained("legacy")  # [A82 Stage 8a] born managed: model unenrolled
-    listed = {s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]}
+    listed = {
+        s["session_id"]: s for s in env.client.get("/api/sessions", headers=AUTH).json()["sessions"]
+    }
     # [F5a] byte-identical legacy payload: the key is absent, not null.
     assert "turn_queue" not in listed["legacy"] and listed["legacy"]["status"] == "busy"
     assert listed[SID]["turn_queue"] is not None
@@ -365,26 +450,43 @@ def test_S6_09_queue_mutations_emit_post_commit_events_only_on_commit(env: _Env)
     a: str = env.create("a", "op-a").json()["turn_id"]
     b: str = env.create("b", "op-b").json()["turn_id"]
     env.events.clear()
-    env.client.patch(f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "b2"})
-    env.client.patch(f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "no"})
+    env.client.patch(
+        f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "b2"}
+    )
+    env.client.patch(
+        f"/api/turn-requests/{b}", headers={**AUTH, "If-Match": "1"}, json={"body": "no"}
+    )
     env.client.post(f"/api/turn-requests/{b}/withdraw", headers={**AUTH, "If-Match": "2"})
     env.client.post(f"/api/sessions/{SID}/turn-requests/pause", headers=AUTH)
     env.client.post(f"/api/sessions/{SID}/turn-requests/resume", headers=AUTH)
     got: list[dict[str, Any]] = env.queue_events()
     assert [(e.get("turn_id"), e.get("change")) for e in got] == [
-        (b, "edited"), (b, "withdrawn"), (None, "paused"), (None, "resumed"),
+        (b, "edited"),
+        (b, "withdrawn"),
+        (None, "paused"),
+        (None, "resumed"),
     ]
     assert all(e["session_id"] == SID for e in got)
-    assert all("task_id" not in e or e["task_id"] is None for e in got if e["change"] in ("paused", "resumed"))
+    assert all(
+        "task_id" not in e or e["task_id"] is None
+        for e in got
+        if e["change"] in ("paused", "resumed")
+    )
     env.events.clear()
     assert env.schedule().activated == 1
     env.client.post(f"/api/sessions/{SID}/stop", headers=AUTH)
-    changes: list[tuple[Any, Any]] = [(e.get("turn_id"), e.get("change")) for e in env.queue_events()]
-    assert (a, "activated") in changes and (None, "paused") in changes and (a, "cancelled") in changes
+    changes: list[tuple[Any, Any]] = [
+        (e.get("turn_id"), e.get("change")) for e in env.queue_events()
+    ]
+    assert (
+        (a, "activated") in changes and (None, "paused") in changes and (a, "cancelled") in changes
+    )
 
 
 # S6-10 --------------------------------------------------------------------- #
-def test_S6_10_carrier_transitions_emit_post_commit_events(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_S6_10_carrier_transitions_emit_post_commit_events(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import src.control.node_registry as nr_mod
     import src.control.task_server as ts
 
@@ -393,23 +495,56 @@ def test_S6_10_carrier_transitions_emit_post_commit_events(env: _Env, monkeypatc
     monkeypatch.setattr(nr_mod, "_registry", nr_mod.NodeRegistry())
     c = TestClient(ts.app)
     h: dict[str, str] = {"Authorization": "Bearer wtok"}
-    assert c.post("/nodes/register", headers=h, json={
-        "node_id": "worker-a", "tailscale_ip": "127.0.0.1", "api_port": 0, "incarnation_id": "inc-1",
-        "capabilities": {"backends": ["claude"], "queue_protocols": [0, 1], "managed_backends": ["claude"]},
-    }).status_code == 200
+    assert (
+        c.post(
+            "/nodes/register",
+            headers=h,
+            json={
+                "node_id": "worker-a",
+                "tailscale_ip": "127.0.0.1",
+                "api_port": 0,
+                "incarnation_id": "inc-1",
+                "capabilities": {
+                    "backends": ["claude"],
+                    "queue_protocols": [0, 1],
+                    "managed_backends": ["claude"],
+                },
+            },
+        ).status_code
+        == 200
+    )
     a: str = env.create("a", "op-a").json()["turn_id"]
     assert env.schedule().activated == 1
     env.events.clear()
-    tok: str = c.post(f"/tasks/{a}/claim-managed", headers=h,
-                      json={"node_id": "worker-a", "incarnation_id": "inc-1"}).json()["claim_token"]
-    assert c.post(f"/tasks/{a}/start-managed", headers=h,
-                  json={"node_id": "worker-a", "claim_token": tok, "incarnation_id": "inc-1"}).status_code == 200
-    assert c.post(f"/tasks/{a}/result-managed", headers=h,
-                  json={"node_id": "worker-a", "claim_token": tok, "success": True,
-                        "output": "done"}).status_code == 200
-    got: list[tuple[Any, Any, Any]] = [(e.get("turn_id"), e.get("change"), e.get("status"))
-                                       for e in env.queue_events()]
-    assert got == [(a, "claimed", "claimed"), (a, "started", "running"), (a, "completed", "completed")]
+    tok: str = c.post(
+        f"/tasks/{a}/claim-managed",
+        headers=h,
+        json={"node_id": "worker-a", "incarnation_id": "inc-1"},
+    ).json()["claim_token"]
+    assert (
+        c.post(
+            f"/tasks/{a}/start-managed",
+            headers=h,
+            json={"node_id": "worker-a", "claim_token": tok, "incarnation_id": "inc-1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        c.post(
+            f"/tasks/{a}/result-managed",
+            headers=h,
+            json={"node_id": "worker-a", "claim_token": tok, "success": True, "output": "done"},
+        ).status_code
+        == 200
+    )
+    got: list[tuple[Any, Any, Any]] = [
+        (e.get("turn_id"), e.get("change"), e.get("status")) for e in env.queue_events()
+    ]
+    assert got == [
+        (a, "claimed", "claimed"),
+        (a, "started", "running"),
+        (a, "completed", "completed"),
+    ]
     assert all(e["session_id"] == SID for e in env.queue_events())
 
 
@@ -430,16 +565,26 @@ def test_S6_11_transcript_never_shows_waiting_or_withdrawn_prompt(env: _Env) -> 
 
 
 # S6-12 --------------------------------------------------------------------- #
-@pytest.mark.parametrize("status,state", [
-    ("queued", "queued"),
-    ("withdrawn", "withdrawn"),
-    ("recovery_required", "recovery_required"),
-])
+@pytest.mark.parametrize(
+    "status,state",
+    [
+        ("queued", "queued"),
+        ("withdrawn", "withdrawn"),
+        ("recovery_required", "recovery_required"),
+    ],
+)
 def test_S6_12_task_truth_knows_managed_states(status: str, state: str) -> None:
     from src.core.task_state_truth import derive_task_execution_state
 
-    out = derive_task_execution_state({"id": "t", "status": status, "queue_protocol": 1,
-                                       "blocked_reason": "why", "updated_at": NOW})
+    out = derive_task_execution_state(
+        {
+            "id": "t",
+            "status": status,
+            "queue_protocol": 1,
+            "blocked_reason": "why",
+            "updated_at": NOW,
+        }
+    )
     assert out.state == state and out.confidence == "high"
 
 
@@ -447,25 +592,40 @@ def test_S6_12b_running_is_never_a_stale_claim() -> None:
     from src.core.task_state_truth import derive_task_execution_state
 
     out = derive_task_execution_state(
-        {"id": "t", "status": "running", "queue_protocol": 1, "claimed_at": "2026-01-01T00:00:00",
-         "claimer_incarnation": "inc-1"},
-        node_row={"node_id": "n", "status": "online", "incarnation_id": "inc-1",
-                  "last_heartbeat": NOW},
+        {
+            "id": "t",
+            "status": "running",
+            "queue_protocol": 1,
+            "claimed_at": "2026-01-01T00:00:00",
+            "claimer_incarnation": "inc-1",
+        },
+        node_row={
+            "node_id": "n",
+            "status": "online",
+            "incarnation_id": "inc-1",
+            "last_heartbeat": NOW,
+        },
         now=datetime(2026, 10, 2, 12, 0, 5, tzinfo=UTC),
     )
     assert out.state != "stale_claim" and out.state != "worker_unknown"
 
 
-@pytest.mark.parametrize("status,expected", [
-    ("queued", "queued"), ("running", "running"), ("withdrawn", "cancelled"),
-    ("recovery_required", "connection_unknown"),
-])
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("queued", "queued"),
+        ("running", "running"),
+        ("withdrawn", "cancelled"),
+        ("recovery_required", "connection_unknown"),
+    ],
+)
 def test_S6_12c_task_lifecycle_maps_managed_states(status: str, expected: str) -> None:
     from src.core.task_lifecycle import derive_task_state
 
     assert derive_task_state(status) == expected
     assert derive_task_state(status, "awaiting_input") == (
-        expected if expected == "cancelled" else "waiting_for_input")
+        expected if expected == "cancelled" else "waiting_for_input"
+    )
 
 
 def test_S6_12d_stale_busy_scan_counts_running_and_recovery_as_active(env: _Env) -> None:
@@ -492,10 +652,12 @@ def test_S6_12e_stale_busy_repair_never_errors_a_managed_turn(env: _Env) -> None
     assert asyncio.run(env.orch._reconcile_stale_busy_sessions_once()) == 0
     assert env.orch.session_store.get(SID).status == SessionStatus.BUSY
     assert env.db.get_task(a)["status"] == "running"
-    env.db.complete_turn(task_id=a, claim_token=tok, result={"success": True, "output": "ok"},
-                         status="completed")
-    env.db._conn().execute("UPDATE sessions SET status = 'busy', last_task_id = ? WHERE session_id = ?",
-                           (a, SID))
+    env.db.complete_turn(
+        task_id=a, claim_token=tok, result={"success": True, "output": "ok"}, status="completed"
+    )
+    env.db._conn().execute(
+        "UPDATE sessions SET status = 'busy', last_task_id = ? WHERE session_id = ?", (a, SID)
+    )
     env.db._conn().commit()
     # terminal managed ⇒ stale BUSY repaired to IDLE (never ERROR, no legacy replay).
     assert asyncio.run(env.orch._reconcile_stale_busy_sessions_once()) == 1
@@ -540,7 +702,9 @@ def test_S6_F1_deferred_allowance_refresh_keeps_a_bounded_wake() -> None:
     timeout = sched._next_timeout(res, 25, sched.SAFETY_NET_SEC, 3.0)
     assert timeout is not None and timeout <= sched.FALLBACK_INTERVAL_SEC
     fake.mid_flight = False
-    res2: sched.SchedulerPassResult = asyncio.run(sched.run_scheduler_pass(fake, _prep, allowance=a))
+    res2: sched.SchedulerPassResult = asyncio.run(
+        sched.run_scheduler_pass(fake, _prep, allowance=a)
+    )
     assert res2.refresh_deferred is False and a.managed_cached() == 0
     assert a.legacy_blocked(15, 50) is False
     assert sched._next_timeout(res2, 25, sched.SAFETY_NET_SEC, 3.0) is None  # idle again
@@ -550,8 +714,14 @@ def test_S6_F1_deferred_allowance_refresh_keeps_a_bounded_wake() -> None:
 # admission are queue changes too — each emits ONE post-commit event.
 def test_S6_F3a_expired_automation_withdrawal_emits_post_commit(env: _Env) -> None:
     past: str = datetime(2020, 1, 1, tzinfo=UTC).isoformat()
-    t = env.db.enqueue_turn(session_id=SID, body="hb", operation_id="op-exp", turn_source="system",
-                            expires_at=past, fleet_cap=1000)
+    t = env.db.enqueue_turn(
+        session_id=SID,
+        body="hb",
+        operation_id="op-exp",
+        turn_source="system",
+        expires_at=past,
+        fleet_cap=1000,
+    )
     env.events.clear()
     res: sched.SchedulerPassResult = env.schedule()
     assert res.withdrawn == 1 and env.db.get_task(str(t))["status"] == "withdrawn"
@@ -561,7 +731,9 @@ def test_S6_F3a_expired_automation_withdrawal_emits_post_commit(env: _Env) -> No
 
 
 def test_S6_F3b_managed_compaction_admission_emits_post_commit(env: _Env) -> None:
-    env.db._conn().execute("UPDATE sessions SET backend_session_id = 'b-1' WHERE session_id = ?", (SID,))
+    env.db._conn().execute(
+        "UPDATE sessions SET backend_session_id = 'b-1' WHERE session_id = ?", (SID,)
+    )
     env.db._conn().commit()
     env.events.clear()
     res = asyncio.run(env.orch.compact_session(SID, operation_id="k1"))
@@ -587,29 +759,55 @@ def test_S6_F5c_if_match_accepts_a_quoted_etag_and_refuses_weak_or_garbage(env: 
     url: str = f"/api/turn-requests/{b}"
     weak = env.client.patch(url, headers={**AUTH, "If-Match": 'W/"1"'}, json={"body": "weak"})
     assert weak.status_code == 412 and weak.json()["detail"]["reason"] == "weak_etag_never_matches"
-    assert env.client.patch(url, headers={**AUTH, "If-Match": "abc"}, json={"body": "x"}).status_code == 422
-    assert env.client.patch(url, headers={**AUTH, "If-Match": '"0"'}, json={"body": "x"}).status_code == 422
-    assert env.client.patch(url, json={"body": "x"}, headers=AUTH).status_code == 422  # still required
+    assert (
+        env.client.patch(url, headers={**AUTH, "If-Match": "abc"}, json={"body": "x"}).status_code
+        == 422
+    )
+    assert (
+        env.client.patch(url, headers={**AUTH, "If-Match": '"0"'}, json={"body": "x"}).status_code
+        == 422
+    )
+    assert (
+        env.client.patch(url, json={"body": "x"}, headers=AUTH).status_code == 422
+    )  # still required
     ok = env.client.patch(url, headers={**AUTH, "If-Match": '"1"'}, json={"body": "b2"})
     assert ok.status_code == 200 and ok.json()["revision"] == 2
-    assert env.client.post(f"{url}/withdraw", headers={**AUTH, "If-Match": ' "2" '}).status_code == 200
+    assert (
+        env.client.post(f"{url}/withdraw", headers={**AUTH, "If-Match": ' "2" '}).status_code == 200
+    )
     assert env.db.get_task(b)["status"] == "withdrawn"
 
 
 def test_S6_F5d_running_with_a_changed_incarnation_is_recovery_not_a_stale_claim() -> None:
     from src.core.task_state_truth import derive_task_execution_state
 
-    node: dict[str, Any] = {"node_id": "n", "status": "online", "incarnation_id": "inc-2",
-                            "last_heartbeat": NOW}
+    node: dict[str, Any] = {
+        "node_id": "n",
+        "status": "online",
+        "incarnation_id": "inc-2",
+        "last_heartbeat": NOW,
+    }
     out = derive_task_execution_state(
-        {"id": "t", "status": "running", "queue_protocol": 1, "claimed_at": NOW,
-         "claimer_incarnation": "inc-1"}, node_row=node,
+        {
+            "id": "t",
+            "status": "running",
+            "queue_protocol": 1,
+            "claimed_at": NOW,
+            "claimer_incarnation": "inc-1",
+        },
+        node_row=node,
     )
     assert out.state == "recovery_required" and out.state != "stale_claim"
     # An UNSTARTED claim on a dead incarnation is still a stale (re-offerable) claim.
     claimed = derive_task_execution_state(
-        {"id": "t", "status": "claimed", "queue_protocol": 1, "claimed_at": NOW,
-         "claimer_incarnation": "inc-1"}, node_row=node,
+        {
+            "id": "t",
+            "status": "claimed",
+            "queue_protocol": 1,
+            "claimed_at": NOW,
+            "claimer_incarnation": "inc-1",
+        },
+        node_row=node,
     )
     assert claimed.state == "stale_claim"
 
@@ -627,5 +825,7 @@ def test_S6_F5e_sequences_never_reuse_or_go_below_an_existing_cursor(env: _Env) 
     c: str = env.create("c", "op-c").json()["turn_id"]
     assert int(env.db.get_task(c)["queue_sequence"]) > seq_b  # the withdrawn tail is not reused
     cursor: int = int(page1["turns"][-1]["queue_sequence"])
-    page2 = env.client.get(f"/api/sessions/{SID}/turn-requests?cursor={cursor}", headers=AUTH).json()
+    page2 = env.client.get(
+        f"/api/sessions/{SID}/turn-requests?cursor={cursor}", headers=AUTH
+    ).json()
     assert [t["turn_id"] for t in page2["turns"]] == [c]

@@ -42,9 +42,7 @@ def test_turn_context_adds_accounting_fields_and_task_alias(monkeypatch):
         backend="codex",
         session_id="session-1",
     ):
-        record = logging.LogRecord(
-            "test", logging.INFO, __file__, 1, "hello", (), None
-        )
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, "hello", (), None)
         output = observability._BracketedFormatter().format(record)
         context = observability._current_context()
 

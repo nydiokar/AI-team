@@ -12,14 +12,14 @@ Fix: `_mesh_enqueue_task` self-claims whenever the task runs on THIS host — no
 pin OR the pin names this host — mirroring process_task's local/remote split. A
 pin to a DIFFERENT host still stays 'pending' for that remote worker.
 """
+
 import types
 
 import pytest
 
+import src.orchestrator as orch_mod
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
-import src.orchestrator as orch_mod
-
 
 HOST = "gateway-host"
 
@@ -37,23 +37,36 @@ def _orch(db, session) -> TaskOrchestrator:
 def _session(machine_id):
     # Only the fields _mesh_enqueue_task reads.
     return types.SimpleNamespace(
-        session_id="sess-1", machine_id=machine_id, backend="claude",
-        repo_path="/tmp/x", backend_session_id="bsid-1", model="m",
-        telegram_chat_id=None, telegram_thread_id=None, owner_user_id=None,
-        last_user_message="", driver_type="", driver_status="",
-        cache_health="", cache_unhealthy_count=0, previous_backend_session_ids=[],
+        session_id="sess-1",
+        machine_id=machine_id,
+        backend="claude",
+        repo_path="/tmp/x",
+        backend_session_id="bsid-1",
+        model="m",
+        telegram_chat_id=None,
+        telegram_thread_id=None,
+        owner_user_id=None,
+        last_user_message="",
+        driver_type="",
+        driver_status="",
+        cache_health="",
+        cache_unhealthy_count=0,
+        previous_backend_session_ids=[],
     )
 
 
 def _task(task_id="t-1"):
     return types.SimpleNamespace(
-        id=task_id, prompt="do the thing", metadata={"session_id": "sess-1"},
+        id=task_id,
+        prompt="do the thing",
+        metadata={"session_id": "sess-1"},
     )
 
 
 def _seed_session(db):
     """Minimal sessions row so the mesh_tasks.session_id FK is satisfied."""
     import sqlite3
+
     con = sqlite3.connect(str(db._path))
     con.execute(
         "INSERT INTO sessions (session_id, backend, repo_path, status, "
@@ -69,6 +82,7 @@ def _patch(monkeypatch, tmp_path):
     _seed_session(db)
     monkeypatch.setattr(orch_mod, "get_db", lambda: db, raising=False)
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
     monkeypatch.setattr(orch_mod.socket, "gethostname", lambda: HOST)
     return db
@@ -81,7 +95,8 @@ def test_unpinned_oneoff_is_self_claimed(_patch):
     orch = _orch(db, None)  # no session ⇒ one-off
 
     orch._mesh_enqueue_task(
-        types.SimpleNamespace(id="t-1", prompt="do the thing", metadata={}), "claude",
+        types.SimpleNamespace(id="t-1", prompt="do the thing", metadata={}),
+        "claude",
     )
 
     row = db.get_task("t-1")
@@ -90,8 +105,9 @@ def test_unpinned_oneoff_is_self_claimed(_patch):
     assert db.get_pending_tasks(node_id=HOST) == []
 
 
-@pytest.mark.parametrize("pin", [HOST, "", "Horse", "kanebra"],
-                         ids=["this_host", "unpinned", "remote", "unknown_node"])
+@pytest.mark.parametrize(
+    "pin", [HOST, "", "Horse", "kanebra"], ids=["this_host", "unpinned", "remote", "unknown_node"]
+)
 def test_session_task_never_leaves_a_claimable_protocol0_row(_patch, pin):
     """[A82 Stage 8a] Converted from the per-pin legacy shadow-row tests
     (host-pinned self-claim, unpinned self-claim, remote pin left pending,

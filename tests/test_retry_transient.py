@@ -3,19 +3,20 @@
 Unit tests for error recovery tiering (transient vs fatal) and retry policy.
 Prefers real LLAMA via Ollama if available; otherwise uses a lightweight stub.
 """
+
+import sys
 from datetime import datetime
 from pathlib import Path
-import sys
 
 # Ensure src is importable
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import pytest
 
-from src.orchestrator import TaskOrchestrator
-from src.bridges.llama_mediator import LlamaMediator
-from src.core.interfaces import Task, TaskType, TaskPriority, TaskStatus, TaskResult
 from src.backends.claude_driver import _parse_print_resume as _parse_result
+from src.bridges.llama_mediator import LlamaMediator
+from src.core.interfaces import Task, TaskPriority, TaskResult, TaskStatus, TaskType
+from src.orchestrator import TaskOrchestrator
 
 
 def _make_task(task_id: str = "retry_test") -> Task:
@@ -30,7 +31,7 @@ def _make_task(task_id: str = "retry_test") -> Task:
         prompt="",
         success_criteria=[],
         context="",
-        metadata={}
+        metadata={},
     )
 
 
@@ -43,13 +44,23 @@ async def test_retry_on_transient_then_success(monkeypatch):
     if lm.ollama_available and lm.client and lm.model_installed:
         orch.llama_mediator = lm
     else:
+
         class _DummyLlama:
             def parse_task(self, _content: str):
-                return {"type": "analyze", "target_files": [], "main_request": "", "priority": "medium", "title": "Test"}
+                return {
+                    "type": "analyze",
+                    "target_files": [],
+                    "main_request": "",
+                    "priority": "medium",
+                    "title": "Test",
+                }
+
             def create_claude_prompt(self, _parsed):
                 return "prompt"
+
             def summarize_result(self, _result: TaskResult, _task: Task) -> str:
                 return "summary"
+
         orch.llama_mediator = _DummyLlama()
 
     calls: list[int] = []
@@ -113,13 +124,23 @@ async def test_no_retry_on_fatal(monkeypatch):
     if lm.ollama_available and lm.client and lm.model_installed:
         orch.llama_mediator = lm
     else:
+
         class _DummyLlama:
             def parse_task(self, _content: str):
-                return {"type": "analyze", "target_files": [], "main_request": "", "priority": "medium", "title": "Test"}
+                return {
+                    "type": "analyze",
+                    "target_files": [],
+                    "main_request": "",
+                    "priority": "medium",
+                    "title": "Test",
+                }
+
             def create_claude_prompt(self, _parsed):
                 return "prompt"
+
             def summarize_result(self, _result: TaskResult, _task: Task) -> str:
                 return "summary"
+
         orch.llama_mediator = _DummyLlama()
 
     def fake_run_oneoff(cwd: str, message: str):

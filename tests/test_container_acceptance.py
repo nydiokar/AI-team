@@ -10,6 +10,7 @@ CODEX_HOME persists, adapters run in-image) live in
 scripts/container_acceptance.sh and are DEFERRED to a docker env — see
 docs/WORKER_CONTAINER_ACCEPTANCE.md. Nothing here claims those were run.
 """
+
 from __future__ import annotations
 
 import re
@@ -143,7 +144,7 @@ def test_no_runtime_pip_install_of_a_runtime(dockerfile: str) -> None:
 
 def test_pyproject_and_lock_present() -> None:
     assert PYPROJECT.exists() and UV_LOCK.exists()
-    assert "name = \"claude-agent-sdk\"" in UV_LOCK.read_text()
+    assert 'name = "claude-agent-sdk"' in UV_LOCK.read_text()
 
 
 def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) -> None:
@@ -151,7 +152,9 @@ def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) 
     dependencies = pyproject["project"]["dependencies"]
     optional = pyproject["project"]["optional-dependencies"]
     assert "ollama" in optional["llama"][0]
-    dependency_names = {str(requirement).split(">", 1)[0].split("[", 1)[0] for requirement in dependencies}
+    dependency_names = {
+        str(requirement).split(">", 1)[0].split("[", 1)[0] for requirement in dependencies
+    }
     assert {"pywebpush", "pandas", "pyarrow"} <= dependency_names
     assert "push" not in optional and "dispatch" not in optional
     assert "ollama" not in dependency_names
@@ -205,9 +208,7 @@ def test_harness_skips_loudly_without_docker() -> None:
 
 def test_harness_asserts_requested_vs_actual_codex() -> None:
     text = HARNESS.read_text()
-    assert "codex version drift" in text, (
-        "harness must fail on requested-vs-actual codex drift"
-    )
+    assert "codex version drift" in text, "harness must fail on requested-vs-actual codex drift"
 
 
 def test_harness_proves_nonroot_and_persistence() -> None:

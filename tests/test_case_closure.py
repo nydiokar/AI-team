@@ -19,10 +19,10 @@ import types
 import pytest
 
 from src.control.db import (
-    MeshDB,
     CaseCloseBlocked,
-    _parse_completion_criteria,
+    MeshDB,
     _criterion_resolved,
+    _parse_completion_criteria,
     _unreconciled_criteria,
 )
 from src.orchestrator import TaskOrchestrator
@@ -38,6 +38,7 @@ def _orch() -> TaskOrchestrator:
 
 def _patch_db(monkeypatch, db):
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
@@ -54,13 +55,16 @@ class _StubStore:
 
 def _session(session_id, case_id=None, role=None):
     return types.SimpleNamespace(
-        session_id=session_id, current_case_id=case_id, case_role=role,
+        session_id=session_id,
+        current_case_id=case_id,
+        case_role=role,
     )
 
 
 # ---------------------------------------------------------------------------
 # Pure completion-criteria helpers
 # ---------------------------------------------------------------------------
+
 
 def test_parse_criteria_json_list():
     assert _parse_completion_criteria('["a", "b", " "]') == ["a", "b"]
@@ -83,18 +87,26 @@ def test_criterion_resolved_rules():
     assert _criterion_resolved("not-a-dict") is False
     # [A39] boolean shorthand also honored (a Manager must not brick a Case on a format guess).
     assert _criterion_resolved({"criterion": "x", "met": True}) is True
-    assert _criterion_resolved({"criterion": "x", "met": False}) is False   # explicit not-met
+    assert _criterion_resolved({"criterion": "x", "met": False}) is False  # explicit not-met
     assert _criterion_resolved({"criterion": "x", "waived": True, "reason": "oos"}) is True
-    assert _criterion_resolved({"criterion": "x", "waived": True}) is False  # waiver still needs a reason
+    assert (
+        _criterion_resolved({"criterion": "x", "waived": True}) is False
+    )  # waiver still needs a reason
 
 
 def test_unreconciled_criteria():
     raw = '["a", "b"]'
     # both met ⇒ none unresolved
-    assert _unreconciled_criteria(raw, [
-        {"criterion": "a", "status": "met"},
-        {"criterion": "b", "status": "waived", "reason": "ok"},
-    ]) == []
+    assert (
+        _unreconciled_criteria(
+            raw,
+            [
+                {"criterion": "a", "status": "met"},
+                {"criterion": "b", "status": "waived", "reason": "ok"},
+            ],
+        )
+        == []
+    )
     # b missing ⇒ b unresolved
     assert _unreconciled_criteria(raw, [{"criterion": "a", "status": "met"}]) == ["b"]
     # no criteria ⇒ nothing to reconcile
@@ -104,6 +116,7 @@ def test_unreconciled_criteria():
 # ---------------------------------------------------------------------------
 # db.close_case — happy path + idempotency + validation
 # ---------------------------------------------------------------------------
+
 
 def test_close_case_success(tmp_path):
     db = _db(tmp_path)
@@ -153,6 +166,7 @@ def test_close_case_unknown_id(tmp_path):
 # db.close_case — guards
 # ---------------------------------------------------------------------------
 
+
 def test_close_case_blocked_by_open_child(tmp_path):
     db = _db(tmp_path)
     parent = db.open_case("parent", "sess-1")
@@ -194,12 +208,19 @@ def test_close_case_requires_criteria_reconciliation(tmp_path):
         db.close_case(fid, criteria_reconciliation=[{"criterion": "tests green", "status": "met"}])
 
     # Full (one met, one waived-with-reason) ⇒ closes, reconciliation persisted.
-    assert db.close_case(fid, criteria_reconciliation=[
-        {"criterion": "tests green", "status": "met"},
-        {"criterion": "deployed", "status": "waived", "reason": "staging only"},
-    ]) is True
+    assert (
+        db.close_case(
+            fid,
+            criteria_reconciliation=[
+                {"criterion": "tests green", "status": "met"},
+                {"criterion": "deployed", "status": "waived", "reason": "staging only"},
+            ],
+        )
+        is True
+    )
     assert db.get_flow_run(fid)["status"] == "closed"
     import json as _json
+
     ev = [e for e in db.list_flow_events(fid) if e["event_type"] == "flow.closed"][0]
     assert _json.loads(ev["payload_json"])["reconciliation"][0]["criterion"] == "tests green"
 
@@ -214,6 +235,7 @@ def test_close_case_waive_without_reason_refused(tmp_path):
 # ---------------------------------------------------------------------------
 # orchestrator.close_case seam
 # ---------------------------------------------------------------------------
+
 
 def test_orch_close_case_ok_and_clears_affiliation(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -260,6 +282,7 @@ def test_orch_manager_close_requires_and_records_continuation_plan(tmp_path, mon
 # protected Case DB closure path, not by dispatch counts or text length.
 # ---------------------------------------------------------------------------
 
+
 def test_retired_advancement_flag_does_not_block_legacy_manager_close(tmp_path, monkeypatch):
     # A stale environment value cannot revive the retired dispatch-count gate.
     monkeypatch.setenv("MANAGER_ADVANCEMENT_GATE", "1")
@@ -271,7 +294,9 @@ def test_retired_advancement_flag_does_not_block_legacy_manager_close(tmp_path, 
     fid = db.open_case("obj", "sess-1", role="manager")
     db.append_flow_event(fid, "task.dispatched", "manager")
     res = orch.close_case(
-        fid, actor="manager", continuation_plan="One valid worker result is sufficient.",
+        fid,
+        actor="manager",
+        continuation_plan="One valid worker result is sufficient.",
     )
     assert res == {"ok": True, "closed": True, "reason": None}
 
@@ -319,6 +344,7 @@ def test_orch_close_case_does_not_clear_moved_on_session(tmp_path, monkeypatch):
 # Pause/resume reuse the same flow_run_id (A36 admission guarantee)
 # ---------------------------------------------------------------------------
 
+
 def test_resume_reuses_same_case(tmp_path, monkeypatch):
     """A paused Case (status NULL/'blocked') is still OPEN, so a resuming turn
     re-attaches to the SAME flow_run_id — no replacement Case is minted."""
@@ -350,6 +376,7 @@ def test_resume_reuses_same_case(tmp_path, monkeypatch):
 # that opt-in so the retained method keeps real coverage).
 # ---------------------------------------------------------------------------
 
+
 class _FakeSessionService:
     """Records which session_ids close_session() was called with; can be told
     to raise for specific ids to prove per-session isolation."""
@@ -380,7 +407,8 @@ def test_orch_close_case_keeps_worker_session_warm_by_default(tmp_path, monkeypa
     # Spy: assert the close helper is never reached on the default path.
     close_calls = []
     monkeypatch.setattr(
-        orch, "_close_worker_session_on_case_close",
+        orch,
+        "_close_worker_session_on_case_close",
         lambda sid, cid: close_calls.append(sid),
     )
 

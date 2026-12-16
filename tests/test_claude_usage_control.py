@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 import pytest
 
@@ -77,9 +77,7 @@ def test_normalize_claude_quota_preserves_limits_array() -> None:
 
     assert snapshot.status == "valid"
     assert snapshot.five_hour_utilization == 12
-    assert snapshot.five_hour_resets_at == datetime(
-        2026, 8, 17, 2, 20, 0, 13395, tzinfo=UTC
-    )
+    assert snapshot.five_hour_resets_at == datetime(2026, 8, 17, 2, 20, 0, 13395, tzinfo=UTC)
     assert snapshot.seven_day_utilization == 40
     assert snapshot.scoped_limits[0].kind == "weekly_scoped"
     assert snapshot.scoped_limits[0].model_display_name == "Fable"

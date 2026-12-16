@@ -10,14 +10,13 @@ Three defects, each pinned here against a real temp MeshDB:
      remains to meet them).
 """
 
-from datetime import datetime, timedelta, timezone, UTC
+import asyncio
+import types
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-import asyncio
-import types
-
-from src.control.db import MeshDB, CaseCloseBlocked
+from src.control.db import CaseCloseBlocked, MeshDB
 from src.core import SessionStatus
 from src.orchestrator import TaskOrchestrator
 
@@ -106,7 +105,9 @@ def test_resolve_pending_approvals_unwedges_close(tmp_path):
 def test_force_close_waives_criteria_and_approvals(tmp_path):
     db = _db(tmp_path)
     fid = db.open_case(
-        "obj", "sess-1", completion_criteria='["tests green", "deployed"]',
+        "obj",
+        "sess-1",
+        completion_criteria='["tests green", "deployed"]',
     )
     _link_pending(db, fid, "appr-1", expires_at=None)
 
@@ -134,15 +135,18 @@ def test_sweep_disposition_terminal_vs_resumable(tmp_path, monkeypatch):
     decision without mutating state."""
     db = _db(tmp_path)
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
     dead = db.open_case("obj", "mgr-dead", role="manager")
     offline = db.open_case("obj", "mgr-offline", role="manager")
 
-    store = _StubStore({
-        "mgr-dead": types.SimpleNamespace(status=SessionStatus.CLOSED),
-        "mgr-offline": types.SimpleNamespace(status=SessionStatus.PINNED_NODE_OFFLINE),
-    })
+    store = _StubStore(
+        {
+            "mgr-dead": types.SimpleNamespace(status=SessionStatus.CLOSED),
+            "mgr-offline": types.SimpleNamespace(status=SessionStatus.PINNED_NODE_OFFLINE),
+        }
+    )
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
     orch.session_store = store
 

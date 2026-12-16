@@ -17,8 +17,7 @@ Honesty-first (WORK_CONTROL_SUBSTRATE_MILESTONE.md authority rules):
 
 import re
 from collections.abc import Iterable
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # Attention buckets for the mobile default screen (operations inbox).
 BUCKETS = ("needs_decision", "blocked", "review", "active", "closed", "unknown")
@@ -111,8 +110,13 @@ def build_case_ledger(link_rows: list[dict[str, Any]]) -> dict[str, list[dict[st
     explicit "none linked" instead of inferring from other signals.
     """
     ledger: dict[str, list[dict[str, Any]]] = {
-        "tasks": [], "sessions": [], "approvals": [],
-        "artifacts": [], "jobs": [], "flows": [], "other": [],
+        "tasks": [],
+        "sessions": [],
+        "approvals": [],
+        "artifacts": [],
+        "jobs": [],
+        "flows": [],
+        "other": [],
     }
     for link in link_rows or []:
         section = _ENTITY_SECTIONS.get(link.get("entity_type"), "other")
@@ -198,7 +202,9 @@ _JS_WHITESPACE = r"\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202
 
 
 def _js_trim(value: str) -> str:
-    return value.strip("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+    return value.strip(
+        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+    )
 
 
 def _strip_markup(value: str) -> str:
@@ -209,7 +215,9 @@ def _strip_markup(value: str) -> str:
 
 
 def _js_slice(value: str, units: int) -> str:
-    return value.encode("utf-16-le", "surrogatepass")[:units * 2].decode("utf-16-le", "surrogatepass")
+    return value.encode("utf-16-le", "surrogatepass")[: units * 2].decode(
+        "utf-16-le", "surrogatepass"
+    )
 
 
 def case_title(objective: str | None, flow_run_id: str) -> str:
@@ -227,16 +235,24 @@ def case_title(objective: str | None, flow_run_id: str) -> str:
     chosen = ""
     for tag in ("real_objective", "interpreted_task", "task_name"):
         opening = re.search(f"<{tag}>", raw, re.IGNORECASE | re.ASCII)
-        closing = re.search(f"</{tag}>", raw[opening.end():], re.IGNORECASE | re.ASCII) if opening else None
+        closing = (
+            re.search(f"</{tag}>", raw[opening.end() :], re.IGNORECASE | re.ASCII)
+            if opening
+            else None
+        )
         if opening and closing:
-            inner = _strip_markup(raw[opening.end():opening.end() + closing.start()])
+            inner = _strip_markup(raw[opening.end() : opening.end() + closing.start()])
             chosen = _js_trim(re.sub(f"[{_JS_WHITESPACE}]+", " ", inner))
             if chosen:
                 break
     if not chosen:
         lines = _strip_markup(raw).split("\n")
         chosen = next((_js_trim(line) for line in lines if _js_trim(line)), fallback)
-    return _js_slice(chosen, 117) + "…" if len(chosen.encode("utf-16-le", "surrogatepass")) > 240 else chosen
+    return (
+        _js_slice(chosen, 117) + "…"
+        if len(chosen.encode("utf-16-le", "surrogatepass")) > 240
+        else chosen
+    )
 
 
 def build_compact_session_affiliations(links: list[dict], cases: Iterable[dict]) -> dict:
@@ -251,11 +267,15 @@ def build_compact_session_affiliations(links: list[dict], cases: Iterable[dict])
         if fid not in by_case:
             by_case[fid] = (case_title(None, fid or ""), None)
         title, status = by_case[fid]
-        affiliations.append({
-            "session_id": row["session_id"], "flow_run_id": fid,
-            "role": _session_role(row.get("role")),
-            "case_status": status, "case_title": title,
-        })
+        affiliations.append(
+            {
+                "session_id": row["session_id"],
+                "flow_run_id": fid,
+                "role": _session_role(row.get("role")),
+                "case_status": status,
+                "case_title": title,
+            }
+        )
     return {"affiliations": affiliations, "total": len(affiliations)}
 
 
@@ -341,9 +361,7 @@ def _roster_session(
         "model": s.get("model"),
         "node": s.get("machine_id") or "__local__",
         "last_activity": s.get("updated_at"),
-        "last_report": _truncate(
-            s.get("last_result_summary") or s.get("last_summary"), 200
-        ),
+        "last_report": _truncate(s.get("last_result_summary") or s.get("last_summary"), 200),
         "turn_count": turn_count,
         "tokens": {
             "input": tok.get("input", 0),
@@ -446,6 +464,7 @@ def build_case_graph(
     """Compact lineage graph (navigation, NOT an editable canvas): the case, its
     parent, and its direct children, with parent→child edges from AUTHORITATIVE
     lineage (parent_flow_run_id / child_flow links)."""
+
     def _node(row: dict[str, Any], rel: str) -> dict[str, Any]:
         return {
             "flow_run_id": row.get("flow_run_id"),
@@ -460,10 +479,10 @@ def build_case_graph(
     edges: list[dict[str, Any]] = []
     if parent_row:
         nodes.append(_node(parent_row, "parent"))
-        edges.append({"from": parent_row.get("flow_run_id"), "to": flow_run_id,
-                      "role": "child_flow"})
-    for child in (child_rows or []):
+        edges.append(
+            {"from": parent_row.get("flow_run_id"), "to": flow_run_id, "role": "child_flow"}
+        )
+    for child in child_rows or []:
         nodes.append(_node(child, "child"))
-        edges.append({"from": flow_run_id, "to": child.get("flow_run_id"),
-                      "role": "child_flow"})
+        edges.append({"from": flow_run_id, "to": child.get("flow_run_id"), "role": "child_flow"})
     return {"flow_run_id": flow_run_id, "nodes": nodes, "edges": edges}

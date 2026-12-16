@@ -11,6 +11,7 @@ and runs the WorkerAgent.
 Run directly (no PM2 required):
     python worker_main.py
 """
+
 import os
 import sys
 from pathlib import Path
@@ -42,6 +43,7 @@ for _var in _STALE_AGENT_VARS:
 src_path = Path(__file__).parent / "src"
 if str(src_path) not in sys.path:
     sys.path.append(str(src_path))
+
 
 def main() -> None:
     """Load the role environment before importing worker configuration."""

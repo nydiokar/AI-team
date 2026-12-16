@@ -2,6 +2,7 @@
 
 Pure math + honesty-first behavior — no backend, no DB.
 """
+
 from src.services.pricing import TokenTotals, estimate_cost, priced_models
 
 
@@ -69,7 +70,7 @@ def test_priced_families_present():
 
 
 def test_current_sol_cached_input_uses_published_five_percent_rate():
-    est = estimate_cost('gpt-6.1-sol', _one_million_each())
+    est = estimate_cost("gpt-6.1-sol", _one_million_each())
     assert est.known
     assert est.usd_input == 2
     assert est.usd_output == 10
@@ -89,7 +90,11 @@ def test_gpt62_sol_uses_published_standard_rates():
 
 
 def test_current_terra_astra_luna_and_previous_sol_have_standard_rates():
-    for model, expected in [('gpt-6.1-terra', 7.3), ('gpt-6-astra', 73.5),
-                            ('gpt-6-luna', 0.735), ('gpt-6-sol', 14.7)]:
+    for model, expected in [
+        ("gpt-6.1-terra", 7.3),
+        ("gpt-6-astra", 73.5),
+        ("gpt-6-luna", 0.735),
+        ("gpt-6-sol", 14.7),
+    ]:
         est = estimate_cost(model, _one_million_each())
         assert est.known and est.usd_total == expected

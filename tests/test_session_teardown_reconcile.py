@@ -4,13 +4,14 @@ Live incident 2026-10-10 (Horse): 10 pooled claude.exe under one live worker whi
 gateway had 1 open session — their close_session tasks were reaped before claim, and a
 plain disconnect leaves MCP grandchildren (cmd → npx → node) running.
 """
+
 import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any
 
 import psutil
 import pytest
@@ -46,11 +47,21 @@ def _gone(pid: int, timeout: float = 5.0) -> bool:
 # --------------------------------------------------------------------------- #
 def test_terminal_session_ids_returns_only_closed_known_rows(tmp_path: Any) -> None:
     db = MeshDB(str(tmp_path / "mesh.db"))
-    for sid, status in (("s-open", SessionStatus.AWAITING_INPUT), ("s-closed", SessionStatus.CLOSED)):
-        db.upsert_session(Session(
-            session_id=sid, backend="claude", repo_path="/tmp/r",
-            status=status, created_at=NOW, updated_at=NOW, machine_id="Horse",
-        ))
+    for sid, status in (
+        ("s-open", SessionStatus.AWAITING_INPUT),
+        ("s-closed", SessionStatus.CLOSED),
+    ):
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="claude",
+                repo_path="/tmp/r",
+                status=status,
+                created_at=NOW,
+                updated_at=NOW,
+                machine_id="Horse",
+            )
+        )
     got: list[str] = db.terminal_session_ids(["s-open", "s-closed", "s-unknown", "s-closed", ""])
     assert got == ["s-closed"]  # unknown ids are never proof of closure
     assert db.terminal_session_ids([]) == []
@@ -105,11 +116,22 @@ def test_reap_unowned_spares_owned_foreign_and_young() -> None:
     try:
         time.sleep(0.2)  # let exec() replace the forked image (env readable)
         # Young processes are spared (a session mid-spawn has no pid recorded yet).
-        assert reap_unowned_worker_children(
-            "inc-1", "node-a", [owned.pid], names=("sleep",), min_age_sec=3600,
-        ) == []
+        assert (
+            reap_unowned_worker_children(
+                "inc-1",
+                "node-a",
+                [owned.pid],
+                names=("sleep",),
+                min_age_sec=3600,
+            )
+            == []
+        )
         reaped = reap_unowned_worker_children(
-            "inc-1", "node-a", [owned.pid], names=("sleep",), min_age_sec=0,
+            "inc-1",
+            "node-a",
+            [owned.pid],
+            names=("sleep",),
+            min_age_sec=0,
         )
         assert reaped == [unowned.pid]
         unowned.wait(timeout=5)
@@ -164,7 +186,10 @@ def test_reconcile_once_closes_gateway_closed_sessions() -> None:
     assert backend.closed == ["s-closed"]
     path, body = w._http.posts[0]
     assert path == "/nodes/sessions/reconcile"
-    assert body == {"node_id": "Horse", "session_ids": ["s-open", "s-closed"]}  # one-offs never sent
+    assert body == {
+        "node_id": "Horse",
+        "session_ids": ["s-open", "s-closed"],
+    }  # one-offs never sent
 
 
 def test_reconcile_skips_http_when_pool_empty() -> None:

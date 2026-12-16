@@ -1,4 +1,5 @@
 """Provider adapter evidence and activation boundaries (no provider access)."""
+
 from datetime import timedelta
 
 import pytest
@@ -26,9 +27,17 @@ class CodexRuntime:
 async def test_codex_worker_uses_allowlisted_rate_limits_and_no_raw_account_key(monkeypatch):
     monkeypatch.setattr(config.quota, "codex_principal_key", "test-account")
     expiry = utc_now() + timedelta(hours=4)
-    backend = CodexRuntime({"plan_type": "plus", "primary": {
-        "used_percent": 36.0, "window_minutes": 300, "resets_at": int(expiry.timestamp()),
-    }, "credits": {"private": "do-not-export"}})
+    backend = CodexRuntime(
+        {
+            "plan_type": "plus",
+            "primary": {
+                "used_percent": 36.0,
+                "window_minutes": 300,
+                "resets_at": int(expiry.timestamp()),
+            },
+            "credits": {"private": "do-not-export"},
+        }
+    )
     op = QuotaOperation(provider="codex", revision=1, kind="observe")
     receipt = await execute_quota_operation("a" * 32, op, {"codex": backend})
     assert receipt.evidence.snapshot("codex_five_hour")["used_percent"] == 36.0
@@ -39,9 +48,15 @@ async def test_codex_worker_uses_allowlisted_rate_limits_and_no_raw_account_key(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limits", [{"plan_type": "plus"}, {
-    "primary": {"used_percent": 36, "window_minutes": 300},
-}])
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"plan_type": "plus"},
+        {
+            "primary": {"used_percent": 36, "window_minutes": 300},
+        },
+    ],
+)
 async def test_missing_or_malformed_counter_is_never_an_inactive_window(limits):
     op = QuotaOperation(provider="codex", revision=1, kind="precheck")
     receipt = await execute_quota_operation("a" * 32, op, {"codex": CodexRuntime(limits)})
@@ -53,8 +68,12 @@ async def test_missing_or_malformed_counter_is_never_an_inactive_window(limits):
 @pytest.mark.asyncio
 async def test_unknown_account_prevents_turn_and_timeout_requires_settlement(monkeypatch):
     backend = CodexRuntime({})
-    op = QuotaOperation(provider="codex", revision=1, kind="activate",
-                        principal_hash=_principal_hash("codex", "test-account"))
+    op = QuotaOperation(
+        provider="codex",
+        revision=1,
+        kind="activate",
+        principal_hash=_principal_hash("codex", "test-account"),
+    )
     monkeypatch.setattr(config.quota, "codex_principal_key", "")
     refused = await execute_quota_operation("a" * 32, op, {"codex": backend})
     assert refused.error == "quota_principal_mismatch"

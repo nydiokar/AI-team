@@ -13,10 +13,11 @@ the turn's started_at/created_at). Attribute edges that cannot be resolved (a
 turn with no session_id) surface as an `unattributed` bucket rather than being
 silently dropped.
 """
+
 from __future__ import annotations
 
 from itertools import chain, groupby
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.services.pricing import TokenTotals, estimate_cost
 
@@ -33,9 +34,7 @@ def _price(tokens: dict[str, Any], model: str) -> dict[str, Any]:
         cache_read=int(tokens.get("cache_read") or 0),
         cache_creation=int(tokens.get("cache_creation") or 0),
     )
-    totals.total = (
-        totals.input + totals.output + totals.cache_read + totals.cache_creation
-    )
+    totals.total = totals.input + totals.output + totals.cache_read + totals.cache_creation
     cost = estimate_cost(model or None, totals)
     return {
         "model": model or _DISPLAY_UNKNOWN,
@@ -78,9 +77,7 @@ def _rollup(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "usd": {
             "known": round(usd_known, 6),
             "unpriced_tokens": unpriced_tokens,
-            "coverage_pct": round(priced_tokens / total_tokens * 100, 1)
-            if total_tokens
-            else 100.0,
+            "coverage_pct": round(priced_tokens / total_tokens * 100, 1) if total_tokens else 100.0,
         },
     }
 
@@ -103,9 +100,7 @@ def _sum_aggregates(items: list[dict[str, Any]]) -> dict[str, Any]:
         "usd": {
             "known": round(usd_known, 6),
             "unpriced_tokens": unpriced_tokens,
-            "coverage_pct": round(priced_tokens / total_tokens * 100, 1)
-            if total_tokens
-            else 100.0,
+            "coverage_pct": round(priced_tokens / total_tokens * 100, 1) if total_tokens else 100.0,
         },
     }
 
@@ -179,9 +174,7 @@ def assemble_explorer(
     top = max(limit, 1)
     series = series[: top * 40]
     totals = _sum_aggregates(series)
-    unattributed = _price_bucket(
-        db.cost_unattributed(from_ts=from_ts, to_ts=to_ts)
-    )
+    unattributed = _price_bucket(db.cost_unattributed(from_ts=from_ts, to_ts=to_ts))
     return {
         "ok": True,
         "dimension": dimension,
@@ -209,9 +202,7 @@ def _price_bucket(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def assemble_case_usage(
-    db: Any, flow_run_id: str
-) -> dict[str, Any] | None:
+def assemble_case_usage(db: Any, flow_run_id: str) -> dict[str, Any] | None:
     """The operator-question endpoint: manager + workers, each session's tokens
     and USD, plus the mgr_vs_workers summary. Returns None when the case (or its
     flow run) is unknown — the caller maps that to 404."""
@@ -226,11 +217,13 @@ def assemble_case_usage(
         role = first["role"]
         priced_rows = [_price(row, row.get("model") or "") for row in chain((first,), rows)]
         item = _rollup(priced_rows)
-        item.update({
-            "session_id": sid,
-            "role": role,
-            "models": _dominant_models(priced_rows),
-        })
+        item.update(
+            {
+                "session_id": sid,
+                "role": role,
+                "models": _dominant_models(priced_rows),
+            }
+        )
         session_rows.append(item)
         if role == "manager":
             manager_rows.append(item)
@@ -281,9 +274,7 @@ def assemble_top_sessions(
     per_session: dict[str, list[dict[str, Any]]] = {}
     meta: dict[str, dict[str, Any]] = {}
     for r in rows:
-        per_session.setdefault(r["session_id"], []).append(
-            _price(r, r.get("model") or "")
-        )
+        per_session.setdefault(r["session_id"], []).append(_price(r, r.get("model") or ""))
         meta[r["session_id"]] = {
             "repo_path": r.get("repo_path"),
             "backend": r.get("backend"),
@@ -292,10 +283,12 @@ def assemble_top_sessions(
     entries: list[dict[str, Any]] = []
     for sid, priced_rows in per_session.items():
         item = _rollup(priced_rows)
-        item.update({
-            "session_id": sid,
-            "models": _dominant_models(priced_rows),
-        })
+        item.update(
+            {
+                "session_id": sid,
+                "models": _dominant_models(priced_rows),
+            }
+        )
         m = meta[sid]
         item["repo_path"] = m.get("repo_path")
         item["backend"] = m.get("backend")
@@ -331,12 +324,13 @@ def assemble_projects(
     projects: list[dict[str, Any]] = []
     for r in rows:
         tokens = {
-            k: int(r.get(k) or 0)
-            for k in ("input", "output", "cache_read", "cache_creation")
+            k: int(r.get(k) or 0) for k in ("input", "output", "cache_read", "cache_creation")
         }
         tokens["total"] = sum(tokens.values())
-        projects.append({
-            "repo_path": r["repo_path"],
-            "tokens": tokens,
-        })
+        projects.append(
+            {
+                "repo_path": r["repo_path"],
+                "tokens": tokens,
+            }
+        )
     return {"ok": True, "limit": len(projects), "projects": projects}

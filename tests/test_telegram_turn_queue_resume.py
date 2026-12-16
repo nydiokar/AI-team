@@ -9,14 +9,24 @@ Telegram admission reply says the turn is queued but paused and how to resume
 Real ``TelegramInterface`` handlers over the real bound orchestrator and a real
 file-backed ``MeshDB`` (helpers shared with the Stage-4b suite). No CLI.
 """
+
 from __future__ import annotations
 
 import asyncio
-from typing import Any, List
+from typing import Any
 
 from src.core.interfaces import SessionStatus
 from tests.test_turn_queue_4b import (  # noqa: F401
-    _Ctx, _Upd, _bot, _fresh_allowance, _no_cli_spawn, _pass, _run, _sess, _setup, _submit,
+    _bot,
+    _Ctx,
+    _fresh_allowance,
+    _no_cli_spawn,
+    _pass,
+    _run,
+    _sess,
+    _setup,
+    _submit,
+    _Upd,
     _wire,
 )
 
@@ -25,7 +35,9 @@ def _paused(db: Any, sid: str = "sess-1") -> bool:
     return bool(db.session_turn_queue_states([sid])[sid]["paused"])
 
 
-def test_TG_R1_stop_pauses_persistently_and_resume_releases(tmp_path: Any, monkeypatch: Any) -> None:
+def test_TG_R1_stop_pauses_persistently_and_resume_releases(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
     db, o = _setup(tmp_path, monkeypatch)
     _wire(o)
     t1: str = str(_submit(o, operation_id="a"))
@@ -116,7 +128,9 @@ def test_TG_R5_resume_is_authorized_and_registered(tmp_path: Any, monkeypatch: A
 # --------------------------------------------------------------------------- #
 # [A82 Stage 7] Stage-6 review NITs
 # --------------------------------------------------------------------------- #
-def test_TG_R6_resume_refuses_a_session_the_user_does_not_own(tmp_path: Any, monkeypatch: Any) -> None:
+def test_TG_R6_resume_refuses_a_session_the_user_does_not_own(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
     """An ALLOWED Telegram user who does not own the session cannot release
     its operator pause (owner check, not just the allowlist)."""
     db, o = _setup(tmp_path, monkeypatch)
@@ -132,7 +146,9 @@ def test_TG_R6_resume_refuses_a_session_the_user_does_not_own(tmp_path: Any, mon
     assert _paused(db) is True
 
 
-def test_TG_R7_stop_reply_omits_pause_hint_when_pause_skipped(tmp_path: Any, monkeypatch: Any) -> None:
+def test_TG_R7_stop_reply_omits_pause_hint_when_pause_skipped(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
     """The pause is skipped when the session closed meanwhile (typed ownership
     conflict): the stop reply must not claim "Queue paused"."""
     from src.control import turn_admission

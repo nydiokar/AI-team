@@ -1,10 +1,11 @@
 """Execution provenance shared by the two architecture audit entry points."""
+
 from __future__ import annotations
 
 import json
 import os
 import platform
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Literal
@@ -22,8 +23,8 @@ class AuditRun(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex)
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     python: str = Field(default_factory=platform.python_version)
-    status: Literal['pending', 'completed', 'partial', 'incomplete', 'failed'] = 'pending'
-    stage: str = 'input'
+    status: Literal["pending", "completed", "partial", "incomplete", "failed"] = "pending"
+    stage: str = "input"
     requested_scope: list[str] = Field(default_factory=list)
     effective_scope: list[str] = Field(default_factory=list)
     source_sha256: str | None = None
@@ -32,17 +33,17 @@ class AuditRun(BaseModel):
     @computed_field
     @property
     def required_analysis_complete(self) -> bool:
-        return self.status == 'completed'
+        return self.status == "completed"
 
     def fail(self, stage: str, detail: str) -> None:
-        self.status = 'failed'
+        self.status = "failed"
         self.stage = stage
         self.errors.append(RunError(stage=stage, detail=detail))
 
 
 def atomic_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as temp:
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as temp:
         tmp = Path(temp.name)
         try:
             temp.write(content)
@@ -53,4 +54,4 @@ def atomic_text(path: Path, content: str) -> None:
 
 
 def atomic_json(path: Path, data: dict[str, Any]) -> None:
-    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=1) + '\n')
+    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n")

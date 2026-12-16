@@ -34,7 +34,7 @@ import asyncio
 import logging
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,7 @@ def node_status(node_id: str) -> str | None:
     """
     try:
         from src.control.db import _is_gateway_self_node, get_db
+
         db = get_db()
         row = db.get_node(node_id) if db is not None else None
         if row is not None:
@@ -117,6 +118,7 @@ def node_status(node_id: str) -> str | None:
         logger.warning("event=node_status_db_failed node_id=%s err=%s", node_id, e)
     try:
         from src.control.node_registry import get_registry
+
         info = get_registry().get(node_id)
     except Exception:
         return None
@@ -141,6 +143,7 @@ def session_node(session: Any) -> str | None:
         return None
     try:
         from config import config
+
         if not config.mesh.enabled:
             return None
     except Exception:
@@ -166,7 +169,9 @@ class NodeInspector:
             )
         return node_id
 
-    async def run(self, session: Any, op: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def run(
+        self, session: Any, op: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Execute an inspection op for `session`. Returns the op result dict.
 
         Raises InspectError on offline node / dispatch failure / timeout.
@@ -178,6 +183,7 @@ class NodeInspector:
         if node_id is None:
             # Local path — byte-identical to the worker path via the shared module.
             from src.services.inspect_ops import run_inspect_op
+
             return await asyncio.to_thread(run_inspect_op, op, repo_path, params)
 
         return await self._run_remote(session, node_id, op, repo_path, params)
@@ -221,7 +227,7 @@ class NodeInspector:
             db.enqueue_task,
             task_id,
             getattr(session, "session_id", None),
-            node_id,                                   # machine_id pin → only this node claims it
+            node_id,  # machine_id pin → only this node claims it
             getattr(session, "backend", "claude"),
             "inspect",
             payload,
@@ -244,12 +250,16 @@ class NodeInspector:
                 if status == "completed":
                     return self._extract_result(row)
                 if status in ("failed", "failed_node_offline"):
-                    raise InspectError(row.get("error") or f"Inspection {status} on node '{node_id}'.")
+                    raise InspectError(
+                        row.get("error") or f"Inspection {status} on node '{node_id}'."
+                    )
             first = False
             if time.time() >= deadline:
                 # Mark the task failed so the reaper doesn't loop on it forever.
                 try:
-                    db.fail_task(task_id, f"inspect timed out waiting for node '{node_id}'", status="failed")
+                    db.fail_task(
+                        task_id, f"inspect timed out waiting for node '{node_id}'", status="failed"
+                    )
                 except Exception:
                     pass
                 raise InspectError(
@@ -261,6 +271,7 @@ class NodeInspector:
     @staticmethod
     def _extract_result(row: dict[str, Any]) -> dict[str, Any]:
         import json
+
         raw = row.get("result")
         try:
             result = json.loads(raw) if isinstance(raw, str) else (raw or {})

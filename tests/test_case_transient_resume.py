@@ -24,14 +24,12 @@ duck-typed ``self`` — no paid CLI, no live backend, no network.
 
 import asyncio
 import socket
-from datetime import datetime, timedelta, timezone, UTC
-
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from src.control import db as db_mod
 from src.control.db import (
-    MeshDB,
     TRANSIENT_RESUME_ACTION,
+    MeshDB,
     transient_resume_task_id,
 )
 from src.core import SessionStatus
@@ -39,14 +37,14 @@ from src.core.interfaces import TaskResult
 from src.orchestrator import (
     TRANSIENT_PAUSE_BACKOFF_SEC,
     TaskOrchestrator,
-    is_transient_provider_pause_result,
     _session_status_after_result,
+    is_transient_provider_pause_result,
 )
-
 
 # --------------------------------------------------------------------------- #
 # Harness                                                                      #
 # --------------------------------------------------------------------------- #
+
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -57,8 +55,15 @@ def _now() -> datetime:
 
 
 class _FakeSession:
-    def __init__(self, sid, status=SessionStatus.AWAITING_INPUT, backend="claude",
-                 repo="/repo", machine_id="__local__", model="opus"):
+    def __init__(
+        self,
+        sid,
+        status=SessionStatus.AWAITING_INPUT,
+        backend="claude",
+        repo="/repo",
+        machine_id="__local__",
+        model="opus",
+    ):
         self.session_id = sid
         self.status = status
         self.backend = backend
@@ -143,7 +148,7 @@ def _transient_result(task_id="t1", error_class="upstream_error", status=529) ->
         files_modified=[],
         execution_time=8.0,
         timestamp=_iso(_now()),
-        raw_stdout='{"type":"result","is_error":true,"api_error_status":%d}' % status,
+        raw_stdout=f'{{"type":"result","is_error":true,"api_error_status":{status:d}}}',
         raw_stderr="",
         return_code=1,
         error_class=error_class,
@@ -158,22 +163,41 @@ def _mk_db(tmp_path, monkeypatch) -> MeshDB:
 
 
 def _case(db: MeshDB, manager_sid: str, objective: str = "ship feature X") -> str:
-    return db.open_case(objective, manager_sid, role="manager",
-                        completion_criteria='{"round_cap": 5}')
+    return db.open_case(
+        objective, manager_sid, role="manager", completion_criteria='{"round_cap": 5}'
+    )
 
 
-def _append_pause(db, case_id, sid, *, task_id="paused-turn", retry_at,
-                  attempt=1, failed_prompt="do the thing", truncated=False):
+def _append_pause(
+    db,
+    case_id,
+    sid,
+    *,
+    task_id="paused-turn",
+    retry_at,
+    attempt=1,
+    failed_prompt="do the thing",
+    truncated=False,
+):
     """Directly append an open transient pause with a controlled retry_at, so a
     test can put the backoff in the past/future without waiting on wall time."""
     db.append_flow_event(
-        case_id, "flow.transient_paused", "system",
-        entity_type="task", entity_id=task_id,
-        payload={"session_id": sid, "paused_task_id": task_id,
-                 "error_class": "upstream_error", "attempt": attempt,
-                 "backoff_sec": 30, "retry_at": retry_at,
-                 "failed_prompt": failed_prompt,
-                 "failed_prompt_truncated": truncated, "reason": "overloaded"},
+        case_id,
+        "flow.transient_paused",
+        "system",
+        entity_type="task",
+        entity_id=task_id,
+        payload={
+            "session_id": sid,
+            "paused_task_id": task_id,
+            "error_class": "upstream_error",
+            "attempt": attempt,
+            "backoff_sec": 30,
+            "retry_at": retry_at,
+            "failed_prompt": failed_prompt,
+            "failed_prompt_truncated": truncated,
+            "reason": "overloaded",
+        },
     )
 
 
@@ -184,6 +208,7 @@ def _events(db, case_id, event_type):
 # --------------------------------------------------------------------------- #
 # 1. Classification honesty                                                    #
 # --------------------------------------------------------------------------- #
+
 
 def test_529_classifies_as_upstream_error():
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
@@ -203,10 +228,16 @@ def test_agent_text_about_server_errors_is_not_a_transient_pause():
     """A genuine hard failure whose output merely discusses 5xx handling must not
     be laundered into a pause: the predicate keys on error_class only."""
     result = TaskResult(
-        task_id="t-text", success=False,
+        task_id="t-text",
+        success=False,
         output="I wrote the 503 retry handler, then a real bug crashed the tool.",
-        errors=["boom"], files_modified=[], execution_time=1.0,
-        timestamp=_iso(_now()), raw_stdout="", raw_stderr="", return_code=1,
+        errors=["boom"],
+        files_modified=[],
+        execution_time=1.0,
+        timestamp=_iso(_now()),
+        raw_stdout="",
+        raw_stderr="",
+        return_code=1,
         error_class="fatal",
     )
     assert is_transient_provider_pause_result(result) is False
@@ -216,13 +247,15 @@ def test_agent_text_about_server_errors_is_not_a_transient_pause():
 # 2. The pause is durable, Manager-only, single, and bounded                   #
 # --------------------------------------------------------------------------- #
 
+
 def test_manager_transient_death_pauses_the_case(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     case_id = _case(db, "mgr-1")
 
-    orch._record_transient_pause(_Task("paused-turn", case_id, "mgr-1"),
-                                 _transient_result("paused-turn"))
+    orch._record_transient_pause(
+        _Task("paused-turn", case_id, "mgr-1"), _transient_result("paused-turn")
+    )
 
     pause = db.transient_pause(case_id)
     assert pause is not None
@@ -238,6 +271,7 @@ def test_manager_transient_death_pauses_the_case(tmp_path, monkeypatch):
 
 def _parse_ok(value):
     from src.orchestrator import _parse_iso_utc
+
     return _parse_iso_utc(value) is not None
 
 
@@ -274,20 +308,22 @@ def test_escalating_backoff_then_bounded_exhaustion(tmp_path, monkeypatch):
 
     seen_backoffs = []
     for i in range(len(TRANSIENT_PAUSE_BACKOFF_SEC)):
-        orch._record_transient_pause(_Task(f"t{i}", case_id, "mgr-1"),
-                                     _transient_result(f"t{i}"))
+        orch._record_transient_pause(_Task(f"t{i}", case_id, "mgr-1"), _transient_result(f"t{i}"))
         pause = db.transient_pause(case_id)
         assert pause["attempt"] == i + 1
         seen_backoffs.append(pause["backoff_sec"])
         # close this pause so the next record is allowed (mirrors a delivered retry)
-        db.append_flow_event(case_id, "flow.transient_resumed", "system",
-                             payload={"paused_task_id": f"t{i}", "attempt": i + 1})
+        db.append_flow_event(
+            case_id,
+            "flow.transient_resumed",
+            "system",
+            payload={"paused_task_id": f"t{i}", "attempt": i + 1},
+        )
 
     assert seen_backoffs == list(TRANSIENT_PAUSE_BACKOFF_SEC)
 
     # One more failure exceeds the schedule → exhausted, not a fresh pause.
-    orch._record_transient_pause(_Task("t-final", case_id, "mgr-1"),
-                                 _transient_result("t-final"))
+    orch._record_transient_pause(_Task("t-final", case_id, "mgr-1"), _transient_result("t-final"))
     assert db.transient_pause(case_id) is None
     assert len(_events(db, case_id, "flow.transient_pause_exhausted")) == 1
     assert any(name == "case_transient_pause_exhausted" for name, _ in orch.emitted)
@@ -296,6 +332,7 @@ def test_escalating_backoff_then_bounded_exhaustion(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # 3. The Wake-Dispatcher self-heals — bounded, single-flight, verbatim         #
 # --------------------------------------------------------------------------- #
+
 
 def test_backoff_not_elapsed_holds_without_retrying(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
@@ -313,8 +350,13 @@ def test_backoff_elapsed_retries_the_exact_turn(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     case_id = _case(db, "mgr-1")
-    _append_pause(db, case_id, "mgr-1", retry_at=_iso(_now() - timedelta(seconds=1)),
-                  failed_prompt="dispatch worker to fix the parser")
+    _append_pause(
+        db,
+        case_id,
+        "mgr-1",
+        retry_at=_iso(_now() - timedelta(seconds=1)),
+        failed_prompt="dispatch worker to fix the parser",
+    )
 
     owned = asyncio.run(orch._handle_transient_paused_case(db, case_id))
 
@@ -333,8 +375,14 @@ def test_truncated_prompt_falls_back_to_generic_retry(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     case_id = _case(db, "mgr-1", objective="rebuild the index")
-    _append_pause(db, case_id, "mgr-1", retry_at=_iso(_now() - timedelta(seconds=1)),
-                  failed_prompt="", truncated=True)
+    _append_pause(
+        db,
+        case_id,
+        "mgr-1",
+        retry_at=_iso(_now() - timedelta(seconds=1)),
+        failed_prompt="",
+        truncated=True,
+    )
 
     asyncio.run(orch._handle_transient_paused_case(db, case_id))
 
@@ -380,13 +428,19 @@ def test_single_flight_lease_prevents_double_retry(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     case_id = _case(db, "mgr-1")
-    _append_pause(db, case_id, "mgr-1", retry_at=_iso(_now() - timedelta(seconds=1)),
-                  attempt=1)
+    _append_pause(db, case_id, "mgr-1", retry_at=_iso(_now() - timedelta(seconds=1)), attempt=1)
     # Pre-claim the deterministic retry token as if a racing tick won it.
     from src.control.db import CONTINUATION_MACHINE_SENTINEL
+
     retry_id = transient_resume_task_id(case_id, "paused-turn", 1)
-    db.enqueue_task(retry_id, session_id=None, machine_id=CONTINUATION_MACHINE_SENTINEL,
-                    backend="claude", action=TRANSIENT_RESUME_ACTION, payload={})
+    db.enqueue_task(
+        retry_id,
+        session_id=None,
+        machine_id=CONTINUATION_MACHINE_SENTINEL,
+        backend="claude",
+        action=TRANSIENT_RESUME_ACTION,
+        payload={},
+    )
     assert db.claim_task(retry_id, socket.gethostname()) is True
 
     owned = asyncio.run(orch._handle_transient_paused_case(db, case_id))
@@ -399,14 +453,20 @@ def test_single_flight_lease_prevents_double_retry(tmp_path, monkeypatch):
 # 4. Integration: a transient-paused Case is not taken by the ordinary wake    #
 # --------------------------------------------------------------------------- #
 
+
 def test_paused_case_not_woken_by_a_satisfied_wait_group(tmp_path, monkeypatch):
     db = _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
     case_id = _case(db, "mgr-1")
     db.arm_wait_group(case_id, "g1", "ALL", ["t1"])
-    db.append_flow_event(case_id, "task.finished", "worker",
-                         entity_type="task", entity_id="t1",
-                         payload={"outcome": "success"})
+    db.append_flow_event(
+        case_id,
+        "task.finished",
+        "worker",
+        entity_type="task",
+        entity_id="t1",
+        payload={"outcome": "success"},
+    )
     # backoff still running → the pause owns the tick
     _append_pause(db, case_id, "mgr-1", retry_at=_iso(_now() + timedelta(seconds=120)))
 

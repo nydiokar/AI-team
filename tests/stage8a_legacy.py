@@ -8,11 +8,12 @@ render) and sessions an operator unenrolled — so tests that exercise the code
 reading them build that state through these helpers instead of the now-fenced
 production writers. Never used to bypass a fence in a test OF the fence.
 """
+
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone, UTC
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 
 def _now() -> str:
@@ -42,14 +43,29 @@ def enqueue_pre_cutover(
     insert fence (same columns, same values)."""
     now = _now()
     prompt = payload.get("prompt") if isinstance(payload.get("prompt"), str) else None
-    completed = now if status in ("completed", "failed", "failed_node_offline", "cancelled") else None
+    completed = (
+        now if status in ("completed", "failed", "failed_node_offline", "cancelled") else None
+    )
     with db._write() as conn:
         conn.execute(
             "INSERT INTO mesh_tasks (id, session_id, machine_id, backend, action, payload, prompt, "
             "status, artifact_path, parent_task_id, created_at, updated_at, completed_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (task_id, session_id, machine_id, backend, action, json.dumps(payload), prompt,
-             status, artifact_path, parent_task_id, now, now, completed),
+            (
+                task_id,
+                session_id,
+                machine_id,
+                backend,
+                action,
+                json.dumps(payload),
+                prompt,
+                status,
+                artifact_path,
+                parent_task_id,
+                now,
+                now,
+                completed,
+            ),
         )
 
 

@@ -5,6 +5,7 @@ the previous (crashed) start can name the new process's own pid with a
 create_time inside the 2 s match tolerance. Treating that as a rival made the
 gateway terminate itself on every start (restart loop, exit 143).
 """
+
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,16 @@ from src.core.process_utils import current_process_create_time
 
 
 def _write_lock(path: Path, pid: int) -> None:
-    path.write_text(json.dumps({
-        "pid": pid,
-        "create_time": current_process_create_time(),
-        "root": str(Path(main.__file__).resolve().parent),
-        "entrypoint": str(Path(main.__file__).resolve()),
-    }))
+    path.write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "create_time": current_process_create_time(),
+                "root": str(Path(main.__file__).resolve().parent),
+                "entrypoint": str(Path(main.__file__).resolve()),
+            }
+        )
+    )
 
 
 def test_stale_lock_with_own_pid_is_replaced_not_terminated(tmp_path, monkeypatch):

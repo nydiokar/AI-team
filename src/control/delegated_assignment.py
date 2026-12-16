@@ -1,18 +1,21 @@
 """Delegation provenance and typed worker dispositions in controller transactions."""
+
 from __future__ import annotations
 
 import hmac
 import json
 import sqlite3
-from typing import Annotated, Literal
 from collections.abc import Mapping
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .turn_queue import OwnershipConflictError, ScopeForbiddenError
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
-EvidenceReference = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+EvidenceReference = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
 PROGRESS = "assignment_progress"
 REPORT = "assignment_report"
 CONTINUE = "assignment_continue"
@@ -93,17 +96,22 @@ def protected_case_assignment_context(assignment: Mapping[str, object]) -> str:
     obligations_json: object = assignment.get("obligations_json")
     if not isinstance(criteria_json, str) or not isinstance(obligations_json, str):
         raise ValueError("protected Case contract context is missing")
-    context = ProtectedCaseAssignmentContext.model_validate({
-        "case_id": assignment.get("case_id"),
-        "owner_input": assignment.get("owner_input"),
-        "owner_digest": assignment.get("owner_digest"),
-        "contract_revision": assignment.get("active_revision"),
-        "interpretation": assignment.get("interpretation"),
-        "criteria": json.loads(criteria_json),
-        "obligations": json.loads(obligations_json),
-    })
+    context = ProtectedCaseAssignmentContext.model_validate(
+        {
+            "case_id": assignment.get("case_id"),
+            "owner_input": assignment.get("owner_input"),
+            "owner_digest": assignment.get("owner_digest"),
+            "contract_revision": assignment.get("active_revision"),
+            "interpretation": assignment.get("interpretation"),
+            "criteria": json.loads(criteria_json),
+            "obligations": json.loads(obligations_json),
+        }
+    )
     encoded: str = json.dumps(
-        context.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+        context.model_dump(mode="json"),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
     )
     if len(encoded.encode("utf-8")) > PROTECTED_CONTEXT_MAX_BYTES:
         raise ValueError("protected Case assignment context exceeds 256 KiB")
@@ -126,7 +134,11 @@ def require_proof(claim_token: str | None, proof: str) -> None:
 
 
 def active_owner(
-    conn: sqlite3.Connection, session_id: str, node_id: str, turn_id: str, proof: str,
+    conn: sqlite3.Connection,
+    session_id: str,
+    node_id: str,
+    turn_id: str,
+    proof: str,
 ) -> sqlite3.Row:
     row = conn.execute(
         "SELECT a.*, t.claim_token FROM mesh_tasks t JOIN delegated_assignments a USING(assignment_id) "
@@ -151,7 +163,8 @@ def settle_turn(conn: sqlite3.Connection, turn_id: str, status: str, now: str) -
 
     row = conn.execute(
         "SELECT a.* FROM mesh_tasks t "
-        "JOIN delegated_assignments a USING(assignment_id) WHERE t.id=?", (turn_id,),
+        "JOIN delegated_assignments a USING(assignment_id) WHERE t.id=?",
+        (turn_id,),
     ).fetchone()
     if row is None:
         return False
@@ -186,7 +199,8 @@ def read_case(conn: sqlite3.Connection, case_id: str) -> list[dict]:
         "SELECT a.*, j.status AS job_status FROM delegated_assignments a "
         "LEFT JOIN jobs j ON j.id=a.job_id WHERE a.case_id=? "
         "ORDER BY (a.state IN ('completed','failed','decision_needed','cancelled')), "
-        "a.updated_at DESC LIMIT 64", (case_id,),
+        "a.updated_at DESC LIMIT 64",
+        (case_id,),
     )
     return [
         {**dict(row), "report": json.loads(row["report"]) if row["report"] else None}
@@ -194,12 +208,16 @@ def read_case(conn: sqlite3.Connection, case_id: str) -> list[dict]:
     ]
 
 
-def require_reviewable(conn: sqlite3.Connection, case_id: str, task_id: str, event_type: str) -> None:
+def require_reviewable(
+    conn: sqlite3.Connection, case_id: str, task_id: str, event_type: str
+) -> None:
     assignment = conn.execute(
-        "SELECT case_id,state FROM delegated_assignments WHERE assignment_id=?", (task_id,),
+        "SELECT case_id,state FROM delegated_assignments WHERE assignment_id=?",
+        (task_id,),
     ).fetchone()
     if assignment is not None and (
-        assignment["case_id"] != case_id or assignment["state"] not in FINAL
+        assignment["case_id"] != case_id
+        or assignment["state"] not in FINAL
         or (event_type == "review.accepted" and assignment["state"] != "completed")
     ):
         raise OwnershipConflictError("assignment requires a matching final report before review")

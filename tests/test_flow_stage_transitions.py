@@ -15,15 +15,13 @@ object; nothing reads current_stage to drive behavior.
 
 import types
 
-import pytest
-
-from src.control.db import MeshDB, FLOW_STAGES
+from src.control.db import FLOW_STAGES, MeshDB
 from src.orchestrator import TaskOrchestrator
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _fresh_db(tmp_path) -> MeshDB:
     return MeshDB(str(tmp_path / "mesh.db"))
@@ -54,9 +52,11 @@ def _managed_task(task_id="task-1"):
 #     transitions advance the stage in §11 order.
 # ---------------------------------------------------------------------------
 
+
 def test_on_start_writes_intent_and_stashes(tmp_path, monkeypatch):
     db = _fresh_db(tmp_path)
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
     orch = _bind(db)
@@ -73,6 +73,7 @@ def test_on_stages_advance_in_order(tmp_path, monkeypatch):
     assert current_stage advances through the FLOW_STAGES vocabulary in order."""
     db = _fresh_db(tmp_path)
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
     orch = _bind(db)
@@ -106,14 +107,17 @@ def test_on_stages_advance_in_order(tmp_path, monkeypatch):
     # sequence is strictly increasing in FLOW_STAGES order (monotonic advance).
     idx = [FLOW_STAGES.index(s) for s in observed]
     assert idx == sorted(idx)
-    assert idx == [FLOW_STAGES.index(s) for s in
-                   ("intent", "objective_lock", "execution", "impl_review", "closure")]
+    assert idx == [
+        FLOW_STAGES.index(s)
+        for s in ("intent", "objective_lock", "execution", "impl_review", "closure")
+    ]
 
 
 def test_on_transition_stamps_updated_at(tmp_path, monkeypatch):
     """A stage transition stamps updated_at (via update_flow_stage)."""
     db = _fresh_db(tmp_path)
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
     orch = _bind(db)
@@ -130,6 +134,7 @@ def test_on_transition_stamps_updated_at(tmp_path, monkeypatch):
 #     execution — the helper swallows it and returns.
 # ---------------------------------------------------------------------------
 
+
 def test_forced_write_exception_does_not_propagate(monkeypatch):
 
     class _BoomDB:
@@ -137,6 +142,7 @@ def test_forced_write_exception_does_not_propagate(monkeypatch):
             raise RuntimeError("stage write boom")
 
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: _BoomDB())
 
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
@@ -153,6 +159,7 @@ def test_forced_start_exception_returns_none(monkeypatch):
             raise RuntimeError("create boom")
 
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: _BoomDB())
 
     orch = TaskOrchestrator.__new__(TaskOrchestrator)

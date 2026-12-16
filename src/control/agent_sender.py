@@ -21,6 +21,7 @@ Two thin transports share this module:
 Result semantics: the tool reports the ACCEPTED turn id/status/queue position —
 durably queued, not "the recipient read it".
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,9 +31,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
 from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -61,12 +62,23 @@ TOOL_DESCRIPTION = (
 TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "target_session_id": {"type": "string", "description": "Recipient session id (same Case).",
-                              "minLength": 1, "maxLength": 256},
-        "body": {"type": "string", "description": "Instruction text (max 16 KiB UTF-8).",
-                 "minLength": 1},
-        "operation_id": {"type": "string", "description": "Stable idempotency key for this instruction.",
-                         "minLength": 1, "maxLength": 256},
+        "target_session_id": {
+            "type": "string",
+            "description": "Recipient session id (same Case).",
+            "minLength": 1,
+            "maxLength": 256,
+        },
+        "body": {
+            "type": "string",
+            "description": "Instruction text (max 16 KiB UTF-8).",
+            "minLength": 1,
+        },
+        "operation_id": {
+            "type": "string",
+            "description": "Stable idempotency key for this instruction.",
+            "minLength": 1,
+            "maxLength": 256,
+        },
     },
     "required": ["target_session_id", "body", "operation_id"],
     "additionalProperties": False,
@@ -133,7 +145,9 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     the Authorization header to whatever host ``Location`` names. Returning
     None surfaces the 3xx as an ``HTTPError`` (a refused send)."""
 
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
         return None
 
 
@@ -151,24 +165,34 @@ def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -
         return int(e.code), e.read(64 * 1024)
 
 
-def send_instruction(capability: str | None, base_url: str, raw_args: Mapping[str, Any]) -> SendInstructionOutcome:
+def send_instruction(
+    capability: str | None, base_url: str, raw_args: Mapping[str, Any]
+) -> SendInstructionOutcome:
     """Validate the tool input and POST it to the admission resource with the
     scoped capability and a stable operation-id header. Never raises."""
     try:
         args = SendInstructionArgs.model_validate(dict(raw_args))
     except ValidationError as e:
-        first = e.errors()[0] if e.errors() else {}
-        msg = str(first.get("msg") or "invalid arguments")
-        return SendInstructionOutcome(ok=False, status_code=422, reason="invalid_arguments", message=msg[:300])
+        errors = e.errors()
+        msg = (errors[0]["msg"] if errors else "") or "invalid arguments"
+        return SendInstructionOutcome(
+            ok=False, status_code=422, reason="invalid_arguments", message=msg[:300]
+        )
     if not capability:
         return SendInstructionOutcome(
-            ok=False, status_code=401, reason="not_provisioned",
+            ok=False,
+            status_code=401,
+            reason="not_provisioned",
             message="sender capability not provisioned for this session (it is not an active "
-                    "member of an open Case on this carrier)",
+            "member of an open Case on this carrier)",
         )
     if len(capability) > MAX_CAPABILITY_CHARS:
-        return SendInstructionOutcome(ok=False, status_code=401, reason="invalid_credential",
-                                      message="malformed sender capability")
+        return SendInstructionOutcome(
+            ok=False,
+            status_code=401,
+            reason="invalid_credential",
+            message="malformed sender capability",
+        )
     url = f"{base_url.rstrip('/')}/api/sessions/{urllib.parse.quote(args.target_session_id, safe='')}/turn-requests"
     payload = json.dumps({"body": args.body, "operation_id": args.operation_id}).encode("utf-8")
     headers = {
@@ -179,38 +203,59 @@ def send_instruction(capability: str | None, base_url: str, raw_args: Mapping[st
     try:
         status, raw = _http_post(url, payload, headers, HTTP_TIMEOUT_SEC)
     except Exception as e:  # noqa: BLE001 — transport failure is a tool error
-        return SendInstructionOutcome(ok=False, status_code=0, reason="unreachable",
-                                      message=f"could not reach the gateway: {type(e).__name__}")
+        return SendInstructionOutcome(
+            ok=False,
+            status_code=0,
+            reason="unreachable",
+            message=f"could not reach the gateway: {type(e).__name__}",
+        )
     try:
         data = json.loads(raw.decode("utf-8") or "{}") if raw else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         data = {}
     if status == 202 and isinstance(data, dict) and data.get("turn_id"):
         return SendInstructionOutcome(
-            ok=True, status_code=status, turn_id=str(data["turn_id"]),
+            ok=True,
+            status_code=status,
+            turn_id=str(data["turn_id"]),
             status=str(data.get("status") or ""),
-            queue_sequence=data.get("queue_sequence") if isinstance(data.get("queue_sequence"), int) else None,
+            queue_sequence=data.get("queue_sequence")
+            if isinstance(data.get("queue_sequence"), int)
+            else None,
             idempotent_replay=bool(data.get("idempotent_replay")),
         )
     detail = data.get("detail") if isinstance(data, dict) else None
     reason = str(detail.get("reason") or "") if isinstance(detail, dict) else ""
-    message = (str(detail.get("message") or "") if isinstance(detail, dict)
-               else str(detail or "") if detail else "")
-    return SendInstructionOutcome(ok=False, status_code=status, reason=reason or None, message=message[:300])
+    message = (
+        str(detail.get("message") or "")
+        if isinstance(detail, dict)
+        else str(detail or "")
+        if detail
+        else ""
+    )
+    return SendInstructionOutcome(
+        ok=False, status_code=status, reason=reason or None, message=message[:300]
+    )
 
 
 def render_outcome(outcome: SendInstructionOutcome, target_session_id: str = "") -> str:
     """Agent-facing result text."""
     if outcome.ok:
-        replay = " (idempotent replay of an already-accepted operation)" if outcome.idempotent_replay else ""
+        replay = (
+            " (idempotent replay of an already-accepted operation)"
+            if outcome.idempotent_replay
+            else ""
+        )
         return (
             f"Accepted: turn_id={outcome.turn_id} status={outcome.status} "
             f"queue_sequence={outcome.queue_sequence}{replay}. Durably queued for session "
             f"{target_session_id}; it runs after that session's earlier turns. This does NOT "
             f"mean the recipient has read it."
         )
-    return (f"send_instruction refused (HTTP {outcome.status_code}"
-            f"{' ' + outcome.reason if outcome.reason else ''}): {outcome.message}")
+    return (
+        f"send_instruction refused (HTTP {outcome.status_code}"
+        f"{' ' + outcome.reason if outcome.reason else ''}): {outcome.message}"
+    )
 
 
 def build_claude_sender_server(slot: SenderSlot) -> dict[str, Any]:
@@ -243,5 +288,7 @@ def codex_sender_server(token: str, base_url: str) -> dict[str, Any]:
 
 def stdio_capability() -> tuple[str | None, str]:
     """(capability, base_url) for the stdio server: its OWN environment only."""
-    return (os.environ.get(CAPABILITY_ENV) or None,
-            os.environ.get(SENDER_URL_ENV) or sender_base_url(os.environ))
+    return (
+        os.environ.get(CAPABILITY_ENV) or None,
+        os.environ.get(SENDER_URL_ENV) or sender_base_url(os.environ),
+    )

@@ -17,8 +17,6 @@ Helpers run the admission path as real bound methods on a bare orchestrator
 
 import types
 
-import pytest
-
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
 
@@ -55,18 +53,22 @@ class _StubStore:
 
 def _session(session_id):
     return types.SimpleNamespace(
-        session_id=session_id, current_case_id=None, case_role=None,
+        session_id=session_id,
+        current_case_id=None,
+        case_role=None,
     )
 
 
 def _patch_db(monkeypatch, db):
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
 # ---------------------------------------------------------------------------
 # db.open_case — the ONLY sanctioned Case-birth path
 # ---------------------------------------------------------------------------
+
 
 def test_open_case_creates_exactly_one(tmp_path):
     db = _db(tmp_path)
@@ -90,7 +92,9 @@ def test_open_case_creates_exactly_one(tmp_path):
 def test_open_case_persists_completion_criteria(tmp_path):
     db = _db(tmp_path)
     fid = db.open_case(
-        "ship it", "sess-1", completion_criteria="tests green && deployed",
+        "ship it",
+        "sess-1",
+        completion_criteria="tests green && deployed",
     )
     assert db.get_flow_run(fid)["completion_criteria"] == "tests green && deployed"
 
@@ -104,6 +108,7 @@ def test_open_case_absent_criteria_is_null(tmp_path):
 # ---------------------------------------------------------------------------
 # db.find_open_case_for_session
 # ---------------------------------------------------------------------------
+
 
 def test_find_open_case_returns_open(tmp_path):
     db = _db(tmp_path)
@@ -140,6 +145,7 @@ def test_find_open_case_blank_session_is_none(tmp_path):
 # ---------------------------------------------------------------------------
 # Admission — standalone / attach
 # ---------------------------------------------------------------------------
+
 
 def test_standalone_turn_creates_no_case(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -252,6 +258,7 @@ def test_watched_job_continuation_without_open_case_still_births(tmp_path, monke
 # Durable session affiliation
 # ---------------------------------------------------------------------------
 
+
 def test_attach_sets_durable_affiliation_once(tmp_path, monkeypatch):
     db = _db(tmp_path)
     _patch_db(monkeypatch, db)
@@ -278,6 +285,7 @@ def test_attach_sets_durable_affiliation_once(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # orchestrator.open_case seam
 # ---------------------------------------------------------------------------
+
 
 def test_orchestrator_open_case_sets_affiliation(tmp_path, monkeypatch):
     db = _db(tmp_path)

@@ -10,15 +10,15 @@ This is NOT a quota source. The quota coordinator reads only the canonical
 `get_usage` SDK control request (`src/services/claude_usage_control.py`); it
 never reads the file this script writes.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
-
+from typing import Any
 
 CAPTURE_SCHEMA_VERSION = "claude-statusline-capture-v1"
 DEFAULT_REFRESH_INTERVAL_SEC = 60
@@ -100,7 +100,9 @@ def _sync_statusline_settings(*, apply: bool) -> int:
         return 1
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings["statusLine"] = desired
-    settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    settings_path.write_text(
+        json.dumps(settings, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     print(f"claude statusLine updated: {settings_path}")
     return 0
 
@@ -139,7 +141,10 @@ def main() -> int:
         },
         "source_version": data.get("version"),
     }
-    target = Path(explicit_target or os.getenv("CLAUDE_STATUS_LINE_JSON_PATH", "state/claude_statusline_latest.json"))
+    target = Path(
+        explicit_target
+        or os.getenv("CLAUDE_STATUS_LINE_JSON_PATH", "state/claude_statusline_latest.json")
+    )
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(sanitized, sort_keys=True), encoding="utf-8")

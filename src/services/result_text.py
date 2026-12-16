@@ -9,10 +9,11 @@ outcome without coupling to the orchestrator or Telegram.
 Each function takes a TaskResult (or similar duck-typed dict/object) and
 returns plain text.  No Telegram Markdown, no emoji, no transport concern.
 """
+
 import json
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from src.core.failure_markers import (
     QUOTA_FAILURE_LABEL_MARKERS,
@@ -309,7 +310,9 @@ def short_failure_reason(result) -> str:
     if getattr(result, "success", False):
         return ""
 
-    texts: list[str] = [str(err).strip() for err in (getattr(result, "errors", []) or []) if str(err).strip()]
+    texts: list[str] = [
+        str(err).strip() for err in (getattr(result, "errors", []) or []) if str(err).strip()
+    ]
     haystack = failure_text(result)
     haystack_lower = haystack.lower()
 
@@ -322,11 +325,17 @@ def short_failure_reason(result) -> str:
         if info:
             limit_type = info.get("rateLimitType", "")
             resets_at = info.get("resetsAt")
-            type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(limit_type, limit_type.replace("_", "-") if limit_type else "")
-            prefix = f"Claude {type_label} usage limit reached" if type_label else "Claude usage limit reached"
+            type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(
+                limit_type, limit_type.replace("_", "-") if limit_type else ""
+            )
+            prefix = (
+                f"Claude {type_label} usage limit reached"
+                if type_label
+                else "Claude usage limit reached"
+            )
             if resets_at:
                 try:
-                    reset_dt = datetime.fromtimestamp(int(resets_at))
+                    reset_dt = datetime.fromtimestamp(int(resets_at), UTC).astimezone()
                     reset_str = reset_dt.strftime("%H:%M")
                     return f"{prefix} — resets at {reset_str}"
                 except Exception:
@@ -339,9 +348,15 @@ def short_failure_reason(result) -> str:
         if reset_match:
             return f"Claude usage limit reached — resets {reset_match.group(1).strip()}"
         return "Claude usage limit reached"
-    if any(s in haystack_lower for s in ("prompt is too long", "blocking_limit", "context_window", "context window")):
+    if any(
+        s in haystack_lower
+        for s in ("prompt is too long", "blocking_limit", "context_window", "context window")
+    ):
         return "Session context full — use /compact or start a new session"
-    if any(s in haystack_lower for s in ("not logged in", "authentication", "unauthorized", "forbidden")):
+    if any(
+        s in haystack_lower
+        for s in ("not logged in", "authentication", "unauthorized", "forbidden")
+    ):
         return "Claude authentication error"
     if any(s in haystack_lower for s in ("timeout", "timed out", "inactivity")):
         for t in texts:
@@ -351,9 +366,21 @@ def short_failure_reason(result) -> str:
                 if len(compact) > 20:
                     return compact[:300]
         return "Backend timeout"
-    if any(s in haystack_lower for s in ("connection reset", "connection aborted", "network error", "temporarily unavailable", "service unavailable")):
+    if any(
+        s in haystack_lower
+        for s in (
+            "connection reset",
+            "connection aborted",
+            "network error",
+            "temporarily unavailable",
+            "service unavailable",
+        )
+    ):
         return "Claude network error"
-    if any(isinstance(e, str) and "interactive_prompt_detected" in e for e in (getattr(result, "errors", []) or [])):
+    if any(
+        isinstance(e, str) and "interactive_prompt_detected" in e
+        for e in (getattr(result, "errors", []) or [])
+    ):
         return "Claude needs interactive approval"
 
     for text in texts:
@@ -397,7 +424,7 @@ def trim_reply_for_chat(text: str, max_chars: int) -> str:
     for sep in ("\n\n", "\n"):
         idx = tail_raw.find(sep)
         if idx != -1 and idx < tail_budget // 4:  # within the first quarter
-            tail_raw = tail_raw[idx + len(sep):]
+            tail_raw = tail_raw[idx + len(sep) :]
             break
 
     omitted = len(text) - len(head_raw) - len(tail_raw)

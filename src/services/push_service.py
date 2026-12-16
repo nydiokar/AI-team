@@ -20,12 +20,13 @@ Transport: RFC 8291 encryption + VAPID signing is delegated to ``pywebpush``,
 imported lazily so a missing package (or missing VAPID config) simply means push
 is disabled — the gateway keeps running and Telegram delivery is unaffected.
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,9 @@ class PushService:
                     pass
                 logger.warning(
                     "event=push_fanout_skipped reason=%s subscribers=%d missing_env=%s",
-                    reason, sub_count, missing or "-",
+                    reason,
+                    sub_count,
+                    missing or "-",
                 )
             else:
                 logger.debug("event=push_fanout_skipped reason=%s subscribers=0", reason)

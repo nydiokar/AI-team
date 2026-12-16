@@ -1,4 +1,5 @@
 """A detached process exit uses the real Case inbox and managed wake queue."""
+
 import asyncio
 import json
 import sqlite3
@@ -10,7 +11,8 @@ from fastapi.testclient import TestClient
 
 from config import config
 from scripts import mcp_manager
-from src.control import control_api, db as db_module, task_server
+from src.control import control_api, task_server
+from src.control import db as db_module
 from tests.test_agent_inbox_delivery import _add_session, _drive, _env, _tick, _wakes
 from tests.test_turn_queue_4b import _pass, _run
 from tests.test_turn_queue_producer1 import _submit
@@ -26,16 +28,25 @@ def launched_job(tmp_path, monkeypatch):
     _pass(db, orchestrator)
     manager_token = _run(db, manager_turn)
     worker_turn = _submit(
-        orchestrator, description="launch and return", session_id="job-worker",
-        source="automation_session", join_case_id=case_id, operation_id="worker",
+        orchestrator,
+        description="launch and return",
+        session_id="job-worker",
+        source="automation_session",
+        join_case_id=case_id,
+        operation_id="worker",
     )
     db.complete_turn(manager_turn, manager_token, {"success": True, "output": "dispatched"})
     _pass(db, orchestrator)
     worker_token = _run(db, worker_turn)
     monkeypatch.setattr(task_server, "get_db", lambda: db)
-    job_id = task_server.register_job(task_server.RegisterJobPayload(
-        node_id="worker-a", label="silent job", session_id="job-worker", notify_agent=False,
-    ))["job_id"]
+    job_id = task_server.register_job(
+        task_server.RegisterJobPayload(
+            node_id="worker-a",
+            label="silent job",
+            session_id="job-worker",
+            notify_agent=False,
+        )
+    )["job_id"]
     assert db.get_job(job_id)["launch_case_id"] == case_id
     db.complete_turn(worker_turn, worker_token, {"success": True, "output": job_id})
     return db, orchestrator, case_id, worker_turn, job_id
@@ -49,9 +60,11 @@ def test_manager_wakes_for_silent_job_after_worker_returns(launched_job, monkeyp
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "test-token")
     monkeypatch.setenv("AI_TEAM_SESSION_ID", "sess-1")
     with TestClient(control_api.build_control_api(orchestrator)) as client:
+
         def request(method, path, payload=None):
-            response = client.request(method, path, json=payload,
-                                      headers={"Authorization": "Bearer test-token"})
+            response = client.request(
+                method, path, json=payload, headers={"Authorization": "Bearer test-token"}
+            )
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -110,9 +123,14 @@ def test_close_retires_running_watch_before_exit(launched_job):
     db.fail_job(job_id, "identity lost", status="lost")
     assert _drive(db, orchestrator) == []
     assert db.inbox_waiting_for(["sess-1"]) == {"sess-1": False}
-    row = db._conn().execute(
-        "SELECT state, last_error FROM agent_inbox WHERE about_job_id = ?", (job_id,),
-    ).fetchone()
+    row = (
+        db._conn()
+        .execute(
+            "SELECT state, last_error FROM agent_inbox WHERE about_job_id = ?",
+            (job_id,),
+        )
+        .fetchone()
+    )
     assert tuple(row) == ("dead", "case_closed")
 
 
@@ -134,8 +152,12 @@ def test_job_terminal_commit_failure_is_retryable(launched_job, monkeypatch):
     assert db.pending_for("sess-1", case_id=case_id).watched_jobs()[0]["state"] == "watching"
     with db._write() as conn:
         conn.execute("DROP TRIGGER reject_terminal_test")
-    assert client.post(path, headers=headers, json={**payload, "node_id": "wrong"}).status_code == 403
-    assert client.post(path, headers=headers, json={**payload, "tail": "x" * 32768}).status_code == 413
+    assert (
+        client.post(path, headers=headers, json={**payload, "node_id": "wrong"}).status_code == 403
+    )
+    assert (
+        client.post(path, headers=headers, json={**payload, "tail": "x" * 32768}).status_code == 413
+    )
     assert client.post(path, headers=headers, content=b"{").status_code == 422
     assert client.post(path, headers=headers, json=payload).status_code == 200
     assert db.get_job(job_id)["status"] == "done"
@@ -161,11 +183,15 @@ def test_subscription_admission_stays_bounded_after_disconnect(launched_job, mon
     path = f"/api/cases/{case_id}/job-watches/{job_id}?session_id=sess-1"
 
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
             assert (await client.post(path)).status_code == 401
             headers = {"Authorization": "Bearer test-token"}
             assert (await client.post(path, headers=headers, content=b"x")).status_code == 413
-            assert (await client.post(path.replace("sess-1", "invalid.id"), headers=headers)).status_code == 422
+            assert (
+                await client.post(path.replace("sess-1", "invalid.id"), headers=headers)
+            ).status_code == 422
             holders = [asyncio.create_task(client.post(path, headers=headers)) for _ in range(4)]
             try:
                 async with asyncio.timeout(3):
@@ -174,7 +200,9 @@ def test_subscription_admission_stays_bounded_after_disconnect(launched_job, mon
                 holders[0].cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await holders[0]
-                others = await asyncio.gather(*(client.post(path, headers=headers) for _ in range(96)))
+                others = await asyncio.gather(
+                    *(client.post(path, headers=headers) for _ in range(96))
+                )
                 assert all(response.status_code == 429 for response in others)
                 assert entered == 4
             finally:
@@ -208,15 +236,30 @@ def test_incomplete_trigger_does_not_advance_schema_version(tmp_path, monkeypatc
     db_module.MeshDB(path).close()
     current = db_module._CURRENT_VERSION
     migrations = db_module._get_migrations()
-    monkeypatch.setattr(db_module, "_get_migrations", lambda: migrations + [(current + 1, """
+    monkeypatch.setattr(
+        db_module,
+        "_get_migrations",
+        lambda: (
+            migrations
+            + [
+                (
+                    current + 1,
+                    """
         CREATE TABLE rolled_back(id INTEGER);
         CREATE TRIGGER incomplete AFTER INSERT ON rolled_back BEGIN SELECT 1;
-    """)])
+    """,
+                )
+            ]
+        ),
+    )
     with pytest.raises(sqlite3.OperationalError):
         db_module.MeshDB(path)
     conn = sqlite3.connect(path)
     try:
         assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == current
-        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'rolled_back'").fetchone() is None
+        assert (
+            conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'rolled_back'").fetchone()
+            is None
+        )
     finally:
         conn.close()

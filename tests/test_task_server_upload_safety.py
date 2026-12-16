@@ -4,11 +4,11 @@ The upload endpoint must never write outside its staging root: the client-suppli
 filename is a path segment and a `../../` name previously escaped `_STAGING_ROOT`
 (arbitrary file write on the gateway host). No network, no paid backend.
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
-
 
 TOKEN = "test-stage-token"
 
@@ -48,8 +48,7 @@ def test_stage_file_rejects_path_traversal(staging):
     endpoint returns 200 — what matters is that nothing lands outside the root.
     """
     client = TestClient(ts.app)
-    r = client.post("/files", headers=_auth(),
-                    files={"file": ("../../pwned.txt", b"PWNED")})
+    r = client.post("/files", headers=_auth(), files={"file": ("../../pwned.txt", b"PWNED")})
     assert r.status_code == 200
     body = r.json()
     assert "/" not in body["filename"] and "\\" not in body["filename"]
@@ -63,8 +62,7 @@ def test_stage_file_rejects_path_traversal(staging):
 
 def test_stage_file_sanitizes_hostile_chars(staging):
     client = TestClient(ts.app)
-    r = client.post("/files", headers=_auth(),
-                    files={"file": ("a/b\\c:d e?.txt", b"x")})
+    r = client.post("/files", headers=_auth(), files={"file": ("a/b\\c:d e?.txt", b"x")})
     assert r.status_code == 200
     body = r.json()
     assert body["filename"] == "a_b_c_d_e_.txt"

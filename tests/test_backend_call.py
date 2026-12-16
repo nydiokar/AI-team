@@ -10,12 +10,15 @@ def test_old_backend_signature_is_called_without_telemetry_keywords():
         calls.append(value)
         return "ok"
 
-    assert call_backend(
-        old_method,
-        "value",
-        telemetry_context=object(),
-        telemetry_sink=object(),
-    ) == "ok"
+    assert (
+        call_backend(
+            old_method,
+            "value",
+            telemetry_context=object(),
+            telemetry_sink=object(),
+        )
+        == "ok"
+    )
     assert calls == ["value"]
 
 
@@ -32,12 +35,15 @@ def test_new_backend_signature_receives_telemetry_keywords():
 
     context = object()
     sink = object()
-    assert call_backend(
-        new_method,
-        "value",
-        telemetry_context=context,
-        telemetry_sink=sink,
-    ) == "ok"
+    assert (
+        call_backend(
+            new_method,
+            "value",
+            telemetry_context=context,
+            telemetry_sink=sink,
+        )
+        == "ok"
+    )
     assert received == {
         "value": "value",
         "telemetry_context": context,

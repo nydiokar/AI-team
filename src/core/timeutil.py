@@ -17,9 +17,10 @@ The fix is one convention, enforced through one helper:
 as LOCAL — which is exactly what the old `session_store` writer meant — and
 returned tz-aware, so subtraction against a UTC-aware `now` never raises.
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 
 def now_iso() -> str:

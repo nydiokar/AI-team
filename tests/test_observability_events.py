@@ -7,6 +7,7 @@ byte-accurate offsets (multibyte/CRLF), rotation recovery, partial-line handling
 and the no-duplicate TOCTOU property. The HTTP-endpoint coverage now lives in
 tests/test_control_api.py.
 """
+
 import pytest
 
 from src.core import observability
@@ -53,9 +54,7 @@ def test_read_recent_events_recovers_after_rotation(events_file):
 
 
 def test_read_recent_events_skips_malformed(events_file):
-    events_file.write_text(
-        '{"event":"good"}\nnot json\n{"event":"good2"}\n', encoding="utf-8"
-    )
+    events_file.write_text('{"event":"good"}\nnot json\n{"event":"good2"}\n', encoding="utf-8")
     data = observability.read_recent_events()
     assert [e["event"] for e in data["events"]] == ["good", "good2"]
 
@@ -82,9 +81,7 @@ def test_offset_is_byte_accurate_with_multibyte_content(events_file):
 
 def test_offset_byte_accurate_with_crlf(events_file):
     """Regression: CRLF line endings broke text-mode tell()/seek() on Windows."""
-    events_file.write_bytes(
-        b'{"event":"a"}\r\n{"event":"b"}\r\n'
-    )
+    events_file.write_bytes(b'{"event":"a"}\r\n{"event":"b"}\r\n')
     first = observability.read_recent_events()
     assert [e["event"] for e in first["events"]] == ["a", "b"]
     off = first["offset"]
@@ -110,7 +107,7 @@ def test_partial_trailing_line_not_consumed(events_file):
     assert data["offset"] < full_size
     # Finish the partial line; the next poll picks it up exactly once.
     with events_file.open("ab") as f:
-        f.write(b'}\n')
+        f.write(b"}\n")
     delta = observability.read_recent_events(since_offset=data["offset"])
     assert [e["event"] for e in delta["events"]] == ["partial"]
 

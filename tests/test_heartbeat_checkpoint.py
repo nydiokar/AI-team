@@ -7,7 +7,7 @@ Covers the three pieces the checkpoint work adds on top of the keep-warm beat:
      budget (no automatic renewal), and CONCLUDE stops it.
 """
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 from src.control import db as db_mod
 from src.control.db import MeshDB, cache_heartbeat_max_beats_default
@@ -18,10 +18,10 @@ from src.orchestrator import (
     _select_cache_heartbeat_prompt,
 )
 
-
 # --------------------------------------------------------------------------- #
 # 1. Beat budget covers one backend turn-timeout window
 # --------------------------------------------------------------------------- #
+
 
 def test_budget_default_derives_from_turn_timeout(monkeypatch) -> None:
     monkeypatch.delenv("CACHE_HEARTBEAT_MAX_BEATS_DEFAULT", raising=False)
@@ -46,6 +46,7 @@ def test_budget_floored_at_six_for_tiny_timeout(monkeypatch) -> None:
 # --------------------------------------------------------------------------- #
 # 2. Prompt selection
 # --------------------------------------------------------------------------- #
+
 
 def test_enabled_selects_awareness_decision_and_keep_warm(monkeypatch) -> None:
     monkeypatch.setattr(db_mod, "cache_heartbeat_awareness_beat", lambda: 6)
@@ -76,12 +77,16 @@ def test_decision_prompt_mentions_no_infrastructure() -> None:
 # 3. Deliberate renewal (no automatic renewal)
 # --------------------------------------------------------------------------- #
 
+
 def _armed_hb(db: MeshDB, beat_count: int):
     """Arm an active controller and force its beat_count + a past expiry."""
     from datetime import timedelta
 
     hb = db.ensure_cache_heartbeat_owner(
-        "sess_hb", reason="manual", owner_type="operator", owner_id="op",
+        "sess_hb",
+        reason="manual",
+        owner_type="operator",
+        owner_id="op",
     )
     assert hb is not None
     past = (datetime.now(UTC) - timedelta(seconds=10)).isoformat()
@@ -99,8 +104,12 @@ def _armed_hb(db: MeshDB, beat_count: int):
 
 def _record(db: MeshDB, hb_id: str, output: str):
     db.record_cache_heartbeat_result(
-        hb_id, "task_beat", success=True, output=output,
-        cache_read_tokens=1000, cache_creation_tokens=0,
+        hb_id,
+        "task_beat",
+        success=True,
+        output=output,
+        cache_read_tokens=1000,
+        cache_creation_tokens=0,
     )
     return db.get_cache_heartbeat(hb_id)
 

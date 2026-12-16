@@ -1,4 +1,5 @@
 """Bounded watched-job snapshots; delivery metadata is stored in controller SQLite."""
+
 from __future__ import annotations
 
 from typing import Literal
@@ -37,12 +38,14 @@ def compact_job(job: dict[str, JsonValue]) -> JobCompletion:
     # register inputs were unbounded; an invalid owner becomes an explicit
     # unroutable/dead receipt, not a poisoned page or a fabricated recipient.
     owner = owner if isinstance(owner, str) and len(owner) <= 128 else None
-    return JobCompletion.model_validate({
-        **{key: job.get(key) for key in ("id", "status", "exit_code")},
-        "session_id": owner,
-        "node_id": str(job.get("node_id") or "")[:128],
-        "label": str(job.get("label") or job.get("id") or "")[:512],
-        "tail": str(job.get("tail") or "")[-1500:],
-        "notify": bool(job.get("notify")),
-        "notify_agent": bool(job.get("notify_agent")),
-    })
+    return JobCompletion.model_validate(
+        {
+            **{key: job.get(key) for key in ("id", "status", "exit_code")},
+            "session_id": owner,
+            "node_id": str(job.get("node_id") or "")[:128],
+            "label": str(job.get("label") or job.get("id") or "")[:512],
+            "tail": str(job.get("tail") or "")[-1500:],
+            "notify": bool(job.get("notify")),
+            "notify_agent": bool(job.get("notify_agent")),
+        }
+    )

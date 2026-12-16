@@ -18,6 +18,7 @@ transition set on the same Session object that is immediately saved with
 redundant save+reload for no behavioral gain. The count is pinned so a NEW inline
 mutation fails the test.
 """
+
 import re
 from pathlib import Path
 
@@ -36,7 +37,7 @@ INTERFACE_FILES = [
 # Direct lifecycle mutations no interface may perform (must go via SessionService).
 _FORBIDDEN = [
     re.compile(r"\.status\s*=\s*SessionStatus\."),
-    re.compile(r"\.model\s*=\s(?!=)"),           # `.model =` but not `==`
+    re.compile(r"\.model\s*=\s(?!=)"),  # `.model =` but not `==`
     re.compile(r"\.backend_session_id\s*=\s(?!=)"),
 ]
 
@@ -57,7 +58,9 @@ def test_control_api_has_no_direct_lifecycle_mutation():
         for i, line in enumerate(_lines(path), 1):
             if any(p.search(line) for p in _FORBIDDEN):
                 offenders.append(f"{path.name}:{i}: {line.strip()}")
-    assert not offenders, "Control API must not mutate session state directly:\n" + "\n".join(offenders)
+    assert not offenders, "Control API must not mutate session state directly:\n" + "\n".join(
+        offenders
+    )
 
 
 def test_telegram_only_inline_mutation_is_the_pinned_busy_dispatch():

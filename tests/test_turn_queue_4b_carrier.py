@@ -10,15 +10,12 @@ admission + scheduler + preparation on a bare orchestrator. The base
 guarded (they raise); fresh sessions boot a fake client via a subclass.
 """
 
-from functools import partial
-from tests.turn_control_helpers import session_turn, session_compaction
 import asyncio
-import json
 import threading
 import time
 import uuid
 from types import SimpleNamespace
-from typing import Any, List
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,12 +27,24 @@ from src.control import turn_scheduler as tsch
 from src.core.interfaces import CodingBackend
 from src.orchestrator import TaskOrchestrator
 from tests.test_turn_queue_carrier_integration import (  # noqa: F401  (fixtures)
-    NODE, _ClientHTTP, _row, _run_one, _seed_session_turn, _sess, _worker, db, real_claude,
+    NODE,
+    _ClientHTTP,
+    _row,
+    _run_one,
+    _seed_session_turn,
+    _sess,
+    _worker,
+    db,
+    real_claude,
 )
 from tests.test_turn_queue_carrier_recovery import _poll_once, _RecordingHTTP
 from tests.test_turn_queue_sdk_ownership import (
-    _FakeClient, _assistant, _emit_autonomous, _result,
+    _assistant,
+    _emit_autonomous,
+    _FakeClient,
+    _result,
 )
+from tests.turn_control_helpers import session_compaction, session_turn
 
 
 @pytest.fixture(autouse=True)
@@ -58,6 +67,7 @@ def _fresh_allowance(monkeypatch):
     this file's admissions never leak into other suites' capacity."""
     monkeypatch.setattr(ta, "ALLOWANCE", ta.SharedWaitingAllowance())
 
+
 def _wait(pred, timeout=5.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -70,9 +80,11 @@ def _wait(pred, timeout=5.0):
 def _interrupt_ends_turn(fake, text="interrupted", sid="n-x"):
     """Emulate the CLI: an interrupt ends the running turn with its own
     terminal (error) ResultMessage."""
+
     async def interrupt():
         fake.interrupts += 1
         fake.q.put_nowait(_result(text, sid=sid, is_error=True))
+
     fake.interrupt = interrupt
 
 
@@ -81,6 +93,7 @@ def _handle_control(w, action="cancel_managed"):
         rows = await w._fetch_pending()
         for r in [r for r in rows if r.get("action") == action]:
             await w._handle_task(r)
+
     asyncio.run(scenario())
 
 
@@ -114,14 +127,22 @@ def test_X01_cancel_interrupts_exactly_the_running_managed_turn(db, tmp_path, re
     assert "Stopped by you" in row["reply_text"]
     assert "backend error" not in row["reply_text"]
     assert "working" in row["reply_text"]
-    [ctl] = [r for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE action='cancel_managed'").fetchall()]
+    [ctl] = [
+        r
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE action='cancel_managed'")
+        .fetchall()
+    ]
     assert ctl["status"] == "completed" and "interrupt delivered" in (ctl["result"] or "")
     assert db.get_active_turn("sess-x") is None
     assert "t-x" not in w._managed_claims  # ownership released by the result exit
     # The control row is not a conversational turn: no session turn event.
-    assert db._conn().execute(
-        "SELECT COUNT(*) FROM task_events WHERE task_id = ?", (ctl["id"],)).fetchone()[0] == 0
+    assert (
+        db._conn()
+        .execute("SELECT COUNT(*) FROM task_events WHERE task_id = ?", (ctl["id"],))
+        .fetchone()[0]
+        == 0
+    )
 
 
 def test_X02_cancel_before_the_turn_began_is_armed_for_its_echo(db, tmp_path, real_claude):
@@ -147,7 +168,9 @@ def test_X02_cancel_before_the_turn_began_is_armed_for_its_echo(db, tmp_path, re
     assert _row(db, "t-y")["status"] == "cancelled"
 
 
-def test_X03_cancel_for_an_attempt_this_carrier_does_not_hold_interrupts_nothing(db, tmp_path, real_claude):
+def test_X03_cancel_for_an_attempt_this_carrier_does_not_hold_interrupts_nothing(
+    db, tmp_path, real_claude
+):
     fake = real_claude.fake
     http = _ClientHTTP(TestClient(ts.app))
     # [4e review F3] The attempt was claimed + started by a PREVIOUS registered
@@ -161,8 +184,12 @@ def test_X03_cancel_for_an_attempt_this_carrier_does_not_hold_interrupts_nothing
     assert _gateway_cancel("t-z") is True
     _handle_control(w)
     assert fake.interrupts == 0
-    [ctl] = [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE action='cancel_managed'").fetchall()]
+    [ctl] = [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE action='cancel_managed'")
+        .fetchall()
+    ]
     assert ctl["status"] == "completed" and "no live managed attempt" in ctl["result"]
     assert _row(db, "t-z")["status"] == "running"  # the Stage-3 recovery exits own it
 
@@ -170,8 +197,10 @@ def test_X03_cancel_for_an_attempt_this_carrier_does_not_hold_interrupts_nothing
 def test_X04_cancel_control_row_is_exempt_from_the_turn_capacity_gate(tmp_path):
     w = _worker(tmp_path, _RecordingHTTP(), managed=True)
     w.cfg.max_concurrent = 1
-    rows = [{"id": "turn-new", "action": "resume_session"},
-            {"id": "cancelm-1", "action": "cancel_managed", "session_id": "s"}]
+    rows = [
+        {"id": "turn-new", "action": "resume_session"},
+        {"id": "cancelm-1", "action": "cancel_managed", "session_id": "s"},
+    ]
     assert _poll_once(w, rows) == ["cancelm-1"]
 
 
@@ -189,9 +218,14 @@ def test_X05_cancel_managed_runs_outside_the_turn_slot(db, tmp_path):
         rows = await w._fetch_pending()
         [r] = [r for r in rows if r.get("action") == "cancel_managed"]
         await asyncio.wait_for(w._handle_task(r), 5)
+
     asyncio.run(scenario())
-    [ctl] = [dict(r) for r in db._conn().execute(
-        "SELECT * FROM mesh_tasks WHERE action='cancel_managed'").fetchall()]
+    [ctl] = [
+        dict(r)
+        for r in db._conn()
+        .execute("SELECT * FROM mesh_tasks WHERE action='cancel_managed'")
+        .fetchall()
+    ]
     assert ctl["status"] == "completed"
 
 
@@ -223,9 +257,9 @@ def pooled_claude(monkeypatch):
     """A REAL ClaudeCodeBackend on the REAL SDK driver pool: every process the
     driver would spawn is a real `_SDKSession` whose `start` (subclass) boots a
     fake client instead of the CLI."""
+    import src.core.test_guard as tg
     from src.backends import claude_driver as cd
     from src.backends.claude_code import ClaudeCodeBackend
-    import src.core.test_guard as tg
 
     monkeypatch.setattr(tg, "assert_live_calls_allowed", lambda name: None)
     script: dict = {}
@@ -255,8 +289,10 @@ def pooled_claude(monkeypatch):
                         await self._reader_task
                     except BaseException:  # noqa: BLE001
                         pass
+
                 loop.run_until_complete(boot())
                 loop.close()
+
             threading.Thread(target=run, daemon=True).start()
             assert self._ready.wait(3)
             booted.append(self)
@@ -265,8 +301,11 @@ def pooled_claude(monkeypatch):
     # A mis-attributed turn must fail fast (deadline ⇒ recovery), not hang.
     # Inject the short stall at the carrier's shared control constructor.
     import src.core.turn_liveness as _cc
+
     _orig_tc = _cc.turn_control
-    monkeypatch.setattr(_cc, "turn_control", lambda u, **kw: _orig_tc(u, **{"stall_override": 3.0, **kw}))
+    monkeypatch.setattr(
+        _cc, "turn_control", lambda u, **kw: _orig_tc(u, **{"stall_override": 3.0, **kw})
+    )
     backend = ClaudeCodeBackend("sdk")
     yield SimpleNamespace(backend=backend, script=script, booted=booted)
     for s in booted:
@@ -287,8 +326,13 @@ def _gateway(db):
     return o
 
 
-def test_K04_compaction_end_to_end_retires_quiescent_process_and_resumes(db, tmp_path, pooled_claude):
-    pooled_claude.script["first"] = [_assistant("hi", sid="native-1"), _result("done", sid="native-1")]
+def test_K04_compaction_end_to_end_retires_quiescent_process_and_resumes(
+    db, tmp_path, pooled_claude
+):
+    pooled_claude.script["first"] = [
+        _assistant("hi", sid="native-1"),
+        _result("done", sid="native-1"),
+    ]
     pooled_claude.script["/compact"] = [_result("", sid="native-2")]
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
@@ -302,8 +346,9 @@ def test_K04_compaction_end_to_end_retires_quiescent_process_and_resumes(db, tmp
     o = _gateway(db)
     acc = asyncio.run(o.compact_session("sess-k"))
     kid = acc.parsed_output["task_id"]
-    asyncio.run(tsch.run_scheduler_pass(db, o._prepare_managed_turn,
-                                        allowance=ta.SharedWaitingAllowance()))
+    asyncio.run(
+        tsch.run_scheduler_pass(db, o._prepare_managed_turn, allowance=ta.SharedWaitingAllowance())
+    )
     assert _row(db, kid)["status"] == "pending"
     _run_one(w, kid)
 
@@ -325,10 +370,23 @@ def test_K04b_compaction_after_carrier_restart_resumes_the_native_session(pooled
     from src.core.interfaces import Session, SessionStatus
 
     pooled_claude.script["/compact"] = [_result("", sid="native-9")]
-    s = Session(session_id="sess-r", backend="claude", repo_path="", status=SessionStatus.IDLE,
-                created_at="t", updated_at="t", backend_session_id="native-8")
-    own = tq.ManagedTurnOwnership(task_id="k", session_id="sess-r", node_id=NODE,
-                                  claim_token="tok", incarnation_id="inc", turn_uuid=str(uuid.uuid4()))
+    s = Session(
+        session_id="sess-r",
+        backend="claude",
+        repo_path="",
+        status=SessionStatus.IDLE,
+        created_at="t",
+        updated_at="t",
+        backend_session_id="native-8",
+    )
+    own = tq.ManagedTurnOwnership(
+        task_id="k",
+        session_id="sess-r",
+        node_id=NODE,
+        claim_token="tok",
+        incarnation_id="inc",
+        turn_uuid=str(uuid.uuid4()),
+    )
     res = session_compaction(pooled_claude.backend, s, own)
     assert res.success and res.backend_session_id == "native-9"
     [fresh] = pooled_claude.booted
@@ -338,17 +396,39 @@ def test_K04b_compaction_after_carrier_restart_resumes_the_native_session(pooled
 def test_K05_non_quiescent_process_refuses_compaction_without_interrupt(pooled_claude):
     from src.core.interfaces import Session, SessionStatus
 
-    pooled_claude.script["first"] = [_assistant("hi", sid="native-1"), _result("done", sid="native-1")]
+    pooled_claude.script["first"] = [
+        _assistant("hi", sid="native-1"),
+        _result("done", sid="native-1"),
+    ]
     backend = pooled_claude.backend
-    s = Session(session_id="sess-q", backend="claude", repo_path="", status=SessionStatus.IDLE,
-                created_at="t", updated_at="t", backend_session_id="native-1")
-    own = tq.ManagedTurnOwnership(task_id="a", session_id="sess-q", node_id=NODE,
-                                  claim_token="tok", incarnation_id="inc", turn_uuid=str(uuid.uuid4()))
+    s = Session(
+        session_id="sess-q",
+        backend="claude",
+        repo_path="",
+        status=SessionStatus.IDLE,
+        created_at="t",
+        updated_at="t",
+        backend_session_id="native-1",
+    )
+    own = tq.ManagedTurnOwnership(
+        task_id="a",
+        session_id="sess-q",
+        node_id=NODE,
+        claim_token="tok",
+        incarnation_id="inc",
+        turn_uuid=str(uuid.uuid4()),
+    )
     assert session_turn(backend, s, "first", own).success
     [first] = pooled_claude.booted
     first._bg_task_status["bg-1"] = "running"  # native background work in flight
-    own2 = tq.ManagedTurnOwnership(task_id="k", session_id="sess-q", node_id=NODE,
-                                   claim_token="tok2", incarnation_id="inc", turn_uuid=str(uuid.uuid4()))
+    own2 = tq.ManagedTurnOwnership(
+        task_id="k",
+        session_id="sess-q",
+        node_id=NODE,
+        claim_token="tok2",
+        incarnation_id="inc",
+        turn_uuid=str(uuid.uuid4()),
+    )
     res = session_compaction(backend, s, own2)
     assert not res.success and res.error_class == "managed_conflict"
     assert not first._closed and first.fake.interrupts == 0
@@ -360,15 +440,32 @@ def test_K05b_used_process_cannot_take_an_unechoed_local_command(pooled_claude):
     query is refused before anything is written."""
     from src.core.interfaces import Session, SessionStatus
 
-    pooled_claude.script["first"] = [_assistant("hi", sid="native-1"), _result("done", sid="native-1")]
+    pooled_claude.script["first"] = [
+        _assistant("hi", sid="native-1"),
+        _result("done", sid="native-1"),
+    ]
     backend = pooled_claude.backend
-    s = Session(session_id="sess-g", backend="claude", repo_path="", status=SessionStatus.IDLE,
-                created_at="t", updated_at="t", backend_session_id="native-1")
-    own = tq.ManagedTurnOwnership(task_id="a", session_id="sess-g", node_id=NODE,
-                                  claim_token="tok", incarnation_id="inc", turn_uuid=str(uuid.uuid4()))
+    s = Session(
+        session_id="sess-g",
+        backend="claude",
+        repo_path="",
+        status=SessionStatus.IDLE,
+        created_at="t",
+        updated_at="t",
+        backend_session_id="native-1",
+    )
+    own = tq.ManagedTurnOwnership(
+        task_id="a",
+        session_id="sess-g",
+        node_id=NODE,
+        claim_token="tok",
+        incarnation_id="inc",
+        turn_uuid=str(uuid.uuid4()),
+    )
     assert session_turn(backend, s, "first", own).success
     [first] = pooled_claude.booted
     from src.core.turn_liveness import turn_control
+
     with pytest.raises(tq.OwnershipConflictError):
         first.send("/compact", turn=turn_control("u-k05b", stall_override=3.0), local_command=True)
     assert first.fake.queries_sent == ["first"]
@@ -385,6 +482,7 @@ def test_K06_backends_without_a_managed_compaction_path_fail_closed():
     fake = SimpleNamespace()
     with pytest.raises(tq.ManagedUnsupportedError):
         from src.core.turn_liveness import turn_control
+
         CodingBackend.compact_session(fake, None, turn=turn_control("u"))
     assert CodingBackend.forget_turn(fake, None, "u") is False
 
@@ -409,17 +507,23 @@ def test_R01_cancel_in_boot_window_is_armed_and_the_turn_never_runs(db, tmp_path
 
     real_claude.backend.resume_session = gated
     original_create = real_claude.backend.create_session
+
     def gated_create(*a, **k):
         assert gate.wait(10)
         return original_create(*a, **k)
+
     real_claude.backend.create_session = gated_create
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
     w._backends = {"claude": real_claude.backend}
     _seed_session_turn(db, "t-p", "sess-p", "slow boot")
     th = threading.Thread(target=_run_one, args=(w, "t-p"), daemon=True)
     th.start()
-    assert _wait(lambda: _row(db, "t-p")["status"] == "running"
-                 and (w._managed_claims.get("t-p") or {}).get("turn_uuid"))
+    assert _wait(
+        lambda: (
+            _row(db, "t-p")["status"] == "running"
+            and (w._managed_claims.get("t-p") or {}).get("turn_uuid")
+        )
+    )
     assert _gateway_cancel("t-p") is True
     _handle_control(w)
     gate.set()
@@ -450,6 +554,7 @@ def test_R02_cancel_before_the_turn_uuid_exists_is_caught_pre_invoke(db, tmp_pat
         [ctl] = [r for r in rows if r.get("action") == "cancel_managed"]
         await w._handle_cancel_managed(ctl)
         return out
+
     w._claim_and_start_managed = start_then_cancel
     _run_one(w, "t-q")
     assert _row(db, "t-q")["status"] == "cancelled"

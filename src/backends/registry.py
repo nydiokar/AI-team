@@ -1,11 +1,13 @@
 from __future__ import annotations
-from typing import Dict, Tuple
-from collections.abc import Callable, Iterable, Mapping
+
 import logging
+from collections.abc import Callable, Iterable, Mapping
 
 from src.core.interfaces import CodingBackend
+
 from .claude_code import ClaudeCodeBackend
-from .codex_native import CodexBackend, runtime_available as codex_runtime_available
+from .codex_native import CodexBackend
+from .codex_native import runtime_available as codex_runtime_available
 from .opencode import OpenCodeServerBackend
 
 DEFAULT_BACKEND = "claude"
@@ -15,8 +17,8 @@ DEFAULT_BACKEND = "claude"
 # the operator on 2026-10-02 and its class deleted; nodes no longer advertise
 # it. OpenCode sessions use ``opencode-server``.
 _FACTORIES: dict[str, Callable[[], CodingBackend]] = {
-    "claude":          ClaudeCodeBackend,
-    "codex":           CodexBackend,
+    "claude": ClaudeCodeBackend,
+    "codex": CodexBackend,
     "opencode-server": OpenCodeServerBackend,
 }
 
@@ -59,7 +61,8 @@ def is_valid_backend(name: str) -> bool:
 
 
 def available_session_backends(
-    names: Iterable[str], backends: Mapping[str, CodingBackend],
+    names: Iterable[str],
+    backends: Mapping[str, CodingBackend],
 ) -> tuple[str, ...]:
     """Installed adapters whose runtime can honor the common turn contract.
 
@@ -67,8 +70,10 @@ def available_session_backends(
     adapters validate their runtime at construction or native session boot.
     """
     return tuple(
-        name for name in names
-        if name in _FACTORIES and backends.get(name) is not None
+        name
+        for name in names
+        if name in _FACTORIES
+        and backends.get(name) is not None
         and (name != "codex" or _codex_runtime_ready())
     )
 
@@ -78,6 +83,7 @@ def _codex_runtime_ready() -> bool:
         return codex_runtime_available()
     except Exception:
         logging.getLogger(__name__).warning(
-            "event=backend_runtime_probe_failed backend=codex", exc_info=True,
+            "event=backend_runtime_probe_failed backend=codex",
+            exc_info=True,
         )
         return False

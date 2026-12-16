@@ -4,9 +4,11 @@ file-backed ``MeshDB`` as ``get_db()``, REAL bound orchestrator methods on a
 bare instance, the REAL control API app, the REAL task server + carrier. No
 CLI / network (autouse spawn guard).
 """
+
 import asyncio
 import itertools
 import types
+from datetime import UTC
 
 import pytest
 
@@ -15,9 +17,12 @@ from src.control import turn_queue as tq
 from src.core.interfaces import Session, SessionStatus
 from src.services.session_service import SessionService
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _client, _managed_rows, _no_cli_spawn, _setup,
+    NOW,
+    _client,
+    _managed_rows,
+    _no_cli_spawn,
+    _setup,
 )
-from datetime import UTC
 
 
 @pytest.fixture(autouse=True)
@@ -32,14 +37,24 @@ def _manager_orch(tmp_path, monkeypatch, machine):
     """Born-managed Manager sessions (``mgr-1``, ``mgr-2`` …) created by a REAL
     SessionService whose close path is the orchestrator's managed close."""
     db, o = _setup(tmp_path, monkeypatch, enroll=False)
-    svc = SessionService(o.session_store, remote_close_dispatcher=o._dispatch_remote_close,
-                         managed_close=o._close_managed_session)
+    svc = SessionService(
+        o.session_store,
+        remote_close_dispatcher=o._dispatch_remote_close,
+        managed_close=o._close_managed_session,
+    )
     ids = itertools.count(1)
 
     def create_session(**kw):
         sid = f"mgr-{next(ids)}"
-        s = Session(session_id=sid, backend=kw.get("backend") or "claude", repo_path=kw["repo_path"],
-                    status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW, machine_id=machine)
+        s = Session(
+            session_id=sid,
+            backend=kw.get("backend") or "claude",
+            repo_path=kw["repo_path"],
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=machine,
+        )
         db.upsert_session(s)
         db.enroll_session(sid)
         return types.SimpleNamespace(ok=True, session=o.session_store.get(sid))
@@ -50,16 +65,24 @@ def _manager_orch(tmp_path, monkeypatch, machine):
 
 
 def _cases(db):
-    return [dict(r) for r in db._conn().execute("SELECT flow_run_id, status FROM flow_runs").fetchall()]
+    return [
+        dict(r) for r in db._conn().execute("SELECT flow_run_id, status FROM flow_runs").fetchall()
+    ]
 
 
 def _open_sessions(db):
-    return [r["session_id"] for r in db._conn().execute(
-        "SELECT session_id, status FROM sessions WHERE session_id LIKE 'mgr-%'").fetchall()
-        if r["status"] != SessionStatus.CLOSED.value]
+    return [
+        r["session_id"]
+        for r in db._conn()
+        .execute("SELECT session_id, status FROM sessions WHERE session_id LIKE 'mgr-%'")
+        .fetchall()
+        if r["status"] != SessionStatus.CLOSED.value
+    ]
 
 
-def test_F2_unregistered_carrier_refuses_before_any_case_and_leaves_no_open_session(tmp_path, monkeypatch):
+def test_F2_unregistered_carrier_refuses_before_any_case_and_leaves_no_open_session(
+    tmp_path, monkeypatch
+):
     db, o = _manager_orch(tmp_path, monkeypatch, machine="ghost")
     with pytest.raises(tq.CarrierUnavailableError):
         asyncio.run(o.invoke_manager("ship X", repo_path="/tmp/repo", node_id="ghost"))
@@ -68,7 +91,9 @@ def test_F2_unregistered_carrier_refuses_before_any_case_and_leaves_no_open_sess
     assert _managed_rows(db) == []
 
 
-def test_F2_turn_queue_refusal_after_case_opened_cancels_the_case_and_closes_the_session(tmp_path, monkeypatch):
+def test_F2_turn_queue_refusal_after_case_opened_cancels_the_case_and_closes_the_session(
+    tmp_path, monkeypatch
+):
     db, o = _manager_orch(tmp_path, monkeypatch, machine="worker-a")
 
     async def refused(**_kw):
@@ -82,7 +107,9 @@ def test_F2_turn_queue_refusal_after_case_opened_cancels_the_case_and_closes_the
     assert _open_sessions(db) == []
 
 
-def test_F2_api_manager_maps_refusal_to_structured_503_and_retries_never_multiply(tmp_path, monkeypatch):
+def test_F2_api_manager_maps_refusal_to_structured_503_and_retries_never_multiply(
+    tmp_path, monkeypatch
+):
     db, o = _manager_orch(tmp_path, monkeypatch, machine="ghost")
     client = _client(monkeypatch, o)
     headers = {"Authorization": "Bearer tok", "Idempotency-Key": "inv-1"}
@@ -117,8 +144,12 @@ class _CodeHTTP:
         return {"status": "deleted"}
 
 
-@pytest.mark.parametrize("code, error_class", [(404, "staged_file_missing"), (503, "managed_conflict")])
-def test_F4_missing_staged_file_is_terminal_transient_error_still_requeues(tmp_path, code, error_class):
+@pytest.mark.parametrize(
+    "code, error_class", [(404, "staged_file_missing"), (503, "managed_conflict")]
+)
+def test_F4_missing_staged_file_is_terminal_transient_error_still_requeues(
+    tmp_path, code, error_class
+):
     from src.worker import agent as agent_mod
     from tests.test_turn_queue_precutover import STAGED, _staged_row, _StagedBackend
 
@@ -127,7 +158,9 @@ def test_F4_missing_staged_file_is_terminal_transient_error_still_requeues(tmp_p
     b = _StagedBackend(repo)
     http = _CodeHTTP(code)
     own = tq.ManagedTurnOwnership(task_id="t-1", session_id="s", node_id="n", claim_token="tok")
-    out = asyncio.run(agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own))
+    out = asyncio.run(
+        agent_mod._execute_task(_staged_row(repo), {"claude": b}, http, ownership=own)
+    )
     assert b.seen == [] and out["success"] is False
     assert out["error_class"] == error_class
     assert STAGED["file_id"] in out["errors"][0]
@@ -167,15 +200,31 @@ def test_F4_missing_staged_file_through_real_carrier_fails_the_turn_visibly(tmp_
     repo.mkdir()
     b = _StagedBackend(repo)
     w._backends = {"claude": b}
-    mdb.upsert_session(Session(session_id="sess-1", backend="claude", repo_path=str(repo),
-                               status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW,
-                               machine_id=NODE, backend_session_id="n"))
+    mdb.upsert_session(
+        Session(
+            session_id="sess-1",
+            backend="claude",
+            repo_path=str(repo),
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+            backend_session_id="n",
+        )
+    )
     mdb.enroll_session("sess-1")
     payload = _staged_row(repo)["payload"]
     payload["task_id"] = "t-1"
-    mdb.enqueue_turn(task_id="t-1", session_id="sess-1", backend="claude",
-                     action="resume_session", payload=payload, turn_source="human",
-                     turn_kind="instruction", machine_id=NODE)
+    mdb.enqueue_turn(
+        task_id="t-1",
+        session_id="sess-1",
+        backend="claude",
+        action="resume_session",
+        payload=payload,
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
+    )
     mdb.activate_turn("t-1")
 
     async def scenario():
@@ -224,13 +273,20 @@ def _offline_admitted(tmp_path, monkeypatch):
 def _carrier_info(node="worker-a"):
     from src.control.node_registry import NodeCapabilities, NodeInfo
 
-    return NodeInfo(node_id=node, tailscale_ip="", api_port=9001,
-                    capabilities=NodeCapabilities(backends=["claude"], max_concurrent=2,
-                                                  queue_protocols=[1], managed_backends=["claude"]),
-                    incarnation_id="inc-1")
+    return NodeInfo(
+        node_id=node,
+        tailscale_ip="",
+        api_port=9001,
+        capabilities=NodeCapabilities(
+            backends=["claude"], max_concurrent=2, queue_protocols=[1], managed_backends=["claude"]
+        ),
+        incarnation_id="inc-1",
+    )
 
 
-def test_F6_carrier_registration_releases_offline_holds_and_hints_the_scheduler(tmp_path, monkeypatch):
+def test_F6_carrier_registration_releases_offline_holds_and_hints_the_scheduler(
+    tmp_path, monkeypatch
+):
     from tests.test_turn_queue_precutover import _pass
 
     db, o, tid, spy, reg = _offline_admitted(tmp_path, monkeypatch)
@@ -249,7 +305,7 @@ def test_F6_heartbeat_back_online_releases_holds_steady_heartbeat_does_not(tmp_p
     assert db.get_task(tid)["blocked_until"] is not None
     reg._nodes["worker-a"] = _carrier_info()
     reg._nodes["worker-a"].status = "online"
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     reg._nodes["worker-a"].last_heartbeat = datetime.now(tz=UTC)
     hints = spy.hints
@@ -265,7 +321,8 @@ def test_F6_heartbeat_back_online_releases_holds_steady_heartbeat_does_not(tmp_p
 # while its managed turn runs, end to end (real task server + carrier)
 # --------------------------------------------------------------------------- #
 def test_file_only_delivery_during_a_running_managed_turn_leaves_the_turn_and_session_truthful(
-        tmp_path, monkeypatch):
+    tmp_path, monkeypatch
+):
     import threading
 
     from fastapi.testclient import TestClient
@@ -299,28 +356,49 @@ def test_file_only_delivery_during_a_running_managed_turn_leaves_the_turn_and_se
     started, release = threading.Event(), threading.Event()
 
     class _Blocking:
-
         def is_quiescent(self, session) -> bool:
             return True
 
         def resume_session(self, session, prompt, *, turn, **_k):
             started.set()
             assert release.wait(10)
-            return ExecutionResult(success=True, output="managed reply", errors=[], backend_session_id="n")
+            return ExecutionResult(
+                success=True, output="managed reply", errors=[], backend_session_id="n"
+            )
 
     w = _worker(tmp_path, _HTTP(TestClient(tsrv.app)))
     w._backends = {"claude": _Blocking()}
     repo = tmp_path / "repo"
     repo.mkdir()
-    mdb.upsert_session(Session(session_id="sess-1", backend="claude", repo_path=str(repo),
-                               status=SessionStatus.IDLE, created_at=NOW, updated_at=NOW,
-                               machine_id=NODE, backend_session_id="n"))
+    mdb.upsert_session(
+        Session(
+            session_id="sess-1",
+            backend="claude",
+            repo_path=str(repo),
+            status=SessionStatus.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id=NODE,
+            backend_session_id="n",
+        )
+    )
     mdb.enroll_session("sess-1")
-    session_payload = {"session_id": "sess-1", "backend": "claude", "backend_session_id": "n",
-                       "repo_path": str(repo)}
-    mdb.enqueue_turn(task_id="t-1", session_id="sess-1", backend="claude", action="resume_session",
-                     payload={"task_id": "t-1", "prompt": "work", "session": session_payload},
-                     turn_source="human", turn_kind="instruction", machine_id=NODE)
+    session_payload = {
+        "session_id": "sess-1",
+        "backend": "claude",
+        "backend_session_id": "n",
+        "repo_path": str(repo),
+    }
+    mdb.enqueue_turn(
+        task_id="t-1",
+        session_id="sess-1",
+        backend="claude",
+        action="resume_session",
+        payload={"task_id": "t-1", "prompt": "work", "session": session_payload},
+        turn_source="human",
+        turn_kind="instruction",
+        machine_id=NODE,
+    )
     mdb.activate_turn("t-1")
     before = mdb.get_session("sess-1")
 
@@ -334,12 +412,24 @@ def test_file_only_delivery_during_a_running_managed_turn_leaves_the_turn_and_se
             await asyncio.sleep(0.01)
         # The file-only delivery (the shape _deliver_staged_file_control enqueues).
         fid = f"fetch-staged-{STAGED['file_id']}"
-        mdb.enqueue_task(task_id=fid, session_id="sess-1", machine_id=NODE, backend="claude",
-                         action="fetch_staged_file", payload={
-                             "prompt": "", "task_id": fid, "action": "fetch_staged_file",
-                             "metadata": {"session_id": "sess-1", "task_type": "fetch_staged_file",
-                                          "staged_file": dict(STAGED)},
-                             "session": session_payload})
+        mdb.enqueue_task(
+            task_id=fid,
+            session_id="sess-1",
+            machine_id=NODE,
+            backend="claude",
+            action="fetch_staged_file",
+            payload={
+                "prompt": "",
+                "task_id": fid,
+                "action": "fetch_staged_file",
+                "metadata": {
+                    "session_id": "sess-1",
+                    "task_type": "fetch_staged_file",
+                    "staged_file": dict(STAGED),
+                },
+                "session": session_payload,
+            },
+        )
         rows = [r for r in await w._fetch_pending() if r["id"] == fid]
         assert rows, "the control row is claimable while the managed turn runs"
         await w._handle_task(rows[0])
@@ -348,7 +438,9 @@ def test_file_only_delivery_during_a_running_managed_turn_leaves_the_turn_and_se
         assert not stage.exists(), "file-only delivery spends the staged copy"
         # The managed turn is undisturbed and the carrier still knows the session is busy.
         assert mdb.get_task("t-1")["status"] == "running"
-        assert "sess-1" in w._inflight_sessions, "a control row must not clear the turn's in-flight mark"
+        assert "sess-1" in w._inflight_sessions, (
+            "a control row must not clear the turn's in-flight mark"
+        )
         release.set()
         await turn
 

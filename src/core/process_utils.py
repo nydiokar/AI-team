@@ -10,9 +10,8 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
-from typing import Optional
 from collections.abc import Iterable
+from pathlib import Path
 
 try:
     import psutil
@@ -140,9 +139,8 @@ def process_matches_entrypoint(
         except Exception:
             proc_cwd = ""
 
-        return (
-            any("main.py" in part or main_path in part for part in cmdline)
-            and (proc_cwd == root_path or any(root_path in part for part in cmdline))
+        return any("main.py" in part or main_path in part for part in cmdline) and (
+            proc_cwd == root_path or any(root_path in part for part in cmdline)
         )
     except Exception:
         return False
@@ -422,7 +420,9 @@ def process_gone_proof(recorded: dict) -> dict | None:
         ticks = _read_starttime_ticks(pid)
         if ticks is None:
             return None
-        return {"pid": pid, "observed": "pid_reused"} if ticks != recorded["starttime_ticks"] else None
+        return (
+            {"pid": pid, "observed": "pid_reused"} if ticks != recorded["starttime_ticks"] else None
+        )
     if recorded.get("create_time") is None or psutil is None:
         return None
     try:
@@ -433,6 +433,8 @@ def process_gone_proof(recorded: dict) -> dict | None:
         return {"pid": pid, "observed": "absent"}
     except Exception:
         return None
-    if abs(float(ct) - float(recorded["create_time"])) > _CREATE_TIME_TOLERANCE_SEC and cmd != recorded.get("cmdline"):
+    if abs(
+        float(ct) - float(recorded["create_time"])
+    ) > _CREATE_TIME_TOLERANCE_SEC and cmd != recorded.get("cmdline"):
         return {"pid": pid, "observed": "pid_reused"}
     return None

@@ -18,6 +18,7 @@ A104 Phase 5 (the pre-inbox token finalizer is deleted): Q15 (finalizer CAS
 fenced to the linked turn) is deleted with it; the settlement fence is now the
 inbox's ``delivery_turn_id``-conditioned transitions (test_agent_inbox IB08).
 """
+
 import asyncio
 
 import pytest
@@ -26,11 +27,17 @@ from src.control import agent_inbox as ib
 from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control.db import continuation_task_id
-from src.core.interfaces import Session, SessionStatus as SS
+from src.core.interfaces import Session
+from src.core.interfaces import SessionStatus as SS
 from tests.inbox_seed import seed_child, seed_finished_child
 from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
-    NOW, _managed_rows, _no_cli_spawn, _setup, _submit, _sess,
+    NOW,
+    _managed_rows,
+    _no_cli_spawn,
+    _sess,
+    _setup,
+    _submit,
 )
 
 
@@ -68,8 +75,7 @@ def _inbox_case(db, *, finished=("w1",), requester="sess-1"):
     """[A104] A Case whose Manager has one completion waiting in its agent inbox
     per task in ``finished`` (children it requested, driven terminal through the
     real terminal seam)."""
-    cid = db.open_case("ship X", "sess-1", role="manager",
-                       completion_criteria='{"round_cap": 5}')
+    cid = db.open_case("ship X", "sess-1", role="manager", completion_criteria='{"round_cap": 5}')
     for t in finished:
         seed_finished_child(db, cid, t, requester=requester)
     return cid
@@ -89,14 +95,18 @@ def _complete(db, tid, *, status="completed"):
 
 
 def _msg_states(db):
-    return {r["about_task_id"]: r["state"] for r in db._conn().execute(
-        "SELECT about_task_id, state FROM agent_inbox").fetchall()}
+    return {
+        r["about_task_id"]: r["state"]
+        for r in db._conn().execute("SELECT about_task_id, state FROM agent_inbox").fetchall()
+    }
 
 
 def _expire_backoff(db):
     with db._write() as conn:
-        conn.execute("UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
-                     "WHERE state = 'pending'")
+        conn.execute(
+            "UPDATE agent_inbox SET next_attempt_at = '1970-01-01T00:00:00+00:00' "
+            "WHERE state = 'pending'"
+        )
 
 
 def _expected_wake_id(db, sid="sess-1"):
@@ -136,14 +146,20 @@ def test_Q01_busy_manager_gets_one_durable_continuation_queued_behind(tmp_path, 
     # the active turn is untouched: no cancel, no interrupt control row
     active = db.get_task(t)
     assert active["status"] == "running" and not active["cancel_token"]
-    assert not db._conn().execute(
-        "SELECT 1 FROM mesh_tasks WHERE action = 'cancel_managed'").fetchone()
+    assert (
+        not db._conn()
+        .execute("SELECT 1 FROM mesh_tasks WHERE action = 'cancel_managed'")
+        .fetchone()
+    )
     # coalesced: further ticks never mint a second turn — and never even open
     # an admission txn (the in-flight delivery short-circuits them)
     real_enqueue = type(db).enqueue_turn
     admissions = []
-    monkeypatch.setattr(type(db), "enqueue_turn",
-                        lambda self, *a, **k: admissions.append(k) or real_enqueue(self, *a, **k))
+    monkeypatch.setattr(
+        type(db),
+        "enqueue_turn",
+        lambda self, *a, **k: admissions.append(k) or real_enqueue(self, *a, **k),
+    )
     assert _tick(o, db, cid) == 0 and _tick(o, db, cid) == 0
     assert admissions == []
     assert len(_cont_rows(db)) == 1
@@ -155,6 +171,7 @@ def test_Q01b_concurrent_ticks_collapse_to_one_turn(tmp_path, monkeypatch):
 
     async def both():
         return await asyncio.gather(o._continue_case_once(db, cid), o._continue_case_once(db, cid))
+
     assert sum(asyncio.run(both())) == 1
     assert len(_cont_rows(db)) == 1
     (m,) = db.pending_for("sess-1").messages
@@ -175,6 +192,7 @@ def test_Q02_crash_between_token_write_and_admission_replays_same_id(tmp_path, m
 
     def crash(self, *a, **k):
         raise RuntimeError("process died before admission (injected)")
+
     monkeypatch.setattr(type(db), "enqueue_turn", crash)
     with pytest.raises(RuntimeError):
         _tick(o, db, cid)
@@ -199,6 +217,7 @@ def test_Q02b_crash_after_admission_commit_never_mints_a_second_turn(tmp_path, m
         if name == "case_continuation_delivered":
             raise RuntimeError("process died after the admission commit (injected)")
         return real_emit(name, task, data)
+
     o._emit_event = die
     with pytest.raises(RuntimeError):
         _tick(o, db, cid)
@@ -237,8 +256,11 @@ def test_Q03_completed_wake_finalized_after_restart_counts_one_round(tmp_path, m
     assert db.inbox_rounds_used(cid) == 1
     assert db.pending_for("sess-1").messages == []
     # exactly once: no legacy token exists to finalize, ticks admit nothing
-    assert not db._conn().execute(
-        "SELECT 1 FROM mesh_tasks WHERE action = 'manager_continuation'").fetchone()
+    assert (
+        not db._conn()
+        .execute("SELECT 1 FROM mesh_tasks WHERE action = 'manager_continuation'")
+        .fetchone()
+    )
     assert _tick(o2, db, cid) == 0
     assert db.inbox_rounds_used(cid) == 1
     assert len(_cont_rows(db)) == 1
@@ -260,7 +282,9 @@ def test_Q04_failed_wake_returns_its_messages_with_backoff(tmp_path, monkeypatch
     assert [r["id"] for r in _cont_rows(db)][0] == c and len(_cont_rows(db)) == 2
 
 
-def test_Q05_operator_stopped_wake_rearms_without_a_round_and_respects_the_hold(tmp_path, monkeypatch):
+def test_Q05_operator_stopped_wake_rearms_without_a_round_and_respects_the_hold(
+    tmp_path, monkeypatch
+):
     db, o = _env(tmp_path, monkeypatch)
     cid = _inbox_case(db)
     assert _tick(o, db, cid) == 1
@@ -324,20 +348,42 @@ def test_Q07_interrupt_withdraws_queued_automation_but_keeps_human_work(tmp_path
     human = _submit(o, operation_id="op-human")  # attaches to the Manager's Case
     assert db.get_task(human)["flow_run_id"] == cid
     # a worker session with a queued automation dispatch joined to the Case
-    db.upsert_session(Session(session_id="sess-2", backend="claude", repo_path="/tmp/repo",
-                              status=SS.IDLE, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="sess-2",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session("sess-2")
-    w = _submit(o, session_id="sess-2", source="automation_session",
-                join_case_id=cid, operation_id="op-dispatch")
+    w = _submit(
+        o,
+        session_id="sess-2",
+        source="automation_session",
+        join_case_id=cid,
+        operation_id="op-dispatch",
+    )
     assert db.get_task(w)["turn_source"] == "system" and db.get_task(w)["flow_run_id"] == cid
     # a runtime-principal (non-automation) system turn joined to the same Case
-    db.upsert_session(Session(session_id="sess-3", backend="claude", repo_path="/tmp/repo",
-                              status=SS.IDLE, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="sess-3",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.IDLE,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session("sess-3")
-    runtime = _submit(o, session_id="sess-3", source="runtime", join_case_id=cid,
-                      operation_id="op-runtime")
+    runtime = _submit(
+        o, session_id="sess-3", source="runtime", join_case_id=cid, operation_id="op-runtime"
+    )
     assert db.get_task(runtime)["turn_source"] == "system"
     assert db.get_task(runtime)["flow_run_id"] == cid
     out = asyncio.run(o.interrupt_case(cid))  # REAL kill path
@@ -370,9 +416,13 @@ def test_Q07b_closed_case_withdraws_the_queued_wake(tmp_path, monkeypatch):
     assert res.withdrawn == 1 and db.get_task(c)["status"] == "withdrawn"
     # A104: the Case-status check runs before the carried-message check, so the
     # withdrawal is audited as the close; the close also killed the message.
-    assert any("scheduler:obsolete:case_closed" == str(a.get("actor")) for a in db.get_turn_revisions(c))
-    assert db._conn().execute("SELECT state, last_error FROM agent_inbox").fetchone()[:] \
-        == ("dead", "case_closed")
+    assert any(
+        "scheduler:obsolete:case_closed" == str(a.get("actor")) for a in db.get_turn_revisions(c)
+    )
+    assert db._conn().execute("SELECT state, last_error FROM agent_inbox").fetchone()[:] == (
+        "dead",
+        "case_closed",
+    )
     assert _tick(o, db, cid) == 0 and len(_cont_rows(db)) == 1
 
 
@@ -382,9 +432,17 @@ def test_Q08_manager_rebinding_withdraws_the_stale_wake(tmp_path, monkeypatch):
     t = _running_operator_turn(db, o)
     assert _tick(o, db, cid) == 1
     c = _cont_rows(db)[0]["id"]
-    db.upsert_session(Session(session_id="sess-9", backend="claude", repo_path="/tmp/repo",
-                              status=SS.AWAITING_INPUT, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="sess-9",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.AWAITING_INPUT,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.create_flow_link(cid, "session", "sess-9", "manager", created_by="system")
     assert db.case_manager_session_id(cid) == "sess-9"
     tok = db.get_task(t)["claim_token"]
@@ -414,32 +472,60 @@ def test_Q10_link_failure_rolls_the_admission_back(tmp_path, monkeypatch):
     db, _o = _env(tmp_path, monkeypatch)
     _inbox_case(db)
     (m,) = db.pending_for("sess-1").messages
-    first = db.enqueue_turn(session_id="sess-1", body="wake", turn_kind="continuation",
-                            operation_id="wake-a", inbox_message_ids=[m.message_id],
-                            require_enrolled=True)
+    first = db.enqueue_turn(
+        session_id="sess-1",
+        body="wake",
+        turn_kind="continuation",
+        operation_id="wake-a",
+        inbox_message_ids=[m.message_id],
+        require_enrolled=True,
+    )
     with pytest.raises(tq.OwnershipConflictError):
-        db.enqueue_turn(session_id="sess-1", body="wake", turn_kind="continuation",
-                        operation_id="wake-b", inbox_message_ids=[m.message_id],
-                        require_enrolled=True)
+        db.enqueue_turn(
+            session_id="sess-1",
+            body="wake",
+            turn_kind="continuation",
+            operation_id="wake-b",
+            inbox_message_ids=[m.message_id],
+            require_enrolled=True,
+        )
     assert [r["id"] for r in _cont_rows(db)] == [str(first)]
     (m,) = db.pending_for("sess-1").messages
     assert (m.state, m.delivery_turn_id, m.attempts) == ("delivered", str(first), 1)
     # producer-token link: a finalized token refuses the link ⇒ nothing admitted
-    db.enqueue_task("cont:x:1", session_id=None, machine_id="__manager_continuation__",
-                    backend="claude", action="manager_continuation", payload={})
+    db.enqueue_task(
+        "cont:x:1",
+        session_id=None,
+        machine_id="__manager_continuation__",
+        backend="claude",
+        action="manager_continuation",
+        payload={},
+    )
     with db._write() as conn:
         conn.execute("UPDATE mesh_tasks SET status = 'completed' WHERE id = 'cont:x:1'")
     with pytest.raises(tq.OwnershipConflictError):
-        db.enqueue_turn(session_id="sess-1", body="wake", turn_kind="continuation",
-                        operation_id="cont:x:1#1", producer_token="cont:x:1",
-                        require_enrolled=True)
+        db.enqueue_turn(
+            session_id="sess-1",
+            body="wake",
+            turn_kind="continuation",
+            operation_id="cont:x:1#1",
+            producer_token="cont:x:1",
+            require_enrolled=True,
+        )
     with pytest.raises(tq.TurnNotFoundError):
-        db.enqueue_turn(session_id="sess-1", body="wake", operation_id="k2",
-                        producer_token="cont:missing:1", require_enrolled=True)
+        db.enqueue_turn(
+            session_id="sess-1",
+            body="wake",
+            operation_id="k2",
+            producer_token="cont:missing:1",
+            require_enrolled=True,
+        )
     assert [r["id"] for r in _managed_rows(db) if r["id"] != "w1"] == [str(first)]
 
 
-def test_Q11_inbox_wake_writes_no_token_and_is_invisible_to_the_stale_claim_reaper(tmp_path, monkeypatch):
+def test_Q11_inbox_wake_writes_no_token_and_is_invisible_to_the_stale_claim_reaper(
+    tmp_path, monkeypatch
+):
     """A104: the wake is a protocol-1 managed turn; no protocol-0 ``cont:`` token
     is written, so the legacy stale-claim reaper has nothing to re-offer."""
     db, o = _env(tmp_path, monkeypatch)
@@ -448,8 +534,11 @@ def test_Q11_inbox_wake_writes_no_token_and_is_invisible_to_the_stale_claim_reap
     c = _cont_rows(db)[0]["id"]
     stale = [r["id"] for r in db.list_stale_claims(lease_sec=-1)]
     assert c not in stale and continuation_task_id(cid, 1) not in stale
-    assert not db._conn().execute(
-        "SELECT 1 FROM mesh_tasks WHERE action = 'manager_continuation'").fetchone()
+    assert (
+        not db._conn()
+        .execute("SELECT 1 FROM mesh_tasks WHERE action = 'manager_continuation'")
+        .fetchone()
+    )
 
 
 def test_Q12_reconcile_and_link_lookup_use_the_partial_index(tmp_path, monkeypatch):
@@ -460,14 +549,23 @@ def test_Q12_reconcile_and_link_lookup_use_the_partial_index(tmp_path, monkeypat
     db, _o = _env(tmp_path, monkeypatch)
 
     def plan(sql, args):
-        return " ".join(str(tuple(r)) for r in db._conn().execute("EXPLAIN QUERY PLAN " + sql, args).fetchall())
+        return " ".join(
+            str(tuple(r)) for r in db._conn().execute("EXPLAIN QUERY PLAN " + sql, args).fetchall()
+        )
+
     pending = plan(ib.PENDING_SQL, ("sess-1", None, None, ib.PENDING_LIMIT))
     assert "idx_agent_inbox_pending" in pending and "SCAN agent_inbox" not in pending
-    settle = plan("SELECT message_id, attempts FROM agent_inbox "
-                  "WHERE delivery_turn_id = ? AND state = 'delivered' ORDER BY message_id", ("wake_x",))
+    settle = plan(
+        "SELECT message_id, attempts FROM agent_inbox "
+        "WHERE delivery_turn_id = ? AND state = 'delivered' ORDER BY message_id",
+        ("wake_x",),
+    )
     assert "idx_agent_inbox_turn" in settle and "SCAN agent_inbox" not in settle
-    link = plan("SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_producer_link "
-                "WHERE producer_turn_id = ? AND status = 'claimed'", ("wake_x",))
+    link = plan(
+        "SELECT * FROM mesh_tasks INDEXED BY idx_mesh_tasks_producer_link "
+        "WHERE producer_turn_id = ? AND status = 'claimed'",
+        ("wake_x",),
+    )
     assert "idx_mesh_tasks_producer_link" in link
     assert db.continuation_token_for_turn("wake_x") is None  # the INDEXED BY query itself is valid
 
@@ -522,8 +620,15 @@ def _rebind_setup(tmp_path, monkeypatch, *, enroll_new):
     db.complete_turn(t, tok, {"success": False}, status="failed")
     _pass(db, o)
     assert db.get_task(c)["status"] == "queued"  # wedged behind the hold
-    s9 = Session(session_id="sess-9", backend="claude", repo_path="/tmp/repo",
-                 status=SS.AWAITING_INPUT, created_at=NOW, updated_at=NOW, machine_id="worker-a")
+    s9 = Session(
+        session_id="sess-9",
+        backend="claude",
+        repo_path="/tmp/repo",
+        status=SS.AWAITING_INPUT,
+        created_at=NOW,
+        updated_at=NOW,
+        machine_id="worker-a",
+    )
     db.upsert_session(s9)
     o.session_store.save(s9)
     if enroll_new:
@@ -540,7 +645,9 @@ def test_Q17b_rebound_enrolled_manager_gets_the_managed_wake(tmp_path, monkeypat
     rows = {r["session_id"]: r for r in _cont_rows(db)}
     assert set(rows) == {"sess-1", "sess-9"}
     assert rows["sess-1"]["status"] == "withdrawn" and rows["sess-9"]["status"] == "queued"
-    assert [m.about_task_id for m in db.pending_for("sess-9").carried_by(rows["sess-9"]["id"])] == ["w1"]
+    assert [m.about_task_id for m in db.pending_for("sess-9").carried_by(rows["sess-9"]["id"])] == [
+        "w1"
+    ]
     assert db.operator_stop_hold("sess-1") == "operator_stop"
     assert _tick(o, db, cid) == 0 and len(_cont_rows(db)) == 2
 
@@ -554,9 +661,17 @@ def test_Q17c_running_wake_on_the_old_manager_is_not_withdrawn(tmp_path, monkeyp
     c = _cont_rows(db)[0]["id"]
     _pass(db, o)
     tok = _run(db, c)
-    db.upsert_session(Session(session_id="sess-9", backend="claude", repo_path="/tmp/repo",
-                              status=SS.AWAITING_INPUT, created_at=NOW, updated_at=NOW,
-                              machine_id="worker-a"))
+    db.upsert_session(
+        Session(
+            session_id="sess-9",
+            backend="claude",
+            repo_path="/tmp/repo",
+            status=SS.AWAITING_INPUT,
+            created_at=NOW,
+            updated_at=NOW,
+            machine_id="worker-a",
+        )
+    )
     db.enroll_session("sess-9")
     db.create_flow_link(cid, "session", "sess-9", "manager", created_by="system")
     assert _tick(o, db, cid) == 0
@@ -579,8 +694,12 @@ def test_Q18_multicase_manager_wake_lineage_pinned_to_the_woken_case(tmp_path, m
     assert c["flow_run_id"] == cid_a
 
     def attached(cid):
-        return [e for e in db.list_flow_events(cid)
-                if e["event_type"] == "task.attached" and e.get("entity_id") == c["id"]]
+        return [
+            e
+            for e in db.list_flow_events(cid)
+            if e["event_type"] == "task.attached" and e.get("entity_id") == c["id"]
+        ]
+
     assert attached(cid_a) == [] and attached(cid_b) == []
     for cid in (cid_a, cid_b):
         assert not db.list_flow_links(flow_run_id=cid, entity_type="task", entity_id=c["id"])
@@ -604,9 +723,10 @@ def test_Q19_finalizer_appends_nothing_after_flow_closed(tmp_path, monkeypatch):
     assert o.close_case(cid, outcome="cancelled", force=True).get("ok")
     db.complete_turn(c, tok, {"success": True})
     evs = db.list_flow_events(cid)
-    closed_at = max(i for i, e in enumerate(evs)
-                    if e["event_type"] in ("flow.closed", "flow.status_changed"))
-    assert [e["event_type"] for e in evs[closed_at + 1:]] == []
+    closed_at = max(
+        i for i, e in enumerate(evs) if e["event_type"] in ("flow.closed", "flow.status_changed")
+    )
+    assert [e["event_type"] for e in evs[closed_at + 1 :]] == []
     assert _msg_states(db) == {"w1": "dead"} and db.inbox_rounds_used(cid) == 0
 
 

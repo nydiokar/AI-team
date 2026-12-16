@@ -2,22 +2,12 @@ repos:
   - repo: local
     hooks:
       - id: ruff
-        name: ruff
-        entry: uv run --locked --no-sync ruff check --fix
+        name: Ruff safe fixes
+        entry: uv run --locked ruff check --fix --no-unsafe-fixes
         language: system
         types: [python]
       - id: ruff-format
-        name: ruff format
-        entry: uv run --locked --no-sync ruff format
-        language: system
-        types: [python]
-      - id: black
-        name: black
-        entry: uv run --locked --no-sync black
-        language: system
-        types: [python]
-      - id: mypy
-        name: mypy
-        entry: uv run --locked --no-sync mypy
+        name: Ruff format
+        entry: uv run --locked ruff format
         language: system
         types: [python]

@@ -9,10 +9,9 @@ Verify State Separation Phase 1 changes:
 Run: python scripts/test_state_separation_phase1.py
 Uses an isolated test DB — never touches state/mesh.db.
 """
-import json
+
 import sys
 from pathlib import Path
-from datetime import datetime
 
 _proj_root = Path(__file__).resolve().parent.parent
 
@@ -22,11 +21,12 @@ from scripts._test_env import cleanup_test_environment, configure_test_environme
 
 TEST_DB = configure_test_environment("phase1")
 
-from src.control.db import get_db, MeshDB
-from src.services.session_store import SessionStore
+from src.control.db import get_db
 from src.core.interfaces import Session, SessionStatus
+from src.services.session_store import SessionStore
 
 FAILURES = []
+
 
 def check(label, cond, detail=""):
     status = "PASS" if cond else "FAIL"
@@ -34,10 +34,12 @@ def check(label, cond, detail=""):
     if not cond:
         FAILURES.append(label)
 
+
 print("=== State Separation Phase 1 verification ===\n")
 
 # Clean up any cached singleton so we start fresh
 import src.control.db as db_mod
+
 db_mod._db_instance = None
 
 db = get_db()
@@ -51,11 +53,17 @@ store = SessionStore()
 print("--- 1. db.get_task_by_session() ---")
 # Need a matching session row for the FK constraint, then enqueue as
 # a task belonging to that session.
-from src.core.interfaces import Session as _Session, SessionStatus as _SS
+from src.core.interfaces import Session as _Session
+from src.core.interfaces import SessionStatus as _SS
+
 s = _Session(
-    session_id="sess_test01", backend="claude", repo_path="/test",
-    status=_SS.IDLE, created_at="2026-01-01T00:00:00",
-    updated_at="2026-01-01T00:00:00", machine_id="",
+    session_id="sess_test01",
+    backend="claude",
+    repo_path="/test",
+    status=_SS.IDLE,
+    created_at="2026-01-01T00:00:00",
+    updated_at="2026-01-01T00:00:00",
+    machine_id="",
 )
 db.upsert_session(s)
 db.enqueue_task(
@@ -176,20 +184,22 @@ if db_only_json.exists():
 
 all_sessions = store.list_all()
 session_ids = [s.session_id for s in all_sessions]
-check("list_all() contains DB-only session",
-      "db_only_sess" in session_ids,
-      f"found {len(all_sessions)} sessions, ids={session_ids[:5]}...")
-check("list_all() contains JSON-sourced session",
-      "test_db_first" in session_ids)
+check(
+    "list_all() contains DB-only session",
+    "db_only_sess" in session_ids,
+    f"found {len(all_sessions)} sessions, ids={session_ids[:5]}...",
+)
+check("list_all() contains JSON-sourced session", "test_db_first" in session_ids)
 
 # Verify list_all() returns more than just JSON files (DB has the 398 backfilled sessions too)
-check("list_all() returns sessions",
-      len(all_sessions) >= 2, f"got {len(all_sessions)}")
+check("list_all() returns sessions", len(all_sessions) >= 2, f"got {len(all_sessions)}")
 
 # Verify ordering (DB returns updated_at DESC)
 # The DB-only session should come first if it was saved last
-check("sessions ordered by updated_at DESC",
-      all_sessions[0].session_id in ("db_only_sess", "test_db_first"))
+check(
+    "sessions ordered by updated_at DESC",
+    all_sessions[0].session_id in ("db_only_sess", "test_db_first"),
+)
 print()
 
 # ------------------------------------------------------------------
@@ -218,8 +228,12 @@ db.enqueue_task(
     machine_id="",
     backend="claude",
     action="resume_session",
-    payload={"prompt": "test", "task_id": "task_recover01", "action": "resume_session",
-             "session": {"session_id": busy_sid}},
+    payload={
+        "prompt": "test",
+        "task_id": "task_recover01",
+        "action": "resume_session",
+        "session": {"session_id": busy_sid},
+    },
 )
 # Complete the task with result
 result_dict = {
@@ -232,8 +246,7 @@ result_dict = {
     "return_code": 0,
 }
 db.complete_task("task_recover01", result_dict)
-check("task marked completed in DB",
-      db.get_task("task_recover01")["status"] == "completed")
+check("task marked completed in DB", db.get_task("task_recover01")["status"] == "completed")
 
 # Now verify get_task_by_session finds the completed task
 recovered_row = db.get_task_by_session(busy_sid, "task_recover01")

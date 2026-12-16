@@ -54,44 +54,43 @@ FEATURE FLAGS (runtime-gated, all default OFF unless noted)
 ------------------------------------------------------------
   QUOTA_COORDINATOR_ENABLED   — observe-only quota/session-window coordinator
 """
+
 import asyncio
+import contextlib
+import hashlib
 import json
 import logging
-import time
-import shutil
-import subprocess
-import re
-import socket
-import threading
-from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Any, Optional, Set, Tuple
-from collections.abc import Callable
-from datetime import datetime, timedelta, timezone, UTC
-from zoneinfo import ZoneInfo
-from src.core.timeutil import now_iso, parse_iso
-import uuid
-import random
-import contextlib
-
-import sys
-import hashlib
 import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional
+from zoneinfo import ZoneInfo
+
+from src.core.timeutil import now_iso, parse_iso
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-from src.core import (
-    ITaskOrchestrator, Task, TaskResult, TaskStatus, TaskType, TaskPriority,
-    SessionStatus,
-)
-from src.services import (
-    TaskParser, AsyncFileWatcher, SessionStore, PathResolver,
-    SessionService, WorkflowService, NotificationService,
-)
-from src.bridges import LlamaMediator
-from src.backends.registry import build_backends
-from src.core.session_task_queue import SessionTaskQueue
 from config import config
-from src.validation.engine import ValidationEngine
+from src.backends.registry import build_backends
+from src.bridges import LlamaMediator
+from src.core import (
+    ITaskOrchestrator,
+    SessionStatus,
+    Task,
+    TaskPriority,
+    TaskResult,
+    TaskStatus,
+    TaskType,
+)
 from src.core.failure_markers import (
     QUOTA_FAILURE_LABEL_MARKERS,
     RATE_LIMIT_MARKERS,
@@ -103,11 +102,24 @@ from src.core.failure_markers import (
     mark_reply_mirror,
     stdout_is_reply_mirror,
 )
+from src.core.session_task_queue import SessionTaskQueue
+from src.services import (
+    AsyncFileWatcher,
+    NotificationService,
+    PathResolver,
+    SessionService,
+    SessionStore,
+    TaskParser,
+    WorkflowService,
+)
+from src.validation.engine import ValidationEngine
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from src.control.db import MeshDB
+    from src.control.turn_queue import StagedFileRef
+    from src.control.turn_scheduler import PreparedTurn
 
 
 #: [quota-resume] The error classes that mean "the provider refused the turn
@@ -126,7 +138,12 @@ QUOTA_PAUSE_ERROR_CLASSES: tuple[str, ...] = ("usage_limit", "rate_limit")
 #: ``transient``, ...) are still re-derived from text. ``usage_limit`` is
 #: preferred too, but routed through ``_usage_limit_class``.
 PREFERRED_BACKEND_ERROR_CLASSES: tuple[str, ...] = (
-    "max_turns", "upstream_error", "sdk_stream_closed", "context_overflow", "rate_limit", "auth",
+    "max_turns",
+    "upstream_error",
+    "sdk_stream_closed",
+    "context_overflow",
+    "rate_limit",
+    "auth",
 )
 
 #: [transient-resume] Error classes that mean "a transient PROVIDER-side failure,
@@ -180,6 +197,7 @@ def _case_approval_expiry() -> str:
     except (TypeError, ValueError):
         pass
     return (datetime.now(UTC) + timedelta(seconds=ttl)).isoformat()
+
 
 CACHE_HEARTBEAT_PROMPT = (
     "[cache-heartbeat]\n"
@@ -236,6 +254,7 @@ def _select_cache_heartbeat_prompt(beat_number: int, max_beats: int) -> str:
     decision beat (``max_beats - 1``) — and every other beat stays the blind
     keep-warm ping."""
     from src.control.db import cache_heartbeat_awareness_beat
+
     decision_beat = max(1, int(max_beats or 0) - 1)
     if beat_number == decision_beat:
         return CACHE_HEARTBEAT_DECISION_PROMPT
@@ -243,6 +262,7 @@ def _select_cache_heartbeat_prompt(beat_number: int, max_beats: int) -> str:
     if awareness_beat < decision_beat and beat_number == awareness_beat:
         return CACHE_HEARTBEAT_AWARENESS_PROMPT
     return CACHE_HEARTBEAT_PROMPT
+
 
 #: [A82 Stage 4d] A managed cache-heartbeat turn is optional work with a
 #: deadline: if it has not STARTED within this many seconds of admission it is
@@ -294,7 +314,9 @@ def _managed_fence_abandoned(fence: str) -> bool:
         taken = float(str(fence).split(":", 1)[0])
     except (TypeError, ValueError):
         return True
-    return time.time() - taken > MANAGED_EFFECTS_NOTIFY_TIMEOUT_SEC + MANAGED_EFFECTS_FENCE_SLACK_SEC
+    return (
+        time.time() - taken > MANAGED_EFFECTS_NOTIFY_TIMEOUT_SEC + MANAGED_EFFECTS_FENCE_SLACK_SEC
+    )
 
 
 async def _reconcile_heartbeat_leases(db: Any) -> None:
@@ -317,11 +339,15 @@ def _cache_heartbeat_evidence_sufficient(db: Any, session_id: str) -> bool:
     min_tokens = 0
     try:
         from src.control.db import cache_heartbeat_min_cache_tokens
+
         min_tokens = cache_heartbeat_min_cache_tokens()
     except Exception:
         min_tokens = 100_000
-    token_sum = int((evidence or {}).get("cache_read_tokens") or 0) + int((evidence or {}).get("cache_creation_tokens") or 0)
+    token_sum = int((evidence or {}).get("cache_read_tokens") or 0) + int(
+        (evidence or {}).get("cache_creation_tokens") or 0
+    )
     return token_sum >= min_tokens
+
 
 #: [quota-resume] How a paused Case comes back.
 #:   ``in_place``      — one turn into the SAME (still alive, AWAITING_INPUT)
@@ -497,8 +523,7 @@ def _is_salvaged_backend_finalization_error(result: TaskResult) -> bool:
         f"{getattr(result, 'error_detail', '') or ''}"
     ).lower()
     if not (
-        '"subtype": "error_during_execution"' in raw
-        or '"subtype":"error_during_execution"' in raw
+        '"subtype": "error_during_execution"' in raw or '"subtype":"error_during_execution"' in raw
     ):
         return False
     from src.backends.claude_driver import SALVAGE_ERROR_BANNER
@@ -562,13 +587,19 @@ def _operator_stop_held(db: Any, session_id: Any) -> bool:
         return True
 
 
-def _session_status_after_result(result: TaskResult, *, cancel_requested: bool = False) -> SessionStatus:
+def _session_status_after_result(
+    result: TaskResult, *, cancel_requested: bool = False
+) -> SessionStatus:
     # [quota-resume] A quota pause keeps the session REUSABLE: nothing about the
     # session broke, the provider simply refused the turn until the window
     # resets, so ERROR would be a lie that also makes the Case unresumable
     # (the Wake-Dispatcher only ever wakes an AWAITING_INPUT Manager). The turn
     # itself still reports failed — see is_quota_pause_result.
-    if result.success or _is_salvaged_backend_finalization_error(result) or is_quota_pause_result(result):
+    if (
+        result.success
+        or _is_salvaged_backend_finalization_error(result)
+        or is_quota_pause_result(result)
+    ):
         return SessionStatus.AWAITING_INPUT
     # [transient-resume] A terminal transient provider 5xx (529 Overloaded) did not
     # break the session — the provider refused the turn while overloaded — so ERROR
@@ -576,7 +607,9 @@ def _session_status_after_result(result: TaskResult, *, cancel_requested: bool =
     # an AWAITING_INPUT Manager). The turn itself still reports failed — see is_transient_provider_pause_result.
     if is_transient_provider_pause_result(result):
         return SessionStatus.AWAITING_INPUT
-    if cancel_requested or any("cancelled" in str(error).lower() for error in (result.errors or [])):
+    if cancel_requested or any(
+        "cancelled" in str(error).lower() for error in (result.errors or [])
+    ):
         return SessionStatus.CANCELLED
     return SessionStatus.ERROR
 
@@ -710,7 +743,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     - All new feature behavior is flag-gated (default OFF ⇒ byte-identical legacy).
       See FEATURE FLAGS in the module docstring.
     """
-    
+
     def __init__(self):
         # Initialize core components
         self.task_parser = TaskParser()
@@ -728,6 +761,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self.workflow_service = WorkflowService()
         self._backends = build_backends()
         from src.control.telemetry_sink import build_runtime_telemetry_sink
+
         self._telemetry_sink = build_runtime_telemetry_sink(
             node_id=socket.gethostname(),
             logs_dir=config.system.logs_dir,
@@ -737,13 +771,13 @@ class TaskOrchestrator(ITaskOrchestrator):
             replay = getattr(self._telemetry_sink, "replay_spool", None)
             if callable(replay):
                 replay()
-        
+
         # Task management
         self.task_queue = SessionTaskQueue(config.system.max_queue_size, self._codex_queue_key)
         self._codex_task_locks: dict[str, asyncio.Lock] = {}
         self.active_tasks: dict[str, Task] = {}
         self.task_results: dict[str, TaskResult] = {}
-        
+
         # System state
         self.running = False
         self.worker_tasks: list[asyncio.Task] = []
@@ -755,16 +789,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         # A list: the API may bind more than one interface (loopback + Tailscale IP)
         # so local clients and a remote mesh Manager reach it without exposing the LAN.
         self._embedded_control_apis: list = []
-        
+
         # Component status
         self.component_status = {
             "claude_available": False,
             "llama_available": False,
-            "file_watcher_running": False
+            "file_watcher_running": False,
         }
         # In-memory lock to prevent duplicate processing of the same task file
         self._inflight_paths: set[str] = set()
-        
+
         logger.info("TaskOrchestrator initialized")
 
         # ------------------------------------------------------------------
@@ -817,16 +851,17 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._session_metadata_task: asyncio.Task[None] | None = None
         self._managed_carrier_missing: list[dict[str, Any]] | None = None
         self._retired_backend_sessions: int | None = None
-        
+
         # Initialize Telegram interface if configured
         self.telegram_interface = None
         if config.telegram.bot_token:
             try:
                 from src.telegram.interface import TelegramInterface
+
                 self.telegram_interface = TelegramInterface(
                     bot_token=config.telegram.bot_token,
                     orchestrator=self,
-                    allowed_users=config.telegram.allowed_users
+                    allowed_users=config.telegram.allowed_users,
                 )
                 logger.info("Telegram interface initialized")
             except Exception as e:
@@ -855,6 +890,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self.quota_scheduler = None
         try:
             from src.control.db import runtime_flag_enabled
+
             quota_enabled = runtime_flag_enabled("QUOTA_COORDINATOR_ENABLED")
         except Exception:
             quota_enabled = bool(getattr(getattr(config, "quota", None), "enabled", False))
@@ -862,6 +898,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return
         try:
             from src.services.quota_window_coordinator import build_quota_coordinator_from_config
+
             event_handlers = []
             # Observe locally ONLY when this host also executes locally (i.e. the
             # Claude harness is present). On a controller-only host
@@ -887,8 +924,11 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         if self.quota_coordinator is not None:
             self.quota_scheduler = QuotaScheduler(
-                self.quota_coordinator, get_db(), self._backends,
-                local_execution=observe_locally, notifier=self.notifier,
+                self.quota_coordinator,
+                get_db(),
+                self._backends,
+                local_execution=observe_locally,
+                notifier=self.notifier,
             )
 
     # ===========================================================================
@@ -1060,16 +1100,24 @@ class TaskOrchestrator(ITaskOrchestrator):
             if info:
                 limit_type = info.get("rateLimitType", "")
                 resets_at = info.get("resetsAt")
-                type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(limit_type, limit_type.replace("_", "-") if limit_type else "")
-                prefix = f"Claude {type_label} usage limit reached" if type_label else "Claude usage limit reached"
+                type_label = {"five_hour": "5-hour", "hourly": "hourly", "daily": "daily"}.get(
+                    limit_type, limit_type.replace("_", "-") if limit_type else ""
+                )
+                prefix = (
+                    f"Claude {type_label} usage limit reached"
+                    if type_label
+                    else "Claude usage limit reached"
+                )
                 if resets_at:
                     try:
-                        reset_dt = datetime.fromtimestamp(int(resets_at))
+                        reset_dt = datetime.fromtimestamp(int(resets_at), UTC).astimezone()
                         reset_str = reset_dt.strftime("%H:%M")
                         return f"{prefix} — resets at {reset_str}"
                     except Exception:
                         pass
-                reset_match = re.search(r"resets?\s+([^\n\"\}·]{1,50})", haystack, flags=re.IGNORECASE)
+                reset_match = re.search(
+                    r"resets?\s+([^\n\"\}·]{1,50})", haystack, flags=re.IGNORECASE
+                )
                 if reset_match:
                     return f"{prefix} — resets {reset_match.group(1).strip()}"
                 return prefix
@@ -1077,9 +1125,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             if reset_match:
                 return f"Claude usage limit reached — resets {reset_match.group(1).strip()}"
             return "Claude usage limit reached"
-        if any(s in haystack_lower for s in ("prompt is too long", "blocking_limit", "context_window", "context window")):
+        if any(
+            s in haystack_lower
+            for s in ("prompt is too long", "blocking_limit", "context_window", "context window")
+        ):
             return "Session context full — use /compact or start a new session"
-        if any(s in haystack_lower for s in ("not logged in", "authentication", "unauthorized", "forbidden")):
+        if any(
+            s in haystack_lower
+            for s in ("not logged in", "authentication", "unauthorized", "forbidden")
+        ):
             return "Claude authentication error"
         if any(s in haystack_lower for s in ("timeout", "timed out", "inactivity")):
             # Pass through the richer error text when it's already actionable
@@ -1090,9 +1144,20 @@ class TaskOrchestrator(ITaskOrchestrator):
                     if len(compact) > 20:
                         return compact[:300]
             return "Backend timeout"
-        if any(s in haystack_lower for s in ("connection reset", "connection aborted", "network error", "temporarily unavailable", "service unavailable")):
+        if any(
+            s in haystack_lower
+            for s in (
+                "connection reset",
+                "connection aborted",
+                "network error",
+                "temporarily unavailable",
+                "service unavailable",
+            )
+        ):
             return "Claude network error"
-        if any(isinstance(e, str) and "interactive_prompt_detected" in e for e in (result.errors or [])):
+        if any(
+            isinstance(e, str) and "interactive_prompt_detected" in e for e in (result.errors or [])
+        ):
             return "Claude needs interactive approval"
 
         exit_code_text: str | None = None
@@ -1196,6 +1261,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         db = None
         try:
             from src.control.db import get_db
+
             db = get_db()
         except Exception:
             pass
@@ -1215,10 +1281,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "affinity hold; retry when the node is back, or re-pin."
                 )
                 self.session_store.save(session)
-                self._emit_event("affinity_hold_interrupted_by_restart", None, {
-                    "session_id": session.session_id,
-                    "machine_id": session.machine_id,
-                })
+                self._emit_event(
+                    "affinity_hold_interrupted_by_restart",
+                    None,
+                    {
+                        "session_id": session.session_id,
+                        "machine_id": session.machine_id,
+                    },
+                )
                 continue
             if session.status != SessionStatus.BUSY:
                 continue
@@ -1251,13 +1321,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                         if is_remote:
                             logger.info(
                                 "event=session_recovery_reattach session_id=%s task_id=%s status=%s node=%s",
-                                session.session_id, task_id, status, session.machine_id,
+                                session.session_id,
+                                task_id,
+                                status,
+                                session.machine_id,
                             )
                             asyncio.create_task(self._reattach_remote_task(session, row))
                         else:
                             logger.info(
                                 "event=session_recovery_deferred session_id=%s task_id=%s status=%s",
-                                session.session_id, task_id, status,
+                                session.session_id,
+                                task_id,
+                                status,
                             )
                         continue
                     # Other terminal status (failed, failed_node_offline) — fall
@@ -1268,7 +1343,9 @@ class TaskOrchestrator(ITaskOrchestrator):
 
             # No DB record available (or DB unavailable), or task failed.
             session.status = SessionStatus.ERROR
-            session.last_result_summary = "Interrupted by gateway restart; partial changes may exist."
+            session.last_result_summary = (
+                "Interrupted by gateway restart; partial changes may exist."
+            )
             self.session_store.save(session)
             result = TaskResult(
                 task_id=task_id or f"session_{session.session_id}",
@@ -1299,10 +1376,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             # Manager is woken to react rather than waiting forever.
             if task_id:
                 self._emit_task_finished(
-                    task_id, success=False,
-                    error_class="restart_interrupted", once=True,
+                    task_id,
+                    success=False,
+                    error_class="restart_interrupted",
+                    once=True,
                 )
-
 
     async def _recover_completed_session(self, session: Any, task_row: dict[str, Any]) -> None:
         """Restore a session whose task completed in DB while the gateway was down."""
@@ -1317,7 +1395,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not result_dict:
             logger.warning(
                 "event=recovery_missing_result session_id=%s task_id=%s",
-                session.session_id, task_row.get("id"),
+                session.session_id,
+                task_row.get("id"),
             )
 
         exec_time = result_dict.get("execution_time", 0.0)
@@ -1338,15 +1417,17 @@ class TaskOrchestrator(ITaskOrchestrator):
         artifact_path = task_row.get("artifact_path") or ""
         if artifact_path:
             session.last_artifact_path = artifact_path
-        session.task_history.append({
-            "task_id": task_row["id"],
-            "timestamp": result_dict.get("timestamp", now_iso()),
-            "success": True,
-            "execution_time": round(exec_time, 2),
-            "user_message": session.last_user_message,
-            "result_summary": full_out,
-            "files_modified": session.last_files_modified[:20],
-        })
+        session.task_history.append(
+            {
+                "task_id": task_row["id"],
+                "timestamp": result_dict.get("timestamp", now_iso()),
+                "success": True,
+                "execution_time": round(exec_time, 2),
+                "user_message": session.last_user_message,
+                "result_summary": full_out,
+                "files_modified": session.last_files_modified[:20],
+            }
+        )
         session.task_history = session.task_history[-20:]
         self.session_store.save(session)
 
@@ -1365,7 +1446,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._emit_event(
             "session_recovered_completed",
             None,
-            {"session_id": session.session_id, "task_id": task_row["id"], "backend": session.backend},
+            {
+                "session_id": session.session_id,
+                "task_id": task_row["id"],
+                "backend": session.backend,
+            },
         )
         # [recovery-wait-resolution] This path finalises a task that completed
         # across a gateway restart, but a Manager's wait-group resolves ONLY from
@@ -1410,9 +1495,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return
         if self._wake_dispatcher_task and not self._wake_dispatcher_task.done():
             return
-        self._wake_dispatcher_task = asyncio.create_task(
-            self._wake_dispatcher_loop(interval)
-        )
+        self._wake_dispatcher_task = asyncio.create_task(self._wake_dispatcher_loop(interval))
 
     async def _wake_dispatcher_loop(self, interval_sec: int) -> None:
         from src.control.turn_scheduler import subscribe_turn_changes
@@ -1435,6 +1518,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """One Wake-Dispatcher pass over every open Case. Returns the number of
         proactive wake turns delivered this tick."""
         from src.control.db import cache_heartbeat_active_enabled, get_db
+
         heartbeat_active = cache_heartbeat_active_enabled()
         try:
             db = get_db()
@@ -1480,8 +1564,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             if not cid or str(case.get("status") or "").strip().lower() == "blocked":
                 continue
             try:
-                if (await self._handle_quota_paused_case(db, cid)
-                        or await self._handle_transient_paused_case(db, cid)):
+                if await self._handle_quota_paused_case(
+                    db, cid
+                ) or await self._handle_transient_paused_case(db, cid):
                     paused.add(cid)
                 else:
                     # D4: a wake stranded on a replaced seat is withdrawn and
@@ -1495,12 +1580,17 @@ class TaskOrchestrator(ITaskOrchestrator):
                 continue
             try:
                 delivered += await self._deliver_inbox(
-                    db, recipient, case_id, pauses_checked=True,
+                    db,
+                    recipient,
+                    case_id,
+                    pauses_checked=True,
                 )
             except Exception as e:
                 logger.warning(
                     "event=inbox_delivery_failed recipient=%s case=%s err=%s",
-                    recipient, case_id, e,
+                    recipient,
+                    case_id,
+                    e,
                 )
         if heartbeat_active:
             try:
@@ -1525,7 +1615,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             if not case_id or not wait_group_id:
                 return False
             row = db.get_flow_run(case_id)
-            if row is not None and str(row.get("status") or "").strip().lower() in {"closed", "completed", "cancelled", "blocked"}:
+            if row is not None and str(row.get("status") or "").strip().lower() in {
+                "closed",
+                "completed",
+                "cancelled",
+                "blocked",
+            }:
                 return False
             # [A104] Live while the group's delivery filter still holds (some
             # member not yet terminal) — read from the inbox, not a ledger fold.
@@ -1595,7 +1690,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             return True
 
     def _cache_heartbeat_session_eligible(
-        self, db, hb: dict[str, Any], *, managed: bool = False,
+        self,
+        db,
+        hb: dict[str, Any],
+        *,
+        managed: bool = False,
     ) -> tuple[bool, str, Any]:
         """[A82 Stage 4d] ``managed`` (ENROLLED session): idleness comes from the
         ledger (``heartbeat_eligible``; re-checked inside the admission txn),
@@ -1653,6 +1752,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             cache_heartbeat_active_enabled,
             cache_heartbeat_task_id,
         )
+
         # [A82 Stage 4d] Durable finalization of managed heartbeat turns (no
         # in-memory finalizer) — BEFORE the flag gate, so linked leases finalize
         # even while active heartbeats are switched off. No read at all while
@@ -1671,14 +1771,25 @@ class TaskOrchestrator(ITaskOrchestrator):
             managed = False
             if any_enrolled:
                 from src.control.turn_admission import session_enrollment
+
                 try:
                     managed = await session_enrollment(db, session_id)
                 except Exception as e:  # unreadable marker ⇒ fail closed: no heartbeat
-                    logger.warning("event=cache_heartbeat_enrollment_unreadable session=%s err=%s", session_id, e)
+                    logger.warning(
+                        "event=cache_heartbeat_enrollment_unreadable session=%s err=%s",
+                        session_id,
+                        e,
+                    )
                     continue
             ok, reason, session = self._cache_heartbeat_session_eligible(db, hb, managed=managed)
             if not ok:
-                if reason in {"session_missing", "backend_not_claude", "driver_not_sdk", "missing_backend_session_id", "driver_not_live"}:
+                if reason in {
+                    "session_missing",
+                    "backend_not_claude",
+                    "driver_not_sdk",
+                    "missing_backend_session_id",
+                    "driver_not_live",
+                }:
                     db.stop_cache_heartbeat(heartbeat_id, reason)
                 continue
             interval = max(60, int(hb.get("interval_sec") or 2700))
@@ -1687,11 +1798,17 @@ class TaskOrchestrator(ITaskOrchestrator):
             if managed:
                 try:
                     delivered += await self._admit_managed_cache_heartbeat(
-                        db, hb, session, lease_id, slot_epoch,
+                        db,
+                        hb,
+                        session,
+                        lease_id,
+                        slot_epoch,
                     )
                 except Exception as e:  # noqa: BLE001 — one failing enrolled
                     # session must not starve the rest of the due list.
-                    logger.warning("event=managed_heartbeat_failed heartbeat=%s err=%s", heartbeat_id, e)
+                    logger.warning(
+                        "event=managed_heartbeat_failed heartbeat=%s err=%s", heartbeat_id, e
+                    )
                 continue
             db.enqueue_task(
                 lease_id,
@@ -1699,7 +1816,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
                 backend="claude",
                 action=CACHE_HEARTBEAT_ACTION,
-                payload={"heartbeat_id": heartbeat_id, "session_id": session_id, "slot_epoch": slot_epoch},
+                payload={
+                    "heartbeat_id": heartbeat_id,
+                    "session_id": session_id,
+                    "slot_epoch": slot_epoch,
+                },
             )
             if not db.claim_task(lease_id, host):
                 continue
@@ -1717,11 +1838,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                     },
                 )
             except Exception as e:
-                logger.warning("event=cache_heartbeat_deliver_failed heartbeat=%s err=%s", heartbeat_id, e)
+                logger.warning(
+                    "event=cache_heartbeat_deliver_failed heartbeat=%s err=%s", heartbeat_id, e
+                )
                 db.release_task(lease_id, host)
                 continue
             db.record_cache_heartbeat_sent(heartbeat_id, wake_task_id)
-            asyncio.create_task(self._finalize_cache_heartbeat(heartbeat_id, lease_id, wake_task_id, session_id))
+            asyncio.create_task(
+                self._finalize_cache_heartbeat(heartbeat_id, lease_id, wake_task_id, session_id)
+            )
             self._emit_event(
                 "cache_heartbeat_delivered",
                 None,
@@ -1731,7 +1856,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         return delivered
 
     async def _admit_managed_cache_heartbeat(
-        self, db, hb: dict[str, Any], session: Any, lease_id: str, slot_epoch: int,
+        self,
+        db,
+        hb: dict[str, Any],
+        session: Any,
+        lease_id: str,
+        slot_epoch: int,
     ) -> int:
         """[A82 Stage 4d] Producer 6 for an ENROLLED session: ONE idle-only
         managed heartbeat turn per heartbeat window. The window lease row
@@ -1743,7 +1873,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         is recorded by ``MeshDB.reconcile_heartbeat_finalizers``. Returns 1 iff
         THIS call admitted a new turn."""
         from src.control.db import (
-            CACHE_HEARTBEAT_ACTION, CACHE_HEARTBEAT_MACHINE_SENTINEL, producer_turn_id,
+            CACHE_HEARTBEAT_ACTION,
+            CACHE_HEARTBEAT_MACHINE_SENTINEL,
+            producer_turn_id,
         )
         from src.control.turn_queue import TurnQueueError
 
@@ -1762,14 +1894,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                     machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
                     backend="claude",
                     action=CACHE_HEARTBEAT_ACTION,
-                    payload={"heartbeat_id": heartbeat_id, "session_id": session_id,
-                             "slot_epoch": slot_epoch},
+                    payload={
+                        "heartbeat_id": heartbeat_id,
+                        "session_id": session_id,
+                        "slot_epoch": slot_epoch,
+                    },
                 )
             )
         beat_number = int(hb.get("beat_count") or 0) + 1
-        expires_at = (
-            datetime.now(UTC) + timedelta(seconds=MANAGED_HEARTBEAT_TTL_SEC)
-        ).isoformat()
+        expires_at = (datetime.now(UTC) + timedelta(seconds=MANAGED_HEARTBEAT_TTL_SEC)).isoformat()
         try:
             admission = await self.submit_instruction(
                 _select_cache_heartbeat_prompt(beat_number, int(hb.get("max_beats") or 0)),
@@ -1785,9 +1918,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                         "trigger": lease_id,
                         "turn_id": producer_turn_id(lease_id, session_id, 1, prefix="hturn"),
                         "token_id": lease_id,
-                        "producer_meta": {"heartbeat_id": heartbeat_id,
-                                          "session_id": session_id,
-                                          "slot_epoch": slot_epoch},
+                        "producer_meta": {
+                            "heartbeat_id": heartbeat_id,
+                            "session_id": session_id,
+                            "slot_epoch": slot_epoch,
+                        },
                         "expires_at": expires_at,
                         "idle_only": True,
                     },
@@ -1799,14 +1934,21 @@ class TaskOrchestrator(ITaskOrchestrator):
             # no carrier, … ⇒ no heartbeat this tick.
             logger.info("event=managed_heartbeat_skipped heartbeat=%s err=%s", heartbeat_id, e)
             return 0
-        if getattr(admission, "idempotent_replay", False) or getattr(admission, "status", "") == "withdrawn":
+        if (
+            getattr(admission, "idempotent_replay", False)
+            or getattr(admission, "status", "") == "withdrawn"
+        ):
             return 0
         db.record_cache_heartbeat_sent(heartbeat_id, str(admission))
         self._emit_event(
             "cache_heartbeat_delivered",
             None,
-            {"heartbeat_id": heartbeat_id, "session_id": session_id,
-             "task_id": str(admission), "managed": True},
+            {
+                "heartbeat_id": heartbeat_id,
+                "session_id": session_id,
+                "task_id": str(admission),
+                "managed": True,
+            },
         )
         return 1
 
@@ -1818,6 +1960,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         session_id: str,
     ) -> None:
         from src.control.db import get_db
+
         try:
             db = get_db()
         except Exception:
@@ -1833,7 +1976,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             if row is not None and row.get("status") in self._CONTINUATION_TERMINAL_STATUSES:
                 timed_out = False
                 break
-            if row is None and wake_task_id not in self.active_tasks and wake_task_id in self.task_results:
+            if (
+                row is None
+                and wake_task_id not in self.active_tasks
+                and wake_task_id in self.task_results
+            ):
                 timed_out = False
                 break
         if timed_out:
@@ -1859,13 +2006,29 @@ class TaskOrchestrator(ITaskOrchestrator):
                 result_dict = {}
         result_obj = self.task_results.get(wake_task_id)
         usage = result_dict.get("usage") if isinstance(result_dict.get("usage"), dict) else {}
-        if not usage and result_obj is not None and isinstance(getattr(result_obj, "usage", None), dict):
+        if (
+            not usage
+            and result_obj is not None
+            and isinstance(getattr(result_obj, "usage", None), dict)
+        ):
             usage = getattr(result_obj, "usage")
-        success = bool(result_dict.get("success")) if result_dict else bool(getattr(result_obj, "success", False))
+        success = (
+            bool(result_dict.get("success"))
+            if result_dict
+            else bool(getattr(result_obj, "success", False))
+        )
         output = str(result_dict.get("output") or getattr(result_obj, "output", "") or "")
-        error_class = str(result_dict.get("error_class") or getattr(result_obj, "error_class", "") or "")
-        cache_read = int((usage or {}).get("cache_read_input_tokens") or (usage or {}).get("cache_read") or 0)
-        cache_creation = int((usage or {}).get("cache_creation_input_tokens") or (usage or {}).get("cache_creation") or 0)
+        error_class = str(
+            result_dict.get("error_class") or getattr(result_obj, "error_class", "") or ""
+        )
+        cache_read = int(
+            (usage or {}).get("cache_read_input_tokens") or (usage or {}).get("cache_read") or 0
+        )
+        cache_creation = int(
+            (usage or {}).get("cache_creation_input_tokens")
+            or (usage or {}).get("cache_creation")
+            or 0
+        )
         if cache_read <= 0 and cache_creation <= 0:
             try:
                 evidence = db.cache_evidence_for_task(session_id, wake_task_id)
@@ -1896,11 +2059,19 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._emit_event(
             "cache_heartbeat_recorded",
             None,
-            {"heartbeat_id": heartbeat_id, "session_id": session_id, "task_id": wake_task_id, "success": success},
+            {
+                "heartbeat_id": heartbeat_id,
+                "session_id": session_id,
+                "task_id": wake_task_id,
+                "success": success,
+            },
         )
 
     async def _continue_case_once(
-        self, db, case_id: str, *,
+        self,
+        db,
+        case_id: str,
+        *,
         case_row: dict[str, Any] | None = None,
         cur_max_event_id: int | None = None,
     ) -> int:
@@ -1915,7 +2086,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         return delivered
 
     async def _deliver_inbox(
-        self, db, recipient: str, case_id: str | None, *,
+        self,
+        db,
+        recipient: str,
+        case_id: str | None,
+        *,
         case_row: dict[str, Any] | None = None,
         pauses_checked: bool = False,
     ) -> int:
@@ -1936,7 +2111,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.turn_admission import session_enrollment
 
         if case_id:
-            row = case_row if case_row is not None else await asyncio.to_thread(db.get_flow_run, case_id)
+            row = (
+                case_row
+                if case_row is not None
+                else await asyncio.to_thread(db.get_flow_run, case_id)
+            )
             status = str((row or {}).get("status") or "").strip().lower()
             if row is None or status in db._CLOSED_STATUSES:
                 await asyncio.to_thread(db.inbox_kill_case, case_id, "case_closed")
@@ -1955,7 +2134,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 holder = str(db.case_manager_session_id(case_id) or "")
                 if holder and holder != recipient:
                     return await self._deliver_inbox(
-                        db, holder, case_id, case_row=row, pauses_checked=True,
+                        db,
+                        holder,
+                        case_id,
+                        case_row=row,
+                        pauses_checked=True,
                     )
                 return 0
         view = await asyncio.to_thread(db.pending_for, recipient, case_id=case_id)
@@ -1976,16 +2159,26 @@ class TaskOrchestrator(ITaskOrchestrator):
             # Operator-stopped (not dead — a stop leaves the session CANCELLED with
             # an operator hold): no wake, no respawn, no escalation; the messages
             # stay pending and the operator's release resumes delivery.
-            logger.debug("event=wake_skipped_operator_stop case=%s session_id=%s", case_id, recipient)
+            logger.debug(
+                "event=wake_skipped_operator_stop case=%s session_id=%s", case_id, recipient
+            )
             return 0
         restart_errored = TaskOrchestrator._is_restart_dead_session(session)
-        if session is None or session.status in (
-            SessionStatus.CLOSED, SessionStatus.CANCELLED,
-        ) or restart_errored:
+        if (
+            session is None
+            or session.status
+            in (
+                SessionStatus.CLOSED,
+                SessionStatus.CANCELLED,
+            )
+            or restart_errored
+        ):
             from src.control.delegated_assignment import CONTINUE
 
             if any(message.kind == CONTINUE for message in ready):
-                await asyncio.to_thread(db.inbox_end_unavailable_assignment_checkpoints, recipient, case_id)
+                await asyncio.to_thread(
+                    db.inbox_end_unavailable_assignment_checkpoints, recipient, case_id
+                )
             successor = await asyncio.to_thread(db.inbox_successor, recipient)
             if successor:
                 await asyncio.to_thread(db.inbox_readdress, recipient, successor)
@@ -1998,28 +2191,40 @@ class TaskOrchestrator(ITaskOrchestrator):
                     return 0
                 await self._escalate_headless_case(db, case_id, recipient)
             killed = await asyncio.to_thread(db.inbox_kill_recipient, recipient, "recipient_gone")
-            logger.warning("event=inbox_recipient_gone recipient=%s case=%s killed=%d",
-                           recipient, case_id, len(killed))
+            logger.warning(
+                "event=inbox_recipient_gone recipient=%s case=%s killed=%d",
+                recipient,
+                case_id,
+                len(killed),
+            )
             return 0
         if not await session_enrollment(db, recipient):
             # Unreachable by a wake (only the operator exit unenrolls since A82
             # 8a): bounded — the messages die with an alert, never pend forever.
-            killed = await asyncio.to_thread(db.inbox_kill_recipient, recipient, "recipient_not_enrolled")
-            logger.warning("event=inbox_recipient_not_enrolled recipient=%s killed=%d", recipient, len(killed))
+            killed = await asyncio.to_thread(
+                db.inbox_kill_recipient, recipient, "recipient_not_enrolled"
+            )
+            logger.warning(
+                "event=inbox_recipient_not_enrolled recipient=%s killed=%d", recipient, len(killed)
+            )
             return 0
         return await self._admit_inbox_wake(db, recipient, case_id, session, ready, generation)
 
     async def _admit_inbox_wake(
-        self, db, recipient: str, case_id: str | None, session: Any,
-        messages: list[Any], generation: int,
+        self,
+        db,
+        recipient: str,
+        case_id: str | None,
+        session: Any,
+        messages: list[Any],
+        generation: int,
     ) -> int:
         """Admit ONE managed wake turn carrying ``messages`` (claimed pending →
         delivered inside the admission txn). Deterministic id per attempt: a
         racing producer collapses onto it; a lost claim admits nothing."""
         from src.control import agent_inbox as ib
-        from src.control.turn_queue import TurnQueueError
-
         from src.control import delegated_assignment as assignment
+        from src.control.turn_queue import TurnQueueError
 
         # A worker checkpoint must carry exactly one assignment, even on a
         # warm session with several ready assignments or ordinary messages.
@@ -2028,12 +2233,16 @@ class TaskOrchestrator(ITaskOrchestrator):
             batch = batch[:1]
         else:
             batch = [m for m in batch if m.kind != assignment.CONTINUE][:32]
-        presented = [str(m.about_task_id or m.message_id) for m in batch if m.kind == ib.KIND_COMPLETION]
+        presented = [
+            str(m.about_task_id or m.message_id) for m in batch if m.kind == ib.KIND_COMPLETION
+        ]
         job_messages = [m for m in batch if m.kind == ib.KIND_WATCHED_JOB]
         sections: list[str] = []
         reports = [m for m in batch if m.kind == assignment.REPORT]
         if reports:
-            facts = await asyncio.to_thread(db.assignment_reports, [m.about_task_id for m in reports])
+            facts = await asyncio.to_thread(
+                db.assignment_reports, [m.about_task_id for m in reports]
+            )
             for fact in facts:
                 report = json.loads(fact["report"])
                 sections.append(
@@ -2048,11 +2257,17 @@ class TaskOrchestrator(ITaskOrchestrator):
                 )
         for message in batch:
             if message.kind == assignment.PROGRESS:
-                detail = message.message_id.partition(":")[2] if message.outcome == "launched" else ""
+                detail = (
+                    message.message_id.partition(":")[2] if message.outcome == "launched" else ""
+                )
                 sections.append(
                     f"Assignment progress for {message.about_task_id}: {message.outcome} {detail}. "
                     "The worker owns follow-up. Inspect get_case_brief for the assignment state."
-                    + (" Use resume_assignment if recovery has stopped." if message.outcome != "launched" else "")
+                    + (
+                        " Use resume_assignment if recovery has stopped."
+                        if message.outcome != "launched"
+                        else ""
+                    )
                 )
             if message.kind == assignment.CONTINUE:
                 sections.append(f"Continue delegated assignment {message.about_task_id}.")
@@ -2073,28 +2288,44 @@ class TaskOrchestrator(ITaskOrchestrator):
             source="manager_continuation",
         )
         self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, True)
-        self._stash_task_meta(task, self._TURN_PRODUCER_META_KEY, {
-            "turn_kind": "continuation",
-            "turn_id": turn_id,
-            "inbox_message_ids": [m.message_id for m in batch],
-            "case_id": case_id,
-            "generation": generation,
-        })
+        self._stash_task_meta(
+            task,
+            self._TURN_PRODUCER_META_KEY,
+            {
+                "turn_kind": "continuation",
+                "turn_id": turn_id,
+                "inbox_message_ids": [m.message_id for m in batch],
+                "case_id": case_id,
+                "generation": generation,
+            },
+        )
         try:
             admission = await self._enqueue_task(task)
         except (TurnQueueError, HarnessAdmissionBlocked) as e:
             # Nothing claimed (the claim is in the admission txn): the messages
             # stay pending and the next tick retries.
-            logger.warning("event=inbox_wake_refused recipient=%s case=%s err=%s", recipient, case_id, e)
+            logger.warning(
+                "event=inbox_wake_refused recipient=%s case=%s err=%s", recipient, case_id, e
+            )
             return 0
         if getattr(admission, "idempotent_replay", False):
             return 0
         self._emit_event(
-            "case_continuation_delivered", None,
-            {"case_id": case_id, "generation": generation, "managed": True,
-             "presented_task_ids": presented, "turn_id": str(admission),
-             **({"presented_job_ids": [m.about_job_id for m in job_messages]} if job_messages else {}),
-             "recipient_session_id": recipient},
+            "case_continuation_delivered",
+            None,
+            {
+                "case_id": case_id,
+                "generation": generation,
+                "managed": True,
+                "presented_task_ids": presented,
+                "turn_id": str(admission),
+                **(
+                    {"presented_job_ids": [m.about_job_id for m in job_messages]}
+                    if job_messages
+                    else {}
+                ),
+                "recipient_session_id": recipient,
+            },
         )
         return 1
 
@@ -2103,16 +2334,22 @@ class TaskOrchestrator(ITaskOrchestrator):
         Case's own ``flow.interrupted{round_cap_exhausted}`` fact, read by a
         targeted query, never an oldest-N window)."""
         already = await asyncio.to_thread(
-            db.has_flow_event, case_id, "flow.interrupted", "round_cap_exhausted",
+            db.has_flow_event,
+            case_id,
+            "flow.interrupted",
+            "round_cap_exhausted",
         )
         if already:
             return
         db.append_flow_event(
-            case_id, "flow.interrupted", "system",
+            case_id,
+            "flow.interrupted",
+            "system",
             payload={"reason": "round_cap_exhausted", "round_cap": cap, "generation": generation},
         )
         self._emit_event(
-            "case_continuation_interrupted", None,
+            "case_continuation_interrupted",
+            None,
             {"case_id": case_id, "round_cap": cap, "generation": generation},
         )
         await self._escalate_case_continuation_cap(case_id, cap, generation)
@@ -2127,22 +2364,37 @@ class TaskOrchestrator(ITaskOrchestrator):
         for m in dead:
             logger.warning(
                 "event=inbox_dead_letter message_id=%s recipient=%s case=%s reason=%s attempts=%d",
-                m.message_id, m.recipient_session_id, m.case_id, m.last_error, m.attempts,
+                m.message_id,
+                m.recipient_session_id,
+                m.case_id,
+                m.last_error,
+                m.attempts,
             )
             self._emit_event(
-                "inbox_dead_letter", None,
-                {"message_id": m.message_id, "recipient_session_id": m.recipient_session_id,
-                 "case_id": m.case_id, "reason": m.last_error, "attempts": m.attempts},
+                "inbox_dead_letter",
+                None,
+                {
+                    "message_id": m.message_id,
+                    "recipient_session_id": m.recipient_session_id,
+                    "case_id": m.case_id,
+                    "reason": m.last_error,
+                    "attempts": m.attempts,
+                },
             )
             if notifier is not None and hasattr(notifier, "notify_inbox_dead_letter"):
                 try:
                     await notifier.notify_inbox_dead_letter(
-                        message_id=m.message_id, recipient_session_id=m.recipient_session_id,
-                        about_task_id=m.about_task_id, case_id=m.case_id,
-                        reason=str(m.last_error or "dead"), attempts=m.attempts,
+                        message_id=m.message_id,
+                        recipient_session_id=m.recipient_session_id,
+                        about_task_id=m.about_task_id,
+                        case_id=m.case_id,
+                        reason=str(m.last_error or "dead"),
+                        attempts=m.attempts,
                     )
                 except Exception as e:  # noqa: BLE001 — marked alerted anyway (once)
-                    logger.warning("event=inbox_dead_letter_notify_failed msg=%s err=%s", m.message_id, e)
+                    logger.warning(
+                        "event=inbox_dead_letter_notify_failed msg=%s err=%s", m.message_id, e
+                    )
         await asyncio.to_thread(db.inbox_mark_alerted, [m.message_id for m in dead])
         return len(dead)
 
@@ -2185,10 +2437,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                 setattr(task, "description", task.prompt)
                 res = _token_json(row.get("result"))
                 result = TaskResult(
-                    task_id=tid, success=False,
+                    task_id=tid,
+                    success=False,
                     output=str(res.get("output") or ""),
-                    errors=[str(e) for e in (res.get("errors") or [])] or [str(row.get("error") or "")],
-                    files_modified=[], execution_time=0.0,
+                    errors=[str(e) for e in (res.get("errors") or [])]
+                    or [str(row.get("error") or "")],
+                    files_modified=[],
+                    execution_time=0.0,
                     timestamp=str(row.get("completed_at") or ""),
                     error_class=str(row.get("error_class") or ""),
                 )
@@ -2229,7 +2484,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         max_runtime_sec = int(turn_limits().hard_cap_sec)
         try:
             stale = await asyncio.to_thread(
-                db.list_stale_managed_children, active_task_max_runtime_sec=max_runtime_sec,
+                db.list_stale_managed_children,
+                active_task_max_runtime_sec=max_runtime_sec,
             )
         except Exception as e:  # noqa: BLE001 — next tick retries
             logger.warning("event=lost_carrier_scan_failed err=%s", e)
@@ -2242,7 +2498,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             reason = str(row.get("_stale_reason") or "stale")
             try:
                 outcome = await asyncio.to_thread(
-                    db.synthesize_managed_terminal, tid, reason=reason,
+                    db.synthesize_managed_terminal,
+                    tid,
+                    reason=reason,
                 )
             except Exception as e:  # noqa: BLE001 — row stays live; next tick retries
                 logger.warning("event=lost_carrier_synth_failed task_id=%s err=%s", tid, e)
@@ -2250,20 +2508,26 @@ class TaskOrchestrator(ITaskOrchestrator):
             if outcome == "held":
                 from src.control.turn_queue import emit_turn_queue_changed
 
-                emit_turn_queue_changed(row.get("session_id"), "recovery_required",
-                                        turn_id=tid, status="recovery_required")
+                emit_turn_queue_changed(
+                    row.get("session_id"),
+                    "recovery_required",
+                    turn_id=tid,
+                    status="recovery_required",
+                )
                 reaped += 1
                 continue
             if outcome == "synthesized":
                 reaped += 1
                 logger.info(
                     "event=lost_carrier_reaped task_id=%s case_id=%s reason=%s",
-                    tid, row.get("flow_run_id"), reason,
+                    tid,
+                    row.get("flow_run_id"),
+                    reason,
                 )
                 self._emit_event(
-                    "case_worker_carrier_reaped", None,
-                    {"task_id": tid, "case_id": row.get("flow_run_id"),
-                     "reason": reason},
+                    "case_worker_carrier_reaped",
+                    None,
+                    {"task_id": tid, "case_id": row.get("flow_run_id"), "reason": reason},
                 )
         return reaped
 
@@ -2294,10 +2558,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         if self.approval_service is not None:
             return
         from src.services.approval_service import ApprovalService
-        self.approval_service = ApprovalService(
-            db, on_approve=self._on_case_approval_resolved,
-        )
 
+        self.approval_service = ApprovalService(
+            db,
+            on_approve=self._on_case_approval_resolved,
+        )
 
     async def _on_case_approval_resolved(self, row: dict[str, Any]) -> None:
         """ApprovalService on_approve callback: the operator's decision is what
@@ -2315,7 +2580,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not case_id:
             logger.warning(
                 "event=case_approval_payload_invalid action=%s approval_id=%s",
-                action, row.get("id"),
+                action,
+                row.get("id"),
             )
             return
         if action == CASE_RESUME_APPROVAL_ACTION:
@@ -2329,17 +2595,25 @@ class TaskOrchestrator(ITaskOrchestrator):
         generation = payload.get("generation")
         if generation is None:
             logger.warning(
-                "event=respawn_approval_payload_invalid approval_id=%s", row.get("id"),
+                "event=respawn_approval_payload_invalid approval_id=%s",
+                row.get("id"),
             )
             return
         from src.control.db import get_db
+
         db = get_db()
         await self._do_respawn_manager_for_case(
-            db, case_id, int(generation), payload.get("dead_session_id"),
+            db,
+            case_id,
+            int(generation),
+            payload.get("dead_session_id"),
         )
 
     def _find_case_generation_approval(
-        self, action: str, case_id: str, generation: int,
+        self,
+        action: str,
+        case_id: str,
+        generation: int,
     ) -> dict[str, Any] | None:
         """Find any prior approval (pending OR resolved) for this exact
         (case_id, generation) — dedup key. Checking only 'pending' would let a
@@ -2387,8 +2661,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         the operator can decline.
         """
         out: dict[str, Any] = {
-            "provider": provider, "exhausted": False, "reset_at": None,
-            "observed_at": None, "used_percent": None, "bucket_id": None,
+            "provider": provider,
+            "exhausted": False,
+            "reset_at": None,
+            "observed_at": None,
+            "used_percent": None,
+            "bucket_id": None,
             "evidence": "no_telemetry",
         }
         coord = getattr(self, "quota_coordinator", None)
@@ -2398,8 +2676,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             reader = getattr(store, "latest_snapshots", None)
             snapshots = (
-                reader() if callable(reader)
-                else (store.status().get("latest_snapshots") or [])
+                reader() if callable(reader) else (store.status().get("latest_snapshots") or [])
             )
         except Exception:
             return out
@@ -2421,12 +2698,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         if best is None:
             return out
         reset_at = _parse_iso_utc(best.get("reset_at"))
-        out.update({
-            "reset_at": best.get("reset_at"),
-            "observed_at": best.get("observed_at"),
-            "used_percent": best.get("used_percent"),
-            "bucket_id": best.get("bucket_id"),
-        })
+        out.update(
+            {
+                "reset_at": best.get("reset_at"),
+                "observed_at": best.get("observed_at"),
+                "used_percent": best.get("used_percent"),
+                "bucket_id": best.get("bucket_id"),
+            }
+        )
         if not best.get("_spent"):
             out["evidence"] = "below_limit"
             return out
@@ -2492,6 +2771,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         boundary inside the store."""
         try:
             from src.services.quota_window_coordinator import normalize_utc
+
             reset_iso = self._rate_limit_reset_iso(result)
             if reset_iso:
                 coord = getattr(self, "quota_coordinator", None)
@@ -2504,13 +2784,16 @@ class TaskOrchestrator(ITaskOrchestrator):
                     if stored:
                         logger.info(
                             "event=quota_refusal_recorded backend=%s reset_at=%s",
-                            getattr(result, "backend", "") or "claude", reset_iso,
+                            getattr(result, "backend", "") or "claude",
+                            reset_iso,
                         )
         except Exception as e:
             logger.warning("event=quota_refusal_record_failed err=%s", e)
         return "usage_limit"
 
-    def _record_quota_pause(self, task: "Task", result: TaskResult, *, strict: bool = False) -> None:
+    def _record_quota_pause(
+        self, task: "Task", result: TaskResult, *, strict: bool = False
+    ) -> None:
         """Record a Manager turn's quota death as a durable Case pause.
 
         Best-effort/isolated exactly like ``_flow_terminal_outcome`` (whose call
@@ -2522,6 +2805,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             if not is_quota_pause_result(result):
                 return
             meta = getattr(task, "metadata", None) or {}
@@ -2564,8 +2848,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             telemetry_parsed = _parse_iso_utc(quota.get("reset_at"))
             telemetry_reset = (
                 quota.get("reset_at")
-                if telemetry_parsed is not None
-                and telemetry_parsed > datetime.now(UTC)
+                if telemetry_parsed is not None and telemetry_parsed > datetime.now(UTC)
                 else None
             )
             reset_at = (
@@ -2574,8 +2857,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 or telemetry_reset
             )
             db.append_flow_event(
-                case_id, "flow.quota_paused", "system",
-                entity_type="task", entity_id=getattr(task, "id", None),
+                case_id,
+                "flow.quota_paused",
+                "system",
+                entity_type="task",
+                entity_id=getattr(task, "id", None),
                 payload={
                     "session_id": session_id,
                     "paused_task_id": getattr(task, "id", None),
@@ -2587,22 +2873,29 @@ class TaskOrchestrator(ITaskOrchestrator):
                 },
             )
             self._emit_event(
-                "case_quota_paused", task,
+                "case_quota_paused",
+                task,
                 {"case_id": case_id, "session_id": session_id, "reset_at": reset_at},
             )
             logger.info(
                 "event=case_quota_paused case=%s session=%s task=%s reset_at=%s",
-                case_id, session_id, getattr(task, "id", "?"), reset_at,
+                case_id,
+                session_id,
+                getattr(task, "id", "?"),
+                reset_at,
             )
         except Exception as e:
             if strict:  # [A82 Stage 4e] the durable recorder retries its mark
                 raise
             logger.warning(
                 "event=case_quota_pause_record_failed task_id=%s err=%s",
-                getattr(task, "id", "?"), e,
+                getattr(task, "id", "?"),
+                e,
             )
 
-    def _record_transient_pause(self, task: "Task", result: TaskResult, *, strict: bool = False) -> None:
+    def _record_transient_pause(
+        self, task: "Task", result: TaskResult, *, strict: bool = False
+    ) -> None:
         """[transient-resume] Record a Manager turn's terminal transient-5xx death
         as a durable, bounded, self-healing Case pause.
 
@@ -2623,6 +2916,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             if not is_transient_provider_pause_result(result):
                 return
             meta = getattr(task, "metadata", None) or {}
@@ -2653,21 +2947,28 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # transient. Stop auto-retrying, escalate ONCE, and leave the
                 # session AWAITING_INPUT so the operator can still poke it manually.
                 db.append_flow_event(
-                    case_id, "flow.transient_pause_exhausted", "system",
-                    entity_type="task", entity_id=task_id,
+                    case_id,
+                    "flow.transient_pause_exhausted",
+                    "system",
+                    entity_type="task",
+                    entity_id=task_id,
                     payload={
-                        "session_id": session_id, "attempts": prior,
+                        "session_id": session_id,
+                        "attempts": prior,
                         "error_class": error_class,
                         "reason": self._short_failure_reason(result)[:256],
                     },
                 )
                 self._emit_event(
-                    "case_transient_pause_exhausted", task,
+                    "case_transient_pause_exhausted",
+                    task,
                     {"case_id": case_id, "session_id": session_id, "attempts": prior},
                 )
                 logger.warning(
                     "event=case_transient_pause_exhausted case=%s session=%s attempts=%s",
-                    case_id, session_id, prior,
+                    case_id,
+                    session_id,
+                    prior,
                 )
                 return
             backoff = TRANSIENT_PAUSE_BACKOFF_SEC[min(attempt - 1, ceiling - 1)]
@@ -2675,8 +2976,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             failed_prompt = str(getattr(task, "description", "") or "")
             truncated = len(failed_prompt) > _TRANSIENT_FAILED_PROMPT_CAP
             db.append_flow_event(
-                case_id, "flow.transient_paused", "system",
-                entity_type="task", entity_id=task_id,
+                case_id,
+                "flow.transient_paused",
+                "system",
+                entity_type="task",
+                entity_id=task_id,
                 payload={
                     "session_id": session_id,
                     "paused_task_id": task_id,
@@ -2690,20 +2994,31 @@ class TaskOrchestrator(ITaskOrchestrator):
                 },
             )
             self._emit_event(
-                "case_transient_paused", task,
-                {"case_id": case_id, "session_id": session_id,
-                 "attempt": attempt, "retry_at": retry_at, "backoff_sec": backoff},
+                "case_transient_paused",
+                task,
+                {
+                    "case_id": case_id,
+                    "session_id": session_id,
+                    "attempt": attempt,
+                    "retry_at": retry_at,
+                    "backoff_sec": backoff,
+                },
             )
             logger.info(
                 "event=case_transient_paused case=%s session=%s task=%s attempt=%s retry_at=%s",
-                case_id, session_id, task_id, attempt, retry_at,
+                case_id,
+                session_id,
+                task_id,
+                attempt,
+                retry_at,
             )
         except Exception as e:
             if strict:  # [A82 Stage 4e] the durable recorder retries its mark
                 raise
             logger.warning(
                 "event=case_transient_pause_record_failed task_id=%s err=%s",
-                getattr(task, "id", "?"), e,
+                getattr(task, "id", "?"),
+                e,
             )
 
     def estimate_case_resume_cost(self, session_id: str | None) -> dict[str, Any]:
@@ -2715,8 +3030,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         This is not the price of a fresh Manager or a full future turn.
         """
         out: dict[str, Any] = {
-            "known": False, "reason": "no_telemetry", "session_id": session_id,
-            "model": None, "cache_creation_tokens": None, "usd": None,
+            "known": False,
+            "reason": "no_telemetry",
+            "session_id": session_id,
+            "model": None,
+            "cache_creation_tokens": None,
+            "usd": None,
             "basis": "max_session_turn_cache_creation",
         }
         if not session_id:
@@ -2725,6 +3044,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             from src.control.db import get_db
             from src.services.pricing import TokenTotals, estimate_cost
+
             db = get_db()
             if db is None:
                 out["reason"] = "db_unavailable"
@@ -2738,12 +3058,27 @@ class TaskOrchestrator(ITaskOrchestrator):
             basis_row = observation if isinstance(observed_context, int) else row
             model = basis_row.get("model")
             out["model"] = model
-            tokens = int(observed_context) if isinstance(observed_context, int) else int(row.get("cache_creation") or 0)
-            out["basis"] = "latest_request_context" if isinstance(observed_context, int) else "max_session_turn_cache_creation"
-            out["context_quality"] = "observed_request" if isinstance(observed_context, int) else "historical_proxy_may_be_stale"
+            tokens = (
+                int(observed_context)
+                if isinstance(observed_context, int)
+                else int(row.get("cache_creation") or 0)
+            )
+            out["basis"] = (
+                "latest_request_context"
+                if isinstance(observed_context, int)
+                else "max_session_turn_cache_creation"
+            )
+            out["context_quality"] = (
+                "observed_request"
+                if isinstance(observed_context, int)
+                else "historical_proxy_may_be_stale"
+            )
             from src.services.context_economics import context_economics
+
             out["economics"] = context_economics(
-                tokens, (observation or {}).get("context_window_tokens"), model,
+                tokens,
+                (observation or {}).get("context_window_tokens"),
+                model,
             ).model_dump()
             out["cache_creation_tokens"] = tokens
             out["observed_at"] = basis_row.get("observed_at")
@@ -2764,7 +3099,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
 
     def _recommended_resume_mode(
-        self, session_id: str | None, *, paused_at: str | None = None,
+        self,
+        session_id: str | None,
+        *,
+        paused_at: str | None = None,
     ) -> str:
         """Which resume mode the harness would pick.
 
@@ -2779,12 +3117,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         session = self.session_store.get(session_id) if session_id else None
         if session is None or session.status in (
-            SessionStatus.CLOSED, SessionStatus.CANCELLED, SessionStatus.ERROR,
+            SessionStatus.CLOSED,
+            SessionStatus.CANCELLED,
+            SessionStatus.ERROR,
         ):
             return "fresh_manager"
         tokens = self.estimate_case_resume_cost(session_id).get("cache_creation_tokens")
         if isinstance(tokens, int) and tokens > RESUME_IN_PLACE_MAX_CACHE_TOKENS:
-            return "fresh_manager"         # cold + fat ⇒ the expensive case
+            return "fresh_manager"  # cold + fat ⇒ the expensive case
         if tokens is None:
             # Unmeasured session: assume the expensive case rather than spend on
             # an unknown. Fresh boot cost remains unmeasured until execution.
@@ -2792,7 +3132,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         return "in_place"
 
     def _find_case_pause_approval(
-        self, case_id: str, paused_task_id: str,
+        self,
+        case_id: str,
+        paused_task_id: str,
     ) -> dict[str, Any] | None:
         """Any prior resume approval (pending OR resolved) for this exact pause.
         Keyed on the paused task: checking only 'pending' would let a REJECTED
@@ -2820,14 +3162,21 @@ class TaskOrchestrator(ITaskOrchestrator):
         the UI panel and the ``/api/cases/{id}/resume-state`` endpoint.
         """
         from src.control.db import (
-            case_quota_resume_auto, get_db,
+            case_quota_resume_auto,
+            get_db,
         )
+
         state: dict[str, Any] = {
-            "case_id": case_id, "paused": False, "pause": None,
+            "case_id": case_id,
+            "paused": False,
+            "pause": None,
             "quota": self.quota_window_state("claude"),
-            "manager_session_id": None, "manager_session_status": None,
-            "recommended_mode": "fresh_manager", "estimate": None,
-            "pending_approval": None, "auto": case_quota_resume_auto(),
+            "manager_session_id": None,
+            "manager_session_status": None,
+            "recommended_mode": "fresh_manager",
+            "estimate": None,
+            "pending_approval": None,
+            "auto": case_quota_resume_auto(),
             "enabled": True,
             "modes": list(CASE_RESUME_MODES),
         }
@@ -2837,12 +3186,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         session_id = db.case_manager_session_id(case_id)
         session = self.session_store.get(session_id) if session_id else None
         state["manager_session_id"] = session_id
-        state["manager_session_status"] = (
-            session.status.value if session is not None else None
-        )
+        state["manager_session_status"] = session.status.value if session is not None else None
         pause = db.case_quota_pause(case_id)
         state["recommended_mode"] = self._recommended_resume_mode(
-            session_id, paused_at=(pause or {}).get("paused_at"),
+            session_id,
+            paused_at=(pause or {}).get("paused_at"),
         )
         state["estimate"] = self.estimate_case_resume_cost(session_id)
         if pause is None:
@@ -2852,13 +3200,15 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             self._ensure_approval_service(db)
             existing = self._find_case_pause_approval(
-                case_id, str(pause.get("paused_task_id") or ""),
+                case_id,
+                str(pause.get("paused_task_id") or ""),
             )
         except Exception:
             existing = None
         if existing is not None:
             state["pending_approval"] = {
-                "id": existing.get("id"), "status": existing.get("status"),
+                "id": existing.get("id"),
+                "status": existing.get("status"),
                 "created_at": existing.get("created_at"),
                 "resolved_at": existing.get("resolved_at"),
             }
@@ -2886,13 +3236,16 @@ class TaskOrchestrator(ITaskOrchestrator):
           * otherwise                     → propose (approval + event) → True
         """
         from src.control.db import (
-            case_quota_resume_auto, case_quota_resume_auto_max_usd,
+            case_quota_resume_auto,
+            case_quota_resume_auto_max_usd,
         )
+
         pause = await asyncio.to_thread(db.case_quota_pause, case_id)
         if pause is None:
             return False
         if _operator_stop_held(
-            db, lambda: str(pause.get("session_id") or "") or db.case_manager_session_id(case_id),
+            db,
+            lambda: str(pause.get("session_id") or "") or db.case_manager_session_id(case_id),
         ):
             # [A82 Stage 4b rework 2] Operator-stopped Manager: no automatic
             # resume/respawn; the pause keeps holding the Case.
@@ -2904,8 +3257,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             # durable finalizer closes it at R's terminal commit — no re-resume,
             # no re-proposal, no repeated auto notification meanwhile.
             from src.control.db import quota_resume_task_id
-            tok = await asyncio.to_thread(db.get_task, quota_resume_task_id(case_id, paused_task_id))
-            if tok is not None and tok.get("producer_turn_id") and str(tok.get("status") or "") == "claimed":
+
+            tok = await asyncio.to_thread(
+                db.get_task, quota_resume_task_id(case_id, paused_task_id)
+            )
+            if (
+                tok is not None
+                and tok.get("producer_turn_id")
+                and str(tok.get("status") or "") == "claimed"
+            ):
                 return True
         # Quota state is provider-global — identical for every Case in a given tick.
         # Reuse a per-tick cache so N paused Cases trigger at most ONE snapshot read
@@ -2963,36 +3323,46 @@ class TaskOrchestrator(ITaskOrchestrator):
                     return True
                 if status == "approved":
                     await self.resume_case(
-                        case_id, actor="approval_recovery",
+                        case_id,
+                        actor="approval_recovery",
                         paused_task_id=paused_task_id,
                     )
                     return True
                 # rejected/expired — the operator said no to THIS pause. Close it
                 # so the pause does not silently disable the Case forever.
                 db.append_flow_event(
-                    case_id, "flow.quota_pause_declined", "operator",
-                    entity_type="task", entity_id=paused_task_id or None,
+                    case_id,
+                    "flow.quota_pause_declined",
+                    "operator",
+                    entity_type="task",
+                    entity_id=paused_task_id or None,
                     payload={"approval_id": existing.get("id"), "status": status},
                 )
                 self._emit_event(
-                    "case_quota_resume_declined", None,
+                    "case_quota_resume_declined",
+                    None,
                     {"case_id": case_id, "approval_id": existing.get("id")},
                 )
                 return False
 
             estimate = self.estimate_case_resume_cost(pause.get("session_id"))
             mode = self._recommended_resume_mode(
-                pause.get("session_id"), paused_at=pause.get("paused_at"),
+                pause.get("session_id"),
+                paused_at=pause.get("paused_at"),
             )
             ceiling = case_quota_resume_auto_max_usd()
             usd = estimate.get("usd")
-            under_ceiling = (
-                ceiling <= 0 or (mode == "in_place" and estimate.get("basis") == "latest_request_context"
-                                 and isinstance(usd, (int, float)) and usd <= ceiling)
+            under_ceiling = ceiling <= 0 or (
+                mode == "in_place"
+                and estimate.get("basis") == "latest_request_context"
+                and isinstance(usd, (int, float))
+                and usd <= ceiling
             )
             if case_quota_resume_auto() and under_ceiling:
                 await self.resume_case(
-                    case_id, mode=mode, actor="quota_restore_auto",
+                    case_id,
+                    mode=mode,
+                    actor="quota_restore_auto",
                     paused_task_id=paused_task_id,
                 )
                 # Auto spends without asking, so the operator must LEARN of it as
@@ -3000,10 +3370,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                 try:
                     if self.notifier is not None:
                         await self.notifier.notify_case_resume_proposal(
-                            case_id=case_id, mode=mode, estimate_usd=usd,
+                            case_id=case_id,
+                            mode=mode,
+                            estimate_usd=usd,
                             estimate_known=bool(estimate.get("known")),
                             reset_at=pause.get("reset_at"),
-                            objective=str((db.get_case_brief(case_id) or {}).get("objective") or ""),
+                            objective=str(
+                                (db.get_case_brief(case_id) or {}).get("objective") or ""
+                            ),
                             auto=True,
                             session_id=pause.get("session_id"),
                         )
@@ -3013,9 +3387,13 @@ class TaskOrchestrator(ITaskOrchestrator):
 
             brief = db.get_case_brief(case_id) or {}
             result = self.approval_service.request(
-                action=CASE_RESUME_APPROVAL_ACTION, risk="medium", reversible=True,
-                requested_by="system", case_id=case_id,
-                expires_at=_case_approval_expiry(), session_id=pause.get("session_id"),
+                action=CASE_RESUME_APPROVAL_ACTION,
+                risk="medium",
+                reversible=True,
+                requested_by="system",
+                case_id=case_id,
+                expires_at=_case_approval_expiry(),
+                session_id=pause.get("session_id"),
                 payload={
                     "estimate": estimate,
                     "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
@@ -3035,9 +3413,14 @@ class TaskOrchestrator(ITaskOrchestrator):
             if not getattr(result, "ok", False):
                 raise RuntimeError(f"approval_request_failed:{getattr(result, 'reason', '')}")
             self._emit_event(
-                "case_resume_proposed", None,
-                {"case_id": case_id, "mode": mode, "estimate_usd": usd,
-                 "paused_task_id": paused_task_id},
+                "case_resume_proposed",
+                None,
+                {
+                    "case_id": case_id,
+                    "mode": mode,
+                    "estimate_usd": usd,
+                    "paused_task_id": paused_task_id,
+                },
             )
             # The proposal is worthless if nobody sees it: quota returns hours
             # later, typically when the operator is not on the dashboard. Push +
@@ -3046,7 +3429,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             try:
                 if self.notifier is not None:
                     await self.notifier.notify_case_resume_proposal(
-                        case_id=case_id, mode=mode, estimate_usd=usd,
+                        case_id=case_id,
+                        mode=mode,
+                        estimate_usd=usd,
                         estimate_known=bool(estimate.get("known")),
                         reset_at=pause.get("reset_at"),
                         objective=str(brief.get("objective") or ""),
@@ -3056,7 +3441,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 logger.warning("event=case_resume_notify_failed case=%s err=%s", case_id, e)
             logger.info(
                 "event=case_resume_proposed case=%s mode=%s estimate_usd=%s",
-                case_id, mode, usd,
+                case_id,
+                mode,
+                usd,
             )
             return True
         except Exception as e:
@@ -3112,9 +3499,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         approval, unlike ``_handle_quota_paused_case``.
         """
         from src.control.db import (
-            CONTINUATION_MACHINE_SENTINEL, TRANSIENT_RESUME_ACTION,
+            CONTINUATION_MACHINE_SENTINEL,
+            TRANSIENT_RESUME_ACTION,
             transient_resume_task_id,
         )
+
         pause = await asyncio.to_thread(db.transient_pause, case_id)
         if pause is None:
             return False
@@ -3131,18 +3520,24 @@ class TaskOrchestrator(ITaskOrchestrator):
             # session the operator stopped.
             return True
         if session is None or session.status in (
-            SessionStatus.CLOSED, SessionStatus.CANCELLED,
+            SessionStatus.CLOSED,
+            SessionStatus.CANCELLED,
         ):
             # The session that hit the 529 is gone. Close the pause so it stops
             # owning the Case, and hand back to the ordinary tick — the dead-manager
             # branch (crash-respawn) is the right owner of a dead session, not a
             # blind retry into it.
             db.append_flow_event(
-                case_id, "flow.transient_resumed", "system",
-                entity_type="session", entity_id=session_id or None,
-                payload={"paused_task_id": paused_task_id,
-                         "attempt": pause.get("attempt"),
-                         "outcome": "session_unavailable"},
+                case_id,
+                "flow.transient_resumed",
+                "system",
+                entity_type="session",
+                entity_id=session_id or None,
+                payload={
+                    "paused_task_id": paused_task_id,
+                    "attempt": pause.get("attempt"),
+                    "outcome": "session_unavailable",
+                },
             )
             return False
         # [A82 Stage 4e] ENROLLED: the retry is ONE durable managed turn under
@@ -3150,6 +3545,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # marker read while nothing is enrolled; unreadable ⇒ raises (the Case
         # is skipped this tick, never a legacy retry).
         from src.control.turn_admission import session_enrollment
+
         if await session_enrollment(db, session_id):
             return await self._transient_retry_managed(db, case_id, pause, session)
         if session.status != SessionStatus.AWAITING_INPUT:
@@ -3168,8 +3564,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             machine_id=CONTINUATION_MACHINE_SENTINEL,
             backend=(getattr(session, "backend", None) or "claude"),
             action=TRANSIENT_RESUME_ACTION,
-            payload={"case_id": case_id, "paused_task_id": paused_task_id,
-                     "attempt": attempt, "session_id": session_id},
+            payload={
+                "case_id": case_id,
+                "paused_task_id": paused_task_id,
+                "attempt": attempt,
+                "session_id": session_id,
+            },
         )
         if not db.claim_task(retry_id, socket.gethostname()):
             return True  # a concurrent tick owns this retry — done for this Case
@@ -3187,27 +3587,44 @@ class TaskOrchestrator(ITaskOrchestrator):
             db.release_task(retry_id, socket.gethostname())
             return True
         db.append_flow_event(
-            case_id, "flow.transient_resumed", "system",
-            entity_type="session", entity_id=session_id,
-            payload={"paused_task_id": paused_task_id, "attempt": attempt,
-                     "outcome": "retried"},
+            case_id,
+            "flow.transient_resumed",
+            "system",
+            entity_type="session",
+            entity_id=session_id,
+            payload={"paused_task_id": paused_task_id, "attempt": attempt, "outcome": "retried"},
         )
         db.complete_task(retry_id, result={"attempt": attempt, "session_id": session_id})
         self._emit_event(
-            "case_transient_resumed", None,
+            "case_transient_resumed",
+            None,
             {"case_id": case_id, "session_id": session_id, "attempt": attempt},
         )
         logger.info(
             "event=case_transient_resumed case=%s session=%s attempt=%s",
-            case_id, session_id, attempt,
+            case_id,
+            session_id,
+            attempt,
         )
         return True
 
     async def _admit_managed_recovery_turn(
-        self, db, *, session_id: str, cwd: str | None, backend: str,
-        token_id: str, token_action: str, token_payload: dict[str, Any],
-        turn_kind: str, prefix: str, description: str, source: str,
-        case_id: str, coalesce_key: str, parent_task_id: str | None = None,
+        self,
+        db,
+        *,
+        session_id: str,
+        cwd: str | None,
+        backend: str,
+        token_id: str,
+        token_action: str,
+        token_payload: dict[str, Any],
+        turn_kind: str,
+        prefix: str,
+        description: str,
+        source: str,
+        case_id: str,
+        coalesce_key: str,
+        parent_task_id: str | None = None,
     ) -> str:
         """[A82 Stage 4e] Admit a producer 5/7 turn as ONE managed turn whose
         durable trigger is the existing single-flight row (``token_id``, written
@@ -3221,34 +3638,53 @@ class TaskOrchestrator(ITaskOrchestrator):
         token = await asyncio.to_thread(db.get_task, token_id)
         if token is None:
             if token_action in ("manager_respawn", "manager_quota_resume"):
-                token_payload = dict(token_payload, estimate=await asyncio.to_thread(
-                    TaskOrchestrator.estimate_case_resume_cost, self,
-                    token_payload.get("dead_session_id") or session_id,
-                ))
+                token_payload = dict(
+                    token_payload,
+                    estimate=await asyncio.to_thread(
+                        TaskOrchestrator.estimate_case_resume_cost,
+                        self,
+                        token_payload.get("dead_session_id") or session_id,
+                    ),
+                )
             await asyncio.to_thread(
                 lambda: db.enqueue_task(
-                    token_id, session_id=None, machine_id=CONTINUATION_MACHINE_SENTINEL,
-                    backend=backend, action=token_action, payload=dict(token_payload),
+                    token_id,
+                    session_id=None,
+                    machine_id=CONTINUATION_MACHINE_SENTINEL,
+                    backend=backend,
+                    action=token_action,
+                    payload=dict(token_payload),
                 )
             )
         task = self._make_task(
-            description=description, session_id=session_id, cwd=cwd, source=source,
+            description=description,
+            session_id=session_id,
+            cwd=cwd,
+            source=source,
         )
         self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, True)
         self._stash_task_meta(task, self._ATTACH_CASE_META_KEY, case_id)
-        self._stash_task_meta(task, self._TURN_PRODUCER_META_KEY, {
-            "turn_kind": turn_kind,
-            "trigger": token_id,
-            "turn_id": producer_turn_id(token_id, session_id, 1, prefix=prefix),
-            "token_id": token_id,
-            "producer_meta": dict(token_payload),
-            "coalesce_key": coalesce_key,
-            "parent_task_id": parent_task_id,
-        })
+        self._stash_task_meta(
+            task,
+            self._TURN_PRODUCER_META_KEY,
+            {
+                "turn_kind": turn_kind,
+                "trigger": token_id,
+                "turn_id": producer_turn_id(token_id, session_id, 1, prefix=prefix),
+                "token_id": token_id,
+                "producer_meta": dict(token_payload),
+                "coalesce_key": coalesce_key,
+                "parent_task_id": parent_task_id,
+            },
+        )
         return await self._enqueue_task(task)
 
     async def _transient_retry_managed(
-        self, db, case_id: str, pause: dict[str, Any], session: Any,
+        self,
+        db,
+        case_id: str,
+        pause: dict[str, Any],
+        session: Any,
     ) -> bool:
         """[A82 Stage 4e] Producer 5 (transient) for an ENROLLED Manager, once
         the pause's backoff elapsed. Trigger = the pause's resume token
@@ -3265,7 +3701,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         Returns True while the pause owns the Case (R queued / in flight / a
         refused admission, retried next tick with the same id)."""
         from src.control.db import (
-            CONTINUATION_MACHINE_SENTINEL, TRANSIENT_RESUME_ACTION, transient_resume_task_id,
+            CONTINUATION_MACHINE_SENTINEL,
+            TRANSIENT_RESUME_ACTION,
+            transient_resume_task_id,
         )
         from src.control.turn_queue import TurnQueueError
 
@@ -3279,8 +3717,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         ):
             return True  # R linked (the pause closes at its terminal) / decided
         token_payload = {
-            "case_id": case_id, "paused_task_id": paused_task_id, "attempt": attempt,
-            "session_id": sid, "pause_event_id": pause.get("event_id"),
+            "case_id": case_id,
+            "paused_task_id": paused_task_id,
+            "attempt": attempt,
+            "session_id": sid,
+            "pause_event_id": pause.get("event_id"),
         }
         decision = await asyncio.to_thread(
             lambda: db.retry_decision(sid, paused_task_id, pause_eligible=True)
@@ -3289,38 +3730,54 @@ class TaskOrchestrator(ITaskOrchestrator):
             if token is None:
                 await asyncio.to_thread(
                     lambda: db.enqueue_task(
-                        token_id, session_id=None,
+                        token_id,
+                        session_id=None,
                         machine_id=CONTINUATION_MACHINE_SENTINEL,
                         backend=(getattr(session, "backend", None) or "claude"),
-                        action=TRANSIENT_RESUME_ACTION, payload=dict(token_payload),
+                        action=TRANSIENT_RESUME_ACTION,
+                        payload=dict(token_payload),
                     )
                 )
             won = await asyncio.to_thread(
                 lambda: db.supersede_retry_obligation(
-                    token_id, case_id=case_id, pause_type="transient",
+                    token_id,
+                    case_id=case_id,
+                    pause_type="transient",
                     pause_event_id=pause.get("event_id"),
                     outcome="superseded" if decision.action == "supersede" else "not_retryable",
-                    payload=dict(token_payload, superseded_by=decision.head,
-                                 reason=decision.reason),
+                    payload=dict(
+                        token_payload, superseded_by=decision.head, reason=decision.reason
+                    ),
                 )
             )
             if won:
                 self._emit_event(
-                    "case_transient_retry_superseded", None,
-                    {"case_id": case_id, "session_id": sid, "reason": decision.reason,
-                     "superseded_by": decision.head},
+                    "case_transient_retry_superseded",
+                    None,
+                    {
+                        "case_id": case_id,
+                        "session_id": sid,
+                        "reason": decision.reason,
+                        "superseded_by": decision.head,
+                    },
                 )
             return not won
         if decision.action != "retry":
             return True
         try:
             admission = await self._admit_managed_recovery_turn(
-                db, session_id=sid, cwd=getattr(session, "repo_path", None),
+                db,
+                session_id=sid,
+                cwd=getattr(session, "repo_path", None),
                 backend=(getattr(session, "backend", None) or "claude"),
-                token_id=token_id, token_action=TRANSIENT_RESUME_ACTION,
-                token_payload=token_payload, turn_kind="retry", prefix="rturn",
+                token_id=token_id,
+                token_action=TRANSIENT_RESUME_ACTION,
+                token_payload=token_payload,
+                turn_kind="retry",
+                prefix="rturn",
                 description=self._render_transient_retry_turn(db, case_id, pause),
-                source="manager_transient_resume", case_id=case_id,
+                source="manager_transient_resume",
+                case_id=case_id,
                 coalesce_key=f"retry:{case_id}:{paused_task_id}",
                 parent_task_id=paused_task_id or None,
             )
@@ -3328,14 +3785,17 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.warning("event=managed_transient_retry_refused case=%s err=%s", case_id, e)
             return True
         self._emit_event(
-            "case_transient_retry_queued", None,
-            {"case_id": case_id, "session_id": sid, "attempt": attempt,
-             "turn_id": str(admission)},
+            "case_transient_retry_queued",
+            None,
+            {"case_id": case_id, "session_id": sid, "attempt": attempt, "turn_id": str(admission)},
         )
         return True
 
     def _render_transient_retry_turn(
-        self, db, case_id: str, pause: dict[str, Any],
+        self,
+        db,
+        case_id: str,
+        pause: dict[str, Any],
     ) -> str:
         """The auto-retry turn for a transient-paused Case.
 
@@ -3395,12 +3855,18 @@ class TaskOrchestrator(ITaskOrchestrator):
         the open pause's).
         """
         from src.control.db import (
-            CONTINUATION_MACHINE_SENTINEL, QUOTA_RESUME_ACTION,
-            get_db, quota_resume_task_id,
+            CONTINUATION_MACHINE_SENTINEL,
+            QUOTA_RESUME_ACTION,
+            get_db,
+            quota_resume_task_id,
         )
+
         out: dict[str, Any] = {
-            "ok": False, "reason": "", "case_id": case_id,
-            "mode": mode or "", "session_id": None,
+            "ok": False,
+            "reason": "",
+            "case_id": case_id,
+            "mode": mode or "",
+            "session_id": None,
         }
         db = get_db()
         if db is None:
@@ -3435,6 +3901,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # queued behind any active one (no BUSY gate). No read while nothing is
         # enrolled; an unreadable marker refuses (never a legacy resume).
         from src.control.turn_admission import session_enrollment
+
         try:
             enrolled = bool(session is not None and await session_enrollment(db, session_id))
         except Exception as e:  # noqa: BLE001 — typed 503: fail closed
@@ -3448,19 +3915,26 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         paused_at = (pause or {}).get("paused_at")
         chosen = (mode or "").strip().lower() or self._recommended_resume_mode(
-            session_id, paused_at=paused_at,
+            session_id,
+            paused_at=paused_at,
         )
         if chosen not in CASE_RESUME_MODES:
             chosen = self._recommended_resume_mode(session_id, paused_at=paused_at)
         if chosen == "in_place" and (
-            session is None
-            or session.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
+            session is None or session.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
         ):
             chosen = "fresh_manager"
         out["mode"] = chosen
         if enrolled and chosen == "in_place":
             return await self._quota_resume_managed(
-                db, case_id, row, pause, paused_task_id, session, actor, out,
+                db,
+                case_id,
+                row,
+                pause,
+                paused_task_id,
+                session,
+                actor,
+                out,
             )
 
         # SINGLE-FLIGHT: the same atomic claim the continuation/respawn leases
@@ -3473,8 +3947,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             machine_id=CONTINUATION_MACHINE_SENTINEL,
             backend=(getattr(session, "backend", None) or "claude"),
             action=QUOTA_RESUME_ACTION,
-            payload={"case_id": case_id, "paused_task_id": paused_task_id,
-                     "mode": chosen, "actor": actor},
+            payload={
+                "case_id": case_id,
+                "paused_task_id": paused_task_id,
+                "mode": chosen,
+                "actor": actor,
+            },
         )
         if not db.claim_task(resume_id, socket.gethostname()):
             out["reason"] = "resume_in_flight"
@@ -3485,7 +3963,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # [A104] the round about to run = completed wake rounds + 1.
                 generation = int(db.inbox_rounds_used(case_id)) + 1
                 spawned = await self._do_respawn_manager_for_case(
-                    db, case_id, generation, session_id,
+                    db,
+                    case_id,
+                    generation,
+                    session_id,
                 )
                 if not spawned:
                     db.release_task(resume_id, socket.gethostname())
@@ -3513,20 +3994,35 @@ class TaskOrchestrator(ITaskOrchestrator):
                 out["session_id"] = session_id
 
             db.append_flow_event(
-                case_id, "flow.quota_resumed", actor,
-                entity_type="session", entity_id=out["session_id"],
-                payload={"mode": chosen, "paused_task_id": paused_task_id,
-                         "actor": actor, "resumed_session_id": out["session_id"]},
+                case_id,
+                "flow.quota_resumed",
+                actor,
+                entity_type="session",
+                entity_id=out["session_id"],
+                payload={
+                    "mode": chosen,
+                    "paused_task_id": paused_task_id,
+                    "actor": actor,
+                    "resumed_session_id": out["session_id"],
+                },
             )
             db.complete_task(resume_id, result={"mode": chosen, "session_id": out["session_id"]})
             self._emit_event(
-                "case_resumed", None,
-                {"case_id": case_id, "mode": chosen, "actor": actor,
-                 "session_id": out["session_id"]},
+                "case_resumed",
+                None,
+                {
+                    "case_id": case_id,
+                    "mode": chosen,
+                    "actor": actor,
+                    "session_id": out["session_id"],
+                },
             )
             logger.info(
                 "event=case_resumed case=%s mode=%s actor=%s session=%s",
-                case_id, chosen, actor, out["session_id"],
+                case_id,
+                chosen,
+                actor,
+                out["session_id"],
             )
             out["ok"] = True
             return out
@@ -3540,8 +4036,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
 
     async def _quota_resume_managed(
-        self, db, case_id: str, case_row: dict[str, Any], pause: dict[str, Any] | None,
-        paused_task_id: str, session: Any, actor: str, out: dict[str, Any],
+        self,
+        db,
+        case_id: str,
+        case_row: dict[str, Any],
+        pause: dict[str, Any] | None,
+        paused_task_id: str,
+        session: Any,
+        actor: str,
+        out: dict[str, Any],
     ) -> dict[str, Any]:
         """[A82 Stage 4e] Producer 5 (quota, in place) for an ENROLLED Manager.
         Trigger = the pause's resume token ``qresume:{case}:{A}`` (a manual poke
@@ -3554,7 +4057,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         the pause is eligible (restored + approved / auto) — approval and a
         future reset deadline are never cleared here."""
         from src.control.db import (
-            CONTINUATION_MACHINE_SENTINEL, QUOTA_RESUME_ACTION, quota_resume_task_id,
+            CONTINUATION_MACHINE_SENTINEL,
+            QUOTA_RESUME_ACTION,
+            quota_resume_task_id,
         )
         from src.control.turn_queue import TurnQueueError
 
@@ -3576,8 +4081,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
         pause_event_id = pause.get("event_id") if bound else None
         token_payload = {
-            "case_id": case_id, "paused_task_id": paused_task_id, "mode": "in_place",
-            "actor": actor, "session_id": sid, "pause_event_id": pause_event_id,
+            "case_id": case_id,
+            "paused_task_id": paused_task_id,
+            "mode": "in_place",
+            "actor": actor,
+            "session_id": sid,
+            "pause_event_id": pause_event_id,
         }
         if bound:
             decision = await asyncio.to_thread(
@@ -3587,34 +4096,47 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if token is None:
                     await asyncio.to_thread(
                         lambda: db.enqueue_task(
-                            token_id, session_id=None, machine_id=CONTINUATION_MACHINE_SENTINEL,
+                            token_id,
+                            session_id=None,
+                            machine_id=CONTINUATION_MACHINE_SENTINEL,
                             backend=(getattr(session, "backend", None) or "claude"),
-                            action=QUOTA_RESUME_ACTION, payload=dict(token_payload),
+                            action=QUOTA_RESUME_ACTION,
+                            payload=dict(token_payload),
                         )
                     )
                 won = await asyncio.to_thread(
                     lambda: db.supersede_retry_obligation(
-                        token_id, case_id=case_id, pause_type="quota",
+                        token_id,
+                        case_id=case_id,
+                        pause_type="quota",
                         pause_event_id=pause_event_id,
                         outcome="superseded" if decision.action == "supersede" else "not_retryable",
-                        payload=dict(token_payload, superseded_by=decision.head,
-                                     reason=decision.reason),
+                        payload=dict(
+                            token_payload, superseded_by=decision.head, reason=decision.reason
+                        ),
                     )
                 )
                 out["reason"] = (
                     ("superseded" if decision.action == "supersede" else "not_retryable")
-                    if won else "resume_in_flight"
+                    if won
+                    else "resume_in_flight"
                 )
                 out["session_id"] = sid
                 return out
         try:
             admission = await self._admit_managed_recovery_turn(
-                db, session_id=sid, cwd=getattr(session, "repo_path", None),
+                db,
+                session_id=sid,
+                cwd=getattr(session, "repo_path", None),
                 backend=(getattr(session, "backend", None) or "claude"),
-                token_id=token_id, token_action=QUOTA_RESUME_ACTION,
-                token_payload=token_payload, turn_kind="retry", prefix="rturn",
+                token_id=token_id,
+                token_action=QUOTA_RESUME_ACTION,
+                token_payload=token_payload,
+                turn_kind="retry",
+                prefix="rturn",
                 description=self._render_quota_resume_turn(case_id, case_row),
-                source="manager_quota_resume", case_id=case_id,
+                source="manager_quota_resume",
+                case_id=case_id,
                 coalesce_key=f"retry:{case_id}:{paused_task_id}",
                 parent_task_id=paused_task_id if bound else None,
             )
@@ -3623,9 +4145,16 @@ class TaskOrchestrator(ITaskOrchestrator):
             out["reason"] = "deliver_failed"
             return out
         self._emit_event(
-            "case_resumed", None,
-            {"case_id": case_id, "mode": "in_place", "actor": actor, "session_id": sid,
-             "managed": True, "turn_id": str(admission)},
+            "case_resumed",
+            None,
+            {
+                "case_id": case_id,
+                "mode": "in_place",
+                "actor": actor,
+                "session_id": sid,
+                "managed": True,
+                "turn_id": str(admission),
+            },
         )
         out.update(ok=True, session_id=sid, turn_id=str(admission))
         return out
@@ -3651,7 +4180,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
 
     async def _handle_dead_manager_session(
-        self, db, case_id: str, generation: int, dead_session_id: str | None,
+        self,
+        db,
+        case_id: str,
+        generation: int,
+        dead_session_id: str | None,
     ) -> bool:
         """[Case-respawn approval gate] Decide whether to respawn now, wait, or
         ask the operator first. Same return contract as the respawn it wraps:
@@ -3666,6 +4199,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         asks immediately. Any failure in this gate FAILS OPEN to the unconditional
         respawn — a bug here must never regress below pre-gate behavior."""
         from src.control.db import case_respawn_requires_approval
+
         if not case_respawn_requires_approval():
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
         action = "case_manager_respawn"
@@ -3678,7 +4212,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                     # Safety net: approved but the on_approve callback never
                     # fired/completed (e.g. a crash between commit and dispatch).
                     return await self._do_respawn_manager_for_case(
-                        db, case_id, generation, dead_session_id,
+                        db,
+                        case_id,
+                        generation,
+                        dead_session_id,
                     )
                 # 'pending' → already asked, don't spam. 'rejected' → operator
                 # declined, stand down for this generation (no re-ask, no
@@ -3705,21 +4242,30 @@ class TaskOrchestrator(ITaskOrchestrator):
             except Exception:
                 pass
             result = self.approval_service.request(
-                action=action, risk="medium", reversible=True, requested_by="system",
-                case_id=case_id, session_id=dead_session_id, expires_at=_case_approval_expiry(),
+                action=action,
+                risk="medium",
+                reversible=True,
+                requested_by="system",
+                case_id=case_id,
+                session_id=dead_session_id,
+                expires_at=_case_approval_expiry(),
                 payload={
                     "estimate": self.estimate_case_resume_cost(dead_session_id),
                     "mode": "fresh_manager",
                     "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
-                    "case_id": case_id, "generation": generation,
-                    "dead_session_id": dead_session_id, "cause": cause,
-                    "error_class": error_class, "objective_excerpt": objective_excerpt,
+                    "case_id": case_id,
+                    "generation": generation,
+                    "dead_session_id": dead_session_id,
+                    "cause": cause,
+                    "error_class": error_class,
+                    "objective_excerpt": objective_excerpt,
                 },
             )
             if not getattr(result, "ok", False):
                 raise RuntimeError(f"approval_request_failed:{getattr(result, 'reason', '')}")
             self._emit_event(
-                "case_respawn_approval_requested", None,
+                "case_respawn_approval_requested",
+                None,
                 {"case_id": case_id, "generation": generation, "cause": cause},
             )
             return True
@@ -3728,7 +4274,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
 
     async def _do_respawn_manager_for_case(
-        self, db, case_id: str, generation: int, dead_session_id: str | None,
+        self,
+        db,
+        case_id: str,
+        generation: int,
+        dead_session_id: str | None,
     ) -> bool:
         """[A55 / M3.4 Job 3] Bring a role-full Manager back on a SATISFIED Case whose
         bound Manager session is dead — on the SAME Case, exactly once, never new work.
@@ -3773,11 +4323,20 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not dead_session_id:
             return False
         return await self._respawn_manager_managed(
-            db, case_id, generation, dead_session_id, objective,
+            db,
+            case_id,
+            generation,
+            dead_session_id,
+            objective,
         )
 
     async def _respawn_manager_managed(
-        self, db, case_id: str, generation: int, dead_session_id: str, objective: str,
+        self,
+        db,
+        case_id: str,
+        generation: int,
+        dead_session_id: str,
+        objective: str,
     ) -> bool:
         """[A82 Stage 4e] Producer 7: respawn an ENROLLED dead Manager on the
         SAME Case (same approval gate / Case lease / role boot / reconstruction
@@ -3814,8 +4373,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.core.interfaces import SessionOrigin
 
         if _operator_stop_held(db, dead_session_id):
-            logger.info("event=managed_respawn_skipped_held case=%s session=%s",
-                        case_id, dead_session_id)
+            logger.info(
+                "event=managed_respawn_skipped_held case=%s session=%s", case_id, dead_session_id
+            )
             return False
         token_id = respawn_task_id(case_id, generation)
         try:
@@ -3835,29 +4395,47 @@ class TaskOrchestrator(ITaskOrchestrator):
             new_sid = hashlib.sha256(f"{token_id}\0respawn".encode()).hexdigest()[:12]
             new_session = (
                 self.session_store.get(new_sid)
-                if await asyncio.to_thread(db.get_session, new_sid) else None
+                if await asyncio.to_thread(db.get_session, new_sid)
+                else None
             )
             if new_session is None:
                 result = self.session_service.create_session(
-                    backend=backend, repo_path=repo_path, node_id=node_id,
-                    origin=SessionOrigin(channel="web", kind="user"), bind_chat=False,
+                    backend=backend,
+                    repo_path=repo_path,
+                    node_id=node_id,
+                    origin=SessionOrigin(channel="web", kind="user"),
+                    bind_chat=False,
                     session_id=new_sid,
                 )
                 if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
-                    logger.warning("event=managed_respawn_create_failed case=%s reason=%s",
-                                   case_id, getattr(result, "reason", ""))
+                    logger.warning(
+                        "event=managed_respawn_create_failed case=%s reason=%s",
+                        case_id,
+                        getattr(result, "reason", ""),
+                    )
                     return False
                 new_session = result.session
             await asyncio.to_thread(db.enroll_session, new_sid)
-            payload = {"case_id": case_id, "generation": int(generation),
-                       "dead_session_id": dead_session_id, "new_session_id": new_sid}
+            payload = {
+                "case_id": case_id,
+                "generation": int(generation),
+                "dead_session_id": dead_session_id,
+                "new_session_id": new_sid,
+            }
             try:
                 admission = await self._admit_managed_recovery_turn(
-                    db, session_id=new_sid, cwd=getattr(new_session, "repo_path", None),
-                    backend=backend, token_id=token_id, token_action=RESPAWN_ACTION,
-                    token_payload=payload, turn_kind="respawn", prefix="sturn",
+                    db,
+                    session_id=new_sid,
+                    cwd=getattr(new_session, "repo_path", None),
+                    backend=backend,
+                    token_id=token_id,
+                    token_action=RESPAWN_ACTION,
+                    token_payload=payload,
+                    turn_kind="respawn",
+                    prefix="sturn",
                     description=self._render_respawn_turn(case_id, objective, dead_session_id),
-                    source="manager_respawn", case_id=case_id,
+                    source="manager_respawn",
+                    case_id=case_id,
                     coalesce_key=f"respawn:{case_id}:{int(generation)}",
                 )
             except (TurnQueueError, HarnessAdmissionBlocked) as e:
@@ -3865,13 +4443,19 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return False
             await asyncio.to_thread(
                 lambda: db.record_respawn_link(
-                    token_id, case_id=case_id, new_session_id=new_sid,
-                    dead_session_id=dead_session_id, generation=generation, node_id=node_id,
+                    token_id,
+                    case_id=case_id,
+                    new_session_id=new_sid,
+                    dead_session_id=dead_session_id,
+                    generation=generation,
+                    node_id=node_id,
                 )
             )
             withdrawn = await asyncio.to_thread(
                 lambda: db.withdraw_rebound_automation(
-                    dead_session_id, case_id, actor="respawn:manager_rebound",
+                    dead_session_id,
+                    case_id,
+                    actor="respawn:manager_rebound",
                 )
             )
         except Exception as e:  # noqa: BLE001 — every step converges on re-run
@@ -3881,19 +4465,30 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         notify_turn_queue_changed()  # the bound respawn turn may now activate
         self._emit_event(
-            "case_manager_respawned", None,
-            {"case_id": case_id, "new_session_id": new_sid,
-             "dead_session_id": dead_session_id, "generation": generation,
-             "managed": True, "turn_id": str(admission), "withdrawn": withdrawn},
+            "case_manager_respawned",
+            None,
+            {
+                "case_id": case_id,
+                "new_session_id": new_sid,
+                "dead_session_id": dead_session_id,
+                "generation": generation,
+                "managed": True,
+                "turn_id": str(admission),
+                "withdrawn": withdrawn,
+            },
         )
         logger.info(
             "event=case_manager_respawned case=%s new_session=%s dead_session=%s managed=1",
-            case_id, new_sid, dead_session_id,
+            case_id,
+            new_sid,
+            dead_session_id,
         )
         return True
 
     def _render_respawn_turn(
-        self, case_id: str, objective: str,
+        self,
+        case_id: str,
+        objective: str,
         dead_session_id: str | None = None,
     ) -> str:
         """[A55] The role-full resume turn for a respawned Manager. Points it at the
@@ -3911,7 +4506,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if dead_session_id:
             history_hint = (
                 "If the Case brief leaves the prior Manager's intent or in-flight "
-                f"reasoning unclear, call read_session_history(session_id=\"{dead_session_id}\") "
+                f'reasoning unclear, call read_session_history(session_id="{dead_session_id}") '
                 "to read the previous Manager's own conversation (what it decided, "
                 "dispatched, and had not yet finished) — a bounded, read-only catch-up "
                 "that does NOT re-load that session's context into yours. "
@@ -3934,7 +4529,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
 
     async def _escalate_case_continuation_cap(
-        self, case_id: str, cap: int, generation: int,
+        self,
+        case_id: str,
+        cap: int,
+        generation: int,
     ) -> None:
         """Best-effort operator escalation when a Case exhausts its round cap.
         Isolated: a notify failure must never crash the tick."""
@@ -3948,7 +4546,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.debug("event=case_continuation_escalate_failed case=%s err=%s", case_id, e)
 
     async def _escalate_headless_case(
-        self, db, case_id: str, session_id: str | None,
+        self,
+        db,
+        case_id: str,
+        session_id: str | None,
     ) -> None:
         """[M3.4] A satisfied Case whose Manager session is missing/closed can never
         self-continue — its finished workers are stranded. Record an idempotent
@@ -3961,12 +4562,14 @@ class TaskOrchestrator(ITaskOrchestrator):
             if already:
                 return
             db.append_flow_event(
-                case_id, "case.manager_unavailable", "system",
-                payload={"reason": "manager_session_unavailable",
-                         "manager_session_id": session_id},
+                case_id,
+                "case.manager_unavailable",
+                "system",
+                payload={"reason": "manager_session_unavailable", "manager_session_id": session_id},
             )
             self._emit_event(
-                "case_manager_unavailable", None,
+                "case_manager_unavailable",
+                None,
                 {"case_id": case_id, "manager_session_id": session_id},
             )
             await self.notifier.notify_error(
@@ -3979,7 +4582,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.debug("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
 
     async def interrupt_case(
-        self, case_id: str, *, actor: str = "operator", reason: str = "operator_kill",
+        self,
+        case_id: str,
+        *,
+        actor: str = "operator",
+        reason: str = "operator_kill",
     ) -> dict[str, Any]:
         """[A53] Programmatic/operator KILL path for a Case.
 
@@ -3994,7 +4601,8 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         Returns ``{ok, reason?, cancelled_tasks, already, status}``.
         """
-        from src.control.db import get_db, _event_payload
+        from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
@@ -4035,9 +4643,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         # a second kill, even with a different reason label, must not double-write /
         # double-escalate. (round_cap_exhausted is the Wake-Dispatcher's own escalation
         # and is deliberately excluded so a kill after a cap-escalation still fires.)
-        already = db.count_flow_events(
-            case_id, "flow.interrupted", exclude_reason="round_cap_exhausted",
-        ) > 0
+        already = (
+            db.count_flow_events(
+                case_id,
+                "flow.interrupted",
+                exclude_reason="round_cap_exhausted",
+            )
+            > 0
+        )
 
         # Cancel the in-flight WORKER tasks joined to this Case. A dispatched worker
         # task is linked entity_type='task', role='task', created_by='manager' (the
@@ -4052,8 +4665,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         cancelled: list[str] = []
         try:
             for link in db.list_flow_links(
-                flow_run_id=case_id, entity_type="task", role="task",
-                created_by="manager", limit=1000,
+                flow_run_id=case_id,
+                entity_type="task",
+                role="task",
+                created_by="manager",
+                limit=1000,
             ):
                 tid = str(link.get("entity_id") or "").strip()
                 if tid and self.cancel_task(tid):
@@ -4078,11 +4694,14 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         if not already:
             db.append_flow_event(
-                case_id, "flow.interrupted", actor,
+                case_id,
+                "flow.interrupted",
+                actor,
                 payload={"reason": reason, "cancelled_tasks": cancelled},
             )
             self._emit_event(
-                "case_interrupted", None,
+                "case_interrupted",
+                None,
                 {"case_id": case_id, "reason": reason, "cancelled": len(cancelled)},
             )
             try:
@@ -4138,7 +4757,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 payload={"reason": note},
             )
             self._emit_event(
-                "case_state_changed", None,
+                "case_state_changed",
+                None,
                 {"case_id": case_id, "from": current or "open", "to": "open"},
             )
             return {"ok": True, "changed": True, "status": "open"}
@@ -4239,9 +4859,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             # path (could be a transient/malformed link); pinned-offline is resumable.
             is_terminal_orphan = manager_status in terminal_statuses
             disposition = (
-                "force_close"
-                if (is_terminal_orphan and close_terminal_orphans)
-                else "interrupt"
+                "force_close" if (is_terminal_orphan and close_terminal_orphans) else "interrupt"
             )
             # A resumable Case already 'blocked' needs no further action this sweep.
             if disposition == "interrupt" and status == "blocked":
@@ -4264,8 +4882,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # the criteria-gated close: no agent remains to satisfy the gates.
                 try:
                     for link in db.list_flow_links(
-                        flow_run_id=case_id, entity_type="task", role="task",
-                        created_by="manager", limit=1000,
+                        flow_run_id=case_id,
+                        entity_type="task",
+                        role="task",
+                        created_by="manager",
+                        limit=1000,
                     ):
                         tid = str(link.get("entity_id") or "").strip()
                         if tid:
@@ -4273,12 +4894,16 @@ class TaskOrchestrator(ITaskOrchestrator):
                 except Exception as e:
                     logger.warning("event=sweep_worker_cancel_failed case=%s err=%s", case_id, e)
                 result = await self.close_case(
-                    case_id, outcome="cancelled", actor="operator",
+                    case_id,
+                    outcome="cancelled",
+                    actor="operator",
                     force=True,
                 )
             else:
                 result = await self.interrupt_case(
-                    case_id, actor="operator", reason=cleanup_reason,
+                    case_id,
+                    actor="operator",
+                    reason=cleanup_reason,
                 )
             cleaned.append({**candidate, "result": result})
 
@@ -4348,6 +4973,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         First observation of a node seeds the baseline (no notify); only a changed
         incarnation on an already-seen node fires. Best-effort; never raises.
         """
+        from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return
@@ -4367,15 +4994,16 @@ class TaskOrchestrator(ITaskOrchestrator):
                 continue  # first sighting (baseline) or unchanged
             # Incarnation flipped since we last looked ⇒ the worker/node restarted.
             try:
-                lost = await asyncio.to_thread(
-                    db.count_lost_sessions_for_node, node_id
-                )
+                lost = await asyncio.to_thread(db.count_lost_sessions_for_node, node_id)
             except Exception:
                 lost = 0
             logger.warning(
                 "event=node_restart_detected node_id=%s old_incarnation=%s "
                 "new_incarnation=%s lost_sessions=%d",
-                node_id, prev, inc, lost,
+                node_id,
+                prev,
+                inc,
+                lost,
             )
             notifier = getattr(self, "notifier", None)
             if notifier is not None:
@@ -4401,7 +5029,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         self.session_store.save(session)
         logger.info(
             "event=managed_stale_busy_repaired session_id=%s task_id=%s status=%s",
-            session.session_id, row.get("id"), row.get("status"),
+            session.session_id,
+            row.get("id"),
+            row.get("status"),
         )
         return True
 
@@ -4409,6 +5039,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Mark BUSY sessions with no active task row as ERROR."""
         try:
             from src.control.db import get_db
+
             db = get_db()
         except Exception:
             db = None
@@ -4453,6 +5084,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                         if node_row is not None:
                             try:
                                 from src.core.task_state_truth import derive_task_execution_state
+
                                 derived = derive_task_execution_state(task_row, node_row=node_row)
                                 if derived.state == "detached":
                                     db.fail_task(
@@ -4466,7 +5098,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                                     logger.warning(
                                         "event=detached_task_recovered session_id=%s "
                                         "task_id=%s node=%s",
-                                        session_id, task_id, node_id,
+                                        session_id,
+                                        task_id,
+                                        node_id,
                                     )
                                     # Fall through to ERROR-marking below.
                                 else:
@@ -4492,7 +5126,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 task_id=task_id or f"session_{session_id}",
                 success=False,
                 output="",
-                errors=[session.last_result_summary or "stale busy session: no pending or claimed mesh task"],
+                errors=[
+                    session.last_result_summary
+                    or "stale busy session: no pending or claimed mesh task"
+                ],
                 files_modified=[],
                 execution_time=0.0,
                 timestamp=now_iso(),
@@ -4539,6 +5176,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return 0
         try:
             from src.control.db import get_db
+
             db = get_db()
         except Exception:
             db = None
@@ -4567,12 +5205,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     continue  # joined to an OPEN Case — never reap
             try:
                 result = self.session_service.close_session(
-                    session_id, backends=getattr(self, "_backends", {}),
+                    session_id,
+                    backends=getattr(self, "_backends", {}),
                 )
             except Exception as e:
                 logger.warning(
                     "event=idle_warm_worker_reap_close_failed session_id=%s err=%s",
-                    session_id, e,
+                    session_id,
+                    e,
                 )
                 continue
             if case_id:
@@ -4589,7 +5229,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             logger.warning(
                 "event=idle_warm_worker_reaped session_id=%s node=%s ttl=%ds ok=%s",
-                session_id, row.get("machine_id", ""), ttl,
+                session_id,
+                row.get("machine_id", ""),
+                ttl,
                 getattr(result, "success", None),
             )
             reaped += 1
@@ -4609,6 +5251,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         worker has claimed the row, that queue timeout no longer applies.
         """
         import asyncio as _aio
+
         from src.control.db import get_db
 
         task_id = task_row.get("id") or ""
@@ -4633,7 +5276,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             if status in ("failed", "failed_node_offline"):
                 result_raw = row.get("result") if row else None
                 try:
-                    result_dict = json.loads(result_raw) if isinstance(result_raw, str) else (result_raw or {})
+                    result_dict = (
+                        json.loads(result_raw)
+                        if isinstance(result_raw, str)
+                        else (result_raw or {})
+                    )
                 except Exception:
                     result_dict = {}
                 error_msg = (row.get("error") if row else "") or f"Task {status}"
@@ -4650,14 +5297,21 @@ class TaskOrchestrator(ITaskOrchestrator):
                     timestamp=result_dict.get("timestamp", now_iso()) if result_dict else now_iso(),
                     return_code=result_dict.get("return_code", 1) if result_dict else 1,
                     raw_stdout=result_dict.get("output", "") if result_dict else "",
-                    raw_stderr=error_detail_without_stdout(result_dict.get("error_detail", "") if result_dict else ""),
+                    raw_stderr=error_detail_without_stdout(
+                        result_dict.get("error_detail", "") if result_dict else ""
+                    ),
                     error_class=str(
                         (result_dict.get("error_class") if result_dict else "")
-                        or (row.get("error_class") if row else "") or ""
+                        or (row.get("error_class") if row else "")
+                        or ""
                     ),
                 )
                 mark_reply_mirror(result)
-                setattr(result, "error_detail", result_dict.get("error_detail", "") if result_dict else "")
+                setattr(
+                    result,
+                    "error_detail",
+                    result_dict.get("error_detail", "") if result_dict else "",
+                )
                 setattr(result, "usage", result_dict.get("usage") if result_dict else None)
                 setattr(result, "backend_name", session.backend or "claude")
                 self._write_session_summary(session, result)
@@ -4665,7 +5319,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 self._emit_event(
                     "session_recovered_failed",
                     None,
-                    {"session_id": session.session_id, "task_id": task_id, "backend": session.backend},
+                    {
+                        "session_id": session.session_id,
+                        "task_id": task_id,
+                        "backend": session.backend,
+                    },
                 )
                 await self.notifier.notify_error(
                     f"Task failed on remote node while gateway was restarting: {error_msg}",
@@ -4683,7 +5341,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         # surface the uncertainty and unblock the session.
         logger.warning(
             "event=reattach_timeout session_id=%s task_id=%s node=%s",
-            session.session_id, task_id, session.machine_id,
+            session.session_id,
+            task_id,
+            session.machine_id,
         )
         session.status = SessionStatus.ERROR
         session.last_result_summary = (
@@ -4722,7 +5382,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 self._job_completion_poll_failed = False
             except Exception as e:
                 if not getattr(self, "_job_completion_poll_failed", False):
-                    logger.warning("event=job_completion_poll_unavailable error_class=%s", type(e).__name__)
+                    logger.warning(
+                        "event=job_completion_poll_unavailable error_class=%s", type(e).__name__
+                    )
                 self._job_completion_poll_failed = True
 
             try:
@@ -4738,6 +5400,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         from src.control.db import get_db
         from src.control.job_completion import JOB_COMPLETION_PASS_BUDGET_SEC
+
         db = await asyncio.to_thread(get_db)
         if db is None:
             raise RuntimeError("job completion receipt database unavailable")
@@ -4755,7 +5418,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 self._job_remote_protocol_failed = False
             except Exception as e:
                 if not getattr(self, "_job_remote_protocol_failed", False):
-                    logger.warning("event=job_completion_remote_unavailable error_class=%s", type(e).__name__)
+                    logger.warning(
+                        "event=job_completion_remote_unavailable error_class=%s", type(e).__name__
+                    )
                 self._job_remote_protocol_failed = True
         ids = await asyncio.to_thread(db.pending_job_completions, include_remote=remote)
         started, attempted = time.monotonic(), 0
@@ -4783,6 +5448,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return None
         try:
             from src.control.task_server_client import TaskServerClient
+
             return TaskServerClient(controller_url, token, timeout=2)
         except Exception as e:
             logger.debug("event=remote_jobs_client_unavailable err=%s", e)
@@ -4808,7 +5474,10 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         if config.mesh.jobs_read_mode == "controller":
             return list_controller_jobs(
-                get_db(), limit=limit, session_id=session_id, ownership=ownership,
+                get_db(),
+                limit=limit,
+                session_id=session_id,
+                ownership=ownership,
             )
 
         running: list[dict[str, Any]] = []
@@ -4820,13 +5489,17 @@ class TaskOrchestrator(ITaskOrchestrator):
             local_db = get_db()
             if local_db is None:
                 from src.control import controller_state
+
                 if config.mesh.shadow_write and controller_state.active() is None:
                     # get_db also returns None after failed initialization. Only
                     # explicit remote-only configuration establishes no local source.
                     raise JobsUnavailableError("jobs_unavailable")
             if local_db is not None:
                 local = list_controller_jobs(
-                    local_db, limit=limit, session_id=session_id, ownership=local_ownership,
+                    local_db,
+                    limit=limit,
+                    session_id=session_id,
+                    ownership=local_ownership,
                 )
                 running.extend(local["running"])
                 recent.extend(local["recent"])
@@ -4882,6 +5555,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 pass
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is not None and db.get_session(session_id):
                 return True
@@ -4929,12 +5603,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     status="running",
                     session_id=session_id,
                     ownership=ownership,
-                    limit=limit, reliable=True,
+                    limit=limit,
+                    reliable=True,
                 ),
                 "recent": client.list_jobs(
                     session_id=session_id,
                     ownership=ownership,
-                    limit=limit, reliable=True,
+                    limit=limit,
+                    reliable=True,
                 ),
             }
             self._watched_jobs_remote_cache[cache_key] = (now, result)
@@ -4984,7 +5660,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         }
 
     def _record_managed_job_audit(
-        self, job: dict[str, Any], session: Any, payload: dict[str, Any],
+        self,
+        job: dict[str, Any],
+        session: Any,
+        payload: dict[str, Any],
     ) -> None:
         """Idempotent, already-terminal audit; failures remain retryable receipts."""
         from src.control.db import get_db
@@ -4992,22 +5671,42 @@ class TaskOrchestrator(ITaskOrchestrator):
         db = get_db()
         if db is None:
             raise RuntimeError("job audit database unavailable")
-        job_id, reply, prompt = str(payload["job_id"]), str(payload["reply"]), str(payload["prompt"])
+        job_id, reply, prompt = (
+            str(payload["job_id"]),
+            str(payload["reply"]),
+            str(payload["prompt"]),
+        )
         success = bool(payload["success"])
         db.record_audit_turn(
-            job_id, session.session_id, getattr(session, "machine_id", None),
-            getattr(session, "backend", None) or "unknown", "watched_job",
-            {"task": {"id": job_id, "title": prompt, "prompt": prompt},
-             "job": {"id": job_id, "label": payload["label"], "status": payload["status"]}},
+            job_id,
+            session.session_id,
+            getattr(session, "machine_id", None),
+            getattr(session, "backend", None) or "unknown",
+            "watched_job",
+            {
+                "task": {"id": job_id, "title": prompt, "prompt": prompt},
+                "job": {"id": job_id, "label": payload["label"], "status": payload["status"]},
+            },
             prompt,
-            {"success": success, "output": reply,
-             "errors": [] if success else [reply], "files_modified": [],
-             "execution_time": 0.0, "timestamp": now_iso(), "return_code": job.get("exit_code")},
-            success=success, error=reply, strict=True,
+            {
+                "success": success,
+                "output": reply,
+                "errors": [] if success else [reply],
+                "files_modified": [],
+                "execution_time": 0.0,
+                "timestamp": now_iso(),
+                "return_code": job.get("exit_code"),
+            },
+            success=success,
+            error=reply,
+            strict=True,
         )
 
     async def _admit_managed_watched_job(
-        self, session: Any, payload: dict[str, Any], description: str,
+        self,
+        session: Any,
+        payload: dict[str, Any],
+        description: str,
     ) -> None:
         """[A82 Stage 4d] Producer 4 for an ENROLLED session: the job completion
         becomes ONE managed turn. Durable trigger identity = the job id
@@ -5025,11 +5724,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         trigger = f"watched:{job_id}"
         turn_id = producer_turn_id(trigger, session.session_id, 1, prefix="jturn")
         from src.control.db import get_db
+
         db = await asyncio.to_thread(get_db)
         receipt = await asyncio.to_thread(db.get_job_completion, job_id) if db is not None else None
         if receipt and receipt.get("consumed_at"):
             return
-        assignment = await asyncio.to_thread(db.watched_assignment, job_id) if db is not None else None
+        assignment = (
+            await asyncio.to_thread(db.watched_assignment, job_id) if db is not None else None
+        )
         extra = {self._ATTACH_CASE_META_KEY: assignment["case_id"]} if assignment else {}
         try:
             await self.submit_instruction(
@@ -5055,8 +5757,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             # A post-commit event can fail after admission succeeded. Probe
             # its permanent identity; unreadable/absent evidence must retry.
             from src.control.db import get_db
+
             db = await asyncio.to_thread(get_db)
-            receipt = await asyncio.to_thread(db.get_job_completion, job_id) if db is not None else None
+            receipt = (
+                await asyncio.to_thread(db.get_job_completion, job_id) if db is not None else None
+            )
             if receipt and receipt.get("consumed_at"):
                 return
             if db is not None and await asyncio.to_thread(db.get_task, turn_id) is not None:
@@ -5071,6 +5776,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         permanent producer identity. No receipt DB means no untracked effects.
         """
         from src.control.db import get_db
+
         db = await asyncio.to_thread(get_db)
         if db is None:
             raise RuntimeError("job completion receipt database unavailable")
@@ -5098,7 +5804,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         session_id = str(job.get("session_id") or "")
         # Every SQLite connection is obtained in its executing thread. Session
         # reads may also parse a JSON fallback, so keep them off the loop.
-        session = await asyncio.to_thread(self.session_store.get, session_id) if session_id else None
+        session = (
+            await asyncio.to_thread(self.session_store.get, session_id) if session_id else None
+        )
         payload = self._job_notification_payload(job)
         assignment = await asyncio.to_thread(db.watched_assignment, job_id)
         for effect in ("notification", "action"):
@@ -5106,46 +5814,70 @@ class TaskOrchestrator(ITaskOrchestrator):
                 continue
             if effect == "action" and receipt["action_state"] == "pending":
                 from src.control.db import producer_turn_id
-                audit_or_turn = (producer_turn_id(f"watched:{job_id}", session_id, 1, prefix="jturn")
-                                 if job.get("notify_agent") else job_id)
+
+                audit_or_turn = (
+                    producer_turn_id(f"watched:{job_id}", session_id, 1, prefix="jturn")
+                    if job.get("notify_agent")
+                    else job_id
+                )
                 existing = await asyncio.to_thread(db.get_task, audit_or_turn)
                 if existing is not None:
                     # The last allowed attempt may have committed before a
                     # crash. Reconcile its durable identity before exhausting
                     # the budget, never call that accepted work a refusal.
-                    valid = (existing.get("session_id") == session_id and
-                             (existing.get("queue_protocol") == 1 and
-                              existing.get("idempotency_key") == f"watched:{job_id}"
-                              if job.get("notify_agent") else
-                              existing.get("action") == "watched_job" and
-                              existing.get("status") in ("completed", "failed")))
+                    valid = existing.get("session_id") == session_id and (
+                        existing.get("queue_protocol") == 1
+                        and existing.get("idempotency_key") == f"watched:{job_id}"
+                        if job.get("notify_agent")
+                        else existing.get("action") == "watched_job"
+                        and existing.get("status") in ("completed", "failed")
+                    )
                     if assignment:
                         valid = valid and (
                             existing.get("assignment_id") == assignment["assignment_id"]
                             and existing.get("flow_run_id") == assignment["case_id"]
-                            and existing.get("sender_session_id") == assignment["requester_session_id"]
+                            and existing.get("sender_session_id")
+                            == assignment["requester_session_id"]
                         )
                     await asyncio.to_thread(
-                        db.finish_job_effect, job_id, token, effect,
-                        "done" if valid else "dead", "" if valid else "job effect identity collision",
+                        db.finish_job_effect,
+                        job_id,
+                        token,
+                        effect,
+                        "done" if valid else "dead",
+                        "" if valid else "job effect identity collision",
                     )
                     if not valid:
-                        logger.warning("event=job_completion_failed job_id=%s effect=action reason=identity_collision", job_id)
+                        logger.warning(
+                            "event=job_completion_failed job_id=%s effect=action reason=identity_collision",
+                            job_id,
+                        )
                     continue
                 if assignment:
-                    if assignment["case_status"] in db._CLOSED_STATUSES or assignment["state"] == "cancelled":
-                        await asyncio.to_thread(db.finish_job_effect, job_id, token, effect, "done", "")
+                    if (
+                        assignment["case_status"] in db._CLOSED_STATUSES
+                        or assignment["state"] == "cancelled"
+                    ):
+                        await asyncio.to_thread(
+                            db.finish_job_effect, job_id, token, effect, "done", ""
+                        )
                         continue
-                    if (assignment["state"] != "waiting" or assignment["job_id"] != job_id
-                            or assignment["turn_status"] != "completed"):
+                    if (
+                        assignment["state"] != "waiting"
+                        or assignment["job_id"] != job_id
+                        or assignment["turn_status"] != "completed"
+                    ):
                         # A short-lived process can exit before the launch
                         # turn checkpoints and settles. Keep the receipt live.
                         continue
             if not await asyncio.to_thread(db.begin_job_effect, job_id, token, effect):
                 latest = await asyncio.to_thread(db.get_job_completion, job_id)
                 if latest[f"{effect}_state"] == "dead" and receipt[f"{effect}_state"] == "pending":
-                    logger.warning("event=job_completion_failed job_id=%s effect=%s reason=attempts_exhausted_or_unknown",
-                                   job_id, effect)
+                    logger.warning(
+                        "event=job_completion_failed job_id=%s effect=%s reason=attempts_exhausted_or_unknown",
+                        job_id,
+                        effect,
+                    )
                 continue
             state, error = "done", ""
             try:
@@ -5153,18 +5885,27 @@ class TaskOrchestrator(ITaskOrchestrator):
                     raise ValueError("job owner session unavailable")
                 if effect == "notification":
                     result = TaskResult(
-                        task_id=job_id, success=bool(payload["success"]),
+                        task_id=job_id,
+                        success=bool(payload["success"]),
                         output=str(payload["reply"]),
                         errors=[] if payload["success"] else [str(payload["reply"])],
-                        files_modified=[], execution_time=0.0, timestamp=now_iso(),
+                        files_modified=[],
+                        execution_time=0.0,
+                        timestamp=now_iso(),
                         return_code=job.get("exit_code") or 0,
                     )
-                    await asyncio.wait_for(self.notifier.notify_task_outcome(
-                        job_id, result, session=session,
-                        chat_id=getattr(session, "telegram_chat_id", None),
-                        reliable=True,
-                    ), timeout=JOB_NOTICE_TIMEOUT_SEC)
+                    await asyncio.wait_for(
+                        self.notifier.notify_task_outcome(
+                            job_id,
+                            result,
+                            session=session,
+                            chat_id=getattr(session, "telegram_chat_id", None),
+                            reliable=True,
+                        ),
+                        timeout=JOB_NOTICE_TIMEOUT_SEC,
+                    )
                 else:
+
                     async def action() -> None:
                         managed = await session_enrollment(db, session_id)
                         if not managed and job.get("notify_agent"):
@@ -5177,12 +5918,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                                 f"`{payload['status']}`.\n\n{payload['reply']}"
                             )
                             await self._admit_managed_watched_job(
-                                session, payload, description,
+                                session,
+                                payload,
+                                description,
                             )
                         else:
                             await asyncio.to_thread(
-                                self._record_managed_job_audit, job, session, payload,
+                                self._record_managed_job_audit,
+                                job,
+                                session,
+                                payload,
                             )
+
                     await asyncio.wait_for(action(), timeout=JOB_ACTION_TIMEOUT_SEC)
             except Exception as e:
                 # Storage errors preserve the attempt budget (including an
@@ -5190,31 +5937,47 @@ class TaskOrchestrator(ITaskOrchestrator):
                 error = f"{type(e).__name__}: {e}"[:500]
                 latest = await asyncio.to_thread(db.get_job_completion, job_id)
                 attempts = int(latest[f"{effect}_attempts"])
-                permanent = isinstance(e, ValueError) or (
-                    isinstance(e, TurnQueueError) and e.status_code < 500 and e.status_code != 429
-                ) or isinstance(e, HarnessAdmissionBlocked)
+                permanent = (
+                    isinstance(e, ValueError)
+                    or (
+                        isinstance(e, TurnQueueError)
+                        and e.status_code < 500
+                        and e.status_code != 429
+                    )
+                    or isinstance(e, HarnessAdmissionBlocked)
+                )
                 state = "dead" if permanent or attempts >= JOB_EFFECT_ATTEMPTS else "pending"
                 if _transient_db_error(e):
                     await asyncio.to_thread(db.refund_job_effect, job_id, token, effect)
                     state = "pending"
                 if state == "dead":
-                    logger.warning("event=job_completion_failed job_id=%s effect=%s err=%s",
-                                   job_id, effect, error)
+                    logger.warning(
+                        "event=job_completion_failed job_id=%s effect=%s err=%s",
+                        job_id,
+                        effect,
+                        error,
+                    )
                     if effect == "action" and session is not None:
                         try:
                             await asyncio.to_thread(
-                                self._record_managed_job_audit, job, session,
-                                {**payload, "success": False,
-                                 "reply": f"{payload['reply']}\n\nJob completion action failed: {error}"},
+                                self._record_managed_job_audit,
+                                job,
+                                session,
+                                {
+                                    **payload,
+                                    "success": False,
+                                    "reply": f"{payload['reply']}\n\nJob completion action failed: {error}",
+                                },
                             )
                         except ValueError as audit_error:
                             error = f"{error}; {audit_error}"[:500]
             # Failures here leave the lease: after expiry, success-before-ack is
             # unknown for notices and idempotently replayed for continuations.
-            if not await asyncio.to_thread(db.finish_job_effect, job_id, token, effect, state, error):
+            if not await asyncio.to_thread(
+                db.finish_job_effect, job_id, token, effect, state, error
+            ):
                 return
         await asyncio.to_thread(db.release_job_completion, job_id, token)
-
 
     @staticmethod
     def _format_file_change_lines(result: TaskResult, limit: int = 20) -> list[str]:
@@ -5250,7 +6013,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 texts.extend(str(item) for item in maybe_errors)
         haystack = "\n".join(str(item) for item in texts).lower()
         return "no conversation found with session id" in haystack
-    
+
     # ===========================================================================
     # LIFECYCLE — START / STOP
     # start() boots the worker pool, embedded servers, file watcher, and all
@@ -5271,7 +6034,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if self.running:
             logger.warning("Orchestrator is already running")
             return
-        
+
         logger.info("Starting Telegram Coding Gateway...")
 
         # Mark running BEFORE starting workers so they don't immediately exit
@@ -5308,7 +6071,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         await self._check_component_status()
         self.reconcile_spooled_mesh_completions(limit=100)
         asyncio.create_task(self._warm_llama_helpers())
-        
+
         # Start Telegram interface if available
         if self.telegram_interface:
             try:
@@ -5343,9 +6106,9 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         # Log startup status
         self._log_startup_status()
-        
+
         logger.info("Telegram Coding Gateway started successfully!")
-    
+
     async def stop(self):
         """Stop orchestrator and all workers.
 
@@ -5353,9 +6116,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         if not self.running:
             return
-        
+
         logger.info("Stopping Telegram Coding Gateway...")
-        
+
         self.running = False
 
         if self._session_metadata_task is not None:
@@ -5393,7 +6156,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     terminate()
                 except Exception as e:
                     logger.warning(f"Failed to terminate backend processes: {e}")
-        
+
         # Stop Telegram interface if available
         if self.telegram_interface:
             try:
@@ -5401,7 +6164,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 logger.info("Telegram interface stopped")
             except Exception as e:
                 logger.error(f"Failed to stop Telegram interface: {e}")
-        
+
         # Stop file watcher
         await self.file_watcher.stop_async()
         self.component_status["file_watcher_running"] = False
@@ -5448,11 +6211,11 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Cancel worker tasks
         for worker in self.worker_tasks:
             worker.cancel()
-        
+
         # Wait for workers to finish
         await asyncio.gather(*self.worker_tasks, return_exceptions=True)
         self.worker_tasks.clear()
-        
+
         logger.info("Telegram Coding Gateway stopped")
 
     async def _start_embedded_task_server(self) -> None:
@@ -5481,6 +6244,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         port = config.mesh.task_server_port
         try:
             from src.control.embedded_server import EmbeddedTaskServer
+
             server = EmbeddedTaskServer(host=host, port=port)
             await server.start()
             self._embedded_task_server = server
@@ -5492,12 +6256,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             try:
                 self._loop = asyncio.get_running_loop()
                 from src.control import task_server as _task_server
+
                 _task_server.bind_proactive_hook(self._handle_proactive_turn)
             except Exception as e:
                 logger.warning(f"event=proactive_hook_bind_failed err={e}")
-            logger.info(
-                f"event=embedded_task_server_up host={host} port={port}"
-            )
+            logger.info(f"event=embedded_task_server_up host={host} port={port}")
         except Exception as e:
             # Don't take the whole gateway down if the task server fails to bind;
             # log loudly so the operator notices mesh routing is degraded.
@@ -5535,6 +6298,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
         port = config.mesh.dashboard_port
         from src.control.embedded_server import EmbeddedControlServer
+
         started: list = []
         for host in hosts:
             try:
@@ -5549,10 +6313,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._embedded_control_apis = started
         if started:
             from src.control import app_metrics
+
             app_metrics.start(config.system.logs_dir)
 
     async def _stop_embedded_control_api(self) -> None:
         from src.control import app_metrics
+
         await app_metrics.stop()
         if not self._embedded_control_apis:
             return
@@ -5570,21 +6336,23 @@ class TaskOrchestrator(ITaskOrchestrator):
             config.reload_from_env()
             target_workers = config.system.max_concurrent_tasks
             current_workers = len(self.worker_tasks)
-            
+
             if target_workers == current_workers:
                 logger.info(f"Worker pool unchanged: {current_workers} workers")
                 return
-            
+
             logger.info(f"Adjusting worker pool: {current_workers} -> {target_workers}")
-            
+
             if target_workers > current_workers:
                 # Add more workers
                 for i in range(current_workers, target_workers):
                     worker = asyncio.create_task(self._task_worker(f"worker-{i}"))
                     self.worker_tasks.append(worker)
                 logger.info(f"Added {target_workers - current_workers} workers")
-                self._emit_event("worker_pool_scaled", None, {"from": current_workers, "to": target_workers})
-                
+                self._emit_event(
+                    "worker_pool_scaled", None, {"from": current_workers, "to": target_workers}
+                )
+
             elif target_workers < current_workers:
                 # Remove excess workers
                 workers_to_remove = current_workers - target_workers
@@ -5592,12 +6360,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     worker = self.worker_tasks.pop()
                     worker.cancel()
                 logger.info(f"Removed {workers_to_remove} workers")
-                self._emit_event("worker_pool_scaled", None, {"from": current_workers, "to": target_workers})
-                
+                self._emit_event(
+                    "worker_pool_scaled", None, {"from": current_workers, "to": target_workers}
+                )
+
         except Exception as e:
             logger.error(f"Failed to reload worker pool: {e}")
             self._emit_event("worker_pool_reload_failed", None, {"error": str(e)})
-    
+
     async def _check_component_status(self):
         """Check availability of core components and cache status.
 
@@ -5606,7 +6376,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         - llama_available: optional Ollama helper path is fully usable
         - file_watcher_running: based on watcher state
         """
-        
+
         # Harness availability. When this host executes locally the Claude CLI is
         # expected to be present, so probe it. On a controller-only host (the
         # Docker controller, GATEWAY_LOCAL_EXECUTION_ENABLED=false) the harness
@@ -5621,7 +6391,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Check LLAMA availability
         llama_status = self.llama_mediator.get_status(probe=False)
         self.component_status["llama_available"] = bool(llama_status.get("helpers_enabled"))
-        
+
         logger.info(f"Component status: {self.component_status}")
 
     async def _warm_llama_helpers(self) -> None:
@@ -5636,7 +6406,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except Exception as e:
             logger.warning(f"LLAMA helper warm-up failed: {e}")
-    
+
     def _log_startup_status(self):
         """Log detailed startup status"""
         status_lines = [
@@ -5646,9 +6416,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             f"External task watcher: {'[OK] Running' if self.component_status['file_watcher_running'] else '[--] Stopped'}",
             f"Task Workers: {len(self.worker_tasks)} active",
             f"Watch Directory: {Path(config.system.tasks_dir).resolve()}",
-            "===================================="
+            "====================================",
         ]
-        
+
         for line in status_lines:
             logger.info(line)
 
@@ -5657,6 +6427,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             if self._state_path.exists():
                 import json
+
                 data = json.loads(self._state_path.read_text(encoding="utf-8"))
                 pending = data.get("pending_files", [])
                 if isinstance(pending, list):
@@ -5668,11 +6439,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Persist minimal pending state to logs/state.json"""
         try:
             import json
+
             payload = {
                 "pending_files": sorted(self._pending_files),
                 "updated": now_iso(),
             }
-            self._state_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._state_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
         except Exception as e:
             logger.warning(f"event=state_save_failed error={e}")
 
@@ -5680,6 +6454,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Persist minimal index mapping task_id to latest artifact path."""
         try:
             import json
+
             idx = {}
             if self._artifact_index_path.exists():
                 try:
@@ -5688,7 +6463,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                     idx = {}
             idx[str(task_id)] = str(artifact_path)
             self._artifact_index_path.parent.mkdir(parents=True, exist_ok=True)
-            self._artifact_index_path.write_text(json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._artifact_index_path.write_text(
+                json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
         except Exception as e:
             logger.warning(f"event=artifact_index_save_failed task_id={task_id} error={e}")
 
@@ -5703,6 +6480,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return True
@@ -5730,7 +6508,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             result = subprocess.run(
                 [exe, "auth", "status"],
                 capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 creationflags=_NO_WINDOW,
             )
@@ -5847,7 +6627,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         # managed admission path (commit-before-ack; no BUSY/last_task_id write,
         # no in-memory queue). Unenrolled / mesh-off ⇒ the legacy path below,
         # unchanged. The marker is read from the canonical DB, never a flag.
-        if _sid and (_known if _known is not None else await self._session_turn_queue_enrolled(_sid)):
+        if _sid and (
+            _known if _known is not None else await self._session_turn_queue_enrolled(_sid)
+        ):
             admitted = await self._admit_managed_session_turn(task)
             if getattr(self, "running", False):
                 self._start_wake_dispatcher()
@@ -5858,8 +6640,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         if task.metadata:
             task.metadata.pop(self._TURN_OPERATION_META_KEY, None)
 
-        logger.info(f"event=task_created task_id={task.id} source={(task.metadata or {}).get('source', 'runtime')}")
-        self._emit_event("task_created", task, {"source": (task.metadata or {}).get("source", "runtime")})
+        logger.info(
+            f"event=task_created task_id={task.id} source={(task.metadata or {}).get('source', 'runtime')}"
+        )
+        self._emit_event(
+            "task_created", task, {"source": (task.metadata or {}).get("source", "runtime")}
+        )
         self._emit_event("parsed", task)
 
         # [FlowRun A19] Best-effort dispatch-start record. This is a RECORD only —
@@ -5883,7 +6669,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 task,
                 {"priority": getattr(task.priority, "value", str(task.priority))},
             )
-            logger.info(f"Queued runtime task: {task.id} ({task.type.value}, {task.priority.value})")
+            logger.info(
+                f"Queued runtime task: {task.id} ({task.type.value}, {task.priority.value})"
+            )
             # [FlowRun A19/A22] Best-effort stage transition: the task is now
             # admitted/queued ⇒ the objective is locked in: write the §11
             # `objective_lock` stage (SHADOW record; nothing reads it).
@@ -5894,7 +6682,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 logger.warning(f"event=dropped_low_priority task_id={task.id} reason=queue_full")
                 self._emit_event("dropped_low_priority", task, {"reason": "queue_full"})
                 raise RuntimeError("Task queue is full")
-            logger.warning(f"event=throttled task_id={task.id} reason=queue_full priority={priority_val}")
+            logger.warning(
+                f"event=throttled task_id={task.id} reason=queue_full priority={priority_val}"
+            )
             self._emit_event("throttled", task, {"reason": "queue_full", "priority": priority_val})
             try:
                 await asyncio.wait_for(self.task_queue.put(task), timeout=5.0)
@@ -5904,7 +6694,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                     task,
                     {"priority": priority_val},
                 )
-                logger.info(f"Queued throttled runtime task: {task.id} ({task.type.value}, {priority_val})")
+                logger.info(
+                    f"Queued throttled runtime task: {task.id} ({task.type.value}, {priority_val})"
+                )
             except TimeoutError as exc:
                 logger.error(f"event=dropped_after_throttle task_id={task.id}")
                 self._emit_event("dropped_after_throttle", task, {"timeout": 5.0})
@@ -5937,6 +6729,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return None
@@ -5976,16 +6769,25 @@ class TaskOrchestrator(ITaskOrchestrator):
                     # stays "task" (consumers/queries unchanged); created_by carries
                     # the honest provenance the read-model already surfaces.
                     self._record_flow_link(
-                        join_case_id, "task", task.id, "task", created_by="manager",
+                        join_case_id,
+                        "task",
+                        task.id,
+                        "task",
+                        created_by="manager",
                     )
                     self._record_flow_event(
-                        join_case_id, "task.attached", "system",
-                        entity_type="task", entity_id=task.id,
+                        join_case_id,
+                        "task.attached",
+                        "system",
+                        entity_type="task",
+                        entity_id=task.id,
                         payload={"membership": "worker"},
                     )
                     if session_id:
                         self._set_session_case_affiliation(
-                            session_id, join_case_id, role="worker",
+                            session_id,
+                            join_case_id,
+                            role="worker",
                         )
                         # [A47] Durable session→Case link so the worker SESSION is a
                         # first-class node in the Case graph (mirrors the manager
@@ -5995,7 +6797,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                         # Best-effort (via _record_flow_link) so a link-write failure
                         # never aborts the join.
                         self._record_flow_link(
-                            join_case_id, "session", session_id, "worker",
+                            join_case_id,
+                            "session",
+                            session_id,
+                            "worker",
                             created_by="manager",
                         )
                     return None
@@ -6009,20 +6814,26 @@ class TaskOrchestrator(ITaskOrchestrator):
             # A watched-job continuation (lineage = only `dispatched_by=watched_job:*`)
             # is the SAME session resuming its own work, so it attaches here too —
             # otherwise it births a Case and relabels a Manager session as its worker.
-            watched_job_continuation = (
-                not parent_fid
-                and str(lineage.get("dispatched_by") or "").startswith("watched_job:")
-            )
+            watched_job_continuation = not parent_fid and str(
+                lineage.get("dispatched_by") or ""
+            ).startswith("watched_job:")
             if (not lineage or watched_job_continuation) and not managed and session_id:
                 open_case_id = db.find_open_case_for_session(session_id)
                 if open_case_id:
                     self._stash_task_meta(task, self._CASE_ID_META_KEY, open_case_id)
                     self._record_flow_link(
-                        open_case_id, "task", task.id, "task", created_by="system",
+                        open_case_id,
+                        "task",
+                        task.id,
+                        "task",
+                        created_by="system",
                     )
                     self._record_flow_event(
-                        open_case_id, "task.attached", "system",
-                        entity_type="task", entity_id=task.id,
+                        open_case_id,
+                        "task.attached",
+                        "system",
+                        entity_type="task",
+                        entity_id=task.id,
                     )
                     self._set_session_case_affiliation(session_id, open_case_id)
                     return None
@@ -6043,32 +6854,51 @@ class TaskOrchestrator(ITaskOrchestrator):
             if criteria:
                 create_fields["completion_criteria"] = criteria
             flow_run_id = db.create_flow_run(
-                task.id, "intent", objective_lock=objective, **create_fields,
+                task.id,
+                "intent",
+                objective_lock=objective,
+                **create_fields,
             )
             if flow_run_id:
                 self._stash_task_meta(task, self._FLOW_RUN_META_KEY, flow_run_id)
                 # [A26] flow.created event + root_task link at the moment of birth.
                 self._record_flow_event(
-                    flow_run_id, "flow.created", "system",
-                    to_state="intent", entity_type="task", entity_id=task.id,
+                    flow_run_id,
+                    "flow.created",
+                    "system",
+                    to_state="intent",
+                    entity_type="task",
+                    entity_id=task.id,
                 )
                 self._record_flow_link(
-                    flow_run_id, "task", task.id, "root_task", created_by="system",
+                    flow_run_id,
+                    "task",
+                    task.id,
+                    "root_task",
+                    created_by="system",
                 )
                 # [A29] The session running this Case is its WORKER session — an
                 # AUTHORITATIVE relationship. Absent session_id ⇒ no link (oneoff).
                 if session_id:
                     self._record_flow_link(
-                        flow_run_id, "session", session_id, "worker",
+                        flow_run_id,
+                        "session",
+                        session_id,
+                        "worker",
                         created_by="system",
                     )
                     self._record_flow_event(
-                        flow_run_id, "session.attached", "system",
-                        entity_type="session", entity_id=session_id,
+                        flow_run_id,
+                        "session.attached",
+                        "system",
+                        entity_type="session",
+                        entity_id=session_id,
                         payload={"role": "worker"},
                     )
                     self._set_session_case_affiliation(
-                        session_id, flow_run_id, role="worker",
+                        session_id,
+                        flow_run_id,
+                        role="worker",
                     )
                 # Child-flow lineage: CONSUME the edge A26a stamped (do NOT add a
                 # second stamping hook). flow_links(child_flow) on the PARENT is the
@@ -6076,12 +6906,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # (already written above) stays a convenience index.
                 if parent_fid:
                     self._record_flow_link(
-                        parent_fid, "flow", flow_run_id, "child_flow",
+                        parent_fid,
+                        "flow",
+                        flow_run_id,
+                        "child_flow",
                         created_by=lineage.get("dispatched_by"),
                     )
                     self._record_flow_event(
-                        parent_fid, "task.dispatched", "system",
-                        entity_type="flow", entity_id=flow_run_id,
+                        parent_fid,
+                        "task.dispatched",
+                        "system",
+                        entity_type="flow",
+                        entity_id=flow_run_id,
                         payload={
                             "dispatched_by": lineage.get("dispatched_by"),
                             "dispatch_file": lineage.get("dispatch_file"),
@@ -6166,11 +7002,15 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning(
                 "event=session_case_affiliation_failed session_id=%s err=%s",
-                session_id, e,
+                session_id,
+                e,
             )
 
     def _persist_session_case(
-        self, session_id: str, case_id: str | None, role: str | None,
+        self,
+        session_id: str,
+        case_id: str | None,
+        role: str | None,
     ) -> None:
         """Authoritative DB write of a session's Case affiliation (best-effort).
 
@@ -6180,6 +7020,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         concurrent full-session save. Never raises."""
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return
@@ -6187,7 +7028,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning(
                 "event=persist_session_case_failed session_id=%s err=%s",
-                session_id, e,
+                session_id,
+                e,
             )
 
     def _resolve_session_case_role(self, case_id: str, session_id: str) -> str:
@@ -6197,11 +7039,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return "worker"
             links = db.list_flow_links(
-                flow_run_id=case_id, entity_type="session", entity_id=session_id,
+                flow_run_id=case_id,
+                entity_type="session",
+                entity_id=session_id,
             )
             if links:
                 return str(links[0].get("role") or "worker")
@@ -6227,11 +7072,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return None
             flow_run_id = db.open_case(
-                objective, session_id, role=role,
+                objective,
+                session_id,
+                role=role,
                 completion_criteria=completion_criteria,
                 round_cap=round_cap,
             )
@@ -6239,7 +7087,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             return flow_run_id
         except Exception as e:
             logger.warning(
-                "event=open_case_failed session_id=%s err=%s", session_id, e,
+                "event=open_case_failed session_id=%s err=%s",
+                session_id,
+                e,
             )
             return None
 
@@ -6272,7 +7122,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         ``close_worker_sessions=True`` opts back into the legacy PR #22 auto-close for
         callers that genuinely want it; it stays OFF by default.
         """
-        from src.control.db import get_db, CaseCloseBlocked
+        from src.control.db import CaseCloseBlocked, get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "closed": False, "reason": "db_unavailable"}
@@ -6289,7 +7140,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             }
         try:
             closed = db.close_case(
-                flow_run_id, outcome=outcome, actor=actor,
+                flow_run_id,
+                outcome=outcome,
+                actor=actor,
                 criteria_reconciliation=criteria_reconciliation,
                 resolve_pending_approvals=resolve_pending_approvals,
                 force=force,
@@ -6301,7 +7154,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         if closed:
             try:
                 for link in db.list_flow_links(
-                    flow_run_id=flow_run_id, entity_type="session",
+                    flow_run_id=flow_run_id,
+                    entity_type="session",
                 ):
                     entity_id = str(link.get("entity_id") or "")
                     # [A48] Keep workers WARM by default: do NOT close the session
@@ -6314,7 +7168,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             except Exception as e:
                 logger.warning(
                     "event=case_affiliation_clear_failed flow_run_id=%s err=%s",
-                    flow_run_id, e,
+                    flow_run_id,
+                    e,
                 )
             if plan:
                 try:
@@ -6357,7 +7212,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         re-surfaced as a redundant continuation wake. Omitting
         ``task_id`` records a Case-level review exactly as before (no behaviour change).
         """
-        from src.control.db import get_db, REVIEW_VERDICT_EVENT_TYPES
+        from src.control.db import REVIEW_VERDICT_EVENT_TYPES, get_db
+
         event_type = REVIEW_VERDICT_EVENT_TYPES.get(verdict)
         if event_type is None:
             return {"ok": False, "reason": "invalid_verdict"}
@@ -6365,7 +7221,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
         event_id = db.append_flow_event(
-            flow_run_id, event_type, actor,
+            flow_run_id,
+            event_type,
+            actor,
             entity_type="task" if task_id else None,
             entity_id=task_id or None,
             payload={"verdict": verdict, "reason": reason},
@@ -6387,12 +7245,18 @@ class TaskOrchestrator(ITaskOrchestrator):
         (:func:`db.publish_artifact`). Mirrors the ``record_review`` seam. Returns
         the db layer's ``{"ok", ...}`` (or ``{"ok": False, "reason": "db_unavailable"}``)."""
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
         return db.publish_artifact(
-            flow_run_id, artifact_id, kind=kind, title=title, uri=uri,
-            actor=actor, metadata=metadata,
+            flow_run_id,
+            artifact_id,
+            kind=kind,
+            title=title,
+            uri=uri,
+            actor=actor,
+            metadata=metadata,
         )
 
     def publish_spec(
@@ -6408,6 +7272,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         (:func:`db.publish_spec`). Mirrors the ``publish_artifact`` seam; flag-gated in
         the db layer. Returns the db ``{"ok", ...}`` or ``{"ok": False, "reason": "db_unavailable"}``."""
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
@@ -6428,11 +7293,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         flag-gated in the db layer. Returns the db ``{"ok", ...}`` or
         ``{"ok": False, "reason": "db_unavailable"}``."""
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
         return db.record_spec_review(
-            flow_run_id, spec_id, scores, reviewer=reviewer, reason=reason,
+            flow_run_id,
+            spec_id,
+            scores,
+            reviewer=reviewer,
+            reason=reason,
         )
 
     def decompose_case(
@@ -6450,6 +7320,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         ``publish_artifact`` seam; flag-gated in the db layer. Returns the db
         ``{"ok", ...}`` or ``{"ok": False, "reason": "db_unavailable"}``."""
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
@@ -6472,11 +7343,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         ``{"ok": False, "reason": "db_unavailable"}``.
         """
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
         event_id = db.arm_wait_group(
-            flow_run_id, wait_group_id, condition, member_task_ids, actor=actor,
+            flow_run_id,
+            wait_group_id,
+            condition,
+            member_task_ids,
+            actor=actor,
         )
         return {"ok": True, "event_id": event_id}
 
@@ -6494,6 +7370,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         OFF / the db is unavailable).
         """
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
@@ -6512,18 +7389,25 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not sid:
             return {"ok": False, "reason": "session_required", "resolved": [], "pending": []}
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable", "resolved": [], "pending": []}
         view = db.pending_for(sid)
         resolved = [
             {"task_id": m.about_task_id, "outcome": m.outcome or "success", "case_id": m.case_id}
-            for m in view.messages if m.kind in ("completion", "assignment_report")
+            for m in view.messages
+            if m.kind in ("completion", "assignment_report")
         ]
         pending = [{"task_id": t} for t in view.outstanding_task_ids]
         jobs = view.watched_jobs()
-        return {"ok": True, "session_id": sid, "resolved": resolved, "pending": pending,
-                **({"watched_jobs": jobs} if jobs else {})}
+        return {
+            "ok": True,
+            "session_id": sid,
+            "resolved": resolved,
+            "pending": pending,
+            **({"watched_jobs": jobs} if jobs else {}),
+        }
 
     def get_case_brief(self, flow_run_id: str) -> dict[str, Any]:
         """[A54] Orchestrator seam — the full working state of a Case from the DB
@@ -6532,6 +7416,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         Returns ``{"ok": True, "brief": {...}}`` or ``{"ok": False, reason}`` for an
         unknown Case / unavailable db."""
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
@@ -6567,7 +7452,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning(
                 "event=session_case_clear_failed session_id=%s err=%s",
-                session_id, e,
+                session_id,
+                e,
             )
 
     def _close_worker_session_on_case_close(self, session_id: str, case_id: str) -> None:
@@ -6595,12 +7481,14 @@ class TaskOrchestrator(ITaskOrchestrator):
             if getattr(session, "case_role", None) != "worker":
                 return  # only worker sessions are closed here
             self.session_service.close_session(
-                sid, backends=getattr(self, "_backends", {}),
+                sid,
+                backends=getattr(self, "_backends", {}),
             )
         except Exception as e:
             logger.warning(
                 "event=worker_session_close_on_case_close_failed session_id=%s err=%s",
-                session_id, e,
+                session_id,
+                e,
             )
 
     def _abandon_manager_boot(self, session_id: str, case_id: str | None) -> None:
@@ -6612,16 +7500,26 @@ class TaskOrchestrator(ITaskOrchestrator):
         if case_id:
             res = self.close_case(case_id, outcome="cancelled", actor="system", force=True)
             if not res.get("ok"):
-                logger.warning("event=manager_boot_case_abandon_failed case_id=%s reason=%s",
-                               case_id, res.get("reason"))
+                logger.warning(
+                    "event=manager_boot_case_abandon_failed case_id=%s reason=%s",
+                    case_id,
+                    res.get("reason"),
+                )
         try:
-            closed = self.session_service.close_session(session_id, backends=getattr(self, "_backends", {}))
+            closed = self.session_service.close_session(
+                session_id, backends=getattr(self, "_backends", {})
+            )
         except Exception as e:  # noqa: BLE001 — logged; the refusal still reaches the caller
-            logger.warning("event=manager_boot_session_abandon_failed session_id=%s err=%s", session_id, e)
+            logger.warning(
+                "event=manager_boot_session_abandon_failed session_id=%s err=%s", session_id, e
+            )
             return
         if not getattr(closed, "ok", False):
-            logger.warning("event=manager_boot_session_abandon_failed session_id=%s reason=%s",
-                           session_id, getattr(closed, "reason", None))
+            logger.warning(
+                "event=manager_boot_session_abandon_failed session_id=%s reason=%s",
+                session_id,
+                getattr(closed, "reason", None),
+            )
 
     # ---------------------------------------------------------------------------
     # MANAGER INVOCATION  (M3.1)
@@ -6672,25 +7570,30 @@ class TaskOrchestrator(ITaskOrchestrator):
         typed refusal (``_abandon_manager_boot``: Case force-cancelled, session
         closed) and then re-raised — no orphan Case/session per retry.
         """
-        from src.core.interfaces import SessionOrigin
-        from src.core.roles import ManagerInvocation, render_first_assignment
         from src.control.db import get_db
         from src.control.turn_admission import session_enrollment
         from src.control.turn_queue import TurnQueueError
+        from src.core.interfaces import SessionOrigin
+        from src.core.roles import ManagerInvocation, render_first_assignment
 
         protected_db = get_db() if protected_owner is not None else None
         protected_criteria: list[str] = [completion_criteria] if completion_criteria else []
-        protected_obligations: list[dict[str, Any]] = [{
-            "obligation_id": "owner-objective",
-            "requirement": objective,
-            "required": True,
-        }]
+        protected_obligations: list[dict[str, Any]] = [
+            {
+                "obligation_id": "owner-objective",
+                "requirement": objective,
+                "required": True,
+            }
+        ]
         existing_invocation: dict[str, str | None] | None = None
         if protected_owner is not None:
             if protected_db is None:
                 return {"ok": False, "reason": "db_unavailable"}
             required_owner_fields: tuple[str, ...] = (
-                "actor_identity", "source_kind", "source_ref", "invocation_id",
+                "actor_identity",
+                "source_kind",
+                "source_ref",
+                "invocation_id",
             )
             if any(
                 not str(protected_owner.get(field) or "").strip()
@@ -6713,6 +7616,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 )
             except Exception as exc:
                 from src.control.turn_queue import OwnershipConflictError
+
                 if isinstance(exc, OwnershipConflictError):
                     return {"ok": False, "reason": "protected_invocation_conflict"}
                 raise
@@ -6725,7 +7629,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             session = self.session_service.store.get(session_id) if session_id else None
             if session is None:
                 return {"ok": False, "reason": "protected_manager_session_unavailable"}
-            if getattr(session, "current_case_id", None) != case_id or getattr(session, "case_role", None) != "manager":
+            if (
+                getattr(session, "current_case_id", None) != case_id
+                or getattr(session, "case_role", None) != "manager"
+            ):
                 return {"ok": False, "reason": "protected_manager_case_affiliation_mismatch"}
             if existing_invocation.get("source_task_id"):
                 return {
@@ -6742,16 +7649,25 @@ class TaskOrchestrator(ITaskOrchestrator):
                 try:
                     from src.control.session_node_resolver import resolve_unpinned_session_node
 
-                    resolved_node_id = resolve_unpinned_session_node(
-                        backend=backend,
-                        repo_path=repo_path,
-                    ) or node_id
+                    resolved_node_id = (
+                        resolve_unpinned_session_node(
+                            backend=backend,
+                            repo_path=repo_path,
+                        )
+                        or node_id
+                    )
                 except (AttributeError, ImportError, TypeError, ValueError) as exc:
-                    logger.warning("event=manager_node_autopin_failed repo_path=%s err=%s", repo_path, exc)
+                    logger.warning(
+                        "event=manager_node_autopin_failed repo_path=%s err=%s", repo_path, exc
+                    )
 
             result = self.session_service.create_session(
-                backend=backend, repo_path=repo_path, model=model, node_id=resolved_node_id,
-                origin=SessionOrigin(channel="web", kind="user"), bind_chat=False,
+                backend=backend,
+                repo_path=repo_path,
+                model=model,
+                node_id=resolved_node_id,
+                origin=SessionOrigin(channel="web", kind="user"),
+                bind_chat=False,
                 continued_from=continued_from,
             )
             if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
@@ -6786,11 +7702,17 @@ class TaskOrchestrator(ITaskOrchestrator):
                     self._set_session_case_affiliation(session.session_id, case_id, role="manager")
                 except Exception as exc:
                     self._abandon_manager_boot(session.session_id, None)
-                    logger.warning("event=protected_case_open_failed session_id=%s err=%s", session.session_id, exc)
+                    logger.warning(
+                        "event=protected_case_open_failed session_id=%s err=%s",
+                        session.session_id,
+                        exc,
+                    )
                     return {"ok": False, "reason": "protected_case_open_failed"}
             else:
                 case_id = self.open_case(
-                    objective, session.session_id, role="manager",
+                    objective,
+                    session.session_id,
+                    role="manager",
                     completion_criteria=completion_criteria,
                 )
                 if not case_id:
@@ -6798,8 +7720,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         assert case_id is not None
 
         inv = ManagerInvocation(
-            case_id=case_id, objective=objective, session_id=session.session_id,
-            context_refs=list(context_refs or []), branch=branch, trigger="operator",
+            case_id=case_id,
+            objective=objective,
+            session_id=session.session_id,
+            context_refs=list(context_refs or []),
+            branch=branch,
+            trigger="operator",
         )
         # [Manager-fork] Seed the FIRST assignment turn with a prior conversation via the
         # proven compact-context injector. `continue_inline` (a marked-message digest)
@@ -6831,9 +7757,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "Material changes require an authorized contract revision."
                 ),
             }
-            assignment += (
-                "\n\nController-issued protected Case context (JSON):\n"
-                + json.dumps(protected_context, ensure_ascii=False, separators=(",", ":"))
+            assignment += "\n\nController-issued protected Case context (JSON):\n" + json.dumps(
+                protected_context, ensure_ascii=False, separators=(",", ":")
             )
         # [Manager-fork] Point the Manager at the source session so it can pull the FULL
         # prior conversation on demand (read_session_history) — the boot excerpt is a
@@ -6857,8 +7782,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # legacy path strips it).
                 operation_id=f"manager_invoke:{case_id}",
                 actor_identity=(
-                    str(protected_owner["actor_identity"])
-                    if protected_owner is not None else None
+                    str(protected_owner["actor_identity"]) if protected_owner is not None else None
                 ),
             )
         except (TurnQueueError, HarnessAdmissionBlocked):
@@ -6876,7 +7800,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # second intent or Case.
                 logger.exception(
                     "event=protected_case_source_task_attach_failed case_id=%s task_id=%s",
-                    case_id, task_id,
+                    case_id,
+                    task_id,
                 )
         return {
             "ok": True,
@@ -6912,6 +7837,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             return
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return
@@ -6943,19 +7869,26 @@ class TaskOrchestrator(ITaskOrchestrator):
             return
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return
             db.create_flow_link(
-                flow_run_id, entity_type, entity_id, role,
-                created_by=created_by, metadata=metadata,
+                flow_run_id,
+                entity_type,
+                entity_id,
+                role,
+                created_by=created_by,
+                metadata=metadata,
             )
         except Exception as e:
             if strict:
                 raise
             logger.warning(
                 "event=flow_link_failed flow_run_id=%s role=%s err=%s",
-                flow_run_id, role, e,
+                flow_run_id,
+                role,
+                e,
             )
 
     def _record_flow_event(
@@ -6986,20 +7919,28 @@ class TaskOrchestrator(ITaskOrchestrator):
             return
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return
             (db.append_flow_event_once if once else db.append_flow_event)(
-                flow_run_id, event_type, actor,
-                from_state=from_state, to_state=to_state,
-                entity_type=entity_type, entity_id=entity_id, payload=payload,
+                flow_run_id,
+                event_type,
+                actor,
+                from_state=from_state,
+                to_state=to_state,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                payload=payload,
             )
         except Exception as e:
             if strict:
                 raise
             logger.warning(
                 "event=flow_event_failed flow_run_id=%s type=%s err=%s",
-                flow_run_id, event_type, e,
+                flow_run_id,
+                event_type,
+                e,
             )
 
     # [FlowRun A22] Metadata key under which the flow_run_id is stashed on a task
@@ -7105,7 +8046,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning(
                 "event=dispatch_lineage_stamp_failed child_task_id=%s err=%s",
-                getattr(child_task, "id", "?"), e,
+                getattr(child_task, "id", "?"),
+                e,
             )
 
     def _flow_stage_transition(self, task: "Task", stage: str) -> None:
@@ -7126,16 +8068,25 @@ class TaskOrchestrator(ITaskOrchestrator):
             # [A26] Mirror the transition into the append-only case audit trail.
             # current_stage stays the mutable summary; flow_events is the trail.
             self._record_flow_event(
-                flow_run_id, "flow.stage_changed", "system", to_state=stage,
+                flow_run_id,
+                "flow.stage_changed",
+                "system",
+                to_state=stage,
             )
         except Exception as e:
             logger.warning(
                 "event=flow_stage_transition_failed task_id=%s stage=%s err=%s",
-                getattr(task, "id", "?"), stage, e,
+                getattr(task, "id", "?"),
+                stage,
+                e,
             )
 
     def _flow_terminal_outcome(
-        self, task: "Task", *, success: bool, error_class: str = "",
+        self,
+        task: "Task",
+        *,
+        success: bool,
+        error_class: str = "",
     ) -> None:
         """[A37] Record a task's terminal outcome as a `task.finished` case event.
 
@@ -7194,14 +8145,18 @@ class TaskOrchestrator(ITaskOrchestrator):
             case = flow_run_id
             if not case:
                 from src.control.db import get_db
+
                 db = get_db()
                 lineage = db.existing_task_lineage(task_id) if db is not None else None
                 case = lineage.get("flow_run_id") if lineage else None
             if not case:
                 return
             self._record_flow_event(
-                case, "task.finished", "system",
-                entity_type="task", entity_id=task_id,
+                case,
+                "task.finished",
+                "system",
+                entity_type="task",
+                entity_id=task_id,
                 payload={
                     "outcome": "success" if success else "failed",
                     "error_class": (error_class or None) if not success else None,
@@ -7210,7 +8165,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except Exception as e:
             logger.warning(
-                "event=emit_task_finished_failed task_id=%s err=%s", task_id, e,
+                "event=emit_task_finished_failed task_id=%s err=%s",
+                task_id,
+                e,
             )
 
     # ===========================================================================
@@ -7310,14 +8267,19 @@ class TaskOrchestrator(ITaskOrchestrator):
     async def compact_session(self, session_id: str, operation_id: str | None = None):
         """Send /compact to the backend for the given session, collapsing context."""
         from src.core.interfaces import ExecutionResult
+
         session = self.session_store.get(session_id)
         if not session:
             return ExecutionResult(success=False, output="", errors=["Session not found"])
         if not session.backend_session_id:
-            return ExecutionResult(success=False, output="", errors=["Session has no backend context yet"])
+            return ExecutionResult(
+                success=False, output="", errors=["Session has no backend context yet"]
+            )
         backend = self._backends.get(session.backend)
         if not backend:
-            return ExecutionResult(success=False, output="", errors=[f"Unknown backend: {session.backend}"])
+            return ExecutionResult(
+                success=False, output="", errors=[f"Unknown backend: {session.backend}"]
+            )
 
         # [A82 Stage 4b] Enrolled ⇒ compaction is a managed, serialized turn
         # (never a direct backend call that could overlap a managed turn). No
@@ -7328,7 +8290,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.turn_queue import LegacyExecutionRetiredError
 
         raise LegacyExecutionRetiredError(
-            "session compaction requires the durable turn queue", session_id=session_id,
+            "session compaction requires the durable turn queue",
+            session_id=session_id,
         )
 
     def load_compact_context(self, task_id: str) -> dict[str, Any]:
@@ -7340,7 +8303,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         if self._context_loader is None:
             from src.control.db import get_db
-            self._context_loader = _ContextLoader(self._artifact_index_path, Path(config.system.results_dir), get_db)
+
+            self._context_loader = _ContextLoader(
+                self._artifact_index_path, Path(config.system.results_dir), get_db
+            )
         return self._context_loader.load(task_id)
 
     # Hard cap on the assembled prior-context prefix, independent of the loader's
@@ -7382,10 +8348,10 @@ class TaskOrchestrator(ITaskOrchestrator):
     # Not built now: adds a paid sub-call + async complexity; defer until the
     # restart path is proven stable with the simpler approach.
 
-    _RESTART_CTX_TURN_LIMIT: int = 3          # max turn pairs to include
+    _RESTART_CTX_TURN_LIMIT: int = 3  # max turn pairs to include
     _RESTART_CTX_PER_TURN_CHARS: int = 1_500  # truncate each assistant reply here
-    _RESTART_CTX_TOTAL_CHARS: int = 4_000     # hard cap on the entire block
-    _RESTART_CTX_MAX_AGE_HOURS: int = 24      # skip if most-recent turn is older
+    _RESTART_CTX_TOTAL_CHARS: int = 4_000  # hard cap on the entire block
+    _RESTART_CTX_MAX_AGE_HOURS: int = 24  # skip if most-recent turn is older
 
     @staticmethod
     def _is_restart_dead_session(session: Any) -> bool:
@@ -7427,9 +8393,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             if task.id in self._compact_injected_ids:
                 return
 
-            turns = await asyncio.to_thread(
-                self._db_get_session_turns_tail, session_id
-            )
+            turns = await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
             if not turns:
                 return
 
@@ -7438,8 +8402,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             most_recent_ts = turns[-1].get("created_at", "")
             if most_recent_ts:
                 try:
-                    from src.core.timeutil import parse_iso
                     import datetime as _dt
+
+                    from src.core.timeutil import parse_iso
+
                     age_h = (
                         _dt.datetime.now(_dt.UTC) - parse_iso(most_recent_ts)
                     ).total_seconds() / 3600
@@ -7447,7 +8413,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                         logger.info(
                             "event=restart_context_skipped reason=stale_session "
                             "task_id=%s session_id=%s age_hours=%.1f",
-                            task.id, session_id, age_h,
+                            task.id,
+                            session_id,
+                            age_h,
                         )
                         return
                 except Exception:
@@ -7464,9 +8432,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             turns_included = 0
             for turn in turns:
                 prompt_text = (turn.get("prompt") or "").strip()
-                reply_text  = (turn.get("reply_text") or "").strip()
+                reply_text = (turn.get("reply_text") or "").strip()
                 if len(reply_text) > self._RESTART_CTX_PER_TURN_CHARS:
-                    reply_text = reply_text[:self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
+                    reply_text = reply_text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
                 block = f"User:\n{self._defuse_fence(prompt_text)}\n\nAssistant:\n{self._defuse_fence(reply_text)}"
                 if total_chars + len(block) > self._RESTART_CTX_TOTAL_CHARS:
                     lines.append("… [earlier turns omitted — total context cap reached]")
@@ -7481,20 +8449,24 @@ class TaskOrchestrator(ITaskOrchestrator):
             task.prompt = ctx_block + "\n\n" + (task.prompt or "")
             self._compact_injected_ids.add(task.id)
             logger.info(
-                "event=restart_context_injected task_id=%s session_id=%s "
-                "turns=%d chars=%d",
-                task.id, session_id, turns_included, total_chars,
+                "event=restart_context_injected task_id=%s session_id=%s turns=%d chars=%d",
+                task.id,
+                session_id,
+                turns_included,
+                total_chars,
             )
         except Exception as e:
             logger.warning(
                 "event=restart_context_error task_id=%s error=%s",
-                getattr(task, "id", "?"), e,
+                getattr(task, "id", "?"),
+                e,
             )
 
     def _db_get_session_turns_tail(self, session_id: str) -> list:
         """Sync wrapper — calls db.get_session_turns_tail off the event loop."""
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return []
@@ -7527,7 +8499,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if not prefix:
                     return
                 original = task.prompt or ""
-                task.prompt = f"{prefix}\n\n<current_instruction>\n{original}\n</current_instruction>"
+                task.prompt = (
+                    f"{prefix}\n\n<current_instruction>\n{original}\n</current_instruction>"
+                )
                 self._compact_injected_ids.add(task.id)
                 logger.info(
                     f"event=compact_context_injected task_id={task.id} source=inline "
@@ -7538,7 +8512,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             # [F6] Coerce/validate cheaply; reject non-str (e.g. a YAML list) and blanks.
             if not isinstance(raw, str):
                 if raw:
-                    logger.info(f"event=compact_context_skipped reason=continues_not_string task_id={task.id}")
+                    logger.info(
+                        f"event=compact_context_skipped reason=continues_not_string task_id={task.id}"
+                    )
                 return
             parent_id = raw.strip()
             if not parent_id:
@@ -7548,7 +8524,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return
             # [F4] Self-reference is meaningless.
             if parent_id == task.id:
-                logger.info(f"event=compact_context_skipped reason=self_reference task_id={task.id}")
+                logger.info(
+                    f"event=compact_context_skipped reason=self_reference task_id={task.id}"
+                )
                 return
 
             # [F2] Loader is sync + does DB/file IO; keep it off the event loop.
@@ -7558,7 +8536,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             summary = (ctx.get("summary") or "").strip()
             files = [f for f in (ctx.get("files_modified") or []) if f]
             if ctx.get("source") == "none" or (not summary and not files):
-                logger.info(f"event=compact_context_skipped reason=no_prior_context task_id={task.id} parent={parent_id}")
+                logger.info(
+                    f"event=compact_context_skipped reason=no_prior_context task_id={task.id} parent={parent_id}"
+                )
                 return
 
             prefix = self._build_compact_prefix(parent_id, summary, files, ctx.get("errors") or [])
@@ -7574,7 +8554,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except Exception as e:
             # [F4] Never raise into process_task; proceed with the original prompt.
-            logger.warning(f"event=compact_context_error task_id={getattr(task, 'id', '?')} error={e}")
+            logger.warning(
+                f"event=compact_context_error task_id={getattr(task, 'id', '?')} error={e}"
+            )
 
     @staticmethod
     def _defuse_fence(text: str) -> str:
@@ -7586,7 +8568,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         and be read as a live instruction. Strip the angle brackets on those tokens
         so the fence can't be escaped.
         """
-        for tok in ("</prior_context>", "<prior_context", "<current_instruction>", "</current_instruction>"):
+        for tok in (
+            "</prior_context>",
+            "<prior_context",
+            "<current_instruction>",
+            "</current_instruction>",
+        ):
             text = text.replace(tok, tok.replace("<", "(").replace(">", ")"))
         return text
 
@@ -7597,7 +8584,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             lines.append(f"summary: {self._defuse_fence(summary)}")
         if files:
             shown = [self._defuse_fence(str(f)) for f in files[: self._COMPACT_MAX_FILES]]
-            more = "" if len(files) <= self._COMPACT_MAX_FILES else f" (+{len(files) - self._COMPACT_MAX_FILES} more)"
+            more = (
+                ""
+                if len(files) <= self._COMPACT_MAX_FILES
+                else f" (+{len(files) - self._COMPACT_MAX_FILES} more)"
+            )
             lines.append("files_modified: " + ", ".join(shown) + more)
         if errors:
             first_err = self._defuse_fence(str(errors[0]))
@@ -7609,7 +8600,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         # (drop from the front) so the latest state survives, not the stale head.
         if len(block) > self._COMPACT_PREFIX_MAX_CHARS:
             inner = "\n".join(lines[1:-2])  # between the open fence and the trailer
-            budget = self._COMPACT_PREFIX_MAX_CHARS - len(lines[0]) - len(lines[-2]) - len(lines[-1]) - 3
+            budget = (
+                self._COMPACT_PREFIX_MAX_CHARS - len(lines[0]) - len(lines[-2]) - len(lines[-1]) - 3
+            )
             inner = self._clamp_keep_tail(inner, max(0, budget))
             block = "\n".join([lines[0], inner, lines[-2], lines[-1]])
         return block
@@ -7663,7 +8656,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
             logger.info(f"event=task_received file={file_path}")
             self._emit_event("task_received", None, {"file": file_path})
-            
+
             # Validate task file format
             errors = self.task_parser.validate_task_format(file_path)
             if errors:
@@ -7680,7 +8673,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 except Exception:
                     pass
                 return
-            
+
             # Parse task
             task = self.task_parser.parse_task_file(file_path)
             task.status = TaskStatus.PENDING
@@ -7693,7 +8686,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 task.metadata.setdefault("task_origin", "file")
             except Exception:
                 pass
-            logger.info(f"event=parsed task_id={task.id} type={task.type.value} priority={task.priority.value}")
+            logger.info(
+                f"event=parsed task_id={task.id} type={task.type.value} priority={task.priority.value}"
+            )
 
             # Admission lives in `_enqueue_task` — the choke point shared by every
             # ingestion lane. A refused `.task.md` raises HarnessAdmissionBlocked
@@ -7739,17 +8734,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         Each worker pulls tasks, calls `process_task`, and persists artifacts.
         """
         logger.info(f"Task worker {worker_name} started")
-        
+
         while self.running:
             queued_task: Task | None = None
             try:
                 # Get task from queue with timeout
-                task = await asyncio.wait_for(
-                    self.task_queue.get(), 
-                    timeout=1.0
-                )
+                task = await asyncio.wait_for(self.task_queue.get(), timeout=1.0)
                 queued_task = task
-                
+
                 # Ensure cancel event exists for this task
                 cancel_ev = self._task_cancel_events.get(task.id)
                 if cancel_ev is None:
@@ -7759,8 +8751,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # If cancellation was requested before start, mark and skip
                 if cancel_ev.is_set():
                     task.status = TaskStatus.FAILED
-                    logger.info(f"event=cancelled_before_start worker={worker_name} task_id={task.id}")
-                    self._emit_event("cancelled", task, {"worker": worker_name, "when": "before_start"})
+                    logger.info(
+                        f"event=cancelled_before_start worker={worker_name} task_id={task.id}"
+                    )
+                    self._emit_event(
+                        "cancelled", task, {"worker": worker_name, "when": "before_start"}
+                    )
                     self._emit_turn_telemetry(
                         "turn.cancel_requested",
                         task,
@@ -7791,7 +8787,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 backend_name = self._resolve_task_backend(task)
                 start_event = self._backend_event_name(backend_name, "started")
                 logger.info(f"event={start_event} worker={worker_name} task_id={task.id}")
-                self._emit_event(start_event, task, {"worker": worker_name, "backend": backend_name})
+                self._emit_event(
+                    start_event, task, {"worker": worker_name, "backend": backend_name}
+                )
                 self._emit_turn_telemetry("turn.started", task, backend=backend_name)
                 # [Restart-recovery context] When a session's driver was lost on worker
                 # restart, auto-inject the last N completed turns as <prior_context> so
@@ -7826,7 +8824,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if getattr(result, "detached", False):
                     logger.info(
                         "event=task_detached worker=%s task_id=%s reason=gateway_shutdown",
-                        worker_name, task.id,
+                        worker_name,
+                        task.id,
                     )
                     # Release in-process bookkeeping but DO NOT touch the DB row,
                     # Telegram, or session status — the remote worker owns this
@@ -7850,11 +8849,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                 status = "SUCCESS" if result.success else "FAILED"
                 finish_backend = getattr(result, "backend_name", backend_name)
                 finish_event = self._backend_event_name(finish_backend, "finished")
-                logger.info(f"event={finish_event} task_id={task.id} status={status} duration_s={result.execution_time:.2f} class={getattr(result,'error_class','')}")
+                logger.info(
+                    f"event={finish_event} task_id={task.id} status={status} duration_s={result.execution_time:.2f} class={getattr(result, 'error_class', '')}"
+                )
                 self._emit_event(
                     finish_event,
                     task,
-                    {"status": status, "duration_s": result.execution_time, "error_class": getattr(result, "error_class", ""), "backend": finish_backend},
+                    {
+                        "status": status,
+                        "duration_s": result.execution_time,
+                        "error_class": getattr(result, "error_class", ""),
+                        "backend": finish_backend,
+                    },
                 )
                 final_status = (
                     "success"
@@ -7925,12 +8931,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     await self.notifier.notify_task_outcome(
                         task.id,
                         result,
-                        session=self.session_store.get(session_id_for_notify) if session_id_for_notify else None,
+                        session=self.session_store.get(session_id_for_notify)
+                        if session_id_for_notify
+                        else None,
                         chat_id=notify_chat_id,
                     )
                 except Exception as e:
                     logger.warning(f"Failed to send completion notification: {e}")
-                
+
                 # Write artifacts
                 artifact_path: str | None = None
                 try:
@@ -7957,25 +8965,31 @@ class TaskOrchestrator(ITaskOrchestrator):
                                 # that so the session preview shows the work, not just a terse
                                 # reason. Mirrors the same precedence in _mesh_complete_task.
                                 salvaged = (getattr(result, "output", "") or "").strip()
-                                full_out = salvaged or (self._short_failure_reason(result) or "(failed)")
+                                full_out = salvaged or (
+                                    self._short_failure_reason(result) or "(failed)"
+                                )
                             else:
                                 full_out = self._session_reply_text(result).strip()
                             # last_result_summary is a short preview used by Telegram
                             # and the session list — keep it brief (last 400 chars).
-                            session.last_result_summary = full_out[-400:] if len(full_out) > 400 else full_out
+                            session.last_result_summary = (
+                                full_out[-400:] if len(full_out) > 400 else full_out
+                            )
                             session.last_summary = session.last_result_summary
                             session.last_files_modified = result.files_modified or []
                             artifact_path = str(Path(config.system.results_dir) / f"{task.id}.json")
                             session.last_artifact_path = artifact_path
-                            session.task_history.append({
-                                "task_id": task.id,
-                                "timestamp": result.timestamp,
-                                "success": result.success,
-                                "execution_time": round(result.execution_time or 0.0, 2),
-                                "user_message": session.last_user_message,
-                                "result_summary": full_out,
-                                "files_modified": session.last_files_modified[:20],
-                            })
+                            session.task_history.append(
+                                {
+                                    "task_id": task.id,
+                                    "timestamp": result.timestamp,
+                                    "success": result.success,
+                                    "execution_time": round(result.execution_time or 0.0, 2),
+                                    "user_message": session.last_user_message,
+                                    "result_summary": full_out,
+                                    "files_modified": session.last_files_modified[:20],
+                                }
+                            )
                             session.task_history = session.task_history[-20:]
                             session.status = _session_status_after_result(result)
                             self.session_store.save(session)
@@ -8017,7 +9031,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                             self._save_state()
                     except Exception:
                         pass
-                
+
                 # Cleanup cancellation and running maps
                 try:
                     self._task_cancel_events.pop(task.id, None)
@@ -8027,7 +9041,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 except Exception:
                     pass
                 # Mark task as done in queue
-                
+
             except TimeoutError:
                 # No tasks available, continue
                 continue
@@ -8041,9 +9055,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             finally:
                 if queued_task is not None:
                     self.task_queue.task_done(queued_task)
-        
+
         logger.info(f"Task worker {worker_name} stopped")
-    
+
     # ===========================================================================
     # TASK EXECUTION — LOCAL PATH                                ★ ENTRY POINT
     # process_task() is THE execution entry point.  It decides local vs remote:
@@ -8081,7 +9095,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             from src.control.turn_queue import LegacyExecutionRetiredError
 
             raise LegacyExecutionRetiredError(
-                "session execution requires the durable turn queue", session_id=session_id,
+                "session execution requires the durable turn queue",
+                session_id=session_id,
             )
 
         try:
@@ -8105,7 +9120,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             next_spawn_reason = "initial"
             # Per-task timeout override via frontmatter metadata `timeout_sec`, else system default
             try:
-                timeout_s = int(task.metadata.get("timeout_sec", config.system.task_timeout)) if getattr(task, "metadata", None) else config.system.task_timeout
+                timeout_s = (
+                    int(task.metadata.get("timeout_sec", config.system.task_timeout))
+                    if getattr(task, "metadata", None)
+                    else config.system.task_timeout
+                )
             except Exception:
                 timeout_s = config.system.task_timeout
             cancel_ev = self._task_cancel_events.setdefault(task.id, asyncio.Event())
@@ -8127,6 +9146,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             while True:
                 attempt += 1
                 from src.core.telemetry import TelemetryContext
+
                 local_action = "run_oneoff"
                 telemetry_context = TelemetryContext.create(
                     turn_id=task.id,
@@ -8173,18 +9193,27 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if not cwd_override:
                     cwd_override = str(getattr(config.claude, "base_cwd", "") or "").strip()
                 from src.core.backend_call import call_backend
-                from src.core.turn_liveness import turn_control
                 from src.core.interfaces import Session
+                from src.core.turn_liveness import turn_control
+
                 oneoff_turn = turn_control(f"{task.id}-{attempt}")
                 oneoff_session = Session(
-                    session_id=f"oneoff-{oneoff_turn.turn_uuid}", backend=backend_name,
-                    repo_path=cwd_override, status=SessionStatus.BUSY,
-                    created_at=now_iso(), updated_at=now_iso(),
+                    session_id=f"oneoff-{oneoff_turn.turn_uuid}",
+                    backend=backend_name,
+                    repo_path=cwd_override,
+                    status=SessionStatus.BUSY,
+                    created_at=now_iso(),
+                    updated_at=now_iso(),
                 )
                 exec_task = asyncio.create_task(
                     asyncio.to_thread(
-                        call_backend, backend.run_oneoff, cwd_override, task.prompt,
-                        turn=oneoff_turn, telemetry_context=telemetry_context, telemetry_sink=self._telemetry_sink,
+                        call_backend,
+                        backend.run_oneoff,
+                        cwd_override,
+                        task.prompt,
+                        turn=oneoff_turn,
+                        telemetry_context=telemetry_context,
+                        telemetry_sink=self._telemetry_sink,
                     )
                 )
                 self._running_exec_tasks[task.id] = exec_task
@@ -8203,13 +9232,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                     heartbeat_interval = getattr(config.system, "task_heartbeat_interval_sec", 300)
                     if self.telegram_interface and heartbeat_interval > 0:
                         heartbeat_task = asyncio.create_task(
-                            self._send_task_heartbeats(task, None, start_time, heartbeat_interval, timeout_s)
+                            self._send_task_heartbeats(
+                                task, None, start_time, heartbeat_interval, timeout_s
+                            )
                         )
-                    done, pending = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                    done, pending = await asyncio.wait(
+                        wait_set, return_when=asyncio.FIRST_COMPLETED
+                    )
                     if exec_task in done:
                         raw = exec_task.result()
                         # Normalize ExecutionResult (from backends) to TaskResult
                         from src.core.interfaces import ExecutionResult as _ER
+
                         if isinstance(raw, _ER):
                             result = TaskResult(
                                 task_id=task.id,
@@ -8258,7 +9292,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                             backend=backend_name,
                         )
                         with contextlib.suppress(Exception):
-                            await asyncio.to_thread(backend.cancel, oneoff_session, oneoff_turn.turn_uuid)
+                            await asyncio.to_thread(
+                                backend.cancel, oneoff_session, oneoff_turn.turn_uuid
+                            )
                         # Keep the native thread tracked until the adapter confirms
                         # cancellation or returns its bounded recovery outcome.
                         await asyncio.shield(exec_task)
@@ -8269,7 +9305,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                             task_id=task.id,
                             success=False,
                             output="",
-                            errors=["interrupted by gateway restart" if interrupted else "cancelled"],
+                            errors=[
+                                "interrupted by gateway restart" if interrupted else "cancelled"
+                            ],
                             files_modified=[],
                             execution_time=execution_time,
                             timestamp=now_iso(),
@@ -8298,7 +9336,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                             backend=backend_name,
                         )
                         with contextlib.suppress(Exception):
-                            await asyncio.to_thread(backend.cancel, oneoff_session, oneoff_turn.turn_uuid)
+                            await asyncio.to_thread(
+                                backend.cancel, oneoff_session, oneoff_turn.turn_uuid
+                            )
                         # Keep the native thread tracked until the adapter confirms
                         # cancellation or returns its bounded recovery outcome.
                         await asyncio.shield(exec_task)
@@ -8368,7 +9408,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                     model=telemetry_context.model,
                 )
 
-
                 # Determine retry strategy per error class
                 strategy = self._get_retry_strategy(error_class)
                 max_retries = strategy.get("max_retries", max_retries)
@@ -8378,8 +9417,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if (not result.success) and attempt <= max_retries:
                     jitter = random.uniform(0.85, 1.35)
                     delay = max(0.0, retry_delay * jitter)
-                    logger.warning(f"event=retry task_id={task.id} attempt={attempt} class={error_class} delay_s={delay:.2f}")
-                    self._emit_event("retry", task, {"attempt": attempt, "class": error_class, "delay_s": delay})
+                    logger.warning(
+                        f"event=retry task_id={task.id} attempt={attempt} class={error_class} delay_s={delay:.2f}"
+                    )
+                    self._emit_event(
+                        "retry", task, {"attempt": attempt, "class": error_class, "delay_s": delay}
+                    )
                     self._emit_turn_telemetry(
                         "invocation.retry_scheduled",
                         task,
@@ -8393,7 +9436,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                         backend=backend_name,
                     )
                     await asyncio.sleep(delay)
-                    retry_delay = retry_delay * backoff_mult if retry_delay > 0 else strategy.get("initial_delay", 1.0) * backoff_mult
+                    retry_delay = (
+                        retry_delay * backoff_mult
+                        if retry_delay > 0
+                        else strategy.get("initial_delay", 1.0) * backoff_mult
+                    )
                     last_result = result
                     next_spawn_reason = "retry"
                     continue
@@ -8411,7 +9458,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             last_result.output = summary + "\n\n" + last_result.output
             logger.info(f"event=summarized task_id={task.id}")
             self._emit_event("summarized", task)
-            
+
             # Step 5: Validate the stateless result using the existing checks.
             try:
                 validation_summary = {
@@ -8430,7 +9477,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if isinstance(last_result.parsed_output, dict):
                     last_result.parsed_output.setdefault("validation", validation_summary)
                 else:
-                    last_result.parsed_output = {"content": last_result.output, "validation": validation_summary}
+                    last_result.parsed_output = {
+                        "content": last_result.output,
+                        "validation": validation_summary,
+                    }
                 # Also surface at top level for artifact visibility
                 setattr(last_result, "validation", validation_summary)
                 logger.info(
@@ -8438,16 +9488,20 @@ class TaskOrchestrator(ITaskOrchestrator):
                     f"valid_llama={validation_summary['llama']['valid']} "
                     f"valid_result={validation_summary['result']['valid']}"
                 )
-                self._emit_event("validated", task, {
-                    "valid_llama": validation_summary["llama"]["valid"],
-                    "valid_result": validation_summary["result"]["valid"],
-                })
+                self._emit_event(
+                    "validated",
+                    task,
+                    {
+                        "valid_llama": validation_summary["llama"]["valid"],
+                        "valid_result": validation_summary["result"]["valid"],
+                    },
+                )
             except Exception as _:
                 # Non-fatal; continue
                 pass
 
             return last_result
-            
+
         except Exception as e:
             execution_time = time.time() - start_time
             logger.error(f"Task processing failed for {task.id}: {e}")
@@ -8458,13 +9512,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                 errors=[str(e)],
                 files_modified=[],
                 execution_time=execution_time,
-                timestamp=now_iso()
+                timestamp=now_iso(),
             )
 
     # ===========================================================================
     # RESULT CLASSIFICATION — shared with the canonical turn effects consumer.
     # ===========================================================================
-
 
     # ===========================================================================
     # ARTIFACT WRITE & CONTENT RECONSTRUCTION
@@ -8489,13 +9542,13 @@ created: {task.created}
 # {task.title}
 
 **Target Files:**
-{chr(10).join('- ' + f for f in task.target_files)}
+{chr(10).join("- " + f for f in task.target_files)}
 
 **Prompt:**
 {task.prompt}
 
 **Success Criteria:**
-{chr(10).join('- [ ] ' + c for c in task.success_criteria)}
+{chr(10).join("- [ ] " + c for c in task.success_criteria)}
 
 **Context:**
 {task.context}
@@ -8543,7 +9596,9 @@ created: {task.created}
                 "allowlist_root": getattr(config.claude, "allowed_root", None),
                 "violations": [],
             },
-            "suggested_actions": self._suggest_actions(getattr(result, "error_class", ""), result) if not result.success else [],
+            "suggested_actions": self._suggest_actions(getattr(result, "error_class", ""), result)
+            if not result.success
+            else [],
             # Minimal status blocks for operability/triage
             "orchestrator": {
                 "components": self.component_status,
@@ -8585,19 +9640,25 @@ created: {task.created}
                 session = self.session_store.get(session_id)
                 artifact["session"] = {
                     "session_id": session_id,
-                    "backend": session.backend if session else getattr(result, "backend_name", "claude"),
+                    "backend": session.backend
+                    if session
+                    else getattr(result, "backend_name", "claude"),
                     "backend_session_id": session.backend_session_id if session else "",
-                    "repo_path": session.repo_path if session else str((task.metadata or {}).get("cwd") or ""),
+                    "repo_path": session.repo_path
+                    if session
+                    else str((task.metadata or {}).get("cwd") or ""),
                     "owner_user_id": session.owner_user_id if session else None,
                     "telegram_chat_id": session.telegram_chat_id if session else None,
                 }
 
         import json
+
         # Allowlist enforcement on files_modified (telemetry + artifact note)
         try:
             allow_root = getattr(config.claude, "allowed_root", None)
             if allow_root and artifact.get("files_modified"):
                 from pathlib import Path as _P
+
                 root = _P(allow_root).resolve()
                 bad = []
                 for f in list(artifact.get("files_modified") or []):
@@ -8628,6 +9689,7 @@ created: {task.created}
         if slim and artifact.get("raw_stdout"):
             try:
                 import gzip
+
                 raw_dir = results_dir / "raw"
                 raw_dir.mkdir(parents=True, exist_ok=True)
                 with gzip.open(raw_dir / f"{task_id}.ndjson.gz", "wt", encoding="utf-8") as gz:
@@ -8640,8 +9702,7 @@ created: {task.created}
 
         flat_artifact_path = results_dir / f"{task_id}.json"
         flat_artifact_path.write_text(
-            json.dumps(artifact, ensure_ascii=False, indent=2),
-            encoding="utf-8"
+            json.dumps(artifact, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         # Update artifact index (best-effort)
         try:
@@ -8649,14 +9710,13 @@ created: {task.created}
         except Exception:
             pass
 
-
         # Write human readable summary (extract the LLAMA-generated summary)
         # LLAMA generates a summary and prepends it to result.output
         if result.output:
             # The LLAMA summary is prepended to the output, separated by double newlines
             # So we take everything before the first double newline as the summary
             summary_text = result.output.split("\n\n", 1)[0]
-            
+
             # If the summary is too short (just a title), try to get more content
             if len(summary_text.strip()) < 50:
                 # Look for the actual summary content after the title
@@ -8672,11 +9732,8 @@ created: {task.created}
                         summary_text = "\n\n".join(meaningful_paras)
         else:
             summary_text = ""
-            
-        (summaries_dir / f"{task_id}_summary.txt").write_text(
-            summary_text,
-            encoding="utf-8"
-        )
+
+        (summaries_dir / f"{task_id}_summary.txt").write_text(summary_text, encoding="utf-8")
 
     # ===========================================================================
     # ERROR CLASSIFICATION & RETRY
@@ -8695,7 +9752,15 @@ created: {task.created}
         """
         default_max = max(0, getattr(config.validation, "max_retries", 2))
         default_mult = max(1, getattr(config.validation, "backoff_multiplier", 2))
-        if error_class in ("none", "interactive", "auth", "fatal", "context_overflow", "max_turns", "sdk_stream_closed"):
+        if error_class in (
+            "none",
+            "interactive",
+            "auth",
+            "fatal",
+            "context_overflow",
+            "max_turns",
+            "sdk_stream_closed",
+        ):
             # max_turns: resubmitting the identical prompt would just hit the
             # same turn budget again — not retry-eligible, needs an operator
             # decision (raise CLAUDE_SDK_MAX_TURNS / split the task).
@@ -8704,9 +9769,17 @@ created: {task.created}
             # duplicate retry is not safe.
             return {"max_retries": 0, "initial_delay": 0.0, "backoff_multiplier": 1}
         if error_class == "timeout":
-            return {"max_retries": min(1, default_max), "initial_delay": 1.0, "backoff_multiplier": 1}
+            return {
+                "max_retries": min(1, default_max),
+                "initial_delay": 1.0,
+                "backoff_multiplier": 1,
+            }
         if error_class in ("network", "upstream_error"):
-            return {"max_retries": max(1, default_max), "initial_delay": 1.5, "backoff_multiplier": default_mult}
+            return {
+                "max_retries": max(1, default_max),
+                "initial_delay": 1.5,
+                "backoff_multiplier": default_mult,
+            }
         if error_class == "usage_limit":
             # [quota-resume] A spent subscription window reopens hours later, so
             # retrying the SAME turn seconds later is guaranteed to fail again
@@ -8715,21 +9788,33 @@ created: {task.created}
             # (_handle_quota_paused_case), which is timed off real telemetry.
             return {"max_retries": 0, "initial_delay": 0.0, "backoff_multiplier": 1}
         if error_class == "rate_limit":
-            return {"max_retries": max(2, default_max), "initial_delay": 2.0, "backoff_multiplier": max(2, default_mult)}
-        return {"max_retries": default_max, "initial_delay": 1.0, "backoff_multiplier": default_mult}
+            return {
+                "max_retries": max(2, default_max),
+                "initial_delay": 2.0,
+                "backoff_multiplier": max(2, default_mult),
+            }
+        return {
+            "max_retries": default_max,
+            "initial_delay": 1.0,
+            "backoff_multiplier": default_mult,
+        }
 
     def _suggest_actions(self, error_class: str, result: TaskResult) -> list[str]:
         """Return actionable hints for common failure classes."""
         actions: list[str] = []
         ec = (error_class or "").lower()
         if ec == "interactive":
-            actions.append("Enable skip-permissions or trust the folder; ensure non-interactive flags.")
+            actions.append(
+                "Enable skip-permissions or trust the folder; ensure non-interactive flags."
+            )
         elif ec in ("rate_limit", "usage_limit"):
             info = self._extract_rate_limit_info(result)
             if info and info.get("resetsAt"):
                 try:
-                    reset_dt = datetime.fromtimestamp(int(info["resetsAt"]))
-                    actions.append(f"Usage limit active. Tasks will resume automatically after {reset_dt.strftime('%H:%M')}.")
+                    reset_dt = datetime.fromtimestamp(int(info["resetsAt"]), UTC).astimezone()
+                    actions.append(
+                        f"Usage limit active. Tasks will resume automatically after {reset_dt.strftime('%H:%M')}."
+                    )
                 except Exception:
                     actions.append("Usage limit active. Tasks will resume when the limit resets.")
             else:
@@ -8743,13 +9828,21 @@ created: {task.created}
         elif ec == "network":
             actions.append("Check connectivity/VPN; retry with backoff.")
         elif ec == "upstream_error":
-            actions.append("Anthropic's API returned a server-side error (5xx) — transient; retrying automatically.")
+            actions.append(
+                "Anthropic's API returned a server-side error (5xx) — transient; retrying automatically."
+            )
         elif ec == "context_overflow":
-            actions.append("Session context is full. Run /compact on the session or start a new session.")
+            actions.append(
+                "Session context is full. Run /compact on the session or start a new session."
+            )
         elif ec == "max_turns":
-            actions.append("Turn limit reached before finishing. Increase CLAUDE_SDK_MAX_TURNS or split the task into smaller steps.")
+            actions.append(
+                "Turn limit reached before finishing. Increase CLAUDE_SDK_MAX_TURNS or split the task into smaller steps."
+            )
         elif ec == "sdk_stream_closed":
-            actions.append("Claude SDK stream ended before a terminal ResultMessage; inspect worker-side Claude/SDK logs and resume from the modified tree, not by blind retry.")
+            actions.append(
+                "Claude SDK stream ended before a terminal ResultMessage; inspect worker-side Claude/SDK logs and resume from the modified tree, not by blind retry."
+            )
         elif ec == "auth":
             actions.append("Run 'claude auth status' and re-authenticate if needed.")
         elif ec == "fatal":
@@ -8809,7 +9902,10 @@ created: {task.created}
             return "none"
         # Prefer explicit interactive marker from bridge
         try:
-            if any(isinstance(e, str) and "interactive_prompt_detected" in e for e in (result.errors or [])):
+            if any(
+                isinstance(e, str) and "interactive_prompt_detected" in e
+                for e in (result.errors or [])
+            ):
                 return "interactive"
         except Exception:
             pass
@@ -8864,11 +9960,33 @@ created: {task.created}
             return "rate_limit"
         if any(s in text_lower for s in ("timeout", "timed out", "inactivity")):
             return "timeout"
-        if any(s in text_lower for s in ("connection reset", "connection aborted", "network error", "temporarily unavailable", "terminated process", "cannot write to")) or UPSTREAM_STATUS_RE.search(text_lower):
+        if any(
+            s in text_lower
+            for s in (
+                "connection reset",
+                "connection aborted",
+                "network error",
+                "temporarily unavailable",
+                "terminated process",
+                "cannot write to",
+            )
+        ) or UPSTREAM_STATUS_RE.search(text_lower):
             return "network"
-        if any(s in text_lower for s in ("prompt is too long", "blocking_limit", "context_window", "context window")):
+        if any(
+            s in text_lower
+            for s in ("prompt is too long", "blocking_limit", "context_window", "context window")
+        ):
             return "context_overflow"
-        if any(s in text_lower for s in ("unauthorized", "forbidden", "permission denied", "not logged in", "authentication")):
+        if any(
+            s in text_lower
+            for s in (
+                "unauthorized",
+                "forbidden",
+                "permission denied",
+                "not logged in",
+                "authentication",
+            )
+        ):
             return "auth"
         return "fatal"
 
@@ -8882,7 +10000,9 @@ created: {task.created}
     # _send_task_heartbeats()   — periodic Telegram progress pings during long tasks
     # ===========================================================================
 
-    def _emit_event(self, name: str, task: Task | None = None, extra: dict[str, Any] | None = None) -> None:
+    def _emit_event(
+        self, name: str, task: Task | None = None, extra: dict[str, Any] | None = None
+    ) -> None:
         """Append a single NDJSON event line to logs/events.ndjson.
 
         Thin wrapper over the shared observability spine. Preserves the legacy
@@ -8892,15 +10012,18 @@ created: {task.created}
         context automatically.
         """
         from src.core.observability import emit_event as _emit
+
         fields: dict[str, Any] = {}
         task_id = None
         if task is not None:
             task_id = task.id
-            fields.update({
-                "task_type": getattr(task.type, "value", str(task.type)),
-                "priority": getattr(task.priority, "value", str(task.priority)),
-                "status": getattr(task.status, "value", str(task.status)),
-            })
+            fields.update(
+                {
+                    "task_type": getattr(task.type, "value", str(task.type)),
+                    "priority": getattr(task.priority, "value", str(task.priority)),
+                    "status": getattr(task.status, "value", str(task.status)),
+                }
+            )
         if extra:
             fields.update(extra)
         task_id = fields.pop("task_id", task_id)
@@ -8920,25 +10043,14 @@ created: {task.created}
         """Best-effort normalized telemetry through the controller sink."""
         try:
             from src.core.telemetry import EMITTER_PROCESS_INSTANCE_ID, build_event
+
             session_id = str((task.metadata or {}).get("session_id") or "") or None
             session = self.session_store.get(session_id) if session_id else None
             event_attributes = dict(attributes or {})
-            if (
-                name == "turn.started"
-                and session is not None
-                and session.backend_session_id
-            ):
-                event_attributes.setdefault(
-                    "backend_session_id_start", session.backend_session_id
-                )
-            elif (
-                name == "turn.completed"
-                and session is not None
-                and session.backend_session_id
-            ):
-                event_attributes.setdefault(
-                    "backend_session_id_end", session.backend_session_id
-                )
+            if name == "turn.started" and session is not None and session.backend_session_id:
+                event_attributes.setdefault("backend_session_id_start", session.backend_session_id)
+            elif name == "turn.completed" and session is not None and session.backend_session_id:
+                event_attributes.setdefault("backend_session_id_end", session.backend_session_id)
             self._telemetry_sink.emit(
                 build_event(
                     name,
@@ -8948,7 +10060,8 @@ created: {task.created}
                     emitter_process_instance_id=EMITTER_PROCESS_INSTANCE_ID,
                     source="gateway",
                     invocation_id=invocation_id,
-                    backend=backend or (session.backend if session else self._resolve_task_backend(task)),
+                    backend=backend
+                    or (session.backend if session else self._resolve_task_backend(task)),
                     model=model or (session.model if session else None),
                     attributes=event_attributes,
                 )
@@ -8977,9 +10090,9 @@ created: {task.created}
                 self._telemetry_sink.flush()
         except Exception:
             logger.warning("event=gateway_telemetry_emit_failed", exc_info=True)
-    
+
     # Simulation execution removed: system now always runs real Claude Code CLI
-    
+
     def create_task_from_description(
         self,
         description: str,
@@ -8993,24 +10106,25 @@ created: {task.created}
         May use LLAMA to expand metadata; heuristically extracts `cwd` hints.
         Returns the created file path.
         """
-        
+
         task_id = f"task_{uuid.uuid4().hex[:8]}"
-        
+
         # Use simple template for now - can be enhanced with LLAMA later
         parsed = self._parse_description_simple(description)
 
         # Override task type if provided
         if task_type:
             parsed["type"] = task_type
-        
+
         # Override target files if provided
         if target_files:
             parsed["target_files"] = target_files
-        
+
         # Heuristic: detect inline path hints like "in C:\\Users\\..." or "in /path/..."
         # and inject into frontmatter as `cwd` if allowed by config.
         try:
             import re
+
             path_hint = None
             # Windows-style absolute path after 'in '
             m = re.search(r"\bin\s+([A-Za-z]:\\[^\n\r]+)", description)
@@ -9037,20 +10151,20 @@ created: {task.created}
         # Create task file
         task_content = f"""---
 id: {task_id}
-type: {parsed.get('type', 'analyze')}
-priority: {parsed.get('priority', 'medium')}
+type: {parsed.get("type", "analyze")}
+priority: {parsed.get("priority", "medium")}
 created: {now_iso()}
-cwd: {parsed.get('metadata', {}).get('cwd', '')}
+cwd: {parsed.get("metadata", {}).get("cwd", "")}
 session_id: {session_id or ""}
 ---
 
-# {parsed.get('title', 'Auto-generated Task')}
+# {parsed.get("title", "Auto-generated Task")}
 
 **Target Files:**
-{chr(10).join('- ' + f for f in parsed.get('target_files', []))}
+{chr(10).join("- " + f for f in parsed.get("target_files", []))}
 
 **Prompt:**
-{parsed.get('prompt', description)}
+{parsed.get("prompt", description)}
 
 **Success Criteria:**
 - [ ] Task completed successfully
@@ -9060,19 +10174,19 @@ session_id: {session_id or ""}
 **Context:**
 Generated from user description: {description}
 """
-        
+
         # Write task file atomically: write to tmp then rename to final
         tasks_dir = Path(config.system.tasks_dir)
         tasks_dir.mkdir(parents=True, exist_ok=True)
         task_file = tasks_dir / f"{task_id}.task.md"
         tmp_file = tasks_dir / f".{task_id}.task.tmp"
-        tmp_file.write_text(task_content, encoding='utf-8')
+        tmp_file.write_text(task_content, encoding="utf-8")
         try:
             tmp_file.replace(task_file)
         except Exception:
             # Fallback to writing directly if replace fails
-            task_file.write_text(task_content, encoding='utf-8')
-        
+            task_file.write_text(task_content, encoding="utf-8")
+
         logger.info(f"Created task file: {task_file}")
 
         # Directly trigger processing so we don't rely solely on the file watcher.
@@ -9091,9 +10205,9 @@ Generated from user description: {description}
             "title": f"Task: {description[:50]}...",
             "prompt": description,
             "priority": "medium",
-            "target_files": []
+            "target_files": [],
         }
-    
+
     async def _send_task_heartbeats(
         self,
         task: Task,
@@ -9143,6 +10257,7 @@ Generated from user description: {description}
         if config.mesh.enabled:
             try:
                 from src.control.db import get_db
+
                 db = get_db()
                 db_available = db is not None
                 if db is not None:
@@ -9154,7 +10269,11 @@ Generated from user description: {description}
         if not config.mesh.enabled:
             task_server_mode = "off"
         elif config.mesh.embedded_server:
-            task_server_mode = "embedded-running" if self._embedded_task_server is not None else "embedded-configured"
+            task_server_mode = (
+                "embedded-running"
+                if self._embedded_task_server is not None
+                else "embedded-configured"
+            )
         else:
             task_server_mode = "standalone"
 
@@ -9181,7 +10300,7 @@ Generated from user description: {description}
                 "active": len(self.active_tasks),
                 "queued": self.task_queue.qsize(),
                 "completed": len(self.task_results),
-                "workers": len(self.worker_tasks)
+                "workers": len(self.worker_tasks),
             },
             "llama_status": self.llama_mediator.get_status(probe=False),
             "telegram": {
@@ -9195,7 +10314,6 @@ Generated from user description: {description}
                 "root_dirs": resolver.list_root_directories(limit=10),
             },
         }
-
 
     def _write_session_summary(self, session, result: TaskResult) -> None:
         """Write/overwrite a compact human-readable summary for a session."""
@@ -9213,16 +10331,16 @@ Generated from user description: {description}
                 f"Updated: {session.updated_at}",
                 f"Backend session: {session.backend_session_id or '(not yet captured)'}",
                 "",
-                f"## Last instruction",
+                "## Last instruction",
                 session.last_user_message or "(none)",
                 "",
-                f"## Last result (tail)",
+                "## Last result (tail)",
                 session.last_result_summary or "(none)",
                 "",
-                f"## Changed files",
+                "## Changed files",
                 files_section,
                 "",
-                f"## Last artifact",
+                "## Last artifact",
                 session.last_artifact_path or "(none)",
             ]
             (summaries_dir / f"{session.session_id}.md").write_text(
@@ -9235,15 +10353,19 @@ Generated from user description: {description}
         """Append one line to the per-session event log."""
         try:
             import json as _json
+
             log_dir = Path(config.system.logs_dir) / "session_events"
             log_dir.mkdir(parents=True, exist_ok=True)
-            entry = _json.dumps({
-                "timestamp": now_iso(),
-                "task_id": task_id,
-                "success": result.success,
-                "execution_time": result.execution_time,
-                "error": result.errors[0] if result.errors else "",
-            }, ensure_ascii=False)
+            entry = _json.dumps(
+                {
+                    "timestamp": now_iso(),
+                    "task_id": task_id,
+                    "success": result.success,
+                    "execution_time": result.execution_time,
+                    "error": result.errors[0] if result.errors else "",
+                },
+                ensure_ascii=False,
+            )
             with (log_dir / f"{session_id}.log").open("a", encoding="utf-8") as f:
                 f.write(entry + "\n")
         except Exception as e:
@@ -9278,14 +10400,11 @@ Generated from user description: {description}
                 pass
         return {"calls": counts, "total": sum(counts.values()), "bash_commands": bash_commands}
 
-
     # ===========================================================================
     # MESH ROUTING
     # Session execution belongs to the carrier. Gateway methods below dispatch
     # only control signals and maintain durable admission/projection state.
     # ===========================================================================
-
-
 
     def _dispatch_remote_close(self, session: Any, node_id: str | None = None) -> None:
         """Enqueue a fire-and-forget close_session task pinned to the session's
@@ -9304,11 +10423,13 @@ Generated from user description: {description}
         if not machine_id:
             return
         from src.control.db import get_db
+
         db = get_db()
         if db is None:
             logger.warning(
                 "event=remote_close_no_db session_id=%s node=%s",
-                getattr(session, "session_id", ""), machine_id,
+                getattr(session, "session_id", ""),
+                machine_id,
             )
             return
         session_id = getattr(session, "session_id", "") or ""
@@ -9334,14 +10455,17 @@ Generated from user description: {description}
         except Exception as e:
             logger.warning(
                 "event=remote_close_enqueue_failed session_id=%s node=%s err=%s",
-                session_id, machine_id, e,
+                session_id,
+                machine_id,
+                e,
             )
             return
         logger.info(
             "event=remote_close_enqueued session_id=%s node=%s task_id=%s",
-            session_id, machine_id, task_id,
+            session_id,
+            machine_id,
+            task_id,
         )
-
 
     def _nudge_worker_for_dispatch(self, node: Any, node_id: str, db: Any) -> bool:
         """Best-effort wake-up for a worker after enqueuing remote work.
@@ -9364,6 +10488,7 @@ Generated from user description: {description}
                 return True
             except Exception as e:
                 import logging as _logging
+
                 _logging.getLogger(__name__).debug(
                     "event=nudge_failed node_id=%s err=%s", node_id, e
                 )
@@ -9371,11 +10496,13 @@ Generated from user description: {description}
 
         # Slow path: look up from DB (covers cases where node=None or has no address).
         from src.control.node_inspector import nudge_node_direct
+
         return nudge_node_direct(node_id, db)
 
     async def _refresh_capable_nodes_before_routing(self, registry: Any, backend_name: str) -> None:
         """Nudge capable workers and briefly wait for fresher live_state."""
         import asyncio as _aio
+
         from src.control.db import get_db
 
         wait_sec = float(getattr(config.mesh, "routing_freshness_wait_sec", 2.0) or 0.0)
@@ -9389,10 +10516,7 @@ Generated from user description: {description}
         if not candidates:
             return
 
-        before = {
-            node.node_id: node.live_state_updated_at
-            for node in candidates
-        }
+        before = {node.node_id: node.live_state_updated_at for node in candidates}
         db = get_db()
         await _aio.gather(
             *[
@@ -9405,7 +10529,9 @@ Generated from user description: {description}
         deadline = time.time() + wait_sec
         while time.time() < deadline:
             for node in candidates:
-                if node.live_state_updated_at and node.live_state_updated_at != before.get(node.node_id):
+                if node.live_state_updated_at and node.live_state_updated_at != before.get(
+                    node.node_id
+                ):
                     logger.debug(
                         "event=mesh_preroute_fresh_state node_id=%s backend=%s",
                         node.node_id,
@@ -9413,7 +10539,6 @@ Generated from user description: {description}
                     )
                     return
             await _aio.sleep(0.1)
-
 
     # ===========================================================================
     # MESH DB SHADOW-WRITE HELPERS
@@ -9449,8 +10574,15 @@ Generated from user description: {description}
     _TURN_REQUESTER_META_KEY = "__turn_requester_session_id"
     _CASE_ACTOR_META_KEY = "__case_actor_identity"
     _MANAGED_PRODUCER1_SOURCES = frozenset(
-        {"web_session", "telegram_session", "runtime", "telegram", "automation_session", "agent_session",
-         "manager_invoke"}
+        {
+            "web_session",
+            "telegram_session",
+            "runtime",
+            "telegram",
+            "automation_session",
+            "agent_session",
+            "manager_invoke",
+        }
     )
     # [A82 Stage 4d] Automation producers admitted with a durable trigger
     # identity (source → turn_kind). The producer facts ride the server-set
@@ -9480,12 +10612,14 @@ Generated from user description: {description}
         "manager_invoke": "automation",
     }
 
-
-
     async def enroll_session_turn_queue(self, session_id: str) -> bool:
         """Enrollment is permanent and performed at session creation/migration."""
         from src.control.db import get_db
-        from src.control.turn_queue import BackingStoreError, LegacyExecutionRetiredError, TurnNotFoundError
+        from src.control.turn_queue import (
+            BackingStoreError,
+            LegacyExecutionRetiredError,
+            TurnNotFoundError,
+        )
 
         sid = (session_id or "").strip()
         db = get_db()
@@ -9496,7 +10630,8 @@ Generated from user description: {description}
         if await self._session_turn_queue_enrolled(sid):
             return False
         raise LegacyExecutionRetiredError(
-            "unenrolled session requires the cutover migration", session_id=sid,
+            "unenrolled session requires the cutover migration",
+            session_id=sid,
         )
 
     async def unenroll_session_turn_queue(self, session_id: str) -> bool:
@@ -9508,7 +10643,8 @@ Generated from user description: {description}
 
         sid = (session_id or "").strip()
         raise LegacyExecutionRetiredError(
-            "unenroll is retired: legacy session execution no longer exists", session_id=sid,
+            "unenroll is retired: legacy session execution no longer exists",
+            session_id=sid,
         )
 
     async def _session_turn_queue_enrolled(self, session_id: str) -> bool:
@@ -9530,7 +10666,7 @@ Generated from user description: {description}
         acknowledged, emitted, or scheduled unless the row committed; a durable
         replay never writes lineage (no double flow / link). Does
         NOT touch BUSY / last_task_id / last_user_message / native id."""
-        from src.control.db import get_db, _canonical_admission_hash
+        from src.control.db import _canonical_admission_hash, get_db
         from src.control.turn_admission import AdmissionRequest, admit_turn_async
         from src.control.turn_queue import ManagedUnsupportedError, TurnAdmission
         from src.control.turn_scheduler import notify_turn_queue_changed
@@ -9544,10 +10680,9 @@ Generated from user description: {description}
             # [A82 Stage 4c] Producer 3: a Case continuation whose durable
             # token is linked to this deterministic turn in the admission txn.
             return await self._admit_managed_producer_turn(task, sid, producer)
-        if (
-            isinstance(producer, dict)
-            and producer.get("turn_kind") == self._MANAGED_AUTOMATION_PRODUCERS.get(source)
-        ):
+        if isinstance(producer, dict) and producer.get(
+            "turn_kind"
+        ) == self._MANAGED_AUTOMATION_PRODUCERS.get(source):
             # [A82 Stage 4d] Producers 4 / 6: watched-job notification and cache
             # heartbeat — a durable trigger identity ⇒ one deterministic turn.
             return await self._admit_managed_producer_turn(task, sid, producer)
@@ -9555,7 +10690,8 @@ Generated from user description: {description}
             raise ManagedUnsupportedError(
                 f"producer '{source}' is not converted to managed admission yet; "
                 "refusing unmanaged execution into an enrolled session",
-                session_id=sid, source=source,
+                session_id=sid,
+                source=source,
             )
         if meta.get("staged_file") is not None or meta.get("task_type") == "fetch_staged_file":
             # [A82 pre-cutover P2] Producer 8: a staged-file ref rides the turn's
@@ -9568,9 +10704,15 @@ Generated from user description: {description}
             meta["staged_file"] = ref.model_dump()
         db = get_db()
         principal = self._MANAGED_SOURCE_PRINCIPAL.get(source, source)
-        sender_session_id = str(meta.pop("__turn_sender_session_id", "") or "") if source == "agent_session" else ""
-        sender_case_id = str(meta.get(self._ATTACH_CASE_META_KEY) or "") if sender_session_id else ""
-        sender_cap_hash = str(meta.pop("__turn_sender_capability_hash", "") or "") if sender_session_id else ""
+        sender_session_id = (
+            str(meta.pop("__turn_sender_session_id", "") or "") if source == "agent_session" else ""
+        )
+        sender_case_id = (
+            str(meta.get(self._ATTACH_CASE_META_KEY) or "") if sender_session_id else ""
+        )
+        sender_cap_hash = (
+            str(meta.pop("__turn_sender_capability_hash", "") or "") if sender_session_id else ""
+        )
         actor_identity = str(meta.pop(self._CASE_ACTOR_META_KEY, "") or "").strip() or None
         explicit = str(meta.pop(self._TURN_REQUESTER_META_KEY, "") or "").strip()
         requester = ""
@@ -9581,36 +10723,58 @@ Generated from user description: {description}
             # server-side, role-free (the Case member executing a turn). Anything
             # rejected or unresolvable is AUDITED, never silently dropped.
             join_case = str(meta.get(self._JOIN_CASE_META_KEY) or "").strip()
-            problem = (await asyncio.to_thread(
-                db.explicit_requester_problem, explicit, sid, join_case or None,
-            )) if explicit else "absent"
+            problem = (
+                (
+                    await asyncio.to_thread(
+                        db.explicit_requester_problem,
+                        explicit,
+                        sid,
+                        join_case or None,
+                    )
+                )
+                if explicit
+                else "absent"
+            )
             if problem is None:
                 requester = explicit
             else:
-                requester = (await asyncio.to_thread(db.resolve_dispatch_requester, join_case, sid)
-                             if join_case else None) or ""
+                requester = (
+                    await asyncio.to_thread(db.resolve_dispatch_requester, join_case, sid)
+                    if join_case
+                    else None
+                ) or ""
                 if explicit or not requester:
                     requester_unresolved = {
-                        "reason": "explicit_requester_rejected" if explicit else "no_executing_member",
-                        "explicit": explicit or None, "problem": problem,
-                        "resolved": requester or None, "case_id": join_case or None,
+                        "reason": "explicit_requester_rejected"
+                        if explicit
+                        else "no_executing_member",
+                        "explicit": explicit or None,
+                        "problem": problem,
+                        "resolved": requester or None,
+                        "case_id": join_case or None,
                     }
         if source == "agent_session" and (not sender_session_id or not sender_case_id):
             raise ManagedUnsupportedError("agent send requires validated sender and Case")
-        scope = f"{principal}:{sender_session_id}:{sid}:instruction" if sender_session_id else f"{principal}:{sid}:instruction"
+        scope = (
+            f"{principal}:{sender_session_id}:{sid}:instruction"
+            if sender_session_id
+            else f"{principal}:{sid}:instruction"
+        )
         expected = meta.get("__expected_deliverable") if source == "automation_session" else None
         if expected:
             scope = f"{principal}:assignment:{join_case}:{requester}"
         # Original-request hash (design §4): target, body, attachments, options —
         # computed BEFORE lineage stamps the per-attempt flow ids.
-        admission_hash = _canonical_admission_hash({
-            "session_id": sid,
-            "prompt": task.prompt,
-            "target_files": list(task.target_files or []),
-            "type": getattr(task.type, "value", str(task.type)),
-            "actor_identity": actor_identity,
-            "metadata": {k: v for k, v in meta.items() if k != "session_id"},
-        })
+        admission_hash = _canonical_admission_hash(
+            {
+                "session_id": sid,
+                "prompt": task.prompt,
+                "target_files": list(task.target_files or []),
+                "type": getattr(task.type, "value", str(task.type)),
+                "actor_identity": actor_identity,
+                "metadata": {k: v for k, v in meta.items() if k != "session_id"},
+            }
+        )
         if not operation_id:
             # No client operation id ⇒ no replay protection (same as the legacy
             # path without an Idempotency-Key); the key is still non-NULL.
@@ -9633,8 +10797,13 @@ Generated from user description: {description}
             backend=backend,
             machine_id=carrier,
             action="resume_session",
-            turn_source=("agent" if sender_session_id else "human"
-                         if source in ("web_session", "telegram_session", "telegram") else "system"),
+            turn_source=(
+                "agent"
+                if sender_session_id
+                else "human"
+                if source in ("web_session", "telegram_session", "telegram")
+                else "system"
+            ),
             turn_kind="instruction",
             operation_id=operation_id,
             idempotency_scope=scope,
@@ -9648,7 +10817,9 @@ Generated from user description: {description}
             lineage_token=token,
         )
         admission = await admit_turn_async(
-            db, request, fleet_cap=int(config.system.max_queue_size),
+            db,
+            request,
+            fleet_cap=int(config.system.max_queue_size),
         )
         await self._mark_admitted_carrier_offline(admission, offline)
         if requester_unresolved and not admission.idempotent_replay:
@@ -9657,14 +10828,19 @@ Generated from user description: {description}
             # case this completion reaches no inbox. Never silent.
             if requester_unresolved.get("case_id"):
                 await asyncio.to_thread(
-                    db.append_flow_event, requester_unresolved["case_id"],
-                    "inbox.requester_unresolved", "system",
-                    entity_type="task", entity_id=str(admission),
+                    db.append_flow_event,
+                    requester_unresolved["case_id"],
+                    "inbox.requester_unresolved",
+                    "system",
+                    entity_type="task",
+                    entity_id=str(admission),
                     payload={"target_session_id": sid, **requester_unresolved},
                 )
             logger.warning(
                 "event=inbox_requester_unresolved task_id=%s target=%s detail=%s",
-                admission, sid, requester_unresolved,
+                admission,
+                sid,
+                requester_unresolved,
             )
         if admission.idempotent_replay:
             if admission.lineage_pending:
@@ -9677,19 +10853,28 @@ Generated from user description: {description}
         outcome, flow_run_id = await self._write_managed_lineage(task, str(admission), token)
         if outcome == "withdrawn":
             return TurnAdmission(
-                str(admission), status="withdrawn", revision=admission.revision,
-                queue_sequence=admission.queue_sequence, idempotent_replay=False,
+                str(admission),
+                status="withdrawn",
+                revision=admission.revision,
+                queue_sequence=admission.queue_sequence,
+                idempotent_replay=False,
             )
         logger.info(
             "event=managed_turn_admitted task_id=%s session_id=%s source=%s seq=%s",
-            admission, sid, source, admission.queue_sequence,
+            admission,
+            sid,
+            source,
+            admission.queue_sequence,
         )
         self._emit_event("task_created", task, {"source": source, "managed": True})
         self._emit_turn_telemetry(
-            "turn.accepted", task, {"task_id": task.id, "source": source},
+            "turn.accepted",
+            task,
+            {"task_id": task.id, "source": source},
         )
         self._emit_turn_telemetry(
-            "turn.queued", task,
+            "turn.queued",
+            task,
             {"priority": getattr(task.priority, "value", str(task.priority))},
         )
         self._record_flow_stage(flow_run_id, "objective_lock")
@@ -9699,6 +10884,7 @@ Generated from user description: {description}
     def _staged_file_ref(self, raw: Any, sid: str) -> "StagedFileRef":
         """Validated ``StagedFileRef`` or a typed 422 (nothing admitted)."""
         from pydantic import ValidationError
+
         from src.control.turn_queue import MalformedTurnError, StagedFileRef
 
         try:
@@ -9726,19 +10912,29 @@ Generated from user description: {description}
         action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
         db = get_db()
         await asyncio.to_thread(
-            db.enqueue_task, task_id=task.id, session_id=sid, machine_id=carrier,
-            backend=backend, action=action, payload=payload,
+            db.enqueue_task,
+            task_id=task.id,
+            session_id=sid,
+            machine_id=carrier,
+            backend=backend,
+            action=action,
+            payload=payload,
         )
         if await asyncio.to_thread(db.get_task, task.id) is None:
             raise BackingStoreError("file delivery row was not committed", session_id=sid)
         logger.info(
             "event=staged_file_delivery_enqueued task_id=%s session_id=%s node=%s",
-            task.id, sid, carrier,
+            task.id,
+            sid,
+            carrier,
         )
         return task.id
 
     async def _admit_managed_producer_turn(
-        self, task: Task, sid: str, producer: dict[str, Any],
+        self,
+        task: Task,
+        sid: str,
+        producer: dict[str, Any],
     ) -> str:
         """[A82 Stage 4c] Admit a Case continuation as ONE managed turn with a
         DURABLE trigger identity: the turn id is derived from (token, session,
@@ -9747,7 +10943,7 @@ Generated from user description: {description}
         operator-stop hold), and the token is linked to the turn inside the
         admission transaction. A crash anywhere replays to the SAME id. Case
         lineage runs through the same convergent procedure as producer 1."""
-        from src.control.db import get_db, _canonical_admission_hash
+        from src.control.db import _canonical_admission_hash, get_db
         from src.control.turn_admission import AdmissionRequest, admit_turn_async
         from src.control.turn_queue import TurnAdmission
         from src.control.turn_scheduler import notify_turn_queue_changed
@@ -9829,7 +11025,9 @@ Generated from user description: {description}
             **trigger,
         )
         admission = await admit_turn_async(
-            db, request, fleet_cap=int(config.system.max_queue_size),
+            db,
+            request,
+            fleet_cap=int(config.system.max_queue_size),
         )
         await self._mark_admitted_carrier_offline(admission, offline)
         if admission.idempotent_replay:
@@ -9839,26 +11037,41 @@ Generated from user description: {description}
         if inbox_ids:
             logger.info(
                 "event=inbox_wake_admitted task_id=%s session_id=%s messages=%d seq=%s",
-                admission, sid, len(inbox_ids), admission.queue_sequence,
+                admission,
+                sid,
+                len(inbox_ids),
+                admission.queue_sequence,
             )
             notify_turn_queue_changed()
             return admission
-        outcome, flow_run_id = await self._write_managed_lineage(task, str(admission), lineage_token)
+        outcome, flow_run_id = await self._write_managed_lineage(
+            task, str(admission), lineage_token
+        )
         if outcome == "withdrawn":
             return TurnAdmission(
-                str(admission), status="withdrawn", revision=admission.revision,
-                queue_sequence=admission.queue_sequence, idempotent_replay=False,
+                str(admission),
+                status="withdrawn",
+                revision=admission.revision,
+                queue_sequence=admission.queue_sequence,
+                idempotent_replay=False,
             )
         logger.info(
             "event=managed_producer_admitted task_id=%s session_id=%s source=%s trigger=%s seq=%s",
-            admission, sid, source, trigger["operation_id"], admission.queue_sequence,
+            admission,
+            sid,
+            source,
+            trigger["operation_id"],
+            admission.queue_sequence,
         )
         self._emit_event("task_created", task, {"source": source, "managed": True})
         self._emit_turn_telemetry(
-            "turn.accepted", task, {"task_id": task.id, "source": source},
+            "turn.accepted",
+            task,
+            {"task_id": task.id, "source": source},
         )
         self._emit_turn_telemetry(
-            "turn.queued", task,
+            "turn.queued",
+            task,
             {"priority": getattr(task.priority, "value", str(task.priority))},
         )
         self._record_flow_stage(flow_run_id, "objective_lock")
@@ -9872,7 +11085,10 @@ Generated from user description: {description}
         """The turn was withdrawn while its lineage was pending."""
 
     def _managed_lineage_converge(
-        self, task: Task, db: Any, fence: Callable[[], None],
+        self,
+        task: Task,
+        db: Any,
+        fence: Callable[[], None],
     ) -> tuple[str | None, str | None]:
         """ONE convergent, idempotent managed-lineage procedure keyed on the task
         id — the live writer and recovery run exactly this. It mirrors EVERY
@@ -9915,7 +11131,9 @@ Generated from user description: {description}
                 if cur.get("current_case_id") == case_id:
                     return
                 links = db.list_flow_links(
-                    flow_run_id=case_id, entity_type="session", entity_id=session_id,
+                    flow_run_id=case_id,
+                    entity_type="session",
+                    entity_id=session_id,
                 )
                 role = str(links[0].get("role") or "worker") if links else "worker"
             if cur.get("current_case_id") == case_id and cur.get("case_role") == role:
@@ -9928,20 +11146,33 @@ Generated from user description: {description}
             fence()
             self._stash_task_meta(task, self._CASE_ID_META_KEY, case_id)
             self._record_flow_link(
-                case_id, "task", task.id, "task",
-                created_by="manager" if joined else "system", strict=True,
+                case_id,
+                "task",
+                task.id,
+                "task",
+                created_by="manager" if joined else "system",
+                strict=True,
             )
             self._record_flow_event(
-                case_id, "task.attached", "system", entity_type="task", entity_id=task.id,
+                case_id,
+                "task.attached",
+                "system",
+                entity_type="task",
+                entity_id=task.id,
                 payload={"membership": "worker"} if joined else None,
-                strict=True, once=True,
+                strict=True,
+                once=True,
             )
             if joined:
                 affiliate(case_id, "worker")
                 if session_id:
                     self._record_flow_link(
-                        case_id, "session", session_id, "worker",
-                        created_by="manager", strict=True,
+                        case_id,
+                        "session",
+                        session_id,
+                        "worker",
+                        created_by="manager",
+                        strict=True,
                     )
             elif not attach_case_id:
                 affiliate(case_id, None)
@@ -9976,10 +11207,9 @@ Generated from user description: {description}
                 row = db.get_flow_run(join_case_id)
                 if row is not None and (row.get("status") or "") not in db._CLOSED_STATUSES:
                     return member(join_case_id, True)
-            watched_job_continuation = (
-                not parent_fid
-                and str(lineage.get("dispatched_by") or "").startswith("watched_job:")
-            )
+            watched_job_continuation = not parent_fid and str(
+                lineage.get("dispatched_by") or ""
+            ).startswith("watched_job:")
             if (not lineage or watched_job_continuation) and not managed and session_id:
                 open_case_id = db.find_open_case_for_session(session_id)
                 if open_case_id:
@@ -9993,38 +11223,66 @@ Generated from user description: {description}
         if criteria:
             create_fields["completion_criteria"] = criteria
         fid = db.get_or_create_task_flow_run(
-            task.id, "intent", objective_lock=meta.get(self._MANAGED_CASE_OBJECTIVE_KEY),
+            task.id,
+            "intent",
+            objective_lock=meta.get(self._MANAGED_CASE_OBJECTIVE_KEY),
             **create_fields,
         )
         self._stash_task_meta(task, self._FLOW_RUN_META_KEY, fid)
         self._record_flow_event(
-            fid, "flow.created", "system", to_state="intent",
-            entity_type="task", entity_id=task.id, strict=True, once=True,
+            fid,
+            "flow.created",
+            "system",
+            to_state="intent",
+            entity_type="task",
+            entity_id=task.id,
+            strict=True,
+            once=True,
         )
         self._record_flow_link(fid, "task", task.id, "root_task", created_by="system", strict=True)
         if session_id:
-            self._record_flow_link(fid, "session", session_id, "worker",
-                                   created_by="system", strict=True)
+            self._record_flow_link(
+                fid, "session", session_id, "worker", created_by="system", strict=True
+            )
             self._record_flow_event(
-                fid, "session.attached", "system", entity_type="session",
-                entity_id=session_id, payload={"role": "worker"}, strict=True, once=True,
+                fid,
+                "session.attached",
+                "system",
+                entity_type="session",
+                entity_id=session_id,
+                payload={"role": "worker"},
+                strict=True,
+                once=True,
             )
             affiliate(fid, "worker")
         if parent_fid:
-            self._record_flow_link(parent_fid, "flow", fid, "child_flow",
-                                   created_by=lineage.get("dispatched_by"), strict=True)
+            self._record_flow_link(
+                parent_fid,
+                "flow",
+                fid,
+                "child_flow",
+                created_by=lineage.get("dispatched_by"),
+                strict=True,
+            )
             self._record_flow_event(
-                parent_fid, "task.dispatched", "system", entity_type="flow", entity_id=fid,
+                parent_fid,
+                "task.dispatched",
+                "system",
+                entity_type="flow",
+                entity_id=fid,
                 payload={
                     "dispatched_by": lineage.get("dispatched_by"),
                     "dispatch_file": lineage.get("dispatch_file"),
                     "child_task_id": task.id,
                 },
-                strict=True, once=True,
+                strict=True,
+                once=True,
             )
         return fid, fid
 
-    async def _write_managed_lineage(self, task: Task, turn_id: str, token: str) -> tuple[str, str | None]:
+    async def _write_managed_lineage(
+        self, task: Task, turn_id: str, token: str
+    ) -> tuple[str, str | None]:
         """Run the convergent lineage procedure under the lease fence, then
         finalize (CAS). Returns ("done" | "withdrawn", flow_run_id). Raises a
         typed 503 on any DB error or a lost lease (the row stays lineage-pending
@@ -10043,7 +11301,10 @@ Generated from user description: {description}
 
         try:
             flow_run_id, case_id = await asyncio.to_thread(
-                self._managed_lineage_converge, task, db, fence,
+                self._managed_lineage_converge,
+                task,
+                db,
+                fence,
             )
         except self._LineageWithdrawn:
             return "withdrawn", None
@@ -10051,14 +11312,20 @@ Generated from user description: {description}
             if await asyncio.to_thread(db.turn_lineage_state, turn_id) == "done":
                 return "done", None
             raise BackingStoreError(
-                "managed turn lineage lease lost; recovery will retry", task_id=turn_id,
+                "managed turn lineage lease lost; recovery will retry",
+                task_id=turn_id,
             )
         except Exception as e:  # any DB/lineage failure: fail closed, stay pending
             raise BackingStoreError(
-                f"managed turn lineage write failed; recovery will retry: {e}", task_id=turn_id,
+                f"managed turn lineage write failed; recovery will retry: {e}",
+                task_id=turn_id,
             )
         ok = await asyncio.to_thread(
-            db.finalize_turn_lineage, turn_id, token, case_id, dict(task.metadata or {}),
+            db.finalize_turn_lineage,
+            turn_id,
+            token,
+            case_id,
+            dict(task.metadata or {}),
         )
         if not ok:
             state = await asyncio.to_thread(db.turn_lineage_state, turn_id)
@@ -10090,7 +11357,8 @@ Generated from user description: {description}
             if asyncio.get_running_loop().time() >= deadline:
                 raise BackingStoreError(
                     "turn accepted but its Case lineage is still being written; retry",
-                    task_id=turn_id, retry_after=1,
+                    task_id=turn_id,
+                    retry_after=1,
                 )
             await asyncio.sleep(0.05)
 
@@ -10105,7 +11373,9 @@ Generated from user description: {description}
         db = get_db()
         turn_id = str(row["id"])
         token = uuid.uuid4().hex
-        if not await asyncio.to_thread(db.claim_turn_lineage, turn_id, token, self._LINEAGE_LEASE_SEC):
+        if not await asyncio.to_thread(
+            db.claim_turn_lineage, turn_id, token, self._LINEAGE_LEASE_SEC
+        ):
             return False
         task = self._task_from_managed_row(row)
         try:
@@ -10113,8 +11383,12 @@ Generated from user description: {description}
         except Exception as e:  # noqa: BLE001 — stays pending; retried after the lease
             logger.warning("event=managed_lineage_recovery_failed task_id=%s err=%s", turn_id, e)
             return False
-        logger.info("event=managed_lineage_recovered task_id=%s outcome=%s flow_run_id=%s",
-                    turn_id, outcome, flow_run_id)
+        logger.info(
+            "event=managed_lineage_recovered task_id=%s outcome=%s flow_run_id=%s",
+            turn_id,
+            outcome,
+            flow_run_id,
+        )
         return outcome == "done"
 
     # ------------------------------------------------------------------ #
@@ -10135,10 +11409,10 @@ Generated from user description: {description}
         ``compaction:<sid>`` (a compaction already waiting/running absorbs a
         repeat). No Case lineage (legacy compaction records none). Returns an
         accepted envelope; the turn's own terminal outcome is its result."""
-        from src.core.interfaces import ExecutionResult
-        from src.control.db import get_db, _canonical_admission_hash
+        from src.control.db import _canonical_admission_hash, get_db
         from src.control.turn_admission import AdmissionRequest, admit_turn_async
         from src.control.turn_scheduler import notify_turn_queue_changed
+        from src.core.interfaces import ExecutionResult
 
         sid = str(session.session_id)
         backend = str(session.backend or "claude")
@@ -10170,11 +11444,15 @@ Generated from user description: {description}
             turn_kind="compaction",
             operation_id=op,
             idempotency_scope=f"operator:{sid}:compaction",
-            admission_hash=_canonical_admission_hash({"session_id": sid, "turn_kind": "compaction"}),
+            admission_hash=_canonical_admission_hash(
+                {"session_id": sid, "turn_kind": "compaction"}
+            ),
             coalesce_key=f"compaction:{sid}",
         )
         admission = await admit_turn_async(
-            get_db(), request, fleet_cap=int(config.system.max_queue_size),
+            get_db(),
+            request,
+            fleet_cap=int(config.system.max_queue_size),
         )
         if not admission.coalesced:
             await self._mark_admitted_carrier_offline(admission, offline)
@@ -10183,10 +11461,15 @@ Generated from user description: {description}
             from src.control.turn_queue import emit_turn_queue_changed
 
             # [A82 Stage 6 F3] post-commit UI invalidation (a new queued turn).
-            emit_turn_queue_changed(sid, "admitted", turn_id=str(admission), status=admission.status)
+            emit_turn_queue_changed(
+                sid, "admitted", turn_id=str(admission), status=admission.status
+            )
         logger.info(
             "event=managed_compaction_admitted task_id=%s session_id=%s replay=%s coalesced=%s",
-            admission, sid, admission.idempotent_replay, admission.coalesced,
+            admission,
+            sid,
+            admission.idempotent_replay,
+            admission.coalesced,
         )
         return ExecutionResult(
             success=True,
@@ -10202,7 +11485,11 @@ Generated from user description: {description}
         )
 
     def _cancel_managed_turn_if_managed(
-        self, task_id: str, *, actor: str = "operator", hold_session: bool = False,
+        self,
+        task_id: str,
+        *,
+        actor: str = "operator",
+        hold_session: bool = False,
     ) -> bool | None:
         """Operator cancel of ONE managed turn through the token-fenced ledger
         path (``MeshDB.request_turn_cancel``). None ⇒ not a managed row (the
@@ -10225,7 +11512,9 @@ Generated from user description: {description}
             from src.control.turn_queue import emit_turn_queue_changed
 
             emit_turn_queue_changed(
-                str(row.get("session_id") or ""), out.outcome, turn_id=task_id,
+                str(row.get("session_id") or ""),
+                out.outcome,
+                turn_id=task_id,
                 status="cancelled" if out.outcome == "cancelled" else None,
             )
         if out.outcome == "requested" and out.node_id:
@@ -10237,12 +11526,18 @@ Generated from user description: {description}
             nudge_node_direct(out.node_id, db)
         logger.info(
             "event=managed_turn_cancel task_id=%s outcome=%s node=%s control=%s",
-            task_id, out.outcome, out.node_id, out.control_task_id,
+            task_id,
+            out.outcome,
+            out.node_id,
+            out.control_task_id,
         )
         return out.outcome in ("cancelled", "requested")
 
     def stop_managed_session_turn(
-        self, session: Any, *, pause_queue: bool = False,
+        self,
+        session: Any,
+        *,
+        pause_queue: bool = False,
     ) -> tuple[bool, str | None] | None:
         """[A82 Stage 4b] "Stop" for an ENROLLED session: cancel the turn that
         OWNS the active slot, read from the ledger (never ``last_task_id``,
@@ -10313,19 +11608,28 @@ Generated from user description: {description}
             out = db.request_turn_cancel(closed.active_task_id, actor="session_close")
             carrier = out.node_id or ""
         carrier = carrier or self._managed_carrier_node(session)
-        if carrier and not closed.active_task_id and not self._carrier_may_hold_session(db, session, carrier):
+        if (
+            carrier
+            and not closed.active_task_id
+            and not self._carrier_may_hold_session(db, session, carrier)
+        ):
             # [A82 Stage 8a, pre-cutover N-B] Nothing to tear down: the carrier
             # is not a registered node, or no carrier ever claimed a turn of
             # this session (e.g. a refused Manager invoke) — a teardown row
             # would only sit pending forever, pinned to that node.
-            logger.info("event=managed_close_teardown_skipped session_id=%s carrier=%s", sid, carrier)
+            logger.info(
+                "event=managed_close_teardown_skipped session_id=%s carrier=%s", sid, carrier
+            )
             carrier = ""
         if carrier:
             self._dispatch_remote_close(session, node_id=carrier)
         notify_turn_queue_changed()
         logger.info(
             "event=managed_session_closed session_id=%s withdrawn=%d active=%s carrier=%s",
-            sid, len(closed.withdrawn), closed.active_task_id, carrier,
+            sid,
+            len(closed.withdrawn),
+            closed.active_task_id,
+            carrier,
         )
         return carrier
 
@@ -10340,7 +11644,9 @@ Generated from user description: {description}
                 return True
             return bool(db.session_ever_claimed(str(getattr(session, "session_id", "") or "")))
         except Exception:  # noqa: BLE001 — unknown: a harmless extra teardown row
-            logger.warning("event=managed_close_teardown_probe_failed carrier=%s", carrier, exc_info=True)
+            logger.warning(
+                "event=managed_close_teardown_probe_failed carrier=%s", carrier, exc_info=True
+            )
             return True
 
     def _void_withdrawn_lineage(self, turn_id: str) -> bool:
@@ -10356,7 +11662,8 @@ Generated from user description: {description}
         * then ``void`` → ``voided`` (CAS).
         Returns False (nothing written) while the withdrawn writer's lineage
         lease is still live — it could still be mid-write; True once voided."""
-        from src.control.db import get_db, _now as _db_now
+        from src.control.db import _now as _db_now
+        from src.control.db import get_db
 
         db = get_db()
         row = db.get_task(turn_id)
@@ -10372,14 +11679,20 @@ Generated from user description: {description}
             parent = frow.get("parent_flow_run_id")
             if parent:
                 db.append_flow_event_once(
-                    parent, "task.dispatch_voided", "system", entity_type="flow", entity_id=fid,
+                    parent,
+                    "task.dispatch_voided",
+                    "system",
+                    entity_type="flow",
+                    entity_id=fid,
                     payload={"child_task_id": turn_id, "reason": "turn_withdrawn"},
                 )
             if (frow.get("status") or "") not in db._CLOSED_STATUSES:
                 res = self.close_case(fid, outcome="cancelled", actor="system", force=True)
                 after = db.get_flow_run(fid) or {}
                 if (after.get("status") or "") not in db._CLOSED_STATUSES:
-                    raise RuntimeError(f"void lineage: child case {fid} not closed: {res.get('reason')}")
+                    raise RuntimeError(
+                        f"void lineage: child case {fid} not closed: {res.get('reason')}"
+                    )
             for link in db.list_flow_links(flow_run_id=fid, entity_type="session"):
                 db.clear_session_case_if(str(link.get("entity_id") or ""), fid)
         return bool(db.mark_lineage_voided(turn_id)) or db.turn_lineage_state(turn_id) == "voided"
@@ -10437,7 +11750,9 @@ Generated from user description: {description}
         )
 
     async def _prepare_managed_turn(
-        self, head: dict[str, Any], row: dict[str, Any],
+        self,
+        head: dict[str, Any],
+        row: dict[str, Any],
     ) -> "PreparedTurn":
         """Scheduler preparation seam (design §4/§5): rebuild the task from the
         CURRENT revision's intent, assemble restart/compact context ONCE for it,
@@ -10472,7 +11787,8 @@ Generated from user description: {description}
 
             assignment = await asyncio.to_thread(get_db().assignment_for_turn, task.id)
             context = worker_context(
-                task.id, assignment["expected_deliverable"],
+                task.id,
+                assignment["expected_deliverable"],
                 protected_case=bool(assignment.get("protected_case")),
             )
             if assignment.get("protected_case"):
@@ -10497,8 +11813,11 @@ Generated from user description: {description}
             payload["action"] = action
         # Keep the task spec so a row returned to `queued` (dead carrier) can be
         # re-prepared from the same intent.
-        spec = (json.loads(row["payload"]) if isinstance(row.get("payload"), str)
-                else dict(row.get("payload") or {})).get("task")
+        spec = (
+            json.loads(row["payload"])
+            if isinstance(row.get("payload"), str)
+            else dict(row.get("payload") or {})
+        ).get("task")
         if spec:
             payload["task"] = spec
         return PreparedTurn(action=action, payload=payload, machine_id=machine_id)
@@ -10532,9 +11851,10 @@ Generated from user description: {description}
             if reason:
                 return reason
         continuation = str(row.get("turn_kind") or "") == "continuation"
-        if continuation and await asyncio.to_thread(
-            db.continuation_token_for_turn, str(row["id"])
-        ) is not None:
+        if (
+            continuation
+            and await asyncio.to_thread(db.continuation_token_for_turn, str(row["id"])) is not None
+        ):
             # A pre-inbox (cont: token) wake: the inbox owns delivery now.
             return "superseded_by_inbox"
         case_id = str(row.get("flow_run_id") or "")
@@ -10563,7 +11883,8 @@ Generated from user description: {description}
         review, not killed)."""
         view = await asyncio.to_thread(
             lambda: db.pending_for(
-                str(row.get("session_id") or ""), case_id=(row.get("flow_run_id") or None),
+                str(row.get("session_id") or ""),
+                case_id=(row.get("flow_run_id") or None),
             )
         )
         return None if view.carried_by(str(row["id"])) else "reviewed"
@@ -10604,7 +11925,9 @@ Generated from user description: {description}
             if kind == "respawn":
                 bound = await asyncio.to_thread(
                     lambda: db.list_flow_links(
-                        flow_run_id=case_id, entity_type="session", entity_id=sid,
+                        flow_run_id=case_id,
+                        entity_type="session",
+                        entity_id=sid,
                         role="manager",
                     )
                 )
@@ -10620,7 +11943,8 @@ Generated from user description: {description}
         if kind == "retry" and payload.get("pause_event_id") is not None:
             quota = str(token.get("action") or "") == QUOTA_RESUME_ACTION
             pause = await asyncio.to_thread(
-                db.case_quota_pause if quota else db.transient_pause, case_id,
+                db.case_quota_pause if quota else db.transient_pause,
+                case_id,
             )
             if pause is None or str(pause.get("event_id")) != str(payload.get("pause_event_id")):
                 return "pause_superseded"
@@ -10642,9 +11966,7 @@ Generated from user description: {description}
         lease = await asyncio.to_thread(db.continuation_token_for_turn, turn_id)
         if lease is None:
             return "heartbeat_unlinked"
-        idle = await asyncio.to_thread(
-            lambda: db.heartbeat_eligible(sid, exclude_turn_id=turn_id)
-        )
+        idle = await asyncio.to_thread(lambda: db.heartbeat_eligible(sid, exclude_turn_id=turn_id))
         if not idle:
             return "session_not_idle"
         if not cache_heartbeat_active_enabled():
@@ -10685,11 +12007,13 @@ Generated from user description: {description}
             if db is not None and self._queue_turns_for_offline_carrier(db, target, backend):
                 raise CarrierOfflineError(
                     f"managed carrier '{target}' is offline (registered for '{backend}')",
-                    session_id=getattr(session, "session_id", None), node_id=target,
+                    session_id=getattr(session, "session_id", None),
+                    node_id=target,
                 )
             raise CarrierUnavailableError(
                 f"no registered managed-capable carrier '{target}' for backend '{backend}'",
-                session_id=getattr(session, "session_id", None), node_id=target,
+                session_id=getattr(session, "session_id", None),
+                node_id=target,
             )
         return target
 
@@ -10711,7 +12035,8 @@ Generated from user description: {description}
 
             raise LegacyExecutionRetiredError(
                 "this session is not on the managed turn queue and legacy session "
-                "execution is retired; start a new session", session_id=session_id,
+                "execution is retired; start a new session",
+                session_id=session_id,
             )
 
     def _require_session_carrier_mode(self, session_id: str | None) -> None:
@@ -10739,7 +12064,8 @@ Generated from user description: {description}
         """Whether admission may queue a turn for the registered-but-offline
         carrier ``node_id`` (see ``_QUEUE_TURNS_FOR_OFFLINE_CARRIER``)."""
         return bool(self._QUEUE_TURNS_FOR_OFFLINE_CARRIER) and backend in db.node_managed_backends(
-            node_id, live=False,
+            node_id,
+            live=False,
         )
 
     def _managed_admission_carrier(self, session: Any, backend: str) -> tuple[str, str | None]:
@@ -10756,7 +12082,9 @@ Generated from user description: {description}
 
         sid = getattr(session, "session_id", None)
         if retired_backend_reason(backend):
-            raise BackendRetiredError(retired_backend_reason(backend), session_id=sid, backend=backend)
+            raise BackendRetiredError(
+                retired_backend_reason(backend), session_id=sid, backend=backend
+            )
         self._require_session_carrier_mode(sid)
         try:
             return self._managed_carrier_assignment(session, backend), None
@@ -10803,11 +12131,14 @@ Generated from user description: {description}
         ALLOWANCE.register_legacy_probe(self.task_queue.qsize)
         self.task_queue.share_allowance(ALLOWANCE)
         self._turn_scheduler = TurnScheduler(
-            db, self._prepare_managed_turn, recover_lineage=self._recover_managed_lineage,
+            db,
+            self._prepare_managed_turn,
+            recover_lineage=self._recover_managed_lineage,
             void_lineage=self._void_withdrawn_lineage_async,
         )
         self._turn_scheduler_task = asyncio.create_task(
-            self._turn_scheduler.run(), name="turn-scheduler",
+            self._turn_scheduler.run(),
+            name="turn-scheduler",
         )
 
     def _start_managed_effects_consumer(self) -> None:
@@ -10824,7 +12155,8 @@ Generated from user description: {description}
         if get_db() is None:
             return
         self._managed_effects_task = asyncio.create_task(
-            self._managed_effects_loop(FALLBACK_INTERVAL_SEC), name="managed-turn-effects",
+            self._managed_effects_loop(FALLBACK_INTERVAL_SEC),
+            name="managed-turn-effects",
         )
 
     # [A82 Stage 8a] Carrier-coverage monitor cadence (startup + periodic).
@@ -10886,15 +12218,24 @@ Generated from user description: {description}
             if carrier and carrier not in live:
                 live[carrier] = db.node_managed_backends(carrier)
             if not carrier or backend not in live.get(carrier, []):
-                missing.append({"carrier": carrier or None, "pin": pin or None,
-                                "backend": backend, "sessions": int(route.get("sessions") or 0)})
+                missing.append(
+                    {
+                        "carrier": carrier or None,
+                        "pin": pin or None,
+                        "backend": backend,
+                        "sessions": int(route.get("sessions") or 0),
+                    }
+                )
         if missing != getattr(self, "_managed_carrier_missing", None):
             # Logged on startup and whenever the uncovered set changes (the
             # 60 s re-check would otherwise repeat the same lines).
             for gap in missing:
                 logger.warning(
                     "event=managed_carrier_missing carrier=%s pin=%s backend=%s sessions=%d",
-                    gap["carrier"], gap["pin"], gap["backend"], gap["sessions"],
+                    gap["carrier"],
+                    gap["pin"],
+                    gap["backend"],
+                    gap["sessions"],
                 )
             if not missing and getattr(self, "_managed_carrier_missing", None):
                 logger.info("event=managed_carrier_coverage_restored")
@@ -10918,7 +12259,8 @@ Generated from user description: {description}
                 try:
                     db = get_db()
                     if db is not None and (
-                        signaled or passes % MANAGED_EFFECTS_IDLE_SWEEP_EVERY == 0
+                        signaled
+                        or passes % MANAGED_EFFECTS_IDLE_SWEEP_EVERY == 0
                         or db.any_session_enrolled() is not False
                     ):
                         if await self._drain_managed_turn_effects_once(db):
@@ -10949,14 +12291,18 @@ Generated from user description: {description}
                     continue  # N2: contention — retried next pass, never counted
                 try:
                     state = await asyncio.to_thread(
-                        db.record_turn_effects_failure, tid, f"effects_error: {e}",
+                        db.record_turn_effects_failure,
+                        tid,
+                        f"effects_error: {e}",
                         MANAGED_EFFECTS_MAX_ATTEMPTS,
                     )
                     if state == "failed":
                         finalized += 1
                         logger.warning("event=managed_effects_failed task_id=%s err=%s", tid, e)
                 except Exception as e2:  # noqa: BLE001 — DB down: next pass
-                    logger.warning("event=managed_effects_account_failed task_id=%s err=%s", tid, e2)
+                    logger.warning(
+                        "event=managed_effects_account_failed task_id=%s err=%s", tid, e2
+                    )
         return finalized
 
     async def _run_managed_turn_effects(self, db: Any, task_id: str) -> bool:
@@ -10984,9 +12330,14 @@ Generated from user description: {description}
             await asyncio.to_thread(
                 lambda: TelemetryStore(db).reconcile(turn_id=task_id, since_hours=0),
             )
-            return bool(await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "telemetry", "done",
-            ))
+            return bool(
+                await asyncio.to_thread(
+                    db.transition_turn_effects,
+                    task_id,
+                    "telemetry",
+                    "done",
+                )
+            )
         if state == "notifying":
             fence = str(row.get("effects_fence") or "")
             if not _managed_fence_abandoned(fence):
@@ -10996,8 +12347,12 @@ Generated from user description: {description}
             # (no stamp) is matched on state alone: a fence can only be taken
             # from 'pending', so no live holder can own this 'notifying' row.
             if not await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "notifying", "notified",
-                error="notify_outcome_unknown", fence=fence or None,
+                db.transition_turn_effects,
+                task_id,
+                "notifying",
+                "notified",
+                error="notify_outcome_unknown",
+                fence=fence or None,
             ):
                 return False
             logger.warning("event=managed_notify_outcome_unknown task_id=%s", task_id)
@@ -11005,7 +12360,12 @@ Generated from user description: {description}
         task, result, case_id = self._managed_turn_effect_inputs(row)
         compaction = str(row.get("turn_kind") or "") == "compaction"
         errors = await asyncio.to_thread(
-            self._apply_managed_turn_projections, db, row, task, result, case_id,
+            self._apply_managed_turn_projections,
+            db,
+            row,
+            task,
+            result,
+            case_id,
         )
         attempts = int(row.get("effects_attempts") or 0)
         notify_failed = str(row.get("effects_error") or "").startswith("notify_failed")
@@ -11013,7 +12373,9 @@ Generated from user description: {description}
         if state == "pending" and (compaction or row.get("assignment_id")):
             # Assignment-owned worker turns report through the typed inbox path.
             # Legacy compaction also has no outcome notification.
-            if not await asyncio.to_thread(db.transition_turn_effects, task_id, "pending", "notified"):
+            if not await asyncio.to_thread(
+                db.transition_turn_effects, task_id, "pending", "notified"
+            ):
                 return False
         elif state == "pending":
             crit = asyncio.ensure_future(self._notify_managed_turn(db, row, result, attempts))
@@ -11035,7 +12397,10 @@ Generated from user description: {description}
         if errors and all(e.startswith("transient ") for e in errors):
             # N2: only DB contention — retried next pass, not counted.
             await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "notified", "notified",
+                db.transition_turn_effects,
+                task_id,
+                "notified",
+                "notified",
                 error="; ".join(errors),
             )
             return False
@@ -11044,13 +12409,21 @@ Generated from user description: {description}
                 attempts += 1
             if attempts < MANAGED_EFFECTS_MAX_ATTEMPTS:
                 await asyncio.to_thread(
-                    db.transition_turn_effects, task_id, "notified", "notified",
-                    error="; ".join(errors), bump_attempts=not bumped,
+                    db.transition_turn_effects,
+                    task_id,
+                    "notified",
+                    "notified",
+                    error="; ".join(errors),
+                    bump_attempts=not bumped,
                 )
                 return False
             await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "notified", "failed",
-                error="; ".join(errors), bump_attempts=not bumped,
+                db.transition_turn_effects,
+                task_id,
+                "notified",
+                "failed",
+                error="; ".join(errors),
+                bump_attempts=not bumped,
             )
             logger.warning("event=managed_effects_failed task_id=%s errors=%s", task_id, errors)
             return True
@@ -11058,7 +12431,11 @@ Generated from user description: {description}
         return bool(await asyncio.to_thread(db.transition_turn_effects, task_id, "notified", final))
 
     async def _notify_managed_turn(
-        self, db: Any, row: dict[str, Any], result: TaskResult, attempts: int,
+        self,
+        db: Any,
+        row: dict[str, Any],
+        result: TaskResult,
+        attempts: int,
     ) -> tuple[str, int, bool]:
         """[A84] The notify critical section: take the fence (CAS
         ``pending``→``notifying`` stamping ``"<epoch>:<nonce>"``), send with a
@@ -11072,24 +12449,37 @@ Generated from user description: {description}
         task_id = str(row["id"])
         fence = f"{time.time():.3f}:{uuid.uuid4().hex[:12]}"
         if not await asyncio.to_thread(
-            db.transition_turn_effects, task_id, "pending", "notifying", new_fence=fence,
+            db.transition_turn_effects,
+            task_id,
+            "pending",
+            "notifying",
+            new_fence=fence,
         ):
             return "raced", attempts, False
         sid = str(row.get("session_id") or "")
         session = self.session_store.get(sid) if sid else None
         try:
-            await asyncio.wait_for(self.notifier.notify_task_outcome(
-                task_id, result, session=session,
-                chat_id=getattr(session, "telegram_chat_id", None) if session else None,
-            ), timeout=MANAGED_EFFECTS_NOTIFY_TIMEOUT_SEC)
+            await asyncio.wait_for(
+                self.notifier.notify_task_outcome(
+                    task_id,
+                    result,
+                    session=session,
+                    chat_id=getattr(session, "telegram_chat_id", None) if session else None,
+                ),
+                timeout=MANAGED_EFFECTS_NOTIFY_TIMEOUT_SEC,
+            )
         except asyncio.CancelledError:
             logger.warning("event=managed_notify_cancelled_in_flight task_id=%s", task_id)
             raise
         except TimeoutError:
             # The send may have gone out: unknown ⇒ never retried.
             await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "notifying", "notified",
-                error="notify_timeout (outcome unknown)", fence=fence,
+                db.transition_turn_effects,
+                task_id,
+                "notifying",
+                "notified",
+                error="notify_timeout (outcome unknown)",
+                fence=fence,
             )
             logger.warning("event=managed_notify_timeout task_id=%s", task_id)
             return "unknown", attempts, False
@@ -11097,24 +12487,40 @@ Generated from user description: {description}
             attempts += 1
             if attempts < MANAGED_EFFECTS_MAX_ATTEMPTS:
                 await asyncio.to_thread(
-                    db.transition_turn_effects, task_id, "notifying", "pending",
-                    error=f"notify_error: {e}", bump_attempts=True, fence=fence,
+                    db.transition_turn_effects,
+                    task_id,
+                    "notifying",
+                    "pending",
+                    error=f"notify_error: {e}",
+                    bump_attempts=True,
+                    fence=fence,
                 )
                 return "retry", attempts, True
             await asyncio.to_thread(
-                db.transition_turn_effects, task_id, "notifying", "notified",
-                error=f"notify_failed: {e}", bump_attempts=True, fence=fence,
+                db.transition_turn_effects,
+                task_id,
+                "notifying",
+                "notified",
+                error=f"notify_failed: {e}",
+                bump_attempts=True,
+                fence=fence,
             )
-            logger.warning("event=managed_notify_failed task_id=%s attempts=%d err=%s",
-                           task_id, attempts, e)
+            logger.warning(
+                "event=managed_notify_failed task_id=%s attempts=%d err=%s", task_id, attempts, e
+            )
             return "failed", attempts, True
         await asyncio.to_thread(
-            db.transition_turn_effects, task_id, "notifying", "notified", fence=fence,
+            db.transition_turn_effects,
+            task_id,
+            "notifying",
+            "notified",
+            fence=fence,
         )
         return "sent", attempts, False
 
     def _managed_turn_effect_inputs(
-        self, row: dict[str, Any],
+        self,
+        row: dict[str, Any],
     ) -> tuple[Task, TaskResult, str]:
         """[A84] Pure: the runtime Task, the TaskResult rebuilt from the
         persisted (legacy-shaped) result and the turn's Case id."""
@@ -11135,8 +12541,10 @@ Generated from user description: {description}
         if success and not output.strip():
             output = str(row.get("reply_text") or "")
         result = TaskResult(
-            task_id=str(row["id"]), success=success,
-            output=output, errors=errors,
+            task_id=str(row["id"]),
+            success=success,
+            output=output,
+            errors=errors,
             files_modified=[str(f) for f in (res.get("files_modified") or [])],
             execution_time=float(res.get("execution_time") or 0.0),
             timestamp=str(res.get("timestamp") or row.get("completed_at") or ""),
@@ -11151,13 +12559,20 @@ Generated from user description: {description}
         setattr(result, "telemetry_invocation_id", res.get("telemetry_invocation_id") or None)
         meta = task.metadata or {}
         case_id = str(
-            row.get("flow_run_id") or meta.get(self._FLOW_RUN_META_KEY)
-            or meta.get(self._CASE_ID_META_KEY) or ""
+            row.get("flow_run_id")
+            or meta.get(self._FLOW_RUN_META_KEY)
+            or meta.get(self._CASE_ID_META_KEY)
+            or ""
         )
         return task, result, case_id
 
     def _apply_managed_turn_projections(
-        self, db: Any, row: dict[str, Any], task: Task, result: TaskResult, case_id: str,
+        self,
+        db: Any,
+        row: dict[str, Any],
+        task: Task,
+        result: TaskResult,
+        case_id: str,
     ) -> list[str]:
         """[A84] The idempotent effects (run in a worker thread). Each is
         isolated; the failures are returned for the bounded retry."""
@@ -11170,8 +12585,11 @@ Generated from user description: {description}
         if result.success:
             full_out = stored_reply or self._session_reply_text(result).strip()
         else:
-            full_out = (stored_reply or (result.output or "").strip()
-                        or (self._short_failure_reason(result) or "(failed)").strip())
+            full_out = (
+                stored_reply
+                or (result.output or "").strip()
+                or (self._short_failure_reason(result) or "(failed)").strip()
+            )
         if not stored_reply:
             # A result-less outcome (recovery resolution) still gets its
             # transcript reply (``_mesh_complete_task`` parity).
@@ -11183,15 +12601,19 @@ Generated from user description: {description}
             try:
                 summary = full_out[-400:] if len(full_out) > 400 else full_out
                 db.project_turn_session(
-                    sid, tid,
+                    sid,
+                    tid,
                     entry={
-                        "task_id": tid, "timestamp": result.timestamp,
+                        "task_id": tid,
+                        "timestamp": result.timestamp,
                         "success": result.success,
                         "execution_time": round(result.execution_time or 0.0, 2),
-                        "user_message": task.prompt, "result_summary": full_out,
+                        "user_message": task.prompt,
+                        "result_summary": full_out,
                         "files_modified": list(result.files_modified or [])[:20],
                     },
-                    summary=summary, files_modified=list(result.files_modified or []),
+                    summary=summary,
+                    files_modified=list(result.files_modified or []),
                     artifact_path=row.get("artifact_path") or None,
                     # [A82 Stage 8a] the truthful terminal badge (never BUSY).
                     session_status=_session_status_after_result(result).value,
@@ -11209,13 +12631,22 @@ Generated from user description: {description}
         if conversational and case_id:
             try:
                 self._record_flow_event(
-                    case_id, "task.finished", "system", entity_type="task", entity_id=tid,
+                    case_id,
+                    "task.finished",
+                    "system",
+                    entity_type="task",
+                    entity_id=tid,
                     payload={
                         "outcome": "success" if result.success else "failed",
                         "error_class": (result.error_class or None) if not result.success else None,
-                        **({"assignment_id": row["assignment_id"]} if row.get("assignment_id") else {}),
+                        **(
+                            {"assignment_id": row["assignment_id"]}
+                            if row.get("assignment_id")
+                            else {}
+                        ),
                     },
-                    strict=True, once=True,
+                    strict=True,
+                    once=True,
                 )
             except Exception as e:  # noqa: BLE001 — retried
                 errors.append(_effect_error("case", e))
@@ -11312,6 +12743,7 @@ Generated from user description: {description}
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 return
@@ -11349,7 +12781,9 @@ Generated from user description: {description}
                 )
                 logger.warning(
                     "event=mesh_dispatch_rejected_unknown_node task_id=%s machine_id=%s action=%s",
-                    task.id, machine_id, action,
+                    task.id,
+                    machine_id,
+                    action,
                 )
                 return
             # Self-claim when this task runs on THIS host so no worker daemon can
@@ -11360,7 +12794,8 @@ Generated from user description: {description}
                     logger.warning(
                         "event=mesh_self_claim_failed task_id=%s host=%s — "
                         "row may be claimable by a remote worker",
-                        task.id, host,
+                        task.id,
+                        host,
                     )
         except Exception as e:
             if machine_id and machine_id != host:
@@ -11369,7 +12804,9 @@ Generated from user description: {description}
                 logger.error(
                     "event=mesh_enqueue_failed task_id=%s machine_id=%s err=%s — "
                     "worker will never see this task; dispatch will timeout",
-                    task.id, machine_id, e,
+                    task.id,
+                    machine_id,
+                    e,
                 )
             else:
                 logger.debug("event=mesh_enqueue_failed task_id=%s err=%s", task.id, e)
@@ -11499,7 +12936,9 @@ Generated from user description: {description}
             return
         metadata: dict[str, Any] = task.metadata or {}
         session_id = str(metadata.get("session_id") or "").strip() or None
-        backend_name = str(getattr(result, "backend_name", "") or metadata.get("backend") or "claude")
+        backend_name = str(
+            getattr(result, "backend_name", "") or metadata.get("backend") or "claude"
+        )
         action = "resume_session" if session_id else "run_oneoff"
         machine_id: str | None = None
         if session_id:
@@ -11533,6 +12972,7 @@ Generated from user description: {description}
             return {"checked": 0, "reconciled": 0, "failed": 0}
         try:
             from src.control.db import get_db
+
             db = get_db()
         except Exception:
             return {"checked": 0, "reconciled": 0, "failed": 0}
@@ -11623,7 +13063,9 @@ Generated from user description: {description}
             if payload.get("reconciled"):
                 reconciled += 1
                 reconciled_at = str(payload.get("reconciled_at") or "")
-                if reconciled_at and (latest_reconciled_at is None or reconciled_at > latest_reconciled_at):
+                if reconciled_at and (
+                    latest_reconciled_at is None or reconciled_at > latest_reconciled_at
+                ):
                     latest_reconciled_at = reconciled_at
             else:
                 pending += 1
@@ -11669,7 +13111,9 @@ Generated from user description: {description}
                 loop,
             )
         except Exception as e:
-            logger.warning("event=proactive_notify_schedule_failed session_id=%s err=%s", session_id, e)
+            logger.warning(
+                "event=proactive_notify_schedule_failed session_id=%s err=%s", session_id, e
+            )
 
     async def _notify_proactive_turn(
         self,
@@ -11681,28 +13125,33 @@ Generated from user description: {description}
         """Deliver a proactive turn through the same UI-agnostic notifier every
         normal turn uses, so WebUI (SSE), web push and Telegram all inherit it."""
         from types import SimpleNamespace
+
         try:
             session = self.session_store.get(session_id)
             if session is None:
                 return
             # The autonomous turn advanced the live backend session — keep the
             # gateway's record in step so the next resume continues cleanly.
-            if backend_session_id and backend_session_id != getattr(session, "backend_session_id", ""):
+            if backend_session_id and backend_session_id != getattr(
+                session, "backend_session_id", ""
+            ):
                 session.backend_session_id = backend_session_id
             # Mirror it into the session's file-side history too (the file
             # transcript fallback), flagged so it's never shown with a fake user
             # message.
             try:
-                session.task_history.append({
-                    "task_id": task_id,
-                    "timestamp": now_iso(),
-                    "success": True,
-                    "execution_time": 0.0,
-                    "user_message": "",
-                    "result_summary": text,
-                    "files_modified": [],
-                    "proactive": True,
-                })
+                session.task_history.append(
+                    {
+                        "task_id": task_id,
+                        "timestamp": now_iso(),
+                        "success": True,
+                        "execution_time": 0.0,
+                        "user_message": "",
+                        "result_summary": text,
+                        "files_modified": [],
+                        "proactive": True,
+                    }
+                )
                 session.task_history = session.task_history[-20:]
                 session.last_result_summary = text[-400:] if len(text) > 400 else text
                 session.last_summary = session.last_result_summary
@@ -11725,12 +13174,17 @@ Generated from user description: {description}
             )
             chat_id = getattr(session, "telegram_chat_id", None)
             await self.notifier.notify_task_outcome(
-                task_id, result_like, session=session, chat_id=chat_id,
+                task_id,
+                result_like,
+                session=session,
+                chat_id=chat_id,
             )
         except Exception as e:
             logger.warning("event=proactive_notify_failed session_id=%s err=%s", session_id, e)
 
-    def _mesh_complete_task(self, task: Task, result: "TaskResult", artifact_path: str | None) -> None:
+    def _mesh_complete_task(
+        self, task: Task, result: "TaskResult", artifact_path: str | None
+    ) -> None:
         """Shadow-write the task result into mesh_tasks — the canonical, file-free store.
 
         Two writes:
@@ -11745,6 +13199,7 @@ Generated from user description: {description}
         """
         try:
             from src.control.db import get_db
+
             db = get_db()
             if db is None:
                 self._spool_mesh_completion_reconcile(task, result, artifact_path, "db unavailable")
@@ -11785,6 +13240,7 @@ Generated from user description: {description}
             try:
                 if usage is None:
                     from src.services.result_text import extract_usage_from_ndjson
+
                     usage = extract_usage_from_ndjson(getattr(result, "raw_stdout", "") or "")
             except Exception:
                 usage = None
@@ -11903,7 +13359,9 @@ class _ContextLoader:
             result.get("files_modified")
         )
         usage = self._json_obj(row.get("usage_json"))
-        prompt = self._text(row.get("prompt")) or self._text(self._json_obj(row.get("payload")).get("prompt"))
+        prompt = self._text(row.get("prompt")) or self._text(
+            self._json_obj(row.get("payload")).get("prompt")
+        )
         summary = (
             self._text(row.get("reply_text"))
             or self._summary_from_parsed(parsed_output)
@@ -11917,8 +13375,8 @@ class _ContextLoader:
         return {
             "task_id": task_id,
             "source": "db",
-            "prompt": prompt[:self.PROMPT_LIMIT],
-            "summary": summary[:self.SUMMARY_LIMIT],
+            "prompt": prompt[: self.PROMPT_LIMIT],
+            "summary": summary[: self.SUMMARY_LIMIT],
             "constraints": {
                 "prior_success": bool(prior_success),
                 "status": status,
@@ -11927,18 +13385,20 @@ class _ContextLoader:
             },
             "files_modified": files_modified,
             "usage": usage,
-            "errors": [self._text(e)[:300] for e in errors[:self.ERROR_LIMIT]],
+            "errors": [self._text(e)[:300] for e in errors[: self.ERROR_LIMIT]],
         }
 
     def _from_artifact(self, task_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        parsed_output = data.get("parsed_output") if isinstance(data.get("parsed_output"), dict) else {}
+        parsed_output = (
+            data.get("parsed_output") if isinstance(data.get("parsed_output"), dict) else {}
+        )
         summary = self._summary_from_parsed(parsed_output) or self._text(data.get("output"))
         errors = self._json_list(data.get("errors"))
         return {
             "task_id": task_id,
             "source": "artifact",
-            "prompt": self._text(data.get("prompt"))[:self.PROMPT_LIMIT],
-            "summary": summary[:self.SUMMARY_LIMIT],
+            "prompt": self._text(data.get("prompt"))[: self.PROMPT_LIMIT],
+            "summary": summary[: self.SUMMARY_LIMIT],
             "constraints": {
                 "prior_success": bool(data.get("success")),
                 "status": self._text(data.get("status")),
@@ -11947,7 +13407,7 @@ class _ContextLoader:
             },
             "files_modified": self._json_list(data.get("files_modified")),
             "usage": data.get("usage") if isinstance(data.get("usage"), dict) else {},
-            "errors": [self._text(e)[:300] for e in errors[:self.ERROR_LIMIT]],
+            "errors": [self._text(e)[:300] for e in errors[: self.ERROR_LIMIT]],
         }
 
     def _summary_from_parsed(self, parsed_output: dict[str, Any]) -> str:

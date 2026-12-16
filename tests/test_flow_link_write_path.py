@@ -18,8 +18,6 @@ real temp MeshDB wired in as get_db() — mirrors tests/test_dispatch_lineage.py
 
 import types
 
-import pytest
-
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
 
@@ -48,12 +46,14 @@ def _managed_task(task_id, metadata=None):
 
 def _patch_db(monkeypatch, db):
     import src.control.db as db_mod
+
     monkeypatch.setattr(db_mod, "get_db", lambda: db)
 
 
 # ---------------------------------------------------------------------------
 # (1) ON: flow creation records flow.created + root_task link
 # ---------------------------------------------------------------------------
+
 
 def test_on_flow_creation_records_event_and_root_link(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -69,13 +69,16 @@ def test_on_flow_creation_records_event_and_root_link(tmp_path, monkeypatch):
     links = db.list_flow_links(flow_run_id=fid)
     assert len(links) == 1
     assert (links[0]["entity_type"], links[0]["entity_id"], links[0]["role"]) == (
-        "task", "task-root", "root_task",
+        "task",
+        "task-root",
+        "root_task",
     )
 
 
 # ---------------------------------------------------------------------------
 # (2) ON: a child dispatch records child_flow link + task.dispatched on PARENT
 # ---------------------------------------------------------------------------
+
 
 def test_on_child_dispatch_records_child_flow_link_on_parent(tmp_path, monkeypatch):
     db = _db(tmp_path)
@@ -114,6 +117,7 @@ def test_on_child_dispatch_records_child_flow_link_on_parent(tmp_path, monkeypat
 # (3) ON: stage transitions append flow.stage_changed events
 # ---------------------------------------------------------------------------
 
+
 def test_on_stage_transition_appends_event(tmp_path, monkeypatch):
     db = _db(tmp_path)
     _patch_db(monkeypatch, db)
@@ -134,6 +138,7 @@ def test_on_stage_transition_appends_event(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # (5) Fault isolation: a forced link/event write failure never raises
 # ---------------------------------------------------------------------------
+
 
 def test_link_write_failure_does_not_raise(tmp_path, monkeypatch):
     db = _db(tmp_path)

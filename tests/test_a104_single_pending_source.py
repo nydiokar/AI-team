@@ -20,6 +20,7 @@ G09 behaviour: the producer and the activation check agree on every message stat
 Static checks parse the Python AST (string constants that are docstrings or
 comments are ignored), so prose that mentions history never trips them.
 """
+
 from __future__ import annotations
 
 import ast
@@ -34,14 +35,27 @@ SRC = ROOT / "src"
 SCRIPTS = ROOT / "scripts"
 
 RETIRED = (
-    "compute_continuation_tick", "continuation_watermark", "list_continuation_rows",
-    "record_continuation_consumed", "reconcile_finalizers", "_finalize_producer_token",
-    "case_continuation_mode", "pending_case_outbox", "mark_case_outbox_delivered",
-    "reviewed_task_ids", "_mark_outbox_delivered_conn", "backfill_missing_task_finished",
-    "case_completion_outbox_enabled", "_compute_outbox_tick", "_continue_case_managed",
-    "_withdraw_rebound_continuation", "_reconcile_continuation_finalizers",
-    "_finalize_continuation", "_case_has_unresolved_wait_group",
-    "CASE_COMPLETION_OUTBOX_ENABLED", "PRODUCER_CONSUMING_STATUSES",
+    "compute_continuation_tick",
+    "continuation_watermark",
+    "list_continuation_rows",
+    "record_continuation_consumed",
+    "reconcile_finalizers",
+    "_finalize_producer_token",
+    "case_continuation_mode",
+    "pending_case_outbox",
+    "mark_case_outbox_delivered",
+    "reviewed_task_ids",
+    "_mark_outbox_delivered_conn",
+    "backfill_missing_task_finished",
+    "case_completion_outbox_enabled",
+    "_compute_outbox_tick",
+    "_continue_case_managed",
+    "_withdraw_rebound_continuation",
+    "_reconcile_continuation_finalizers",
+    "_finalize_continuation",
+    "_case_has_unresolved_wait_group",
+    "CASE_COMPLETION_OUTBOX_ENABLED",
+    "PRODUCER_CONSUMING_STATUSES",
 )
 
 
@@ -58,7 +72,11 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             body = getattr(node, "body", [])
-            if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant):
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(getattr(body[0], "value", None), ast.Constant)
+            ):
                 ids.add(id(body[0].value))
     return ids
 
@@ -68,7 +86,8 @@ def _code_strings(path: Path) -> list[tuple[int, str]]:
     tree = ast.parse(_read(path), filename=str(path))
     docs = _docstring_nodes(tree)
     return [
-        (n.lineno, n.value) for n in ast.walk(tree)
+        (n.lineno, n.value)
+        for n in ast.walk(tree)
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
     ]
 
@@ -128,7 +147,9 @@ def test_G02_inbox_tables_are_only_touched_by_the_inbox_module(table):
         if f in allowed:
             continue
         for line, value in _code_strings(f):
-            if re.search(rf"\b(FROM|INTO|UPDATE|JOIN|TABLE)\s+{table}\b", value, re.I) and _outside_migrations(f, line):
+            if re.search(
+                rf"\b(FROM|INTO|UPDATE|JOIN|TABLE)\s+{table}\b", value, re.I
+            ) and _outside_migrations(f, line):
                 hits.append(f"{f.relative_to(ROOT)}:{line}")
     assert hits == [], f"{table} accessed outside src/control/agent_inbox.py:\n" + "\n".join(hits)
 
@@ -138,7 +159,9 @@ def test_G03_no_runtime_reader_of_the_wait_group_ledger():
     vocab_lines = set()
     tree = ast.parse(_read(DB))
     for n in tree.body:  # the documentary FLOW_EVENT_TYPES vocabulary tuple is allowed
-        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "FLOW_EVENT_TYPES" for t in n.targets):
+        if isinstance(n, ast.Assign) and any(
+            getattr(t, "id", "") == "FLOW_EVENT_TYPES" for t in n.targets
+        ):
             vocab_lines = set(range(n.lineno, (n.end_lineno or n.lineno) + 1))
     hits = []
     for f in _py_files(SRC, SCRIPTS):
@@ -166,7 +189,11 @@ def test_G05_list_flow_events_is_display_only():
     for f in _py_files(SRC, SCRIPTS):
         tree = ast.parse(_read(f))
         for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "list_flow_events":
+            if (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "list_flow_events"
+            ):
                 kw = {k.arg: getattr(k.value, "value", None) for k in n.keywords}
                 callers.append((f.relative_to(ROOT).as_posix(), kw.get("newest")))
     assert callers == [("src/control/routes/work.py", True)], (
@@ -182,7 +209,9 @@ def test_G06_addressing_is_role_free():
     src = inspect.getsource(ib.record_completion)
     body = src.split('"""')[-1]  # code after the docstring
     for forbidden in ("case_role", "role", "manager", "flow_links"):
-        assert forbidden not in body, f"record_completion consults {forbidden!r}: addressing must be role-free"
+        assert forbidden not in body, (
+            f"record_completion consults {forbidden!r}: addressing must be role-free"
+        )
     assert "sender_session_id" in body
 
 
@@ -212,7 +241,7 @@ def test_G08_nothing_creates_or_rearms_a_continuation_token():
                 hits.append(f"{f.relative_to(ROOT)}:{n.lineno} {n.id}")
     assert hits == [], "something builds cont: continuation tokens again:\n" + "\n".join(hits)
     db_src = _read(DB)
-    assert "attempt\"] = _token_attempt(payload) + 1" not in db_src  # the re-arm that looped
+    assert 'attempt"] = _token_attempt(payload) + 1' not in db_src  # the re-arm that looped
 
 
 # G09 ------------------------------------------------------------------------ #
@@ -234,13 +263,13 @@ def test_G09_producer_and_activation_agree_on_every_message_state(tmp_path, monk
         row = db.get_task(wake["id"])
         return asyncio.run(o._managed_turn_obsolete(row)) is None
 
-    assert keep() and db.pending_for("sess-1").carried_by(wake["id"])       # delivered → keep
-    with db._write() as conn:                                               # acked → drop
+    assert keep() and db.pending_for("sess-1").carried_by(wake["id"])  # delivered → keep
+    with db._write() as conn:  # acked → drop
         ib.ack_about_task(conn, "task_w1", ib.now_iso(), reason="reviewed")
     assert not keep() and not db.pending_for("sess-1").carried_by(wake["id"])
-    with db._write() as conn:                                               # back to delivered → keep
+    with db._write() as conn:  # back to delivered → keep
         conn.execute("UPDATE agent_inbox SET state = 'delivered' WHERE about_task_id = 'task_w1'")
     assert keep()
-    with db._write() as conn:                                               # dead → drop
+    with db._write() as conn:  # dead → drop
         ib.kill_case(conn, cid, "case_closed", ib.now_iso())
     assert not keep()

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
@@ -43,15 +43,17 @@ def native_rate_limits(value: object) -> dict[str, JsonValue]:
         limits: _NativeLimits = _NativeLimits.model_validate(value)
     except ValidationError:
         return {}
-    if limits.limitId not in (None, 'codex'):
+    if limits.limitId not in (None, "codex"):
         return {}
-    result: dict[str, JsonValue] = {'plan_type': limits.planType}
-    for name in ('primary', 'secondary'):
+    result: dict[str, JsonValue] = {"plan_type": limits.planType}
+    for name in ("primary", "secondary"):
         window: _NativeLimitWindow | None = getattr(limits, name)
         if window is not None:
-            result[name] = {'used_percent': window.usedPercent,
-                            'window_minutes': window.windowDurationMins,
-                            'resets_at': window.resetsAt}
+            result[name] = {
+                "used_percent": window.usedPercent,
+                "window_minutes": window.windowDurationMins,
+                "resets_at": window.resetsAt,
+            }
     return result
 
 
@@ -142,9 +144,7 @@ class CodexTelemetryAdapter:
                 "usage_source": "codex.rollout.token_count.last_token_usage",
                 "usage_coverage": "complete",
                 "counter_semantics": "per_request",
-                "work_category": (
-                    "retry" if self.context.spawn_reason == "retry" else "primary"
-                ),
+                "work_category": ("retry" if self.context.spawn_reason == "retry" else "primary"),
             }
             request_attrs = {
                 key: value for key, value in request_attrs.items() if value is not None
@@ -310,9 +310,7 @@ class CodexTelemetryAdapter:
             "usage_source": "turn.completed.usage",
             "usage_coverage": "aggregate_only",
             "counter_semantics": "final_invocation_total",
-            "work_category": (
-                "retry" if self.context.spawn_reason == "retry" else "primary"
-            ),
+            "work_category": ("retry" if self.context.spawn_reason == "retry" else "primary"),
         }
         # Omit absent optional counters rather than turning unknown into zero.
         attributes = {key: value for key, value in attributes.items() if value is not None}

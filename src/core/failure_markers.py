@@ -14,9 +14,10 @@ about* "timeout", "503" or "usage limit" must never change the class. Only
 error-bearing fields are read; the reply is a fallback for results that carry
 their error nowhere else.
 """
+
 import json
 import re
-from typing import Any, List
+from typing import Any
 
 # Wording that means the ACCOUNT's subscription window is spent (reopens hours
 # later): a quota PAUSE, never a quick retry. ``overagestatus`` is the key of a
@@ -37,7 +38,7 @@ RATE_LIMIT_MARKERS = (
     "rate limit",
     "rate-limit",
     "too many requests",
-    "\"error\":\"rate_limit\"",
+    '"error":"rate_limit"',
 )
 
 # The failure-label set: either class above (plus the raw event type) is
@@ -78,7 +79,9 @@ def user_failure_message(value: object) -> str:
         return ""
     line = lines[0].strip() if lines else ""
     # Some providers append a serialized HTTP response to their summary.
-    line = re.split(r"(?i)\s+(?:response )?body\s*[:=]|\s+[{\[]\s*\x22", line, maxsplit=1)[0].strip()
+    line = re.split(r"(?i)\s+(?:response )?body\s*[:=]|\s+[{\[]\s*\x22", line, maxsplit=1)[
+        0
+    ].strip()
     if not line or len(line) > 1000 or _FAILURE_DIAGNOSTIC.match(line):
         return ""
     if any(ord(char) < 32 or ord(char) == 127 for char in line):

@@ -20,11 +20,12 @@ the moment a knob is set — no master flag (read-only computation). ENFORCEMENT
 is a separate, flag-gated switch that lives in the endpoint layer and only
 SURFACES the existing SDK governor ceiling; this module never kills anything.
 """
+
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from src.control.cost_read_model import assemble_explorer, assemble_top_sessions
 
@@ -63,9 +64,7 @@ def _alert(rule: str, scope: str, value: float, budget: float) -> dict[str, Any]
     }
 
 
-def check_cost_alerts(
-    db: Any, *, now: datetime | None = None
-) -> dict[str, Any]:
+def check_cost_alerts(db: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """Return fired alerts against the configured budgets.
 
     ``now`` injectable for tests. Every number is the read-model's known USD;
@@ -95,9 +94,7 @@ def check_cost_alerts(
         if rows:
             burn = float(rows[0]["usd"]["known"] or 0.0)
             if burn > session:
-                alerts.append(
-                    _alert("session_burn", str(rows[0].get("session_id")), burn, session)
-                )
+                alerts.append(_alert("session_burn", str(rows[0].get("session_id")), burn, session))
 
     case = budgets["case_total_usd"]
     if case > 0:
