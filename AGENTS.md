@@ -86,5 +86,9 @@ When the objective is open-ended ("continue the project", "advance the work", "d
   seams you verified and which you did not.
 - Convert relative dates to absolute in anything you write (run `date` if unsure).
 
+### CI verification
+
+Run equivalent checks locally before pushing. Use `gh run watch <run-id> --interval 60 --exit-status` or completion notifications instead of repeated status queries. Delegate waiting to deterministic tooling and suspend reasoning when no actionable work remains. Investigate shared failures once. Never rerun unchanged failing revisions without justification. Verify CI results against the exact candidate SHA.
+
 If you cannot see this project guidance in your context (no project `CLAUDE.md` loaded), **stop and
 surface that** before running anything paid or destructive — do not guess your way past it.
