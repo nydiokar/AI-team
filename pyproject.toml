@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.2.1", "wheel==0.48.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,14 +11,14 @@ requires-python = ">=3.12"
 authors = [{ name = "AI-team" }]
 license = "MIT"
 dependencies = [
-  "watchdog>=7.1.0",
-  "pydantic>=2.14.3",
+  "watchdog>=7.1.1",
+  "pydantic>=2.14.4",
   "python-dotenv>=1.2.4",
-  "pyyaml>=6.0.3",
-  "fastapi>=0.163.1",
-  "uvicorn[standard]>=0.54.0",
-  "python-multipart>=0.0.33",
-  "claude-agent-sdk>=0.2.182",
+  "pyyaml>=6.0.5",
+  "fastapi>=0.168.1",
+  "uvicorn[standard]>=0.58.0",
+  "python-multipart>=0.0.34",
+  "claude-agent-sdk>=0.2.197",
   "anyio>=4.16.0",
   "httpx>=0.28.1",
   # [A82] backend-process liveness proof for managed-turn recovery; also makes
@@ -35,23 +35,8 @@ ai-team-mcp-jobs = "src.mcp_launchers:jobs_main"
 ai-team-mcp-manager = "src.mcp_launchers:manager_main"
 
 [project.optional-dependencies]
-dev = [
-  "ruff>=0.17.5",
-  "black>=26.10.1",
-  "mypy>=2.4.1",
-  "pytest>=9.2.0",
-  "pytest-asyncio>=1.5.0",
-  "pytest-xdist>=3.8.0",
-  "httpx>=0.28.1",
-]
-test = [
-  "pytest>=9.2.0",
-  "pytest-asyncio>=1.5.0",
-  "pytest-xdist>=3.8.0",
-  "httpx>=0.28.1",
-]
 llama = [
-  "ollama>=0.6.3",
+  "ollama>=0.6.5",
 ]
 telegram = [
   "python-telegram-bot>=22.8",
@@ -62,9 +47,25 @@ push = [
   "pywebpush>=2.5.0",
 ]
 dispatch = [
-  "pandas>=3.1.1",
+  "pandas>=3.1.2",
   "pyarrow>=26.0.1",
 ]
+
+[dependency-groups]
+dev = [
+  "ruff>=0.17.7",
+  "black>=26.12.0",
+  "mypy>=2.5.0",
+]
+test = [
+  "pytest>=9.2.0",
+  "pytest-asyncio>=1.5.0",
+  "pytest-xdist>=3.9.0",
+]
+
+[tool.uv]
+required-version = "==0.13.16"
+default-groups = ["dev", "test"]
 
 [tool.setuptools]
 packages = [
