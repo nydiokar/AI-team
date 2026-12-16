@@ -998,7 +998,11 @@ class _SDKSession:
         except Exception as e:
             self._error = e
         finally:
-            self._loop.close()
+            try:
+                self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+                self._loop.run_until_complete(self._loop.shutdown_default_executor(timeout=25))
+            finally:
+                self._loop.close()
 
     def _sdk_options(self) -> Any:
         """Build this session's ``ClaudeAgentOptions`` (pure; no spawn).
@@ -1106,6 +1110,10 @@ class _SDKSession:
         finally:
             if self._reader_task is not None:
                 self._reader_task.cancel()
+                try:
+                    await self._reader_task
+                except asyncio.CancelledError:
+                    pass
             # disconnect() signals only the direct claude pid; its MCP servers
             # (cmd → npx → node on Windows) would outlive it. Snapshot the tree
             # while the root is alive, close gracefully, then kill survivors.
@@ -1114,7 +1122,10 @@ class _SDKSession:
                 await self._client.disconnect()
             except Exception:
                 pass
-            survivors = await asyncio.to_thread(terminate_snapshot, tree)
+            # The per-session loop must not leave process-tree cleanup dependent
+            # on a default-executor wakeup during loop shutdown. terminate_snapshot
+            # is bounded to five seconds and this loop owns only this closing session.
+            survivors = terminate_snapshot(tree)
             if survivors:
                 logger.info(
                     "event=sdk_close_reaped_tree session_key=%s pid=%s survivors=%d",
