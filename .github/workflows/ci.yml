@@ -16,7 +16,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python and uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           version: 0.13.16
           python-version: '3.12'
