@@ -1,7 +1,9 @@
 # Autonomous Case Continuation (M3.4) — Design
 
 **Authored:** 2026-07-28 (closing design session `8d3dc68a35ec`, 2026-07-25).
-**Status:** Reference doctrine (durable) — *implementation-ready design, not yet built*.
+**Status:** Historical design baseline. See the [Autonomous agent system implementation
+specification](AUTONOMOUS_AGENT_SYSTEM_SPEC.md) for the current A104 inbox authority, A111
+acceptance work, remaining implementation, and programme verification gates.
 **Owner surface:** this doc holds the **M3.4 design detail** (state machine, delta, acceptance
 test). The ≤15-line milestone contract lives in `docs/Task_Harness_v0.7_AUTOMATION.md` §M3.4.
 The prior-art / boundary doctrine that motivated it lives in

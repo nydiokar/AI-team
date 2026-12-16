@@ -1,0 +1,22 @@
+digraph Autonomy {
+  graph [rankdir=TB, bgcolor="#ffffff", pad=.22, nodesep=.25, ranksep=.40, fontname="sans-serif", labelloc=t, label="AI-Team autonomy programme"];
+  node [shape=box, style="rounded,filled", fontname="sans-serif", fontsize=11, margin=".18,.11", color="#285471", fillcolor="#e8f4fc", fontcolor="#102e43"];
+  edge [arrowsize=.67, color="#42647b", fontname="sans-serif", fontsize=9, fontcolor="#21435b"];
+  M0 [label="M0 · Baseline and fixtures\nT01–T02 · V01–V02"];
+  M1 [label="M1 · Protected Case acceptance\nT03–T05 · V03–V06, I01"];
+  M2 [label="M2 · Bounded recovery and progression\nT06–T09 · V07–V10, I02–I05"];
+  M3 [label="M3 · Three project profiles\nT10–T12 · V11–V13, E01–E03"];
+  M4 [label="M4 · Reviewer and carrier qualification\nT13–T14 · Q01–Q02"];
+  M5 [label="M5 · Useful work and repeated trials\nT15–T16 · E04, Q03–Q04", fillcolor="#d8eee4", color="#317050"];
+  A111 [label="A111 / #292\nExisting protected Case programme", fillcolor="#f4eefc", color="#66518a"];
+  proof [label="Existing release evidence\nA102 · A105 · #228", fillcolor="#f4eefc", color="#66518a"];
+  profiles [label="Flow Markets synthetic research\nEngineering · evidence reconciliation", fillcolor="#f4eefc", color="#66518a"];
+  M0 -> M1 -> M2 -> M3 -> M4 -> M5;
+  { rank=same; A111; M1; }
+  { rank=same; profiles; M3; }
+  { rank=same; proof; M4; }
+  A111 -> M1 [label="P1–P3"];
+  A111 -> M2 [label="P4", constraint=false];
+  profiles -> M3;
+  proof -> M4;
+}
