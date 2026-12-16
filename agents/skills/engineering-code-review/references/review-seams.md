@@ -46,7 +46,8 @@ at the reviewed revision.
 
 ## Build and rollout
 
-- Use `pyproject.toml`, `.pre-commit-config.yaml`, and `constraints.txt` for Python checks and
+- Use `pyproject.toml` and `uv.lock` for dependencies; `.pre-commit-config.yaml` selects
+  the locked local tools for Python checks and
   dependency resolution. Verify Compose/worker image pins and flag precedence at the consuming
   process. Preserve capability gates when either side may still run an older image. When an
   admission flag changes, verify its default and that disabling it blocks new admission

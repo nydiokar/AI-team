@@ -1,5 +1,192 @@
 # Dependency upgrade report
 
+## uv dependency modernization candidate — 2026-12-16
+
+**State:** implementation is on branch `feat/uv-dependency-modernization`; it is not
+merged or deployed. Python support remains `>=3.12`. System `python` is 3.11.2;
+the prepared worker runtime is Python 3.12.16; uv is 0.13.16. The prepared runtime
+had 0.2.182 Claude Agent SDK, FastAPI 0.163.1, Pydantic 2.14.3, Starlette 1.10.0,
+SSE-Starlette 3.7.0, Uvicorn 0.54.0, cryptography 50.0.2, Ruff 0.17.5, Black
+26.10.1, mypy 2.4.1, pytest-xdist 3.8.0, python-multipart 0.0.33, PyYAML 6.0.3,
+watchdog 7.1.0, and otherwise matched the former constraint snapshot. This is
+installed-environment drift from the new candidate, not a Python compatibility
+restriction. `uv.lock` records the full 84-package graph; `uv tree --locked`
+shows direct, optional and transitive ownership.
+
+The former `constraints.txt` contained 83 exact pins. It froze the November 15
+closure and was consumed by historical CI/Docker instructions and old operator
+briefs. Current CI, Docker, scripts and active operator guidance now use the lock.
+The file is retired. Remaining references are dated operational evidence and
+completed reports/briefs, retained without rewriting their historical commands.
+There are no native uv constraints or package upper bounds.
+
+### Dependency modernization report
+
+| Package | Previous version | Latest stable | Final resolved version | Reason for stale version | Verification result |
+|---|---:|---:|---:|---|---|
+| FastAPI | 0.163.1 | 0.168.1 | 0.168.1 | Exact November closure; newer releases add lifespan/dependency forms and fix OpenTelemetry logging. | API auth 1 passed, gateway health/startup 1 passed, API stream 7 passed. [Release notes](https://fastapi.tiangolo.com/release-notes/) |
+| Starlette | 1.10.0 | 1.10.0 | 1.10.0 | Current; latest compatible, no stale pin. | SSE suite: 2 passed (loopback allowed). |
+| sse-starlette | 3.7.0 | 4.0.1 | 4.0.1 | Transitive SDK/MCP dependency was held by the old lock. | SSE disconnect/reconnect: 2 passed (loopback allowed). |
+| Uvicorn | 0.54.0 | 0.58.0 | 0.58.0 | Exact November lock; no project upper bound. | Lock resolved; container target syntax checks passed. |
+| Pydantic | 2.14.3 | 2.14.4 | 2.14.4 | Exact November lock; latest compatible patch. | Lock resolved; API, Telegram and MCP typed models installed. |
+| python-multipart | 0.0.33 | 0.0.34 | 0.0.34 | Exact November lock; no documented compatibility restriction. | Lock resolved. |
+| Claude Agent SDK | 0.2.182 | 0.2.197 (PyPI) | 0.2.197 | A consciously frozen SDK closure; no repository version ceiling. The SDK's 0.2.194 notes address disconnect resource errors; 0.2.197 was newly published on PyPI on the audit date and has no corresponding GitHub release notes yet. | SDK suite: 9 passed, including actual bundled CLI lifecycle and application protocol-peer teardown after fixing session cleanup. [Upstream releases](https://github.com/anthropics/claude-agent-sdk-python/releases) |
+| cryptography | 50.0.2 | 51.0.1 | 51.0.1 | Transitive exact pin; 51.0.1 fixes two 51.0.0 Fernet regressions. | Lock resolved; audit found no known vulnerability. [Changelog](https://cryptography.io/en/51.0.1/changelog/) |
+| watchdog | 7.1.0 | 7.1.1 | 7.1.1 | Exact November lock; patch release available. | Linux watcher tests passed (4 cases). |
+| PyYAML | 6.0.3 | 6.0.5 | 6.0.5 | Exact November lock; patch releases available. | Lock resolved; container/dispatch static tests passed. |
+| Ruff | 0.17.5 | 0.17.7 | 0.17.7 | Old direct floor and lock. | Present in development profile; lint not run. |
+| Black | 26.10.1 | 26.12.0 | 26.12.0 | Old direct floor and lock. | Present in development profile; formatter not run. |
+| Mypy | 2.4.1 | 2.5.0 | 2.5.0 | Old direct floor and lock. | Present in development profile; type check not run. |
+| pytest-xdist | 3.8.0 | 3.9.0 | 3.9.0 | Old direct floor and lock. | Present in development profile; targeted tests run without parallel mode. |
+| pandas | 3.1.1 | 3.1.2 | 3.1.2 | Used by the dispatch Parquet query view; promoted to required runtime dependency by operator request. | Profile sync and dispatch Parquet round-trip verified. |
+| PyArrow | 26.0.1 | 26.0.1 | 26.0.1 | Provides Pandas Parquet I/O; promoted to required runtime dependency by operator request. | Profile sync and dispatch Parquet round-trip verified. |
+| pywebpush | 2.5.0 | 2.5.0 | 2.5.0 | Web Push transport was previously optional; promoted to required runtime dependency by operator request. | Local encrypted/signed relay tests verified; no external push sent. |
+| Ollama | 0.6.3 | 0.6.5 | 0.6.5 (llama extra) | Active legacy LLAMA backend helper, but not a mandatory default capability. | Explicit llama profile contains it; ordinary profiles omit it. |
+| python-telegram-bot | 22.8 | 22.8 | 22.8 (telegram extra) | Current; no stale version. Telegram remains a required capability through the controller/CI profile. | Controller/CI package present; ContextTypes and bot command registration tests passed (2). |
+| AnyIO / HTTPX / psutil / python-dotenv | 4.16.0 / 0.28.1 / 7.2.2 / 1.2.4 | Same | Same | Already at latest resolved versions in the former closure. | Current versions lock unchanged. |
+
+The full resolver upgrade also advanced the MCP-owned HTTP stack (`httpx2` and
+`httpcore2` 2.16.0 → 2.18.1), OpenTelemetry API 1.45.2 → 1.46.1, uvloop
+0.23.0 → 0.24.0, packaging 26.3 → 26.4 and related leaves. MCP remains 2.3.0.
+FastAPI 0.168.0 adds context-manager dependencies and 0.168.1 updates its agent
+upgrade guide; no new lifecycle or request feature was enabled. Cryptography 51.0.0
+updates Linux wheels to OpenSSL 4.1.1 and 51.0.1 fixes iterable/key parsing
+regressions. The selected uv 0.13.16 release is pinned in CI, Docker and project
+metadata. Setuptools 84.2.1 is the current stable PEP 517 build backend; its exact
+pin remains in `build-system.requires`, while the unnecessary direct `wheel` pin
+was removed. [Setuptools history](https://setuptools.pypa.io/en/latest/history.html)
+
+### Dependency removal and optional ownership
+
+No package distributions were removed in this follow-up. The previously optional
+`push` and `dispatch` extras were promoted to the required dependency list;
+Ollama remains optional in `llama`.
+
+| Package | Dependency source | Consumer | Disposition | Reason |
+|---|---|---|---|---|
+| NumPy | Transitive dependency of Pandas | Dispatch Parquet query view | Required transitively in every standard profile | Operator requested dispatch's data stack in mandatory runtime dependencies. |
+| Pandas | Direct runtime dependency | `scripts/dispatch/dispatch_state.py` Parquet query view | Required in every standard profile | Operator requested the dispatch dependency in the ordinary environment. |
+| PyArrow | Direct runtime dependency | Same Parquet query view | Required in every standard profile | Provides Parquet storage support for the dispatch projection. |
+| pywebpush | Direct runtime dependency | `src/services/push_service.py` | Required in every standard profile | Operator requested Web Push to be part of mandatory dependencies. |
+| Ollama | Direct optional dependency | `src/bridges/llama_mediator.py` legacy LLAMA adapter | Remains isolated in `llama` extra | Functioning legacy backend retained; not requested as mandatory. |
+
+The operator then requested that Web Push and the dispatch Parquet stack be
+mandatory. Their declarations now live in `[project].dependencies`; the `push`
+and `dispatch` extras were removed. All ordinary dev, CI, controller, and worker
+profiles therefore install pywebpush, Pandas, PyArrow, and transitive NumPy. Ollama
+remains optional. Telegram remains a controller/CI extra.
+
+### Repository change inventory
+
+| File(s) | Change | Justification | Verification |
+|---|---|---|---|
+| `pyproject.toml`, `uv.lock`, deleted `constraints.txt` | Standard dependency groups, optional llama/Telegram extras, required Web Push/dispatch dependencies, current tested floors, exact uv/build pins and lock. | One source of direct requirements and one reproducible runtime resolution. | `uv lock --check`; isolated profile syncs; `uv audit --locked`. |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml` | Pinned uv setup, locked CI profile; weekly uv, Actions, Docker and web npm updates with bounded PRs and separate critical runtime updates. | Automated, reviewable updates that remain subject to normal CI. | YAML parsed; updated isolated CI profile sync passed; PR CI rerun pending. |
+| `.dockerignore`, `Dockerfile`, `compose.yaml`, `deploy/compose.worker.yaml` | Allowlisted `uv.lock`, pinned uv image stage, locked build installs, controller/worker/test profile separation. | Keep the lock in the build context, resolve dependencies only at image build time, and retain service-entrypoint interpreter calls. | Isolated Python profile syncs passed after expansion; updated CI Docker build is pending. |
+| `.claude/hooks/pytest_guard.py`, `tests/test_pytest_guard.py`, `tests/test_container_acceptance.py` | Guard recognizes uv and shell-wrapped pytest; static assertions for lock/profile boundaries and no all-extras CI. | Preserve test-cost controls across the new command form. | 23 targeted tests passed. |
+| `AGENTS.md`, `CLAUDE.md`, `.ai/CONTEXT.md`, `.ai/dispatch/CLAUDE.md`, `.ai/repo_lifecycle.yaml` | Current execution guidance, lifecycle branch record and test commands use uv. | Keep active operator and agent workflows aligned. | Targeted guard tests; command audit. Historical evidence retained. |
+| `README.md`, `docs/README.md`, `docs/QUICK_START.md`, `docs/api/README.md`, `docs/autonomous-agent-system/VERIFICATION.md`, current deployment/worker/harness docs | Locked install/run examples, profiles, uv add workflows and retained startup boundaries. | Update current human workflows without rewriting archived evidence. | Command inventory; profiles reproduced in `/tmp`. |
+| `agents/skills/{deploying-the-gateway,engineering-code-review,managing-dispatch-jobs,orienting-on-project-state,reviewing-worker-deliveries,running-targeted-tests,shipping-prs}` and selector script/evals | Active agent command examples and generated targeted-test commands use uv. | Prevent generated instructions from restoring legacy invocation. | Targeted test selector source reviewed; pytest guard tests passed. |
+| `scripts/dispatch/dispatch_state.py`, `scripts/gen_vapid_keys.py`, `scripts/api_docs/generate_api_docs.py`, `src/backends/claude_driver.py`, `src/control/agent_sender.py`, `src/mcp_launchers.py` | Current self-serve install/run hints use uv; SDK loop close awaits its reader, reaps child processes on its owner loop and shuts down its executor; sender skips thread creation when no capability is provisioned. | Remove stale setup commands and make SDK cleanup deterministic and bounded. | SDK app teardown and MCP bridge suites pass and exit normally. |
+
+### Execution profiles
+
+```bash
+# Development and tests (standard default groups)
+uv sync --locked
+
+# Add direct dependencies and development tools
+uv add <package>
+uv add --dev <package>
+
+# CI (default dev/test groups plus Telegram; push and dispatch are required runtime deps)
+uv sync --locked --extra telegram
+
+# Controller image/profile
+uv sync --locked --no-default-groups --extra telegram
+
+# Worker image/profile (required runtime dependencies)
+uv sync --locked --no-default-groups
+
+# Optional legacy Ollama/LLAMA adapter
+uv sync --locked --no-default-groups --extra llama
+
+# Local command without dependency resolution at service launch
+uv run --locked --no-sync python main.py
+```
+
+Every profile includes Web Push and the dispatch Parquet dependency stack. For
+focused tests use `uv run --locked pytest <explicit test files> --tb=short`;
+the development/test groups are default. Docker uses `uv sync --locked` only at
+image build time. PM2, health checks and container entrypoints keep direct
+interpreter commands against the already-prepared runtime.
+
+### Remaining constraints
+
+- `requires-python = ">=3.12"` preserves the supported Python 3.12 minimum; no
+  dependency migration requires changing it.
+- `uv==0.13.16` is deliberately exact in project metadata, CI setup and Docker
+  image to make lock and command semantics consistent.
+- `setuptools==84.2.1` is an exact PEP 517 build-backend requirement because
+  `uv.lock` resolves project dependencies, not isolated build-system requirements.
+- Runtime/dev/test/optional package declarations use lower bounds at the tested
+  resolved versions. There are no upper bounds, native uv constraint files or
+  override rules. The lower bounds are retained as the minimum versions tested
+  by this candidate, not as compatibility ceilings.
+
+### Dependabot and operator settings
+
+`.github/dependabot.yml` schedules weekly Python/uv, GitHub Actions, Docker and
+`web/` npm checks, groups non-critical patch/minor updates, leaves major and listed
+critical runtime updates individually reviewable, and caps open PRs. It configures
+no auto-merge or deployment. Repository administrators must enable the dependency
+graph and Dependabot alerts/security updates in GitHub repository settings; those
+security-alert and security-update switches cannot be activated by this file.
+Every update PR remains subject to existing required CI checks.
+
+### Historical and intentional exceptions
+
+Old `.venv/bin/pip`, `pip install -c constraints.txt`, bare `pytest`, and direct
+Python commands in completed dispatch briefs, dated `.ai/CONTEXT.md` sections,
+archived audit reports and benchmark evidence are historical records and remain
+verbatim. Current execution guidance and dynamic command generators use uv.
+Direct interpreter invocation in `ecosystem.config.js`, health probes, Docker
+entrypoints and worker runtime commands is intentional: those run against a
+prepared environment and must not install or resolve dependencies at startup.
+The experimental worker Compose file remains a separate worker profile and does
+not alter controller deployment.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Lock validation | `uv lock --check` passes after final lock regeneration. |
+| Profiles | Development, CI, controller, worker, and llama synced from the updated lock in isolated `/tmp` environments. All now include Web Push and the dispatch data stack; Ollama appears only in llama. |
+| Audit | `uv audit --locked`: no known vulnerabilities or adverse statuses in 83 audited packages (uv reports the audit command as experimental). |
+| Guard and container static contracts | 23 passed, including `.dockerignore` lockfile coverage. |
+| Optional dependency and SSE tests | 5 passed with loopback socket permission. |
+| Mandatory dispatch/Web Push and profile assertions | 22 passed after promotion, including dispatch Parquet round-trip and encrypted/signed Web Push through a local relay. |
+| Linux watcher and WebSocket fragment tests | 6 passed with loopback socket permission. |
+| MCP stdio and SDK MCP bridge contracts | 5 passed; pytest exited normally. |
+| Claude Agent SDK contracts | Full SDK suite passed 9 on 0.2.197 earlier, including real bundled CLI initialize/interrupt/close without a prompt, deterministic subprocess protocol, and application session teardown. Final focused rerun of the application protocol-peer teardown passed. A later combined rerun hit the SDK's 20-second connect timeout in the bundled CLI handshake test; this remains an intermittent verification limitation. |
+| API auth/health/stream and Telegram command integration | 11 passed across individual targeted runs. A broader combined startup/Telegram batch was interrupted after 60 seconds and has no result. |
+| Initial PR CI (before Web Push/dispatch promotion) | Failed because the dev profile lacked `pandas`/`tzdata`, breaking the dispatch import and two zoneinfo tests; the Docker test image lacked `http_ece` after optional push dependencies were pruned during its lock sync. Promoting pywebpush, Pandas, and PyArrow to required dependencies addresses those missing profile dependencies. Updated CI is pending. |
+| Docker | Before the profile change, Buildx built `python-tests` and `worker-agents` targets into cache and `--check` passed for all targets. Updated CI Docker build is pending; no containers or live services were started here. |
+
+The initial SDK session teardown failure was an adapter lifecycle defect, not an
+SDK compatibility regression: `_reader_task` was cancelled without being awaited,
+the bounded child-tree cleanup was delegated to the loop's default executor, and
+the loop closed without shutting that executor down. Cleanup now awaits the
+reader, performs bounded process reaping on its dedicated session loop, and shuts
+down the executor on loop exit. The sender bridge also avoided creating an
+executor thread for an absent capability. The application teardown regression
+passes on repeat; a subsequent combined SDK rerun timed out only in the separate
+bundled CLI handshake, after it had passed in the full SDK suite.
+
+No live service was restarted or deployed. No PR is merged. **Verdict: READY FOR
+REVIEW.** Independent review remains required before merge, as specified by the
+task.
+
 ## Current migration review — 2026-11-15
 
 This section supersedes the **2026-11-06 historical audit below**. PR #286 contains

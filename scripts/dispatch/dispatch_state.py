@@ -44,10 +44,8 @@ from pathlib import Path
 
 import yaml
 
-# R1 (AI-Team port): the parquet query view needs pandas+pyarrow, which are NOT in this
-# Raspberry-Pi .venv (KISS/YAGNI + grep-first ethos — see AGENT_51 packet). Degrade to
-# markdown-view-only instead of crashing when they are absent. The .parquet query view is
-# explicitly deferred; the _DISPATCH_STATE.md eyeball table + --audit remain fully live.
+# The standard uv project environment includes pandas+pyarrow for the Parquet query view.
+# Retain a graceful Markdown-only fallback for intentionally trimmed/custom environments.
 try:
     import pandas as pd  # noqa: F401
     _HAVE_PANDAS = True
@@ -466,7 +464,7 @@ def new_job(job_id: str) -> None:
     )
     path.write_text(body, encoding="utf-8")
     print(f"created {path.name} (status: ready, created_at stamped now).")
-    print("  → fill the brief, then work it. When done: .venv/bin/python scripts/dispatch/dispatch_state.py --set "
+    print("  → fill the brief, then work it. When done: uv run --locked python scripts/dispatch/dispatch_state.py --set "
           f"{job_id} status done  (and add evidence: paths).")
 
 
@@ -524,7 +522,7 @@ def repo_lifecycle_hint() -> None:
     unique = [e["name"] for e in entries if e.get("status") in {"unique", "review"}]
     if clean:
         print("repo lifecycle: safe to clean: " + ", ".join(clean)
-              + " → .venv/bin/python scripts/repo_lifecycle.py --apply")
+              + " → uv run --locked python scripts/repo_lifecycle.py --apply")
     if unique:
         print("repo lifecycle: classify (owner/retention): " + ", ".join(unique))
 
@@ -548,8 +546,8 @@ def stop_hook() -> int:
         fix = {
             "MISSING_STATE": f"restore the canonical yaml state block in {j.file}; --set requires an existing block",
             "CLAIMED_DONE_NO_PROOF": f"add real evidence: paths in {j.file}, or set status back",
-            "BAD_STATUS": f".venv/bin/python scripts/dispatch/dispatch_state.py --set {j.job_id} status ready|active|blocked|done|dead",
-            "READY_TO_UNBLOCK": f"review then run: python scripts/dispatch/dispatch_state.py --resolve-blocks",
+            "BAD_STATUS": f"uv run --locked python scripts/dispatch/dispatch_state.py --set {j.job_id} status ready|active|blocked|done|dead",
+            "READY_TO_UNBLOCK": f"review then run: uv run --locked python scripts/dispatch/dispatch_state.py --resolve-blocks",
         }.get(f, f"review {j.file} — {f}")
         print(f"    {f:22} {j.job_id:34} → {fix}")
     return 0

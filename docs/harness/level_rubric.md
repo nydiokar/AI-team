@@ -61,8 +61,9 @@ not talk yourself down a level.
   locked-but-imperfect packet beats an infinite review spiral. Unresolved findings
   become explicit `## SCOPE OUT` items or logged risks — never silently dropped.
 - **No stage may invoke a paid CLI to "verify"** (Test Cost Guard). Use targeted
-  `pytest`, `--collect-only`, import smoke, `tsc -b`, `curl /health`. Real e2e is
-  OpenCode-only (`AI_TEAM_ALLOW_OPENCODE_E2E=1 pytest --run-e2e`).
+  `uv run --locked pytest <targets>`, `--collect-only`, import smoke, `tsc -b`,
+  `curl /health`. Real e2e is operator-only
+  (`AI_TEAM_ALLOW_OPENCODE_E2E=1 uv run --locked pytest <targets> --run-e2e`).
 
 ---
 

@@ -163,11 +163,11 @@ No live activation, production setting mutation or restart occurs in A113.
 ## Proof, challenge cases and limits
 
 Run from a checkout with the repo's normal **Python 3.12+** `.venv` dev setup (current
-`pyproject.toml`, `constraints.txt` and `docs/README.md`). Do not reuse a live Python 3.11
+`pyproject.toml`, `uv.lock` and `docs/README.md`). Do not reuse a live Python 3.11
 worker venv or upgrade it to run these tests:
 
 ```bash
-.venv/bin/pytest tests/test_consequential_decision_prototype.py --tb=short
+uv run --locked pytest tests/test_consequential_decision_prototype.py --tb=short
 ```
 
 The existing `python-tests` Docker target is an alternative isolated setup. Build it using

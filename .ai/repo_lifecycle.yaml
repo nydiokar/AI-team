@@ -1,7 +1,7 @@
 # Repository lifecycle registry — owner, purpose and retention for long-lived resources.
-# Audit:  .venv/bin/python scripts/repo_lifecycle.py
-# Clean:  .venv/bin/python scripts/repo_lifecycle.py --apply   (provably redundant only)
-# Gate:   .venv/bin/python scripts/repo_lifecycle.py --check   (fails if cleanup is pending)
+# Audit:  uv run --locked python scripts/repo_lifecycle.py
+# Clean:  uv run --locked python scripts/repo_lifecycle.py --apply   (provably redundant only)
+# Gate:   uv run --locked python scripts/repo_lifecycle.py --check   (fails if cleanup is pending)
 #
 # Unregistered resources are classified from git state. Unique ones are reported as
 # `unique` / `review` and never removed automatically. Add an entry only for resources
@@ -11,6 +11,10 @@ branches:
   main:
     owner: integration
     purpose: "Primary integration branch; docs-only commits land here directly."
+    status: active
+  feat/uv-dependency-modernization:
+    owner: integration
+    purpose: "Modernize Python dependency management, locked execution profiles, and dependency automation."
     status: active
   feat/security-per-node-credentials:
     owner: AGENT_71_MESH_PER_NODE_CREDENTIALS

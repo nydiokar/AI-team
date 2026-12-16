@@ -13,6 +13,7 @@ docs/WORKER_CONTAINER_ACCEPTANCE.md. Nothing here claims those were run.
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ COMPOSE_WORKER = REPO / "deploy" / "compose.worker.yaml"
 ENTRYPOINT = REPO / "deploy" / "docker-entrypoint.sh"
 HARNESS = REPO / "scripts" / "container_acceptance.sh"
 PYPROJECT = REPO / "pyproject.toml"
-CONSTRAINTS = REPO / "constraints.txt"
+UV_LOCK = REPO / "uv.lock"
+CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
+DOCKERIGNORE = REPO / ".dockerignore"
 
 
 @pytest.fixture(scope="module")
@@ -108,30 +111,24 @@ def test_requested_versions_recorded_in_env(dockerfile: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# Single dependency authority: pyproject + constraints. No second authority,
+# Single dependency authority: pyproject + uv.lock. No second authority,
 # no runtime pip-install of a runtime into a running container.
 # --------------------------------------------------------------------------
-def test_python_deps_come_from_pyproject_with_constraints(dockerfile: str) -> None:
-    # The invariant is "deps come from pyproject + constraints", not a fixed literal.
-    # Third-party deps install from the requirement list derived from pyproject's
-    # [project] table (so src/ edits keep that layer cached), under the constraints
-    # lock; the project itself then installs with --no-deps.
-    assert re.search(r'tomllib\.load\(open\("pyproject\.toml"', dockerfile), (
-        "the python requirement list must be derived from pyproject.toml"
-    )
-    assert re.search(r'pip install -c \S*constraints\.txt -r \S*requirements\.txt', dockerfile), (
-        "python deps must install from the pyproject-derived list under constraints.txt"
-    )
-    assert "pip install --no-deps ." in dockerfile, (
-        "the project must install from pyproject without re-resolving deps"
-    )
+def test_python_deps_install_from_locked_uv_project(dockerfile: str) -> None:
+    assert "COPY pyproject.toml uv.lock ./" in dockerfile
+    assert "uv sync --locked --no-install-project --no-default-groups" in dockerfile
+    assert "uv sync --locked --no-default-groups --no-editable" in dockerfile
+    assert "ghcr.io/astral-sh/uv:0.13.16 AS uv-bin" in dockerfile
+    dockerignore = DOCKERIGNORE.read_text().splitlines()
+    assert "!uv.lock" in dockerignore
+    assert "!constraints.txt" not in dockerignore
 
 
-def test_no_second_dependency_authority_file() -> None:
-    """No requirements.txt masquerading as a parallel dependency authority."""
+def test_no_redundant_dependency_manifests() -> None:
     assert not (REPO / "requirements.txt").exists(), (
-        "requirements.txt would be a second dependency authority; use pyproject/constraints"
+        "requirements.txt would duplicate the pyproject/uv.lock dependency authority"
     )
+    assert not (REPO / "constraints.txt").exists()
 
 
 def test_no_runtime_pip_install_of_a_runtime(dockerfile: str) -> None:
@@ -139,15 +136,34 @@ def test_no_runtime_pip_install_of_a_runtime(dockerfile: str) -> None:
     pip/npm-installed into a *running* container. All install RUNs live in the
     build stages above the ENTRYPOINT/CMD, never in the entrypoint script."""
     entry = ENTRYPOINT.read_text()
-    assert "pip install" not in entry and "npm install" not in entry, (
+    assert "uv sync" not in entry and "pip install" not in entry and "npm install" not in entry, (
         "the entrypoint must not install anything at container start"
     )
 
 
-def test_pyproject_and_constraints_present() -> None:
-    assert PYPROJECT.exists() and CONSTRAINTS.exists()
-    # constraints pins the exact stack the prod venv runs.
-    assert "claude-agent-sdk==" in CONSTRAINTS.read_text()
+def test_pyproject_and_lock_present() -> None:
+    assert PYPROJECT.exists() and UV_LOCK.exists()
+    assert "name = \"claude-agent-sdk\"" in UV_LOCK.read_text()
+
+
+def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text())
+    dependencies = pyproject["project"]["dependencies"]
+    optional = pyproject["project"]["optional-dependencies"]
+    assert "ollama" in optional["llama"][0]
+    dependency_names = {str(requirement).split(">", 1)[0].split("[", 1)[0] for requirement in dependencies}
+    assert {"pywebpush", "pandas", "pyarrow"} <= dependency_names
+    assert "push" not in optional and "dispatch" not in optional
+    assert "ollama" not in dependency_names
+    assert "FROM runtime AS worker-agents" in dockerfile
+    assert "FROM runtime AS controller" in dockerfile
+
+
+def test_ci_profile_uses_required_push_dispatch_and_excludes_only_ollama() -> None:
+    ci = CI_WORKFLOW.read_text()
+    assert "uv sync --locked --extra telegram" in ci
+    assert "--extra push" not in ci and "--extra dispatch" not in ci and "--extra llama" not in ci
+    assert "--all-extras" not in ci and "--all-groups" not in ci
 
 
 # --------------------------------------------------------------------------

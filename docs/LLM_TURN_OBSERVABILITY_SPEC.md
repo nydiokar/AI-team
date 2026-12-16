@@ -47,7 +47,7 @@ Validation currently passes:
 Re-run the focused gate with:
 
 ```bash
-.venv/bin/pytest -q \
+uv run --locked pytest -q \
   tests/test_telemetry_*.py \
   tests/test_dashboard.py \
   tests/test_backend_call.py \

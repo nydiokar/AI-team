@@ -121,7 +121,7 @@ Quota windows are shown in the System tab, directly after backend token-usage ca
 - Status-line capture (`scripts/claude_statusline_capture.py`, `CLAUDE_STATUS_LINE_JSON_PATH`) is **not** a
   quota source. It exists only to render the operator's terminal status line, and the coordinator never
   reads its output. The script owns a sync check for the user-scope Claude Code `statusLine` setting:
-  `.venv/bin/python scripts/claude_statusline_capture.py --check-statusline-settings` fails on drift, and
+  `uv run --locked --no-sync python scripts/claude_statusline_capture.py --check-statusline-settings` fails on drift, and
   `--sync-statusline-settings` repairs it idempotently.
 - The adapter reports `authoritative` only when both `utilization` and `resets_at` are present for a bucket.
   Missing or empty `rate_limits` becomes an explicit unavailable snapshot.
@@ -134,6 +134,6 @@ Quota windows are shown in the System tab, directly after backend token-usage ca
 Commands used for this implementation pass:
 
 ```bash
-.venv/bin/pytest tests/test_quota_window_coordinator.py tests/test_control_api.py -q
-.venv/bin/python -m py_compile src/services/quota_window_coordinator.py src/services/quota_digest.py src/services/notification_service.py src/control/control_api.py src/orchestrator.py config/settings.py scripts/claude_statusline_capture.py
+uv run --locked pytest tests/test_quota_window_coordinator.py tests/test_control_api.py -q
+uv run --locked --no-sync python -m py_compile src/services/quota_window_coordinator.py src/services/quota_digest.py src/services/notification_service.py src/control/control_api.py src/orchestrator.py config/settings.py scripts/claude_statusline_capture.py
 ```

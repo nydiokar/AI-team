@@ -78,7 +78,7 @@ a rolled-back deploy gets no `deploy/` tag. Report: SHA deployed, migrations app
 Before asking about or executing a worker restart, inspect what it is doing:
 
 ```bash
-.venv/bin/python scripts/worker_context.py <exact-node-id>
+uv run --locked --no-sync python scripts/worker_context.py <exact-node-id>
 ```
 
 This read-only probe selects fields from authenticated `/api/nodes` and local PM2/process ancestry.

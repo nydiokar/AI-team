@@ -14,40 +14,35 @@ RUN --mount=type=cache,id=ai-team-pnpm,target=/pnpm/store \
 COPY web/ ./
 RUN pnpm build
 
-# Third-party Python deps must be keyed on the dependency declaration only, not on
-# the whole pyproject.toml (version/tool/script edits) or on src/. Reduce it to the
-# runtime requirement list; an unchanged list keeps the pip layer cached.
-FROM ${PYTHON_IMAGE} AS python-requirements
-WORKDIR /spec
-COPY pyproject.toml ./
-RUN python -c 'import tomllib; p = tomllib.load(open("pyproject.toml", "rb"))["project"]; print("\n".join(p["dependencies"] + p["optional-dependencies"]["push"]))' > requirements.txt
+# Python dependencies are keyed only by the project metadata and lockfile, so
+# source edits reuse the dependency layer.
+FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-bin
 
 FROM ${PYTHON_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH=/opt/venv/bin:$PATH
+    PATH=/opt/venv/bin:$PATH \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy \
+    UV_NO_DEFAULT_GROUPS=1
 WORKDIR /app
+COPY --from=uv-bin /uv /uvx /bin/
 RUN apt-get update \
     && apt-get install --no-install-recommends -y git tini \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m venv /opt/venv \
     && groupadd --gid 10001 ai-team \
     && useradd --uid 10001 --gid ai-team --home-dir /app --shell /usr/sbin/nologin ai-team \
     && mkdir -p state logs tasks results summaries \
     && chown ai-team:ai-team /app state logs tasks results summaries
-RUN --mount=type=cache,id=ai-team-pip,target=/root/.cache/pip \
-    --mount=type=bind,from=python-requirements,source=/spec/requirements.txt,target=/tmp/requirements.txt \
-    --mount=type=bind,source=constraints.txt,target=/tmp/constraints.txt \
-    pip install --upgrade pip setuptools wheel -c /tmp/constraints.txt \
-    && pip install -c /tmp/constraints.txt -r /tmp/requirements.txt
-COPY --chown=ai-team:ai-team pyproject.toml constraints.txt __init__.py ./
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
+    uv sync --locked --no-install-project --no-default-groups
+COPY --chown=ai-team:ai-team pyproject.toml uv.lock __init__.py ./
 COPY --chown=ai-team:ai-team docs/README.md ./docs/README.md
 COPY --chown=ai-team:ai-team src/ ./src/
 COPY --chown=ai-team:ai-team config/ ./config/
-# Project only (console scripts + package copy); deps are already installed above.
-RUN --mount=type=cache,id=ai-team-pip,target=/root/.cache/pip \
-    pip install --no-deps . \
-    && rm -rf build ai_task_orchestrator.egg-info
+RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
+    uv sync --locked --no-default-groups --no-editable
 COPY --chown=ai-team:ai-team main.py server_main.py worker_main.py ./
 COPY --chown=ai-team:ai-team scripts/ ./scripts/
 COPY --chmod=755 deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint
@@ -59,17 +54,22 @@ ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
 CMD ["python", "main.py"]
 
+# The controller owns Telegram. Web Push and the dispatch Parquet projection are
+# required runtime dependencies and are present in both controller and worker images.
+FROM runtime AS controller
+RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
+    uv sync --locked --no-default-groups --extra telegram --no-editable
+
 # Optional verification image. Run with a checkout mounted at /workspace and
 # --network none: loopback integration works without access to paid APIs or hosts.
 # It is never selected by the production Compose targets.
-FROM runtime AS python-tests
+FROM controller AS python-tests
 RUN apt-get update \
     && apt-get install --no-install-recommends -y sqlite3 zstd \
     && rm -rf /var/lib/apt/lists/*
-RUN --mount=type=cache,id=ai-team-pip,target=/root/.cache/pip \
-    pip install --upgrade pip setuptools wheel -c constraints.txt \
-    && pip install -e ".[dev,test,telegram,push,dispatch,llama]" -c constraints.txt \
-    && pip check
+RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
+    uv sync --locked --group dev --group test --no-default-groups \
+    && uv pip check
 ENV AI_TEAM_TEST_MODE=1 AI_TEAM_BLOCK_LIVE_CLI=1 MESH_ENABLED=false HOME=/tmp/test-home
 WORKDIR /workspace
 ENTRYPOINT ["python", "-m", "pytest"]

@@ -21,7 +21,7 @@ The fix: register a *stable command name* (``ai-team-mcp-jobs`` /
 appropriate local launcher:
 
   * Linux host + worker container: the ``[project.scripts]`` console entry points
-    below, installed by ``pip install .`` into the venv's ``bin`` (on ``PATH`` in the
+    below, installed by ``uv sync --locked`` into the venv's ``bin`` (on ``PATH`` in the
     container because the Dockerfile puts ``/opt/venv/bin`` first).
   * Windows host: the same console entry points create ``ai-team-mcp-*.exe`` shims on
     ``PATH`` when the package is installed there.

@@ -20,7 +20,7 @@ The app builds with a stub orchestrator: ``build_control_api`` constructs no
 state at import/build time (routes touch the orchestrator only at call time),
 so no DB, network, or live gateway is required. Run from the repo root:
 
-    .venv/bin/python scripts/api_docs/generate_api_docs.py
+    uv run --locked --no-sync python scripts/api_docs/generate_api_docs.py
 
 Response coverage: request bodies are fully modelled (Pydantic), the error
 contract is attached to every operation, and success *response* bodies are now

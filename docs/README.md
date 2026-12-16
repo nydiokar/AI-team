@@ -39,12 +39,11 @@ full process and HTTP surface.
 
 ## Quick start (Linux)
 
-Prerequisites: Python 3.12+, a supported local agent CLI, and pnpm for building
+Prerequisites: Python 3.12+, uv 0.13.16, a supported local agent CLI, and pnpm for building
 the web UI. Telegram is optional.
 
 ```bash
-python3.12 -m venv .venv
-.venv/bin/pip install -e ".[dev,telegram]" -c constraints.txt
+uv sync --locked --extra telegram
 cp .env.example .env
 ```
 
@@ -61,13 +60,13 @@ Build the UI and check the local environment:
 ```bash
 pnpm --dir web install
 pnpm --dir web build
-.venv/bin/python main.py doctor
+uv run --locked python main.py doctor
 ```
 
 Start the gateway, then open `http://127.0.0.1:9003/`:
 
 ```bash
-.venv/bin/python main.py
+uv run --locked --no-sync python main.py
 ```
 
 In a second terminal, use the health endpoint to confirm the running service:
@@ -120,7 +119,7 @@ The product direction and anti-goals live in
 Run only the checks relevant to the area you changed:
 
 ```bash
-.venv/bin/python -m pytest tests/<targeted_test>.py
+uv run --locked pytest tests/<targeted_test>.py
 pnpm --dir web typecheck
 pnpm --dir web test
 pnpm --dir web build
@@ -128,3 +127,20 @@ pnpm --dir web build
 
 Some end-to-end tests can invoke paid agent CLIs. They are opt-in; see
 [the test README](../tests/README_TESTS.md) before running them.
+
+## Python dependency profiles
+
+The Python 3.12 environment is locked by `uv.lock`; use uv 0.13.16.
+
+| Profile | Command |
+| --- | --- |
+| Development (default dev and test groups; includes Web Push and dispatch data stack) | `uv sync --locked` |
+| CI (development/test plus Telegram integration checks) | `uv sync --locked --extra telegram` |
+| Controller | `uv sync --locked --no-default-groups --extra telegram` |
+| Worker | `uv sync --locked --no-default-groups` |
+| Ollama helper feature | `uv sync --locked --no-default-groups --extra llama` |
+
+Use `uv add package` for runtime dependencies, `uv add --dev package` for
+development tooling. Commit the updated
+`pyproject.toml` and `uv.lock` together. Prepared service environments run
+their interpreter directly; service startup does not resolve or install packages.

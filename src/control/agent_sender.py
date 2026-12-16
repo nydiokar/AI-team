@@ -220,7 +220,10 @@ def build_claude_sender_server(slot: SenderSlot) -> Dict[str, Any]:
 
     @tool(SEND_TOOL_NAME, TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA)
     async def _send(args: Dict[str, Any]) -> Dict[str, Any]:
-        outcome = await asyncio.to_thread(send_instruction, slot.token, slot.base_url, args)
+        if slot.token:
+            outcome = await asyncio.to_thread(send_instruction, slot.token, slot.base_url, args)
+        else:
+            outcome = send_instruction(None, slot.base_url, args)
         text = render_outcome(outcome, str(args.get("target_session_id") or ""))
         return {"content": [{"type": "text", "text": text}], "is_error": not outcome.ok}
 

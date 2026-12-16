@@ -81,7 +81,7 @@ One multi-stage `Dockerfile` will provide named build targets:
 1. `web-build`: Node LTS + pinned pnpm, `pnpm install --frozen-lockfile`, then
    `pnpm build`.
 2. `python-base`: pinned Python slim base, production Python dependencies from
-   `constraints.txt`, the application source, and the built UI.
+   the `uv.lock`-resolved dependencies, the application source, and the built UI.
 3. `runtime`: non-root application user, `tini`, Git and only runtime libraries;
    default command is `python main.py`.
 4. Backend targets extend `runtime` only when needed. `worker-codex` adds the

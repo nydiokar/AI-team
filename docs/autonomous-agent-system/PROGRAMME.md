@@ -32,7 +32,7 @@ These are coordination and acceptance gates. Record implementation increments un
 1. **Get current state.** Read #352, this manifest, the current packet, and the linked component/test sections. Run the native dispatch audit. A122 is the initial ready gate. If one gate is active, resume its last published checkpoint. If a gate is blocked, read its recorded condition and keep the first unmet dependency visible. Read the existing parent's receipt before creating a work packet.
 
    ```bash
-   .venv/bin/python scripts/dispatch/dispatch_state.py --audit | rg 'AGENT_(122|123|124|125|126)_'
+   uv run --locked --no-sync python scripts/dispatch/dispatch_state.py --audit | rg 'AGENT_(122|123|124|125|126)_'
    ```
 
    For settled gate rows, read the current packets or the [generated view](../../.ai/dispatch/_DISPATCH_STATE.md). The audit only lists individual open jobs. If all five are done, verify the final receipt and close or read back #352.

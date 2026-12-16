@@ -5,7 +5,7 @@
       "id": 1,
       "name": "turn-queue-admission-change",
       "prompt": "i tweaked the admission logic in src/control/turn_queue.py — what tests should I run to make sure I didn't break anything? give me the exact command",
-      "expected_output": "Targeted pytest over turn_queue tests, direct matches first; never bare/full suite or e2e.",
+      "expected_output": "Targeted uv run --locked pytest over turn_queue tests, direct matches first; never bare/full suite or e2e.",
       "files": [],
       "assertions": [
         "Never proposes bare `pytest`, `pytest tests/`, or the full suite",

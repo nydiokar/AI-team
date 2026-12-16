@@ -29,7 +29,7 @@ migration gets one `feat/<slug>` (or `fix/<slug>`) branch off fresh `origin/main
 branches under either:
 `git fetch -q && git worktree add .worktrees/<slug> -b feat/<slug> origin/main`
 (remove it after merge: `git worktree remove .worktrees/<slug>`, then
-`.venv/bin/python scripts/repo_lifecycle.py --apply`).
+`uv run --locked python scripts/repo_lifecycle.py --apply`).
 
 **2. Stage by path.** `git status --short` first. Other loops and agents work in this tree; their
 edits are not yours to ship. `git add <paths>` explicitly — never `git add -A` / `git add .`
@@ -58,7 +58,7 @@ do not rebase a pushed branch, and `--force` is never used here), re-test, push.
 
 **7. Merge.** `gh pr merge <n> --merge --delete-branch`, then in the main checkout
 `git pull --ff-only`. Confirm: `git log --oneline -1` shows the merge commit.
-Then reconcile resources: `.venv/bin/python scripts/repo_lifecycle.py` reports proven-redundant
+Then reconcile resources: `uv run --locked python scripts/repo_lifecycle.py` reports proven-redundant
 branches/worktrees; `--apply` removes only merged/retired resources and never the primary or
 PM2-loaded checkout. Register any resource that must outlive its task in `.ai/repo_lifecycle.yaml`.
 
