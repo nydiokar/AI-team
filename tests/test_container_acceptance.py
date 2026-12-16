@@ -26,6 +26,7 @@ HARNESS = REPO / "scripts" / "container_acceptance.sh"
 PYPROJECT = REPO / "pyproject.toml"
 UV_LOCK = REPO / "uv.lock"
 CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
+DOCKERIGNORE = REPO / ".dockerignore"
 
 
 @pytest.fixture(scope="module")
@@ -118,6 +119,9 @@ def test_python_deps_install_from_locked_uv_project(dockerfile: str) -> None:
     assert "uv sync --locked --no-install-project --no-default-groups" in dockerfile
     assert "uv sync --locked --no-default-groups --no-editable" in dockerfile
     assert "ghcr.io/astral-sh/uv:0.13.16 AS uv-bin" in dockerfile
+    dockerignore = DOCKERIGNORE.read_text().splitlines()
+    assert "!uv.lock" in dockerignore
+    assert "!constraints.txt" not in dockerignore
 
 
 def test_no_redundant_dependency_manifests() -> None:
