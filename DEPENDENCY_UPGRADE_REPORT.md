@@ -2,8 +2,8 @@
 
 ## uv dependency modernization candidate — 2026-12-16
 
-**State:** implementation is on branch `feat/uv-dependency-modernization`; it is not
-merged or deployed. Python support remains `>=3.12`. System `python` is 3.11.2;
+**State:** PR #353 merged at `fdaacf413c49ca6e38effea8fb75d426499cd36a`;
+no deployment was performed. Python support remains `>=3.12`. System `python` is 3.11.2;
 the prepared worker runtime is Python 3.12.16; uv is 0.13.16. The prepared runtime
 had 0.2.182 Claude Agent SDK, FastAPI 0.163.1, Pydantic 2.14.3, Starlette 1.10.0,
 SSE-Starlette 3.7.0, Uvicorn 0.54.0, cryptography 50.0.2, Ruff 0.17.5, Black
@@ -81,8 +81,8 @@ remains optional. Telegram remains a controller/CI extra.
 | File(s) | Change | Justification | Verification |
 |---|---|---|---|
 | `pyproject.toml`, `uv.lock`, deleted `constraints.txt` | Standard dependency groups, optional llama/Telegram extras, required Web Push/dispatch dependencies, current tested floors, exact uv/build pins and lock. | One source of direct requirements and one reproducible runtime resolution. | `uv lock --check`; isolated profile syncs; `uv audit --locked`. |
-| `.github/workflows/ci.yml`, `.github/dependabot.yml` | Pinned uv setup, locked CI profile; weekly uv, Actions, Docker and web npm updates with bounded PRs and separate critical runtime updates. | Automated, reviewable updates that remain subject to normal CI. | YAML parsed; updated isolated CI profile sync passed; PR CI rerun pending. |
-| `.dockerignore`, `Dockerfile`, `compose.yaml`, `deploy/compose.worker.yaml` | Allowlisted `uv.lock`, pinned uv image stage, locked build installs, controller/worker/test profile separation. | Keep the lock in the build context, resolve dependencies only at image build time, and retain service-entrypoint interpreter calls. | Isolated Python profile syncs passed after expansion; updated CI Docker build is pending. |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml` | Pinned uv setup, locked CI profile; weekly uv, Actions, Docker and web npm updates with bounded PRs and separate critical runtime updates. | Automated, reviewable updates that remain subject to normal CI. | YAML parsed; PR #353 test job passed on final head. |
+| `.dockerignore`, `Dockerfile`, `compose.yaml`, `deploy/compose.worker.yaml` | Allowlisted `uv.lock`, pinned uv image stage, locked build installs, controller/worker/test profile separation. | Keep the lock in the build context, resolve dependencies only at image build time, and retain service-entrypoint interpreter calls. | PR #353 isolated Docker job built and tested the updated `python-tests` and worker images successfully. |
 | `.claude/hooks/pytest_guard.py`, `tests/test_pytest_guard.py`, `tests/test_container_acceptance.py` | Guard recognizes uv and shell-wrapped pytest; static assertions for lock/profile boundaries and no all-extras CI. | Preserve test-cost controls across the new command form. | 23 targeted tests passed. |
 | `AGENTS.md`, `CLAUDE.md`, `.ai/CONTEXT.md`, `.ai/dispatch/CLAUDE.md`, `.ai/repo_lifecycle.yaml` | Current execution guidance, lifecycle branch record and test commands use uv. | Keep active operator and agent workflows aligned. | Targeted guard tests; command audit. Historical evidence retained. |
 | `README.md`, `docs/README.md`, `docs/QUICK_START.md`, `docs/api/README.md`, `docs/autonomous-agent-system/VERIFICATION.md`, current deployment/worker/harness docs | Locked install/run examples, profiles, uv add workflows and retained startup boundaries. | Update current human workflows without rewriting archived evidence. | Command inventory; profiles reproduced in `/tmp`. |
@@ -170,8 +170,9 @@ not alter controller deployment.
 | MCP stdio and SDK MCP bridge contracts | 5 passed; pytest exited normally. |
 | Claude Agent SDK contracts | Full SDK suite passed 9 on 0.2.197 earlier, including real bundled CLI initialize/interrupt/close without a prompt, deterministic subprocess protocol, and application session teardown. Final focused rerun of the application protocol-peer teardown passed. A later combined rerun hit the SDK's 20-second connect timeout in the bundled CLI handshake test; this remains an intermittent verification limitation. |
 | API auth/health/stream and Telegram command integration | 11 passed across individual targeted runs. A broader combined startup/Telegram batch was interrupted after 60 seconds and has no result. |
-| Initial PR CI (before Web Push/dispatch promotion) | Failed because the dev profile lacked `pandas`/`tzdata`, breaking the dispatch import and two zoneinfo tests; the Docker test image lacked `http_ece` after optional push dependencies were pruned during its lock sync. Promoting pywebpush, Pandas, and PyArrow to required dependencies addresses those missing profile dependencies. Updated CI is pending. |
-| Docker | Before the profile change, Buildx built `python-tests` and `worker-agents` targets into cache and `--check` passed for all targets. Updated CI Docker build is pending; no containers or live services were started here. |
+| Initial PR CI (before Web Push/dispatch promotion) | Failed because the dev profile lacked `pandas`/`tzdata`, breaking the dispatch import and two zoneinfo tests; the Docker test image lacked `http_ece` after optional push dependencies were pruned during its lock sync. The final head moves those dependencies into the required runtime list. |
+| Final PR CI | Both required jobs passed on `dd44b610a52f68f356a53c3f1bbbe8c4ed89febf`: the CI test job and isolated Docker job, including the safe test suite, worker image build, and native agent compatibility checks. |
+| Docker | The final CI Docker job built and ran the isolated test image, built the worker image, and passed native agent control/cleanup and local inference compatibility checks. These were ephemeral CI containers; no live service was restarted or deployed. |
 
 The initial SDK session teardown failure was an adapter lifecycle defect, not an
 SDK compatibility regression: `_reader_task` was cancelled without being awaited,
@@ -183,9 +184,8 @@ executor thread for an absent capability. The application teardown regression
 passes on repeat; a subsequent combined SDK rerun timed out only in the separate
 bundled CLI handshake, after it had passed in the full SDK suite.
 
-No live service was restarted or deployed. No PR is merged. **Verdict: READY FOR
-REVIEW.** Independent review remains required before merge, as specified by the
-task.
+No live service was restarted or deployed. **Verdict: VERIFIED AND MERGED.** PR
+#353 was merged after both required CI jobs passed.
 
 ## Current migration review — 2026-11-15
 
