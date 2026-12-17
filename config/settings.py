@@ -2,11 +2,14 @@
 Configuration settings for the AI Task Orchestrator
 """
 
+import logging
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 # Environment variables owned by this process config. When AI_TEAM_ENV_FILE is
 # explicit, that file is authoritative for these keys: commented/deleted keys
@@ -543,9 +546,16 @@ class Config:
             from config.models import validate as _validate_model
 
             return _validate_model(backend, value)
-        except Exception:
-            # If the catalog can't be imported for any reason, don't block startup.
-            return value
+        except (ImportError, AttributeError, TypeError, ValueError) as exc:
+            # Fail closed: an unvalidatable default must not bypass the strict
+            # backend's catalog rejection (config/models.py). Never log the
+            # raw model value — only the backend and the exception type.
+            logger.warning(
+                "event=default_model_validation_unavailable backend=%s err_type=%s",
+                backend,
+                type(exc).__name__,
+            )
+            return None
 
     def _apply_sdk_governor_env(self) -> None:
         """[A53] Parse the persistent-SDK-driver governor knobs (turns + USD budget).

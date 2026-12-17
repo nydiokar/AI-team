@@ -205,6 +205,47 @@ with polling as a backstop, rollback cleanup that preserves the primary
 error, and parser fallbacks for known historical formats. They stay
 visible in the ledger until their behavior is verified in context.
 
+### Recovery and configuration boundaries (issue #364)
+
+The high-risk suppressed failures were resolved by disposition, not by lint
+suppression:
+
+- **Detached-turn reconciliation:** `MeshDB.fail_task` now returns a commit
+  signal (`False` only when a `sqlite3.Error` was swallowed for legacy
+  callers). `TaskOrchestrator._reconcile_stale_busy_sessions_once` checks it:
+  without a commit it leaves the session BUSY, emits `detached_recovery_deferred`
+  as a retry signal and emits no `detached_task_recovered`/reconciled event.
+  `tests/test_mesh_self_awareness.py` covers both the deferred and committed
+  paths.
+- **Managed SQLite writes:** both `_write` and `_managed_write` now preserve the
+  primary error when `ROLLBACK` fails (via `add_note` on the managed path) and
+  drop the poisoned thread-local connection so the next write builds a fresh
+  one. Busy-timeout restoration is logged separately as best-effort cleanup.
+  `tests/test_db_rollback_recovery.py` pins error identity, connection discard
+  and timeout restoration.
+- **Scheduler nudge:** the fire-and-forget `create_task` catch is narrowed to
+  `(ImportError, TypeError, RuntimeError)` with a debug diagnostic. Commit still
+  happens in `_activate_head` before the nudge; polling remains the backstop,
+  and `test_A103_03_nudge_failure_does_not_break_activation` still proves a
+  failed nudge cannot mask the commit.
+- **Authority configuration:** `_validated_default_model` now fails closed
+  (returns `None` → catalog default) when the model catalog is unavailable,
+  instead of passing an unvalidated env value to a strict backend. Diagnostics
+  name only the backend and exception type. `_config_default` in
+  `config/models.py` is narrowed to `ImportError`/`AttributeError`.
+- **Observability:** `RedactFilter.filter` fails closed with a fixed
+  placeholder when redaction raises, and never logs from inside the filter
+  (which would recurse). `emit_event` now labels the failing stage, keeps
+  payload values out of diagnostics, and reports local write/format failure
+  separately from best-effort forwarding. Tests cover redaction failure,
+  stage diagnostics and forwarder failure preserving the local line.
+
+The remaining `settings.py` parser-family entries are intentional fallbacks
+(numeric/bool floors) and raw-string assignments with no failure mode; they
+stay baselined rather than being rewritten for lint alone. Worker recovery
+catches retain their explicit retry signals (spool retention, 404/409-only
+refusals).
+
 | Risk | Remaining work |
 |---|---|
 | High | Watcher process ownership and blocking launch work. [Issue #363](https://github.com/nydiokar/AI-team/issues/363) |

@@ -101,6 +101,54 @@ def test_bracketed_formatter_redacts_secrets_from_exception_text(monkeypatch):
     assert "/bot<REDACTED>/getUpdates" in output
 
 
+def test_redact_filter_fails_closed_when_rendering_raises(monkeypatch):
+    """A redaction failure must withhold the record, not leak raw text, and
+    must not call a logger from inside the filter (that would recurse)."""
+
+    def boom(_value: str) -> str:
+        raise ValueError("format exploded")
+
+    monkeypatch.setattr(observability, "_redact_text", boom)
+    record = logging.LogRecord(
+        "test", logging.INFO, __file__, 1, "WORKER_TOKEN=secret-value", (), None
+    )
+
+    assert observability.RedactFilter().filter(record) is True
+    rendered = record.getMessage()
+    assert "secret-value" not in rendered
+    assert "withheld" in rendered
+
+
+def test_emit_event_reports_stage_without_payload_on_local_failure(monkeypatch, tmp_path, caplog):
+    """Local write/format failure gets a stage diagnostic; payload stays out."""
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    monkeypatch.setattr(observability, "_LOGS_DIR", blocked)
+
+    with caplog.at_level(logging.DEBUG, logger=observability.logger.name):
+        observability.emit_event("alpha", detail="secret-value")
+
+    rendered = [r.getMessage() for r in caplog.records]
+    stages = [msg for msg in rendered if "emit_event_failed" in msg]
+    assert stages and any("stage=local_write" in msg for msg in stages)
+    assert all("secret-value" not in msg for msg in rendered)
+
+
+def test_forwarder_failure_keeps_local_line(monkeypatch, tmp_path):
+    """A broken forwarder cannot lose the local NDJSON line."""
+
+    def broken_forwarder(_event: dict) -> None:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(observability, "_LOGS_DIR", tmp_path)
+    monkeypatch.setattr(observability, "_event_forwarder", broken_forwarder)
+
+    observability.emit_event("alpha", detail="kept")
+    data = observability.read_recent_events()
+    assert [e["event"] for e in data["events"]] == ["alpha"]
+    assert data["events"][0]["detail"] == "kept"
+
+
 def test_init_logging_suppresses_sdk_info_but_preserves_sdk_warnings():
     sdk_logger = logging.getLogger("claude_agent_sdk")
     previous_level = sdk_logger.level

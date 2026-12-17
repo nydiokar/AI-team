@@ -1,5 +1,8 @@
 import asyncio
+import json
+import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -413,3 +416,112 @@ async def test_reconcile_stale_busy_sessions_skips_gateway_active_task(monkeypat
 
     assert await orchestrator._reconcile_stale_busy_sessions_once() == 0
     assert stale.status == SessionStatus.BUSY
+
+
+def _detached_db(tmp_path: Path):
+    """A claimed legacy task whose worker's fresh live state dropped it."""
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    session = _session("detached")
+    db.upsert_session(session)
+    enqueue_pre_cutover(
+        db,
+        task_id=session.last_task_id,
+        session_id=session.session_id,
+        machine_id=session.machine_id,
+        backend="claude",
+        action="resume_session",
+        payload={"task_id": session.last_task_id},
+    )
+    assert claim_pre_cutover(db, session.last_task_id, session.machine_id)
+    db.upsert_node("worker-a", "100.64.0.10", 9001, ["claude"], 2)
+    db.heartbeat_node("worker-a", live_state=json.dumps({"v": 1, "active_tasks": ["other_task"]}))
+    return db, session
+
+
+async def _direct_to_thread(func, *args, **kwargs):
+    return func(*args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_detached_recovery_defers_when_fail_task_did_not_commit(
+    monkeypatch, tmp_path, caplog
+):
+    """A backing-DB failure must not be reported as a recovered task.
+
+    `fail_task` intentionally returns False instead of raising for legacy
+    callers. The reconciliation path checks that signal: with no commit, it
+    leaves the session BUSY, emits no recovery event and logs a retry signal.
+    """
+    db, session = _detached_db(tmp_path)
+
+    saved, events, session_events = [], [], []
+
+    class _Store:
+        def get(self, session_id):
+            return session if session_id == session.session_id else None
+
+        def save(self, s):
+            saved.append(s)
+            db.upsert_session(s)
+
+    monkeypatch.setattr(db, "fail_task", lambda *a, **k: False)
+    monkeypatch.setattr(
+        db,
+        "list_stale_busy_sessions",
+        lambda: [{"session_id": session.session_id, "last_task_id": session.last_task_id}],
+    )
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
+    monkeypatch.setattr("asyncio.to_thread", _direct_to_thread)
+
+    orchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
+    orchestrator.active_tasks = {}
+    orchestrator.session_store = _Store()
+    orchestrator._append_session_event = lambda *a: session_events.append(a)
+    orchestrator._emit_event = lambda *a: events.append(a)
+
+    with caplog.at_level(logging.WARNING):
+        assert await orchestrator._reconcile_stale_busy_sessions_once() == 0
+
+    assert session.status == SessionStatus.BUSY
+    assert saved == [] and session_events == [] and events == []
+    assert any("detached_recovery_deferred" in r.message for r in caplog.records)
+    assert not any("detached_task_recovered" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_detached_recovery_reports_recovered_only_after_commit(monkeypatch, tmp_path, caplog):
+    """Happy path: a committed fail_task still marks the session ERROR."""
+    db, session = _detached_db(tmp_path)
+
+    saved, events, session_events = [], [], []
+
+    class _Store:
+        def get(self, session_id):
+            return session if session_id == session.session_id else None
+
+        def save(self, s):
+            saved.append(s)
+            db.upsert_session(s)
+
+    monkeypatch.setattr(
+        db,
+        "list_stale_busy_sessions",
+        lambda: [{"session_id": session.session_id, "last_task_id": session.last_task_id}],
+    )
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
+    monkeypatch.setattr("asyncio.to_thread", _direct_to_thread)
+
+    orchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
+    orchestrator.active_tasks = {}
+    orchestrator.session_store = _Store()
+    orchestrator._append_session_event = lambda *a: session_events.append(a)
+    orchestrator._emit_event = lambda *a: events.append(a)
+
+    with caplog.at_level(logging.WARNING):
+        assert await orchestrator._reconcile_stale_busy_sessions_once() == 1
+
+    assert db.get_task(session.last_task_id)["status"] == "failed"
+    assert session.status == SessionStatus.ERROR
+    assert saved == [session]
+    assert events and events[0][0] == "stale_busy_session_reconciled"
+    assert any("detached_task_recovered" in r.message for r in caplog.records)

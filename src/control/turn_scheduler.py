@@ -275,8 +275,14 @@ async def run_scheduler_pass(
                     from src.control.node_inspector import _nudge_worker as _nw
 
                     asyncio.create_task(_nw(activated_machine_id, db))
-                except Exception:  # noqa: BLE001 — nudge is best-effort
-                    pass
+                except (ImportError, TypeError, RuntimeError) as exc:
+                    # Commit already happened in _activate_head; polling is the
+                    # backstop. Never let a best-effort nudge mask the commit.
+                    logger.debug(
+                        "event=nudge_fire_and_forget_skipped machine=%s err=%s",
+                        activated_machine_id,
+                        exc,
+                    )
         elif outcome == "stale":
             result.stale += 1
         elif outcome in ("oversize", "blocked"):
