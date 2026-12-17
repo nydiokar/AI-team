@@ -1726,6 +1726,22 @@ class MeshDB:
             self._local.conn = conn
         return conn
 
+    def _discard_broken_conn(self, reason: BaseException) -> None:
+        """Drop a thread-local connection whose ROLLBACK failed.
+
+        Such a connection may still hold an open transaction; reusing it makes
+        the next `BEGIN IMMEDIATE` fail inside a transaction. Clearing the cache
+        forces a fresh connection on the next operation. The primary error is
+        re-raised by the caller; this only records why the connection was dropped.
+        """
+        stale = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if stale is not None:
+            try:
+                stale.close()
+            except sqlite3.Error as exc:
+                logger.debug("event=db_discard_conn_close_failed err=%s", exc)
+
     @contextmanager
     def read_snapshot(self, budget_sec: float = 10.0) -> Generator[None, None, None]:
         """One thread-local read snapshot with a cooperative SQLite VM budget.
@@ -1806,7 +1822,11 @@ class MeshDB:
                 yield conn
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                try:
+                    conn.execute("ROLLBACK;")
+                except sqlite3.Error as rollback_exc:
+                    # Never let cleanup failure replace the primary error.
+                    self._discard_broken_conn(rollback_exc)
                 raise
 
     @contextmanager
@@ -1844,17 +1864,18 @@ class MeshDB:
                 try:
                     yield conn
                     conn.execute("COMMIT;")
-                except BaseException:
+                except BaseException as primary:
                     try:
                         conn.execute("ROLLBACK;")
-                    except Exception:
-                        pass
+                    except sqlite3.Error as rollback_exc:
+                        self._discard_broken_conn(rollback_exc)
+                        primary.add_note(f"managed {op}: ROLLBACK also failed: {rollback_exc}")
                     raise
             finally:
                 try:
                     conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS};")
-                except Exception:
-                    pass
+                except sqlite3.Error as exc:
+                    logger.debug("event=managed_write_timeout_restore_failed op=%s err=%s", op, exc)
         finally:
             self._write_lock.release()
 
@@ -3258,8 +3279,13 @@ class MeshDB:
         status: str = "failed",
         result: dict[str, Any] | None = None,
         artifact_path: str | None = None,
-    ) -> None:
-        """Mark a task as failed. status can be 'failed' or 'failed_node_offline'."""
+    ) -> bool:
+        """Mark a task as failed. status can be 'failed' or 'failed_node_offline'.
+
+        Returns True only when the UPDATE committed. Callers that must not
+        claim recovery before a commit (detached-turn reconciliation) check the
+        return value; the legacy best-effort callers may ignore it.
+        """
         now = _now()
         try:
             with self._write() as conn:
@@ -3281,8 +3307,10 @@ class MeshDB:
                         task_id,
                     ),
                 )
-        except Exception as e:
+            return True
+        except sqlite3.Error as e:
             logger.warning("event=db_fail_task_failed task_id=%s err=%s", task_id, e)
+            return False
 
     # ================================================================== #
     # A82 Stage 2 — STRICT managed (protocol-1) turn helpers.

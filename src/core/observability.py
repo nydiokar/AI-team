@@ -39,6 +39,8 @@ from typing import Any
 
 from src.core.timeutil import now_iso
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # Module state — set once by init_logging()
 # ---------------------------------------------------------------------------
@@ -170,11 +172,16 @@ class RedactFilter(logging.Filter):
         try:
             msg = record.getMessage()
             redacted = _redact_text(msg)
-            if redacted != msg:
-                record.msg = redacted
-                record.args = ()
-        except Exception:
-            pass
+        except (TypeError, ValueError, KeyError, re.error):
+            # Fail closed: never forward an unredacted record to a sink. Do NOT
+            # call a logger from inside a logging.Filter — that re-enters this
+            # same filter (recursion).
+            record.msg = "<redaction failed; message withheld>"
+            record.args = ()
+            return True
+        if redacted != msg:
+            record.msg = redacted
+            record.args = ()
         return True
 
 
@@ -335,6 +342,7 @@ def emit_event(
     All consumers should treat unknown fields as opaque and skip them.
     This shape feeds both Telegram and the future Web UI / event stream.
     """
+    stage = "envelope"
     try:
         ctx = _current_context()
         payload: dict[str, Any] = {
@@ -358,10 +366,13 @@ def emit_event(
             payload.update(fields)
 
         path = _events_path()
+        stage = "mkdir"
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("event=emit_mkdir_failed err_type=%s", type(exc).__name__)
+
+        stage = "local_write"
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
@@ -369,15 +380,23 @@ def emit_event(
 
         # Best-effort out-of-process fan-out (e.g. remote worker → gateway SSE).
         # Guarded separately so a forwarder failure can't lose the local line.
+        stage = "forward"
         fwd = _event_forwarder
         if fwd is not None:
             try:
                 fwd(dict(payload))
-            except Exception:
-                pass
-    except Exception:
-        # Observability must never break the caller.
-        pass
+            except (OSError, TypeError, ValueError, RuntimeError) as exc:
+                logger.debug("event=emit_forward_failed err_type=%s", type(exc).__name__)
+    except (OSError, TypeError, ValueError) as exc:
+        # Observability must never break the caller. The diagnostic names only
+        # the failing stage and exception type — never payload values, which
+        # may carry secrets. exc_info keeps the operator's stack trace.
+        logger.warning(
+            "event=emit_event_failed stage=%s err_type=%s",
+            stage,
+            type(exc).__name__,
+            exc_info=True,
+        )
 
 
 def events_path() -> Path:
