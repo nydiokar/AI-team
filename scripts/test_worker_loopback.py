@@ -134,7 +134,6 @@ def main() -> int:
         # Wait for the worker to register.
         registered = False
         for _ in range(20):
-            nodes = _post("/nodes/heartbeat", {"node_id": NODE_ID}) if False else None
             try:
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{PORT_SERVER}/nodes",

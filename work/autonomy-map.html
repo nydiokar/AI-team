@@ -1,0 +1,74 @@
+<section id="autonomy-map" aria-label="Autonomy capability map">
+  <style>
+    #autonomy-map { display:grid; gap:1rem; color:var(--foreground); }
+    #autonomy-map .stages { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.45rem; }
+    #autonomy-map .stage { padding:.6rem; background:var(--muted); border-radius:.45rem; font-weight:600; }
+    #autonomy-map .stage small { display:block; font-weight:400; margin-top:.15rem; }
+    #autonomy-map .legend { display:flex; flex-wrap:wrap; gap:.3rem .9rem; }
+    #autonomy-map .live { --mark:var(--green); }
+    #autonomy-map .partial { --mark:var(--orange); }
+    #autonomy-map .gap { --mark:var(--purple); }
+    #autonomy-map .status { display:block; font-weight:650; }
+    #autonomy-map .status::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.35rem; background:var(--mark); border-radius:50%; }
+    #autonomy-map .matrix { display:grid; gap:.35rem; }
+    #autonomy-map .row { display:grid; grid-template-columns:.75fr 1.15fr 1.15fr 1.35fr; border-top:1px solid var(--border); }
+    #autonomy-map .row > * { min-width:0; padding:.48rem .6rem; overflow-wrap:anywhere; }
+    #autonomy-map .head { background:var(--muted); border-radius:.45rem; font-weight:650; }
+    #autonomy-map .cell-name { display:none; }
+    #autonomy-map .focus { background:color-mix(in srgb,var(--viz-series-2) 12%,var(--background)); }
+    #autonomy-map .next { border-left:3px solid var(--viz-series-2); padding:.3rem .7rem; }
+    @media(max-width:620px) {
+      #autonomy-map .stages { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      #autonomy-map .row { grid-template-columns:1fr; }
+      #autonomy-map .row.head { display:none; }
+      #autonomy-map .cell-name { display:inline; font-weight:650; }
+      #autonomy-map .topic { background:var(--muted); }
+    }
+  </style>
+  <h2>Can one request reach a verified outcome?</h2>
+  <div class="stages" aria-label="Target workflow">
+    <div class="stage">Set the objective →<small>Evidence, limits and authority</small></div>
+    <div class="stage">Run and resume →<small>Native agent sessions and jobs</small></div>
+    <div class="stage">Verify →<small>Evidence and independent judgment</small></div>
+    <div class="stage">Decide<small>Accept, rework, wait or escalate</small></div>
+  </div>
+  <div class="legend text-small" aria-label="Evidence legend">
+    <span class="status live">Live capability</span>
+    <span class="status partial">Partial, gated or supervised</span>
+    <span class="status gap">Open seam or proof</span>
+  </div>
+  <div class="matrix">
+    <div class="row head"><div>Capability</div><div>AI-Team</div><div>Flow Markets</div><div>Needed for unattended work</div></div>
+    <div class="row">
+      <strong class="topic">L2 · Durable state and boundaries</strong>
+      <div><span class="cell-name">AI-Team </span><span class="status live">Live</span>Controller queue, Case state, worker claims and resumable sessions. Native sessions can be host-bound.</div>
+      <div><span class="cell-name">Flow Markets </span><span class="status live">Live collection</span>Data timers. Programme and Dispatch checkpoints and hashed research artifacts.</div>
+      <div><span class="cell-name">Needed </span>Per-Case scope, time and concurrency enforced across turns. Distinguish tool access from authority to publish or spend.</div>
+    </div>
+    <div class="row focus">
+      <strong class="topic">L3 · Evidence and acceptance</strong>
+      <div><span class="cell-name">AI-Team </span><span class="status partial">Deployed code, gated</span>Protected closure checks current evidence and requires an independent outcome receipt.</div>
+      <div><span class="cell-name">Flow Markets </span><span class="status partial">Synthetic evidence</span>Independent reproduction, scoped null and mixed findings. Invalid evidence and unsupported advancement refused.</div>
+      <div><span class="cell-name">Needed </span><span class="status gap">Connect and calibrate</span>Run the real reviewer on evidence through the Case flow. Test false acceptance and false blockers on held-out examples.</div>
+    </div>
+    <div class="row focus">
+      <strong class="topic">L4 · Feedback and continuation</strong>
+      <div><span class="cell-name">AI-Team </span><span class="status partial">Runtime exists</span>Inbox wake, round caps, pauses and recovery. Protected review-to-rework still needs unattended proof.</div>
+      <div><span class="cell-name">Flow Markets </span><span class="status partial">Manager rescue observed</span>A fresh agent selected and registered a new contrast. Wall cap hit before linking and checkpointing.</div>
+      <div><span class="cell-name">Needed </span><span class="status gap">Recover the handoff</span>Persist the next action with findings and evidence IDs. Resume the missing transition after interruption without rerunning the study.</div>
+    </div>
+    <div class="row">
+      <strong class="topic">L5–6 · Dependencies and gates</strong>
+      <div><span class="cell-name">AI-Team </span><span class="status partial">Primitives exist</span>Case decomposition, dispatch, approvals and one closure path.</div>
+      <div><span class="cell-name">Flow Markets </span><span class="status partial">Project gates exist</span>Dependency and preregistration checks, budget stop, protected-look ledger and programme acceptance.</div>
+      <div><span class="cell-name">Needed </span>Bind approvals and review to artifact revisions. Preserve valid outputs and reopen only affected dependencies. Pause at reserved decisions.</div>
+    </div>
+    <div class="row">
+      <strong class="topic">L7 · Cross-run learning</strong>
+      <div><span class="cell-name">AI-Team </span><span class="status partial">Records exist</span>Case outcomes, traces, and versioned skills and tests.</div>
+      <div><span class="cell-name">Flow Markets </span><span class="status partial">Observed in a fixture</span>Atlas records scoped findings. Prior evidence informed a different follow-up contrast.</div>
+      <div><span class="cell-name">Needed </span>Feed recurring failures into reviewed checks or project rules when the evidence warrants it. Optional for the first reliable loop.</div>
+    </div>
+  </div>
+  <div class="next"><strong>Shared seam</strong><br>AI-Team owns the wake, retry and escalation. Each project owns the evidence, its interpretation and what it authorizes next.</div>
+</section>

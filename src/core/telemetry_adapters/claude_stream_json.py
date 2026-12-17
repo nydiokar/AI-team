@@ -449,8 +449,7 @@ class ClaudeStreamJsonAdapter:
                 )
             )
 
-        # ``stop_reason`` and ``is_error`` are structural — safe to record.
-        stop_reason = str(payload.get("stop_reason") or "").strip() or None
+        # ``stop_reason`` and ``is_error`` are structural.
         is_error = bool(payload.get("is_error", False))
         status = "failed" if is_error else "success"
 

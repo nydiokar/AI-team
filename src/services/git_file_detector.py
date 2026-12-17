@@ -76,18 +76,7 @@ class GitFileDetector:
         try:
             if staged_only:
                 result = subprocess.run(
-                    ["git", "diff", "--cached"],
-                    cwd=self.repo_path,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=True,
-                    creationflags=_NO_WINDOW,
-                )
-            else:
-                result = subprocess.run(
-                    ["git", "diff"],
+                    ["git", "diff", "--cached"] if staged_only else ["git", "diff"],
                     cwd=self.repo_path,
                     capture_output=True,
                     text=True,
@@ -190,7 +179,7 @@ class GitFileDetector:
             return False
 
         try:
-            result = subprocess.run(
+            subprocess.run(
                 ["git", "commit", "-m", commit_message],
                 cwd=self.repo_path,
                 capture_output=True,
@@ -222,7 +211,7 @@ class GitFileDetector:
                 logger.error("No branch name specified and could not determine current branch")
                 return False
 
-            result = subprocess.run(
+            subprocess.run(
                 ["git", "push", "origin", branch_name],
                 cwd=self.repo_path,
                 capture_output=True,
