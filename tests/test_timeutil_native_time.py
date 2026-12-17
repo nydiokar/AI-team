@@ -51,6 +51,29 @@ def test_parse_iso_aware_is_preserved():
     assert dt == datetime(2026, 7, 13, 11, 26, 34, tzinfo=UTC)
 
 
+def test_parse_iso_non_utc_offset_is_the_same_instant():
+    """A stored +02:00 offset denotes the same instant as its UTC equivalent.
+
+    Guards the non-UTC-offset branch of the classifier used when auditing the
+    legacy DTZ fixtures: comparisons must be on instants, not wall strings.
+    """
+    local = parse_iso("2026-08-04T20:47:08+02:00")
+    utc = datetime(2026, 8, 4, 18, 47, 8, tzinfo=UTC)
+    assert local == utc
+    assert local.astimezone(UTC) == utc
+
+
+def test_historical_naive_fixture_reads_as_local_and_compares_to_aware():
+    """Legacy naive fixtures (no offset) stay naive on disk but parse to an
+    aware local instant so they can be compared against UTC-aware values."""
+    naive = "2026-08-04T18:47:08"  # historical UTC-style fixture, no offset
+    parsed = parse_iso(naive)
+    assert parsed.tzinfo is not None
+    # The naive text is interpreted in the host zone; that is the documented
+    # legacy contract (see timeutil module docstring), not a bug to "fix".
+    assert parsed == datetime.fromisoformat(naive).astimezone()
+
+
 def test_telegram_age_helpers_survive_utc_aware_timestamps():
     """Regression: `_relative_age` / `_heartbeat_age` previously did
     `datetime.now()/utcnow() - <aware dt>` → TypeError, swallowed to the raw value.

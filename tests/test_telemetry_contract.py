@@ -1,3 +1,4 @@
+from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -36,6 +37,11 @@ def test_context_is_immutable_and_scoped():
         attempt=2,
         spawn_reason="retry",
     )
+    assert current_telemetry_context() is None
+    with pytest.raises(FrozenInstanceError):
+        context.turn_id = "task_2"
+    with telemetry_context(context):
+        assert current_telemetry_context() is context
     assert current_telemetry_context() is None
 
 

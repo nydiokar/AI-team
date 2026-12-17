@@ -245,9 +245,50 @@ The remaining `settings.py` parser-family entries are intentional fallbacks
 stay baselined rather than being rewritten for lint alone. Worker recovery
 catches retain their explicit retry signals (spool retention, 404/409-only
 refusals).
+### Timestamp and async residue (issue #365)
+
+The remaining `DTZ`/`ASYNC` findings were classified by caller contract
+before any edit; only findings whose change was behavior-preserving were
+retired:
+
+- **Production clocks:** every `src/` clock already stores UTC-aware ISO
+  through `now_iso()`; there are no production `DTZ` findings. The sample
+  artifact writer in `main.py` now reads `datetime.now(UTC)` once for both
+  the task id and the stored `timestamp`, so the schema-validated value
+  carries an explicit `+00:00` offset (`tests/test_artifact_schema.py`).
+- **Deliberate local wall time:** `_clean_artifacts` compares naive local
+  `now()` against naive local mtimes on purpose, to keep calendar-day
+  retention stable across DST. A one-sided tz fix would break retention,
+  so it stays baselined with its existing explanatory comment.
+- **Legacy naive UTC / historical fixtures:** the `DTZ001`/`DTZ005`
+  findings in `tests/` are intentionally naive persisted fixtures. Readers
+  (`parse_iso`, `db._parse_datetime_utc`, reaper clocks) normalize them, so
+  rewriting them would erase the legacy-compatibility coverage. New tests
+  in `tests/test_timeutil_native_time.py` pin non-UTC offsets and the
+  historical naive contract instead. The naive value in
+  `test_naive_timestamps_are_rejected` is the deliberate negative fixture
+  for the telemetry validator and must remain naive.
+- **Async filesystem work:** the per-task archive move in
+  `TaskOrchestrator._task_worker` now calls the synchronous
+  `archive_task_file()` seam through `asyncio.to_thread`, so `mkdir`,
+  `exists` and `replace` no longer block the loop while the log/emit stay
+  on-loop (`tests/test_orchestrator_archive.py`). Startup resume in
+  `TaskOrchestrator.start` is a single bounded `stat` pass over a small
+  pending set and remains a documented deferral. `ASYNC109` findings are
+  `timeout` parameters forwarded to SDK/transport calls, not bare sleeps.
+  `ASYNC110` findings are bounded readiness polls and bounded test spins
+  (event-loop liveness, server readiness, mock synchronization); replacing
+  them with `asyncio.sleep`-to-event rewrites would change cancellation
+  semantics without removing real blocking work. The quota probe's
+  `Path.resolve()` and test setup fixtures stay baselined — re-fingerprinting
+  those function bodies would add unauthorized ledger entries.
+- **Unused assignments:** the F841 pass dropped only dead bindings while
+  keeping every RHS side effect; the one meaningful `context` binding in
+  `test_context_is_immutable_and_scoped` was a lost assertion and its
+  immutability/scoping assertions were restored.
 
 | Risk | Remaining work |
 |---|---|
 | High | Watcher process ownership and blocking launch work. [Issue #363](https://github.com/nydiokar/AI-team/issues/363) |
-| High | Silent and broad failure handling in recovery, storage, scheduler, and authority configuration. [Issue #364](https://github.com/nydiokar/AI-team/issues/364) |
-| Moderate to low | Timestamp contracts, remaining filesystem and polling findings, and unused assignments. [Issue #365](https://github.com/nydiokar/AI-team/issues/365) |
+| High | Silent and broad failure handling: high-risk recovery/storage/scheduler/authority boundaries resolved; worker recovery catches retain explicit retry signals and stay scoped. [Issue #364](https://github.com/nydiokar/AI-team/issues/364) |
+| Moderate to low | Timestamp contracts, filesystem polling and assignments classified; intentional/deferred residue stays baselined. [Issue #365](https://github.com/nydiokar/AI-team/issues/365) |

@@ -306,7 +306,6 @@ def test_idempotency_key_is_concurrency_safe(monkeypatch, orch):
 
     # Force interleave: the first submit yields control mid-flight so the second
     # request runs before the first stores its idempotent response.
-    barrier = asyncio.Event()
     orig = orch.submit_instruction
     first = {"seen": False}
 
