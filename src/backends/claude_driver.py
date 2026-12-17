@@ -1190,26 +1190,24 @@ class _SDKSession:
         # the prompt that begins a turn (managed correlation). Import defensively.
         try:
             from claude_agent_sdk import UserMessage
-        except Exception:  # pragma: no cover - depends on installed SDK version
+        except ImportError:  # pragma: no cover - depends on installed SDK version
             UserMessage = ()  # type: ignore
         # [A82 Stage 2] Background-task lifecycle messages ship in SDK 0.2.110.
         # Import them defensively so an older SDK that lacks them still boots
         # (the oracle then simply never sees a non-terminal background task).
         try:
             from claude_agent_sdk import (
-                TERMINAL_TASK_STATUSES,
                 TaskNotificationMessage,
                 TaskUpdatedMessage,
             )
-        except Exception:  # pragma: no cover - depends on installed SDK version
+        except ImportError:  # pragma: no cover - depends on installed SDK version
             TaskNotificationMessage = TaskUpdatedMessage = ()  # type: ignore
-            TERMINAL_TASK_STATUSES = frozenset()  # type: ignore
         # [A78 §3] The provider's structured refusal (SDK 0.2.110). Defensive
         # like the imports above: without it a refusal is classified from the
         # result's own api_error_status / error string, as before.
         try:
             from claude_agent_sdk import RateLimitEvent
-        except Exception:  # pragma: no cover - depends on installed SDK version
+        except ImportError:  # pragma: no cover - depends on installed SDK version
             RateLimitEvent = ()  # type: ignore
 
         acc = _TurnAccumulator(backend_session_id=self.backend_session_id)

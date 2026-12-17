@@ -851,12 +851,15 @@ def _validate_artifacts(args=None):
 
 def _create_sample_artifact():
     """Create a new-schema sample artifact via orchestrator writer."""
-    from datetime import datetime as _dt
+    from datetime import UTC, datetime
 
     from src.core.interfaces import TaskResult as _TaskResult
 
     orch = TaskOrchestrator()
-    task_id = f"sample_{_dt.now().strftime('%Y%m%d_%H%M%S')}"
+    # One UTC clock read for both the id and the stored timestamp: consistent
+    # with the gateway's UTC-aware storage convention (src/core/timeutil.py).
+    now = datetime.now(UTC)
+    task_id = f"sample_{now.strftime('%Y%m%d_%H%M%S')}"
     tr = _TaskResult(
         task_id=task_id,
         success=True,
@@ -864,7 +867,7 @@ def _create_sample_artifact():
         errors=[],
         files_modified=[],
         execution_time=0.02,
-        timestamp=_dt.now().isoformat(),
+        timestamp=now.isoformat(),
         raw_stdout="stdout preview...\nmore lines...",
         raw_stderr="",
         parsed_output={"content": "ok", "meta": {"note": "sample"}},

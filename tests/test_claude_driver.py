@@ -1126,7 +1126,6 @@ class _CapturingOptionsSDKSession:
         import src.backends.claude_driver as cd
 
         tools: list = []
-        sender: dict = {}
         from claude_agent_sdk import ClaudeAgentOptions  # type: ignore[import]
 
         return ClaudeAgentOptions(

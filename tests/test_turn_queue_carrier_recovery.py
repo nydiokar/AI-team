@@ -276,7 +276,7 @@ def test_B2b_crash_before_invoke_returns_turn_to_pending_at_boot(db, tmp_path, m
     _seed_turn(db, "t-5", "sess-5")
 
     async def crash_after_start():
-        rows = await w1._fetch_pending()
+        await w1._fetch_pending()
         assert await w1._claim_and_start_managed("t-5") is not None  # started, not invoked
 
     asyncio.run(crash_after_start())

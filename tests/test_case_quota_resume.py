@@ -914,7 +914,7 @@ def test_resume_refuses_a_terminal_case(tmp_path, monkeypatch):
 
 def test_resume_refuses_an_unknown_case(tmp_path, monkeypatch):
     _flags(monkeypatch)
-    db = _mk_db(tmp_path, monkeypatch)
+    _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(), snapshots=_restored_snapshot())
 
     out = asyncio.run(orch.resume_case("no-such-case"))
@@ -1034,7 +1034,7 @@ def test_estimate_uses_the_observed_cache_write(tmp_path, monkeypatch):
 def test_estimate_is_honest_when_unmeasurable(tmp_path, monkeypatch):
     """No fabricated number when there is no telemetry to base one on."""
     _flags(monkeypatch)
-    db = _mk_db(tmp_path, monkeypatch)
+    _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
 
     est = orch.estimate_case_resume_cost("mgr-1")
@@ -1626,7 +1626,7 @@ def test_mode_is_fresh_manager_when_the_session_size_is_unknown(tmp_path, monkey
     """No recorded turn ⇒ no measurement. Assume the expensive case: fresh_manager
     loses transcript detail, never money."""
     _flags(monkeypatch)
-    db = _mk_db(tmp_path, monkeypatch)
+    _mk_db(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")))
 
     assert (

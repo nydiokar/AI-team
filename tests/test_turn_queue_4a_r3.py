@@ -331,7 +331,7 @@ def test_requeue_never_touches_claimed_or_running(tmp_path, monkeypatch):
     t1 = _submit(o, operation_id="c1")
     t2 = _submit(o, operation_id="r1", session_id=_sid2)
     assert _pass(db, o).activated == 2
-    tok1 = db.claim_turn(t1, "worker-a", "worker_daemon", "inc-1")
+    db.claim_turn(t1, "worker-a", "worker_daemon", "inc-1")
     tok2 = db.claim_turn(t2, "worker-a", "worker_daemon", "inc-1")
     db.start_turn(t2, tok2, incarnation_id="inc-1")
     db.mark_node_offline("worker-a")

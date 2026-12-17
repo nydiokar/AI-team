@@ -142,7 +142,7 @@ def test_work_list_with_buckets(client, db):
 
 
 def test_work_list_bucket_filter(client, db):
-    a = db.create_flow_run("t-a", "execution")  # active
+    db.create_flow_run("t-a", "execution")  # active
     b = db.create_flow_run("t-b", "intent")
     db.update_flow_run(b, status="blocked")  # blocked
 

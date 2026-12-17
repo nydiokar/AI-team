@@ -659,6 +659,28 @@ def _session_dispatch_payload(session: Any) -> dict[str, Any]:
     }
 
 
+def archive_task_file(
+    source_path_str: str,
+    task_id: str,
+    status_value: str,
+    processed_dir: Path,
+) -> Path | None:
+    """Move one completed task file into the archive directory.
+
+    Synchronous on purpose: callers run it via ``asyncio.to_thread`` so the
+    filesystem work (mkdir/exists/replace) never blocks the event loop. Return
+    the target path only when a file was actually moved, so the caller emits
+    ``task_archived`` for real moves alone.
+    """
+    source_path = Path(source_path_str)
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    if source_path.exists() and source_path.parent != processed_dir:
+        target_path = processed_dir / f"{task_id}.{status_value}.task.md"
+        source_path.replace(target_path)
+        return target_path
+    return None
+
+
 def resolve_control_api_hosts(
     control_api_host: str,
     tailscale_ip: str,
@@ -9002,14 +9024,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                     if getattr(task, "metadata", None):
                         source_path_str = task.metadata.get("__file_path")
                     if source_path_str:
-                        source_path = Path(source_path_str)
-                        processed_dir = Path(config.system.tasks_dir) / "processed"
-                        processed_dir.mkdir(parents=True, exist_ok=True)
-                        target_name = f"{task.id}.{task.status.value}.task.md"
-                        target_path = processed_dir / target_name
-                        # Only move if source exists and is not already in processed
-                        if source_path.exists() and source_path.parent != processed_dir:
-                            source_path.replace(target_path)
+                        # Filesystem work is offloaded; the emit/log stays on the loop.
+                        target_path = await asyncio.to_thread(
+                            archive_task_file,
+                            source_path_str,
+                            task.id,
+                            task.status.value,
+                            Path(config.system.tasks_dir) / "processed",
+                        )
+                        if target_path is not None:
                             logger.info(f"event=task_archived task_id={task.id} to={target_path}")
                             self._emit_event("task_archived", task, {"to": str(target_path)})
                 except Exception as e:
