@@ -532,7 +532,7 @@ def test_evidence_replacement_invalidates_previous_review_receipt(tmp_path):
 def test_closure_review_rejects_stale_read_for_non_challenge_reference(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     case_id = _protected_case(db)
-    first_digest = _terminal_job(db, case_id, "job-1")
+    _terminal_job(db, case_id, "job-1")
     second_digest = _terminal_job(db, case_id, "job-2")
     db._conn().execute(
         "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "

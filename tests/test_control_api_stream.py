@@ -85,8 +85,6 @@ async def test_stream_connect_comment_when_empty(events_file):
 @pytest.mark.asyncio
 async def test_stream_pushes_new_event_then_keepalive(events_file):
     # No events at connect → ": connected". Emit one, then poll loop should push it.
-    pushed = []
-
     async def never_disconnect():
         return False
 
