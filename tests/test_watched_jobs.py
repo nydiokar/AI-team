@@ -6,6 +6,8 @@ processes (echo, sleep) are used for watched jobs.
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -771,6 +773,221 @@ def test_process_identity_for_current_process():
     ident = _process_identity(os.getpid())
     assert ident["alive"] is True
     assert "error" in ident
+
+
+@pytest.mark.asyncio
+async def test_spawn_job_process_reports_start_and_retains_handle(tmp_path, monkeypatch):
+    from src.worker.agent import WorkerAgent
+
+    posts = []
+
+    class _HTTP:
+        def post(self, path, payload):
+            posts.append((path, payload))
+            return {"ok": True}
+
+    agent = WorkerAgent.__new__(WorkerAgent)
+    agent.cfg = type("Cfg", (), {"node_id": "node-1", "projects_root": str(tmp_path)})()
+    agent._http = _HTTP()
+    agent._job_procs = {}
+    agent._spawning_jobs = set()
+
+    real_popen = __import__("subprocess").Popen
+
+    class _FakeProc:
+        pid = 4242
+
+        def __init__(self, *args, **kwargs):
+            self._real = real_popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+        def poll(self):
+            return self._real.poll()
+
+        def terminate(self):
+            return self._real.terminate()
+
+        def wait(self, timeout=None):
+            return self._real.wait(timeout=timeout)
+
+    monkeypatch.setattr("src.worker.agent.subprocess.Popen", _FakeProc)
+    monkeypatch.setattr(
+        "src.worker.agent._process_identity",
+        lambda pid: {"alive": True, "command": "echo hi", "started_epoch": 1.0, "error": ""},
+    )
+
+    try:
+        await agent._spawn_job_process({"id": "job_1", "label": "l", "command": "echo hi"})
+
+        assert "job_1" in agent._job_procs
+        assert posts and posts[0][0] == "/jobs/job_1/start"
+        assert posts[0][1]["pid"] == 4242
+    finally:
+        proc = agent._job_procs.get("job_1")
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_spawn_job_process_keeps_handle_when_start_report_fails(tmp_path, monkeypatch):
+    from src.worker.agent import WorkerAgent
+
+    posts = []
+
+    class _HTTP:
+        def post(self, path, payload):
+            posts.append((path, payload))
+            if path.endswith("/start"):
+                raise RuntimeError("transient")
+            return {"ok": True}
+
+    agent = WorkerAgent.__new__(WorkerAgent)
+    agent.cfg = type("Cfg", (), {"node_id": "node-1", "projects_root": str(tmp_path)})()
+    agent._http = _HTTP()
+    agent._job_procs = {}
+    agent._spawning_jobs = set()
+
+    real_popen = __import__("subprocess").Popen
+
+    class _FakeProc:
+        pid = 5151
+
+        def __init__(self, *args, **kwargs):
+            self._real = real_popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+        def poll(self):
+            return self._real.poll()
+
+        def terminate(self):
+            return self._real.terminate()
+
+        def wait(self, timeout=None):
+            return self._real.wait(timeout=timeout)
+
+    monkeypatch.setattr("src.worker.agent.subprocess.Popen", _FakeProc)
+    monkeypatch.setattr(
+        "src.worker.agent._process_identity",
+        lambda pid: {"alive": True, "command": "echo hi", "started_epoch": 1.0, "error": ""},
+    )
+
+    try:
+        await agent._spawn_job_process({"id": "job_2", "label": "l", "command": "echo hi"})
+
+        # No duplicate spawn/fail report; handle retained for reconciliation.
+        assert "job_2" in agent._job_procs
+        assert len(posts) == 1
+        assert posts[0][0] == "/jobs/job_2/start"
+    finally:
+        proc = agent._job_procs.get("job_2")
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_spawn_job_process_reports_failure_when_popen_fails(tmp_path, monkeypatch):
+    from src.worker.agent import WorkerAgent
+
+    posts = []
+
+    class _HTTP:
+        def post(self, path, payload):
+            posts.append((path, payload))
+            return {"ok": True}
+
+    agent = WorkerAgent.__new__(WorkerAgent)
+    agent.cfg = type("Cfg", (), {"node_id": "node-1", "projects_root": str(tmp_path)})()
+    agent._http = _HTTP()
+    agent._job_procs = {}
+    agent._spawning_jobs = set()
+
+    def _boom(*args, **kwargs):
+        raise OSError("nope")
+
+    monkeypatch.setattr("src.worker.agent.subprocess.Popen", _boom)
+
+    await agent._spawn_job_process({"id": "job_3", "label": "l", "command": "echo hi"})
+
+    assert "job_3" not in agent._job_procs
+    assert posts and posts[0][0] == "/jobs/job_3/done"
+    assert posts[0][1]["exit_code"] == -1
+
+
+@pytest.mark.asyncio
+async def test_spawn_job_process_cancellation_after_start_keeps_handle(tmp_path, monkeypatch):
+    import asyncio
+
+    from src.worker.agent import WorkerAgent
+
+    posts = []
+
+    class _HTTP:
+        def post(self, path, payload):
+            posts.append((path, payload))
+            return {"ok": True}
+
+    agent = WorkerAgent.__new__(WorkerAgent)
+    agent.cfg = type("Cfg", (), {"node_id": "node-1", "projects_root": str(tmp_path)})()
+    agent._http = _HTTP()
+    agent._job_procs = {}
+    agent._spawning_jobs = set()
+
+    real_popen = __import__("subprocess").Popen
+
+    class _FakeProc:
+        pid = 6161
+
+        def __init__(self, *args, **kwargs):
+            self._real = real_popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+        def poll(self):
+            return self._real.poll()
+
+        def terminate(self):
+            return self._real.terminate()
+
+        def wait(self, timeout=None):
+            return self._real.wait(timeout=timeout)
+
+    real_to_thread = asyncio.to_thread
+    calls = {"n": 0}
+
+    async def _cancel_on_identity(func, *args, **kwargs):
+        calls["n"] += 1
+        # First to_thread call is spawn+capture (runs real). Second is identity;
+        # simulate cancellation after spawn ownership was published.
+        if calls["n"] == 1:
+            return await real_to_thread(func, *args, **kwargs)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("src.worker.agent.subprocess.Popen", _FakeProc)
+    monkeypatch.setattr(
+        "src.worker.agent._process_identity",
+        lambda pid: {"alive": True, "command": "echo hi", "started_epoch": 1.0, "error": ""},
+    )
+    monkeypatch.setattr("src.worker.agent.asyncio.to_thread", _cancel_on_identity)
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent._spawn_job_process({"id": "job_4", "label": "l", "command": "echo hi"})
+
+    # Process handle is retained so watcher can reconcile; no failed/done report.
+    assert "job_4" in agent._job_procs
+    assert posts == []
+    proc = agent._job_procs["job_4"]
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
 
 
 def test_job_identity_mismatch_detects_reused_pid():
