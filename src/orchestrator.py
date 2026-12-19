@@ -5103,10 +5103,22 @@ class TaskOrchestrator(ITaskOrchestrator):
 
                                 derived = derive_task_execution_state(task_row, node_row=node_row)
                                 if derived.state == "detached":
-                                    db.fail_task(
+                                    committed = db.fail_task(
                                         task_id,
                                         "task detached: worker dropped it without reporting a result",
                                     )
+                                    if not committed:
+                                        # fail_task swallows a backing write error for
+                                        # legacy callers; do NOT claim recovery here.
+                                        # Leave the session BUSY so the next tick retries.
+                                        logger.warning(
+                                            "event=detached_recovery_deferred session_id=%s "
+                                            "task_id=%s node=%s reason=fail_task_write_failed",
+                                            session_id,
+                                            task_id,
+                                            node_id,
+                                        )
+                                        continue
                                     session.last_result_summary = (
                                         "Task detached: worker completed or crashed without "
                                         "posting a result. Retry the session."

@@ -329,8 +329,15 @@ def _config_default(backend: str) -> str | None:
             return getattr(_cfg.codex, "default_model", None)
         if backend in ("opencode", "opencode-server"):
             return getattr(_cfg.opencode, "default_model", None)
-    except Exception:
-        pass
+    except (ImportError, AttributeError) as exc:
+        # Config is optional here (worker/standalone contexts); a missing
+        # module or field simply means "no configured default". Never log raw
+        # values from the config object.
+        logger.debug(
+            "event=config_default_unavailable backend=%s err_type=%s",
+            backend,
+            type(exc).__name__,
+        )
     return None
 
 
