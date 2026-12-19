@@ -3622,19 +3622,30 @@ class WorkerAgent:
         log_path = str(log_dir / f"job_{job_id.replace('job_', '')}.log")
         proc: subprocess.Popen | None = None
         proc_holder: dict[str, subprocess.Popen] = {}
+        loop = asyncio.get_running_loop()
+        thread_state: dict[str, bool] = {"entered": False}
 
         def _spawn_and_capture() -> subprocess.Popen:
-            spawned = self._spawn_job_process_sync(
-                command=command,
-                job_cwd=job_cwd,
-                log_path=log_path,
-            )
-            # Publish ownership before the awaiting coroutine observes
-            # completion/cancellation. The event loop is single-threaded, so
-            # this dict assignment is safe.
-            proc_holder["proc"] = spawned
-            self._job_procs[job_id] = spawned
-            return spawned
+            thread_state["entered"] = True
+            try:
+                spawned = self._spawn_job_process_sync(
+                    command=command,
+                    job_cwd=job_cwd,
+                    log_path=log_path,
+                )
+                # Publish ownership before the awaiting coroutine observes
+                # completion/cancellation. The event loop is single-threaded,
+                # so this dict assignment is safe.
+                proc_holder["proc"] = spawned
+                self._job_procs[job_id] = spawned
+                return spawned
+            finally:
+                # Clear the guard only after creation settles, even when the
+                # awaiting coroutine was cancelled while this thread ran.
+                try:
+                    loop.call_soon_threadsafe(spawning.discard, job_id)
+                except RuntimeError:
+                    pass  # Loop closed during shutdown; no watcher tick follows.
 
         try:
             proc = await asyncio.to_thread(_spawn_and_capture)
@@ -3659,9 +3670,9 @@ class WorkerAgent:
             )
             logger.info("event=job_spawned job_id=%s label=%s pid=%d", job_id, label, proc.pid)
         except asyncio.CancelledError:
-            # Cancellation is ambiguous across thread boundaries. If the child
-            # was created, _spawn_and_capture already published its handle so the
-            # watcher can reconcile/report it without a duplicate spawn.
+            # Cancellation is ambiguous across thread boundaries. If the spawn
+            # thread published a handle (or still will), the watcher reconciles
+            # it without a duplicate spawn; the guard is cleared by that thread.
             proc = proc_holder.get("proc") or self._job_procs.get(job_id)
             if proc is None:
                 logger.warning("event=job_spawn_cancelled job_id=%s label=%s", job_id, label)
@@ -3689,7 +3700,10 @@ class WorkerAgent:
             except (OSError, urllib.error.URLError, ValueError, RuntimeError):
                 pass
         finally:
-            spawning.discard(job_id)
+            # If the thread never started (e.g. pool rejected), no callback
+            # will clear the guard; otherwise the thread owns that cleanup.
+            if not thread_state["entered"]:
+                spawning.discard(job_id)
 
     # ------------------------------------------------------------------
     # Poll loop
