@@ -126,7 +126,7 @@ it("renders accounts/usage meters and an honest dash when unknown", () => {
 
 it("describes worker polling without claiming an agent message is needed", () => {
   render();
-  expect(container.textContent).toContain("Codex limits are polled on the worker");
+  expect(container.textContent).toContain("Codex limits come from account reads on the selected worker.");
   expect(container.textContent).not.toContain("latest session observation");
 });
 

@@ -1117,6 +1117,29 @@ def test_pause_records_the_providers_own_reset_when_telemetry_is_absent(tmp_path
     assert _parse_iso_utc(pause["reset_at"]) > _now()
 
 
+def test_codex_refusal_keeps_its_own_reset_and_does_not_write_account_quota(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot("codex"))
+    case_id = _case(db, "mgr-1")
+    reset = int((_now() + timedelta(hours=2)).timestamp())
+    refusal = _rate_limited_result(reset)
+    refusal.backend = "codex"
+
+    def unexpected_write(**_):
+        pytest.fail("A turn refusal cannot write every account's quota")
+
+    orch.quota_coordinator.store.record_refusal_snapshot = unexpected_write
+    assert TaskOrchestrator._usage_limit_class(orch, refusal) == "usage_limit"
+    orch._record_quota_pause(_Task("paused-turn", case_id, "mgr-1"), refusal)
+
+    pause = db.case_quota_pause(case_id)
+    assert pause["provider"] == "codex"
+    assert _parse_iso_utc(pause["reset_at"]).timestamp() == reset
+    assert asyncio.run(orch._handle_quota_paused_case(db, case_id)) is True
+    assert orch.approval_service is None or not orch.approval_service.list(limit=50)
+
+
 def test_without_telemetry_the_recorded_reset_still_holds_the_resume_back(tmp_path, monkeypatch):
     """A missing quota observer must not mean 'propose immediately' — that would
     just buy another refused turn."""

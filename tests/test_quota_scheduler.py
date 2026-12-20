@@ -21,8 +21,10 @@ from src.services.quota_policy_store import QuotaPolicy
 from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
 from src.services.quota_scheduler import QuotaScheduler
 from src.services.quota_window_coordinator import (
+    QuotaSnapshot,
     QuotaWindowCoordinator,
     QuotaWindowStore,
+    TelemetryQuality,
     _principal_hash,
     utc_now,
 )
@@ -77,6 +79,11 @@ class FakeRuntime:
                 "used_percent": 1 if reset else 0,
                 "window_minutes": 300,
                 "resets_at": int(reset.timestamp()) if reset else None,
+            },
+            "secondary": {
+                "used_percent": 5,
+                "window_minutes": 10080,
+                "resets_at": int((utc_now() + timedelta(days=4)).timestamp()),
             },
         }
 
@@ -222,6 +229,102 @@ async def test_independent_switches_through_api_and_carrier(quota, provider, obs
 
 
 @pytest.mark.asyncio
+async def test_codex_home_reads_only_the_selected_provider_reply(quota, monkeypatch):
+    from src.control.telemetry_store import TelemetryStore
+    from src.core.telemetry import build_event
+
+    now = utc_now()
+    old_reset = now - timedelta(weeks=2)
+    store = quota.coordinator.store
+    store.insert_snapshot(
+        QuotaSnapshot(
+            provider="codex",
+            principal_hash=_principal_hash("codex", "principal_unknown"),
+            bucket_id="codex_five_hour",
+            observed_at=old_reset - timedelta(hours=5),
+            telemetry_quality=TelemetryQuality.AUTHORITATIVE,
+            used_percent=100,
+            reset_at=old_reset,
+            limit_reached=True,
+            window_duration_seconds=18000,
+            raw_status="codex_app_server_rate_limits",
+        )
+    )
+    event = build_event(
+        "model.session_usage",
+        turn_id="turn",
+        node_id="carrier",
+        backend="codex",
+        emitter_process_instance_id="fixture",
+        source="backend",
+        event_time=now,
+        attributes={
+            "rate_limit_primary_used_percent": 99,
+            "rate_limit_primary_window_minutes": 300,
+            "rate_limit_primary_resets_at": int((now + timedelta(hours=5)).timestamp()),
+        },
+    )
+    TelemetryStore(quota.db).insert_events([event], rebuild=False)
+
+    def home():
+        response = quota.gateway.get("/api/quota-windows", headers=AUTH)
+        assert response.status_code == 200
+        assert "observed_usage" not in response.json()
+        return response.json()["codex_windows"]
+
+    assert configure(quota, "codex", True, False, principal_hash="").status_code == 409
+    assert configure(quota, "codex", True, False).status_code == 200
+    assert home() == []
+    primary_reset = int((now + timedelta(minutes=4)).timestamp())
+
+    def provider_reply(_timeout):
+        quota.fake.reads["codex"] += 1
+        return {
+            "primary": {"used_percent": 9, "window_minutes": 300, "resets_at": primary_reset},
+            "secondary": {
+                "used_percent": 17,
+                "window_minutes": 10080,
+                "resets_at": int((now + timedelta(days=6)).timestamp()),
+            },
+        }
+
+    monkeypatch.setattr(quota.fake, "read_account_rate_limits", provider_reply)
+    for _ in range(3):
+        await tick(quota)
+    windows = home()
+    assert {w["bucket_id"]: w["used_percent"] for w in windows} == {
+        "codex_five_hour": 9,
+        "codex_seven_day": 17,
+    }
+    assert all(
+        w["principal_hash"] == _principal_hash("codex", "test-codex-account") for w in windows
+    )
+    assert quota.fake.reads["codex"] == 1
+    assert quota.fake.turns["codex"] == 0
+    assert [
+        w.bucket_id
+        for w in quota.scheduler.policies.current_codex_windows(now + timedelta(minutes=4))
+    ] == ["codex_seven_day"]
+    assert quota.scheduler.policies.current_codex_windows(now + timedelta(minutes=7)) == []
+    assert configure(quota, "codex", True, False, rev=1, principal_hash="a" * 64).status_code == 200
+    assert home() == []
+
+
+@pytest.mark.asyncio
+async def test_codex_delivery_after_policy_change_cannot_publish(quota):
+    assert configure(quota, "codex", True, False).status_code == 200
+    await tick(quota, deliver=False)
+    await tick(quota)
+    received = quota.scheduler.policies.active("codex")
+    assert received["phase"] == "received"
+    assert (
+        configure(quota, "codex", True, False, rev=1, observe_interval_sec=600).status_code == 200
+    )
+    await tick(quota, deliver=False)
+    assert quota.coordinator.store.latest_snapshots() == []
+
+
+@pytest.mark.asyncio
 async def test_policy_update_fences_queue_and_never_undoes_submitted_claim(quota):
     assert configure(quota, "codex", False, True).status_code == 200
     for _ in range(3):
@@ -310,6 +413,31 @@ async def test_persisted_budget_uncertainty_and_delayed_verification(quota):
         await tick(quota)
     assert quota.scheduler.read_status()["providers"]["codex"]["reason"] == "daily_budget_spent:1"
     assert quota.fake.turns["codex"] == 1
+
+
+@pytest.mark.asyncio
+async def test_codex_idle_short_window_cannot_prewarm_an_exhausted_account(quota, monkeypatch):
+    def exhausted(_timeout):
+        return {
+            "primary": {"used_percent": 0, "window_minutes": 300, "resets_at": None},
+            "secondary": {
+                "used_percent": 100,
+                "window_minutes": 10080,
+                "resets_at": int((utc_now() + timedelta(days=4)).timestamp()),
+            },
+        }
+
+    monkeypatch.setattr(quota.fake, "read_account_rate_limits", exhausted)
+    assert configure(quota, "codex", True, True).status_code == 200
+    for _ in range(5):
+        await tick(quota)
+    assert quota.fake.turns["codex"] == 0
+    assert (
+        quota.scheduler.read_status()["providers"]["codex"]["reason"]
+        == "codex_weekly_quota_exhausted"
+    )
+    windows = quota.scheduler.policies.current_codex_windows(utc_now())
+    assert [w.bucket_id for w in windows if w.limit_reached] == ["codex_seven_day"]
 
 
 @pytest.mark.asyncio

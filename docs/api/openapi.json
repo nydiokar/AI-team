@@ -9813,6 +9813,64 @@
         ],
         "title": "CreateSessionOut"
       },
+      "CurrentCodexWindow": {
+        "properties": {
+          "principal_hash": {
+            "type": "string",
+            "title": "Principal Hash"
+          },
+          "bucket_id": {
+            "type": "string",
+            "title": "Bucket Id"
+          },
+          "window_duration_seconds": {
+            "type": "integer",
+            "title": "Window Duration Seconds"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "used_percent": {
+            "type": "number",
+            "title": "Used Percent"
+          },
+          "reset_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset At"
+          },
+          "limit_reached": {
+            "type": "boolean",
+            "title": "Limit Reached"
+          }
+        },
+        "type": "object",
+        "required": [
+          "principal_hash",
+          "bucket_id",
+          "window_duration_seconds",
+          "observed_at",
+          "expires_at",
+          "used_percent",
+          "reset_at",
+          "limit_reached"
+        ],
+        "title": "CurrentCodexWindow"
+      },
       "DecomposeCaseOut": {
         "properties": {
           "ok": {
@@ -12473,13 +12531,12 @@
             "type": "object",
             "title": "Prewarm"
           },
-          "observed_usage": {
+          "codex_windows": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/CurrentCodexWindow"
             },
             "type": "array",
-            "title": "Observed Usage"
+            "title": "Codex Windows"
           }
         },
         "type": "object",

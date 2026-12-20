@@ -1171,3 +1171,14 @@ activations can be unsettled at a time, with one active operation per
 configured provider. Provider response size and delivery receipts are bounded.
 Codex unsubscribe acknowledges the subscription release. Native thread
 eviction may finish later. See the [A121 dispatch](dispatch/AGENT_121_UNIFIED_QUOTA_SUBSYSTEM.md).
+
+Codex quota reads use the configured policy account and its two indexed bucket
+lookups. Home no longer scans turn telemetry. The existing four concurrent
+authenticated GET slots cover the read and response serialization. At 100
+callers, at most four run per gateway process. The GET has no request body.
+Response size for the current quota projection is capped at two windows. The
+existing diagnostic history uses its existing per-bucket limits and can still
+grow with the number of historical accounts. Native SQLite I/O and total GET
+duration retain the existing deferral. Store failures return 503 and the
+existing carrier request bounds apply. Account-unattributed Codex refusals keep
+their own reset on the affected Case and cannot change account quota.

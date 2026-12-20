@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from src.services.quota_operations import OperationKind, QuotaOperation, QuotaReceipt
 from src.services.quota_provider_registry import spec_for_provider
-from src.services.quota_window_coordinator import QuotaWindowStore, utc_now
+from src.services.quota_window_coordinator import QuotaWindowStore, normalize_utc, utc_now
 from src.services.quota_window_prewarmer import PrewarmState, QuotaWindowPrewarmer
 
 POLICY_DDL = """
@@ -74,6 +74,17 @@ class QuotaPolicy(BaseModel):
     timeout_sec: int = Field(default=90, ge=5, le=180)
 
 
+class CurrentCodexWindow(BaseModel):
+    principal_hash: str
+    bucket_id: str
+    window_duration_seconds: int
+    observed_at: datetime
+    expires_at: datetime
+    used_percent: float
+    reset_at: datetime | None
+    limit_reached: bool
+
+
 class QuotaPolicyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -114,7 +125,7 @@ class QuotaPolicyStore:
         if (
             (policy.prewarm_enabled or policy.observation_enabled)
             and not policy.node_id
-            or policy.prewarm_enabled
+            or (policy.prewarm_enabled or provider == "codex" and policy.observation_enabled)
             and not policy.principal_hash
         ):
             raise PolicyConflict("quota_binding_required")
@@ -198,6 +209,69 @@ class QuotaPolicyStore:
             else "waiting_for_enabled_policy"
         )
         return {"providers": providers, "migration": migrations, "acceptance": acceptance}
+
+    def current_codex_windows(self, now: datetime) -> list[CurrentCodexWindow]:
+        """Read both buckets for the selected account in one SQLite snapshot."""
+        rows = self.store._conn().execute(
+            """
+            WITH selected AS (
+                SELECT policy, json_extract(policy, '$.principal_hash') AS principal
+                FROM quota_policies WHERE provider='codex'
+                  AND (json_extract(policy, '$.observation_enabled')
+                       OR json_extract(policy, '$.prewarm_enabled'))
+            ), windows(bucket_id, seconds) AS (
+                VALUES ('codex_five_hour', 18000), ('codex_seven_day', 604800)
+            )
+            SELECT s.*, selected.policy, windows.seconds FROM selected CROSS JOIN windows
+            JOIN snapshots AS s ON s.rowid = (
+                SELECT rowid FROM snapshots
+                WHERE provider='codex' AND principal_hash=selected.principal
+                  AND bucket_id=windows.bucket_id
+                  AND raw_status='codex_app_server_rate_limits'
+                ORDER BY observed_at DESC, created_at DESC LIMIT 1
+            )
+            WHERE selected.principal <> ''
+            """
+        )
+        current: list[CurrentCodexWindow] = []
+        for row in rows:
+            observed = normalize_utc(row["observed_at"])
+            reset = normalize_utc(row["reset_at"])
+            used = row["used_percent"]
+            if (
+                observed is None
+                or observed > now
+                or used is None
+                or not 0 <= used <= 100
+                or row["window_duration_seconds"] != row["seconds"]
+                or not (
+                    row["telemetry_quality"] == "authoritative"
+                    and reset is not None
+                    or row["telemetry_quality"] == "partial"
+                    and row["unavailable_reason"] == "quota_bucket_incomplete"
+                )
+            ):
+                continue
+            policy = QuotaPolicy.model_validate_json(row["policy"])
+            expires = observed + timedelta(seconds=policy.observe_interval_sec + 60)
+            spent = bool(row["limit_reached"]) or used >= 100
+            if reset is not None:
+                expires = reset if spent else min(reset, expires)
+            if now >= expires:
+                continue
+            current.append(
+                CurrentCodexWindow(
+                    principal_hash=row["principal_hash"],
+                    bucket_id=row["bucket_id"],
+                    window_duration_seconds=row["seconds"],
+                    observed_at=observed,
+                    expires_at=expires,
+                    used_percent=used,
+                    reset_at=reset,
+                    limit_reached=spent,
+                )
+            )
+        return current
 
     def schedule(self, provider: str, policy: QuotaPolicy) -> dict[str, Any]:
         row = (
@@ -299,7 +373,8 @@ class QuotaPolicyStore:
         )
 
     def legacy_observation_allowed(self, provider: str) -> bool:
-        return (
+        provider = provider.strip().lower()
+        return provider != "codex" and (
             self.store._conn()
             .execute(
                 "SELECT 1 FROM quota_policies WHERE provider=?",

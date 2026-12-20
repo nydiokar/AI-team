@@ -19,7 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.control import app_metrics
 from src.control import control_api as core
 from src.control.routes._responses import TokenTotals, UsdSummary
-from src.services.quota_policy_store import PolicyConflict, QuotaPolicy, QuotaPolicyUpdate
+from src.services.quota_policy_store import (
+    CurrentCodexWindow,
+    PolicyConflict,
+    QuotaPolicy,
+    QuotaPolicyUpdate,
+)
+from src.services.quota_window_coordinator import utc_now
 
 if TYPE_CHECKING:
     from src.control.db import MeshDB
@@ -234,7 +240,7 @@ class QuotaWindowsOut(BaseModel):
     latest_snapshots: list[dict]
     window_states: list[dict]
     prewarm: dict
-    observed_usage: list[dict] = Field(default_factory=list)
+    codex_windows: list[CurrentCodexWindow] = Field(default_factory=list)
 
 
 def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIRouter:
@@ -512,16 +518,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             _QUOTA_READ_SLOTS.release()
 
     def read_quota_windows() -> JSONResponse:
-        from src.control.home_status import codex_usage
-
-        db = core._db()
-        observed = [w.model_dump() for w in codex_usage(db)] if db is not None else []
         coordinator = getattr(orchestrator, "quota_coordinator", None)
         if coordinator is None:
             return JSONResponse(
                 {
                     "enabled": False,
-                    "observed_usage": observed,
+                    "codex_windows": [],
                     "mode": "observe_only",
                     "adapters": [],
                     "buckets": [],
@@ -531,13 +533,17 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             )
         try:
             status = coordinator.read_status()
-            status["observed_usage"] = observed
+            status["codex_windows"] = []
             # The prewarmer's own view (is a window running, when does it end,
             # what did the last activation do) rides on the same read — one
             # place to answer "what is the window rhythm right now?".
             scheduler = getattr(orchestrator, "quota_scheduler", None)
             if scheduler is not None:
                 status["quota_policy"] = scheduler.read_status()
+                status["codex_windows"] = [
+                    window.model_dump(mode="json")
+                    for window in scheduler.policies.current_codex_windows(utc_now())
+                ]
                 status["prewarm"] = status["quota_policy"]["providers"]["claude"]["state"]
                 status["mode"] = "unified"
             else:

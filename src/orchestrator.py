@@ -2688,6 +2688,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             "bucket_id": None,
             "evidence": "no_telemetry",
         }
+        # Codex Case refusals carry no verified account/window binding. Their own
+        # reset is stored on the Case; another account's poll cannot release it.
+        if provider == "codex":
+            return out
         coord = getattr(self, "quota_coordinator", None)
         store = getattr(coord, "store", None) if coord is not None else None
         if store is None:
@@ -2788,6 +2792,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         to infer boundaries from polls. Best-effort/isolated: a telemetry write
         must never alter error classification or task execution. Idempotent per
         boundary inside the store."""
+        provider = str(getattr(result, "backend", "") or "claude").lower()
+        if provider == "codex":
+            return "usage_limit"
         try:
             from src.services.quota_window_coordinator import normalize_utc
 
@@ -2797,7 +2804,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 store = getattr(coord, "store", None) if coord is not None else None
                 if store is not None and hasattr(store, "record_refusal_snapshot"):
                     stored = store.record_refusal_snapshot(
-                        provider=str(getattr(result, "backend", "") or "claude").lower(),
+                        provider=provider,
                         reset_at=normalize_utc(reset_iso),
                     )
                     if stored:
@@ -3213,6 +3220,18 @@ class TaskOrchestrator(ITaskOrchestrator):
             return state
         state["paused"] = True
         state["pause"] = pause
+        if pause.get("provider") == "codex":
+            reset_at = _parse_iso_utc(pause.get("reset_at"))
+            spent = reset_at is not None and reset_at > datetime.now(UTC)
+            state["quota"] = {
+                "provider": "codex",
+                "exhausted": spent,
+                "reset_at": pause.get("reset_at"),
+                "observed_at": pause.get("paused_at"),
+                "used_percent": None,
+                "bucket_id": None,
+                "evidence": "limit_reached" if spent else "no_telemetry",
+            }
         try:
             self._ensure_approval_service(db)
             existing = self._find_case_pause_approval(

@@ -559,57 +559,6 @@ async def test_codex_rate_limits_adapter_flags_stale_reset():
 
 
 @pytest.mark.asyncio
-async def test_codex_worker_observation_ingests_into_shared_store(tmp_path):
-    db_path = str(tmp_path / "quota.db")
-    now = "2026-11-15T12:00:00Z"
-
-    result = await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="kanebra",
-        limits=_codex_limits(),
-        observed_at=now,
-        db_path=db_path,
-    )
-    assert result["accepted"] is True
-    assert result["provider"] == "codex"
-
-    store = QuotaWindowStore(db_path)
-    latest = {row["bucket_id"]: row for row in store.latest_snapshots()}
-    assert latest["codex_five_hour"]["used_percent"] == 36.0
-    assert latest["codex_five_hour"]["provider"] == "codex"
-    assert latest["codex_five_hour"]["telemetry_quality"] == "authoritative"
-    assert latest["codex_seven_day"]["used_percent"] == 21.0
-
-
-@pytest.mark.asyncio
-async def test_codex_worker_error_does_not_overwrite_last_good_snapshot(tmp_path):
-    db_path = str(tmp_path / "quota.db")
-    await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="kanebra",
-        limits=_codex_limits(),
-        observed_at="2026-11-15T12:00:00Z",
-        db_path=db_path,
-    )
-    err = await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="kanebra",
-        limits=None,
-        error="CodexProtocolError",
-        db_path=db_path,
-    )
-    assert err["accepted"] is False
-    assert err["reason"] == "harness_error"
-
-    store = QuotaWindowStore(db_path)
-    adapters = {a["provider"]: a for a in store.status()["adapters"]}
-    assert adapters["codex"]["status"] == "unavailable"
-    assert "worker_harness_unavailable:CodexProtocolError" in adapters["codex"]["reason"]
-    latest = {row["bucket_id"]: row for row in store.latest_snapshots()}
-    assert latest["codex_five_hour"]["used_percent"] == 36.0
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -619,75 +568,39 @@ async def test_codex_worker_error_does_not_overwrite_last_good_snapshot(tmp_path
         ("used_percent", True),
     ],
 )
-async def test_codex_malformed_window_preserves_last_good_snapshot(tmp_path, field, value):
-    db_path = str(tmp_path / "quota.db")
-    await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="n",
-        limits=_codex_limits(),
-        db_path=db_path,
-    )
-    store = QuotaWindowStore(db_path)
-    before = store.latest_snapshots()
+async def test_codex_malformed_account_reply_has_no_usable_reading(field, value):
     limits = _codex_limits()
     limits["primary"][field] = value
-    result = await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="n",
-        limits=limits,
-        db_path=db_path,
-    )
-    assert result["accepted"] is False
-    assert result["reason"] == "invalid_limits"
-    assert store.latest_snapshots() == before
-
-
-@pytest.mark.asyncio
-async def test_codex_worker_readings_expire_despite_local_adaptive_schedule(tmp_path):
-    now = datetime(2026, 11, 18, 0, 0, tzinfo=UTC)
-    db_path = str(tmp_path / "quota.db")
-    await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="n",
-        limits=_codex_limits(now=now),
-        observed_at=utc_iso(now),
-        db_path=db_path,
-    )
-    coordinator = QuotaWindowCoordinator(
-        store=QuotaWindowStore(db_path),
-        adapters=[],
-        enabled=True,
-        now=lambda: now + timedelta(hours=1),
-    )
-    states = coordinator.read_status()["window_states"]
-    assert all(s["telemetry_state"] == "stale" for s in states)
+    adapter = CodexRateLimitsQuotaAdapter(read_limits=lambda: limits)
+    reading = await adapter.observe("codex_five_hour")
+    assert reading.telemetry_quality == TelemetryQuality.UNAVAILABLE
+    assert reading.used_percent is None
+    assert reading.reset_at is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("principal_key", ["", "test-account"])
-async def test_codex_read_model_preserves_unknown_principal_blocker(
-    tmp_path, monkeypatch, principal_key
-):
-    monkeypatch.setenv("CODEX_QUOTA_PRINCIPAL_KEY", "controller-account")
+async def test_codex_history_preserves_unknown_principal_blocker(tmp_path, principal_key):
     now = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
-    db_path = str(tmp_path / "quota.db")
-    await ingest_worker_quota_observation(
-        provider="codex",
-        node_id="n",
-        principal_key=principal_key,
-        limits=_codex_limits(now=now),
-        observed_at=utc_iso(now),
-        db_path=db_path,
+    store = _store(tmp_path)
+    adapter = CodexRateLimitsQuotaAdapter(
+        read_limits=lambda: _codex_limits(now=now), principal_key=principal_key, now=lambda: now
     )
-    states = QuotaWindowStore(db_path).status(now=now)["window_states"]
+    coordinator = QuotaWindowCoordinator(
+        store=store, adapters=[adapter], enabled=True, now=lambda: now
+    )
+    await coordinator.observe_once()
+
+    states = store.status(now=now)["window_states"]
     assert len(states) == 2
     for state in states:
         assert state["telemetry_state"] == "current"
         assert state["principal_hash"] == _principal_hash("codex", principal_key)
         assert ("principal_unknown" in state["blockers"]) is (not principal_key)
         assert state["automation_ready"] is False
-    adapter = CodexRateLimitsQuotaAdapter()
     assert not callable(getattr(adapter, "activate", None))
+    expired = store.status(now=now + timedelta(hours=1))["window_states"]
+    assert all(state["telemetry_state"] == "stale" for state in expired)
 
 
 @pytest.mark.asyncio

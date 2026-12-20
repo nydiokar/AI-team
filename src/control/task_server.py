@@ -585,18 +585,7 @@ class ActivityPayload(BaseModel):
 
 
 class QuotaObservationPayload(BaseModel):
-    """A worker-originated provider quota observation.
-
-    The controller container has no provider binaries or credentials by design,
-    so quota telemetry is read harness-side (on the worker) and shipped here.
-    Claude sends the raw ``get_usage`` response; Codex sends allowlisted
-    ``account/rateLimits/read`` windows. The controller validates and persists
-    it through the existing quota store/coordinator path, so the quota API/UI
-    contract is unchanged. A non-empty ``error`` means the worker reached us but
-    its harness read failed — recorded as adapter-unavailable, which is DISTINCT
-    from a valid observation with no open window (never collapse
-    transport/harness failure into an empty window).
-    """
+    """Legacy worker quota observation. Codex replies use the quota operation receipt."""
 
     node_id: str = Field(min_length=1, max_length=128)
     provider: str = Field(default="claude", max_length=32)
@@ -814,7 +803,9 @@ async def submit_quota_observation(request: Request) -> dict[str, Any]:
         store = QuotaPolicyStore(_ingest_store(config.quota.db_path))
         if not store.legacy_observation_allowed(payload.provider):
             return {"accepted": False, "reason": "quota_policy_owns_observation"}
-        return asyncio.run(ingest_worker_quota_observation(**payload.model_dump()))
+        return asyncio.run(
+            ingest_worker_quota_observation(**payload.model_dump(exclude={"limits"}))
+        )
 
     return await quota_request(request, QuotaObservationPayload, ingest)
 
