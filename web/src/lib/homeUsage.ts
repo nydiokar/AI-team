@@ -2,11 +2,8 @@
  * homeUsage — pure derivation of per-provider usage meters for the Home screen
  * from the observe-only /api/quota-windows read model.
  *
- * Usage/quota telemetry is scoped to a provider *account* (principal_hash), NOT
- * to a node — the gateway has no node→account binding today. So the Home screen
- * shows usage per account, honestly, and degrades to "unknown" rather than
- * fabricating a 0% when the provider exposes nothing (issue #235: "degrade
- * gracefully when usage is unknown/unavailable — don't show a fake 0%").
+ * Codex uses the controller's current account windows. Other providers use
+ * the coordinator's general read model.
  */
 import type {
   RawQuotaWindowsResponse,
@@ -74,19 +71,6 @@ export function summarizeProviderUsage(
   for (const b of resp.buckets ?? []) bucketById.set(b.bucket_id, b);
 
   const byProvider = new Map<string, { accountHint: string | null; windows: UsageWindow[] }>();
-  // Numeric coordinator windows are authoritative. The native Codex turn
-  // observation is only a fallback for a provider/window the coordinator has
-  // not reported yet; it must never overwrite a fresh poll with a turn event.
-  const coordinatorWindows = new Set<string>();
-  const usablePercent = (provider: string, used: number | null, resetAt: string | null, unavailable: boolean): number | null => {
-    if (provider === "codex" &&
-        (unavailable || (resetAt != null && Date.parse(resetAt) <= Date.now()))) return null;
-    return clampPercent(used);
-  };
-  const markCoordinator = (provider: string, durationSeconds: number | null, used: number | null) => {
-    if (used != null) coordinatorWindows.add(`${provider}:${windowLabel(durationSeconds)}`);
-  };
-
   const push = (
     provider: string,
     principalHash: string,
@@ -120,55 +104,44 @@ export function summarizeProviderUsage(
   const states: RawQuotaWindowState[] = resp.window_states ?? [];
   if (states.length > 0) {
     for (const s of states) {
-      if (s.bucket_id.startsWith("weekly_scoped:")) continue;
+      if (s.provider === "codex" || s.bucket_id.startsWith("weekly_scoped:")) continue;
       const bucket = bucketById.get(s.bucket_id);
       const unknown =
         s.used_percent == null
           ? s.telemetry_state || s.classification_status || "unavailable"
           : null;
       const duration = bucket?.window_duration_seconds ?? null;
-      const used = usablePercent(s.provider, s.used_percent, s.window_end_at,
-        !["current", "ok"].includes(s.telemetry_state));
-      markCoordinator(s.provider, duration, used);
       push(
         s.provider,
         s.principal_hash,
         duration,
-        used,
+        s.used_percent,
         unknown ?? s.telemetry_state,
         s.window_end_at,
       );
     }
   } else {
     for (const snap of resp.latest_snapshots ?? ([] as RawQuotaSnapshot[])) {
-      if (snap.bucket_id.startsWith("weekly_scoped:")) continue;
+      if (snap.provider === "codex" || snap.bucket_id.startsWith("weekly_scoped:")) continue;
       const unknown =
         snap.used_percent == null ? snap.unavailable_reason || snap.raw_status || "unavailable" : null;
       const duration =
         snap.window_duration_seconds ?? bucketById.get(snap.bucket_id)?.window_duration_seconds ?? null;
-      const used = usablePercent(snap.provider, snap.used_percent, snap.reset_at,
-        ["unavailable", "malformed", "unsupported", "partial"].includes(snap.telemetry_quality) ||
-        (snap.observed_at !== "" && Date.now() - Date.parse(snap.observed_at) > 900_000));
-      markCoordinator(snap.provider, duration, used);
       push(
         snap.provider,
         snap.principal_hash,
         duration,
-        used,
+        snap.used_percent,
         unknown,
         snap.reset_at,
       );
     }
   }
 
-  // Native Codex observations are node-scoped, not fabricated account identities.
-  // The gateway expires these after 15 minutes; re-check expiry in cached UI data.
-  // A numeric coordinator window wins for its provider/window; an unknown
-  // coordinator state does not suppress a fresher event reading.
-  for (const usage of resp.observed_usage ?? []) {
-    if (Date.now() - Date.parse(usage.observed_at) > 900_000 || Date.parse(usage.reset_at) <= Date.now()) continue;
-    if (coordinatorWindows.has(`${usage.provider}:${windowLabel(usage.window_duration_seconds)}`)) continue;
-    push(usage.provider, "", usage.window_duration_seconds, usage.used_percent, null, usage.reset_at);
+  for (const window of resp.codex_windows ?? []) {
+    if (!(Date.parse(window.expires_at) > Date.now())) continue;
+    push("codex", window.principal_hash, window.window_duration_seconds,
+      window.used_percent, null, window.reset_at);
   }
 
   return [...byProvider.entries()]

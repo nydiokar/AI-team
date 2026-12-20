@@ -365,7 +365,7 @@ async def test_quota_windows_endpoint_returns_disabled_shape_when_coordinator_no
 
     assert r.status_code == 200
     assert r.json() == {
-        "observed_usage": [],
+        "codex_windows": [],
         "enabled": False,
         "mode": "observe_only",
         "adapters": [],
@@ -1148,7 +1148,7 @@ def test_quota_read_rejects_excess_concurrency(client):
             _QUOTA_READ_SLOTS.release()
 
 
-def test_home_reads_report_database_failure_per_request(client, monkeypatch, tmp_path):
+def test_home_reads_report_database_failure_per_request(client, orch, monkeypatch, tmp_path):
     import sqlite3
 
     from src.control import home_status
@@ -1161,7 +1161,11 @@ def test_home_reads_report_database_failure_per_request(client, monkeypatch, tmp
         raise sqlite3.OperationalError("unavailable")
 
     monkeypatch.setattr(home_status, "node_activity", unavailable)
-    monkeypatch.setattr(home_status, "codex_usage", unavailable)
+
+    class UnavailableCoordinator:
+        read_status = unavailable
+
+    monkeypatch.setattr(orch, "quota_coordinator", UnavailableCoordinator(), raising=False)
     assert client.get("/api/nodes?activity=true", headers=_auth()).status_code == 503
     assert client.get("/api/quota-windows", headers=_auth()).status_code == 503
 

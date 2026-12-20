@@ -6,6 +6,15 @@ production refresh are verified in §10; Codex warming remains a separate change
 Scope: the Home quota panels and the provider-neutral observation path behind
 `/api/quota-windows`. No model turn, no new database, no UI layout change.
 
+
+The controller quota policy now owns production Codex observation. Home reads
+`codex_windows` from `GET /api/quota-windows` for the configured account.
+`window_states` and `latest_snapshots` retain diagnostic history. The turn
+telemetry fallback described below was retired. The controller publishes the
+worker's account reply transactionally and rejects replies from earlier policy
+revisions. When the current data expires, Home shows usage as unavailable
+until the next usable account read.
+
 ## 1. Problem
 
 On 2026-11-15 the Home quota card showed Claude's 5-hour and 7-day windows

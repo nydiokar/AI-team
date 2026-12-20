@@ -26,6 +26,7 @@ from src.services.quota_policy_store import (
 )
 from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
 from src.services.quota_window_coordinator import (
+    QuotaAdapterStatus,
     QuotaWindowCoordinator,
     normalize_utc,
     utc_iso,
@@ -231,6 +232,8 @@ class QuotaScheduler:
                     self.coordinator.enabled,
                     _principal_hash(provider, key) if key else "",
                 )
+            if provider == "codex":
+                candidates = {node: binding for node, binding in candidates.items() if binding[1]}
             if not candidates or (
                 spec.legacy_prewarm
                 and legacy_prewarm
@@ -345,6 +348,8 @@ class QuotaScheduler:
                     prior_run=unsettled["id"],
                 )
             return
+        if provider == "codex" and not policy.principal_hash:
+            return
         schedule = await asyncio.to_thread(ps.schedule, provider, policy)
         legacy_retired = not spec.legacy_prewarm or (
             spec.backend not in legacy_backends
@@ -402,7 +407,7 @@ class QuotaScheduler:
         now: datetime,
     ) -> None:
         receipt = QuotaReceipt.model_validate_json(row["receipt"]) if row["receipt"] else None
-        if receipt and receipt.evidence:
+        if op.provider != "codex" and receipt and receipt.evidence:
             coordinator = QuotaWindowCoordinator(
                 store=self.coordinator.store,
                 adapters=[ReportedQuotaAdapter(receipt.evidence)],
@@ -459,6 +464,34 @@ class QuotaScheduler:
             )
             if live_revision != revision:
                 return None
+            if (
+                op.provider == "codex"
+                and op.revision == revision
+                and policy.principal_hash
+                and receipt
+                and receipt.evidence
+            ):
+                evidence = receipt.evidence
+                cap = evidence.capability
+                ps.store.upsert_principal(evidence.principal, transaction=conn)
+                for bucket in evidence.buckets:
+                    ps.store.upsert_bucket(
+                        bucket, evidence.principal.principal_hash, transaction=conn
+                    )
+                for reading in evidence.snapshots:
+                    ps.store.insert_snapshot(reading, transaction=conn)
+                ps.store.set_adapter_status(
+                    QuotaAdapterStatus(
+                        provider=op.provider,
+                        enabled=cap.can_observe,
+                        status="ready" if cap.can_observe else "unavailable",
+                        reason="" if cap.can_observe else cap.notes,
+                        adapter_version=cap.adapter_version,
+                        schema_version=cap.schema_version,
+                        last_checked_at=now,
+                    ),
+                    transaction=conn,
+                )
             warm = ps.prewarmer(op.provider, policy, now)
             if op.kind in ("observe", "precheck"):
                 if revision != op.revision:
@@ -531,41 +564,48 @@ class QuotaScheduler:
                 receipt.error if receipt else ""
             )
         if not codex_projected_reset(sample):
-            if sample["reset_at"] is None and sample["used_percent"] != 0:
+            if sample["reset_at"] is not None:
+                return sample, ""
+            if sample["used_percent"] != 0:
                 return None, "codex_reset_missing_with_usage"
-            return sample, ""
-
-        observed_at = normalize_utc(sample["observed_at"])
-        reset_at = normalize_utc(sample["reset_at"])
-        assert observed_at is not None and reset_at is not None
-        previous_rows = conn.execute(
-            """SELECT * FROM snapshots
-               WHERE provider='codex' AND principal_hash=? AND bucket_id=? AND observed_at<?
-               ORDER BY observed_at DESC LIMIT 4""",
-            (op.principal_hash, sample["bucket_id"], utc_iso(observed_at)),
-        )
-        for previous in previous_rows:
-            if not codex_projected_reset(dict(previous)):
-                return None, "codex_idle_unconfirmed"
-            previous_at = normalize_utc(previous["observed_at"])
-            previous_reset = normalize_utc(previous["reset_at"])
-            assert previous_at is not None and previous_reset is not None
-            spacing = observed_at - previous_at
-            if spacing < timedelta(seconds=45):
-                # Observe and precheck may both run just seconds apart.
-                continue
-            if (
-                spacing <= timedelta(seconds=policy.observe_interval_sec + 180)
-                and abs(reset_at - previous_reset - spacing) <= CODEX_RESET_TOLERANCE
-            ):
-                break
-            return None, "codex_idle_unconfirmed"
         else:
-            return None, "codex_idle_unconfirmed"
+            observed_at = normalize_utc(sample["observed_at"])
+            reset_at = normalize_utc(sample["reset_at"])
+            assert observed_at is not None and reset_at is not None
+            previous_rows = conn.execute(
+                """SELECT * FROM snapshots
+                   WHERE provider='codex' AND principal_hash=? AND bucket_id=? AND observed_at<?
+                   ORDER BY observed_at DESC LIMIT 4""",
+                (op.principal_hash, sample["bucket_id"], utc_iso(observed_at)),
+            )
+            for previous in previous_rows:
+                if not codex_projected_reset(dict(previous)):
+                    return None, "codex_idle_unconfirmed"
+                previous_at = normalize_utc(previous["observed_at"])
+                previous_reset = normalize_utc(previous["reset_at"])
+                assert previous_at is not None and previous_reset is not None
+                spacing = observed_at - previous_at
+                if spacing < timedelta(seconds=45):
+                    # Observe and precheck may both run just seconds apart.
+                    continue
+                if (
+                    spacing <= timedelta(seconds=policy.observe_interval_sec + 180)
+                    and abs(reset_at - previous_reset - spacing) <= CODEX_RESET_TOLERANCE
+                ):
+                    break
+                return None, "codex_idle_unconfirmed"
+            else:
+                return None, "codex_idle_unconfirmed"
         weekly = (
             receipt.evidence.snapshot("codex_seven_day") if receipt and receipt.evidence else None
         )
-        if weekly is None or not usable_window(weekly, now) or weekly["reset_at"] is None:
+        weekly_reset = normalize_utc(weekly["reset_at"]) if weekly else None
+        if (
+            weekly is None
+            or not usable_window(weekly, now)
+            or weekly_reset is None
+            or weekly_reset <= now
+        ):
             return None, (weekly or {}).get(
                 "unavailable_reason"
             ) or "codex_weekly_quota_unavailable"

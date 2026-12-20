@@ -549,18 +549,19 @@ export interface RawQuotaWindowState {
   }>;
 }
 
-export interface RawObservedUsage {
-  provider: string;
-  node_id: string;
+export interface RawCurrentCodexWindow {
+  principal_hash: string;
+  bucket_id: string;
   observed_at: string;
+  expires_at: string;
   used_percent: number;
   window_duration_seconds: number;
-  reset_at: string;
-  plan_type: string | null;
+  reset_at: string | null;
+  limit_reached: boolean;
 }
 
 export interface RawQuotaWindowsResponse {
-  observed_usage?: RawObservedUsage[];
+  codex_windows?: RawCurrentCodexWindow[];
   enabled: boolean;
   mode: "observe_only" | string;
   adapters: RawQuotaAdapterStatus[];

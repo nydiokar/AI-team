@@ -28,18 +28,16 @@ def client(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_quota_http_ingests_codex_without_provider_process(
-    client, tmp_path, monkeypatch
-) -> None:
+@pytest.mark.parametrize("provider", ["codex", " Codex "])
+async def test_legacy_quota_http_cannot_publish_codex_observations(client, provider) -> None:
     from config import config
 
-    monkeypatch.setattr(config.quota, "db_path", str(tmp_path / "quota.db"))
     async with client:
         response = await client.post(
             "/telemetry/quota-observation",
             json={
                 "node_id": "n",
-                "provider": "codex",
+                "provider": provider,
                 "limits": {
                     "primary": {
                         "used_percent": 36.0,
@@ -50,11 +48,9 @@ async def test_quota_http_ingests_codex_without_provider_process(
             },
         )
     assert response.status_code == 200
-    assert response.json()["accepted"] is True
+    assert response.json() == {"accepted": False, "reason": "quota_policy_owns_observation"}
     store = qwc.QuotaWindowStore(config.quota.db_path)
-    states = store.status()["window_states"]
-    assert next(s for s in states if s["bucket_id"] == "codex_five_hour")["used_percent"] == 36.0
-    assert next(s for s in states if s["bucket_id"] == "codex_seven_day")["used_percent"] is None
+    assert store.latest_snapshots() == []
 
 
 @pytest.mark.asyncio

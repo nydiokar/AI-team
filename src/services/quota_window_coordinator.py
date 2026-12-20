@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -29,7 +29,6 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src.services.quota_provider_registry import (
     CLAUDE_OBSERVER,
-    CODEX_OBSERVER,
     QUOTA_PROVIDER_SPECS,
     local_observable_providers,
     spec_for_provider,
@@ -726,9 +725,11 @@ class QuotaWindowStore:
             conn.close()
             self._local.conn = None
 
-    def upsert_principal(self, principal: QuotaPrincipal) -> None:
+    def upsert_principal(
+        self, principal: QuotaPrincipal, *, transaction: sqlite3.Connection | None = None
+    ) -> None:
         now = utc_iso(utc_now())
-        with self._write() as conn:
+        with nullcontext(transaction) if transaction is not None else self._write() as conn:
             conn.execute(
                 """
                 INSERT INTO principals(provider, principal_hash, label, authentication_mode, first_seen_at, last_seen_at)
@@ -748,9 +749,15 @@ class QuotaWindowStore:
                 ),
             )
 
-    def upsert_bucket(self, bucket: QuotaBucket, principal_hash: str) -> None:
+    def upsert_bucket(
+        self,
+        bucket: QuotaBucket,
+        principal_hash: str,
+        *,
+        transaction: sqlite3.Connection | None = None,
+    ) -> None:
         now = utc_iso(utc_now())
-        with self._write() as conn:
+        with nullcontext(transaction) if transaction is not None else self._write() as conn:
             conn.execute(
                 """
                 INSERT INTO buckets(
@@ -777,7 +784,9 @@ class QuotaWindowStore:
                 ),
             )
 
-    def insert_snapshot(self, snapshot: QuotaSnapshot) -> bool:
+    def insert_snapshot(
+        self, snapshot: QuotaSnapshot, *, transaction: sqlite3.Connection | None = None
+    ) -> bool:
         snap = QuotaSnapshot(
             provider=snapshot.provider,
             bucket_id=snapshot.bucket_id,
@@ -793,7 +802,7 @@ class QuotaWindowStore:
             active_session_state=snapshot.active_session_state,
         )
         snapshot_id = _snapshot_identity(snap)
-        with self._write() as conn:
+        with nullcontext(transaction) if transaction is not None else self._write() as conn:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO snapshots(
@@ -1112,9 +1121,11 @@ class QuotaWindowStore:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         return mode
 
-    def set_adapter_status(self, status: QuotaAdapterStatus) -> None:
+    def set_adapter_status(
+        self, status: QuotaAdapterStatus, *, transaction: sqlite3.Connection | None = None
+    ) -> None:
         checked = utc_iso(status.last_checked_at or utc_now())
-        with self._write() as conn:
+        with nullcontext(transaction) if transaction is not None else self._write() as conn:
             conn.execute(
                 """
                 INSERT INTO adapter_status(
@@ -2691,7 +2702,6 @@ async def ingest_worker_quota_observation(
     claude_code_version: str | None = None,
     observed_at: str | None = None,
     usage: dict[str, Any] | None = None,
-    limits: dict[str, Any] | None = None,
     error: str = "",
     db_path: str | None = None,
 ) -> dict[str, Any]:
@@ -2766,17 +2776,6 @@ async def ingest_worker_quota_observation(
             usage=usage,
             error=error,
         )
-    if spec.observer == CODEX_OBSERVER:
-        return await _ingest_codex_quota_observation(
-            store=store,
-            provider=provider,
-            node_id=node_id,
-            principal_key=principal_key,
-            now=now,
-            limits=limits,
-            error=error,
-        )
-
     reason = f"quota_observer_not_implemented:{spec.observer}"
     store.set_adapter_status(
         QuotaAdapterStatus(
@@ -2882,71 +2881,6 @@ async def _ingest_claude_quota_observation(
         provider=provider,
         reason="",
         payload={"node_id": node_id, "sdk_version": sdk_version or ""},
-    )
-    try:
-        from src.core.observability import emit_event
-
-        emit_event("quota.worker_observation_ingested", provider=provider, node_id=node_id)
-    except Exception:
-        pass
-    return {"accepted": True, "provider": provider, "node_id": node_id}
-
-
-async def _ingest_codex_quota_observation(
-    *,
-    store: QuotaWindowStore,
-    provider: str,
-    node_id: str,
-    principal_key: str,
-    now: datetime,
-    limits: dict[str, Any] | None,
-    error: str,
-) -> dict[str, Any]:
-    if error or limits is None:
-        reason = f"worker_harness_unavailable:{error or 'no_limits_payload'}"
-        _record_worker_observation_error(
-            store=store,
-            provider=provider,
-            node_id=node_id,
-            now=now,
-            reason=reason,
-            adapter_version=CodexRateLimitsQuotaAdapter.adapter_version,
-            schema_version=CodexRateLimitsQuotaAdapter.schema_version,
-        )
-        return {"accepted": False, "reason": "harness_error", "detail": reason}
-
-    try:
-        parsed = CodexRateLimitsObservation.model_validate(limits)
-        if parsed.primary is None and parsed.secondary is None:
-            raise ValueError("no_rate_limit_windows")
-    except (ValidationError, ValueError, TypeError) as exc:
-        reason = f"codex_invalid_limits:{type(exc).__name__}"
-        _record_worker_observation_error(
-            store=store,
-            provider=provider,
-            node_id=node_id,
-            now=now,
-            reason=reason,
-            adapter_version=CodexRateLimitsQuotaAdapter.adapter_version,
-            schema_version=CodexRateLimitsQuotaAdapter.schema_version,
-        )
-        return {"accepted": False, "reason": "invalid_limits", "detail": reason}
-
-    async def _read_limits() -> dict[str, Any]:
-        return limits
-
-    adapter = CodexRateLimitsQuotaAdapter(
-        principal_key=principal_key or "",
-        read_limits=_read_limits,
-        now=lambda: now,
-    )
-    coordinator = QuotaWindowCoordinator(store=store, adapters=[adapter], enabled=True)
-    await coordinator.observe_once()
-    store.add_event(
-        "quota.worker_observation_ingested",
-        provider=provider,
-        reason="",
-        payload={"node_id": node_id},
     )
     try:
         from src.core.observability import emit_event
