@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from src.control import control_api
 from src.control.db import MeshDB
+from src.core import SessionStatus
 from src.orchestrator import TaskOrchestrator
 from src.services.session_service import SessionService
 from src.services.session_store import SessionStore
@@ -367,3 +369,44 @@ def test_protected_manager_cannot_cancel_objective_through_close_capability(monk
     assert any(
         event["event_type"] == "case.operator_cancelled" for event in db.list_flow_events(case_id)
     )
+
+
+def test_orphan_sweep_reports_cancellation_and_requires_operator_scope_for_protected_cases(
+    monkeypatch, tmp_path
+) -> None:
+    import src.control.db as db_module
+
+    db: MeshDB = MeshDB(str(tmp_path / "mesh.db"))
+    protected_id, _, _ = _protected_submission(db)
+    legacy_id: str = db.open_case("legacy orphan", "legacy-manager", role="manager")
+    monkeypatch.setattr(db_module, "get_db", lambda: db)
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: "dashboard-token")
+    monkeypatch.setattr(control_api, "_worker_token", lambda: "worker-token")
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: "dashboard-token")
+    monkeypatch.setattr(
+        control_api,
+        "_token_accepted",
+        lambda candidate: candidate in {"dashboard-token", "worker-token"},
+    )
+    orchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
+    orchestrator.session_store = SimpleNamespace(
+        get=lambda _sid: SimpleNamespace(status=SessionStatus.CLOSED)
+    )
+    with TestClient(control_api.build_control_api(orchestrator)) as client:
+        legacy_sweep = client.post(
+            "/api/cases/orphans/sweep", headers={"Authorization": "Bearer worker-token"}, json={}
+        )
+        assert legacy_sweep.status_code == 200, legacy_sweep.text
+        assert [row["case_id"] for row in legacy_sweep.json()["cleaned"]] == [legacy_id]
+        assert db.get_flow_run(legacy_id)["status"] == "cancelled"
+        assert db.get_flow_run(protected_id)["status"] is None
+
+        operator_sweep = client.post(
+            "/api/cases/orphans/sweep", headers={"Authorization": "Bearer dashboard-token"}, json={}
+        )
+        assert operator_sweep.status_code == 200, operator_sweep.text
+        assert [row["case_id"] for row in operator_sweep.json()["cleaned"]] == [protected_id]
+        assert db.get_flow_run(protected_id)["disposition"] == "cancelled"
+        events = db.list_flow_events(protected_id)
+        cancellation = next(event for event in events if event["to_state"] == "cancelled")
+        assert cancellation["actor"].startswith("operator:web:")

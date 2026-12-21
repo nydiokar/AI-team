@@ -12258,7 +12258,9 @@ class MeshDB:
                 continue
         return out
 
-    def list_open_cases(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_open_cases(
+        self, limit: int = 200, *, include_protected: bool = True
+    ) -> list[dict[str, Any]]:
         """[M3.4] Open (non-terminal) Cases — the Wake-Dispatcher's per-tick scan set.
 
         A Case is open while its ``status`` is NULL/'' or any non-terminal value
@@ -12270,9 +12272,10 @@ class MeshDB:
                 f"""
             SELECT * FROM flow_runs
             WHERE COALESCE(status, '') NOT IN ({placeholders})
+              AND (? OR protected_case = 0)
             ORDER BY created_at DESC LIMIT ?
             """,
-                (*self._CLOSED_STATUSES, limit),
+                (*self._CLOSED_STATUSES, include_protected, limit),
             )
             .fetchall()
         )
