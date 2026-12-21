@@ -40,7 +40,7 @@ A thumbnail only. For the full process / HTTP map see
 
 | You want… | Read |
 | --- | --- |
-| current state + priorities + shipped | [`.ai/CONTEXT.md`](../.ai/CONTEXT.md) |
+| Current focus and where to start | [`.ai/CONTEXT.md`](../.ai/CONTEXT.md) |
 | state of every dispatched job | [`.ai/dispatch/DISPATCH_LOG.md`](../.ai/dispatch/DISPATCH_LOG.md) |
 | which doc owns which info | [`.ai/DOC_MAP.md`](../.ai/DOC_MAP.md) |
 | full catalog of every doc in `docs/` | [`docs/INDEX.md`](INDEX.md) |

@@ -8,6 +8,7 @@ project as a whole, start at [`.ai/CONTEXT.md`](../../.ai/CONTEXT.md); for the f
 
 | Doc | Read for |
 |---|---|
+| [Service boundary deferrals](SERVICE_BOUNDARY_DEFERRALS.md) | Open cross-cutting workload, deadline and memory assumptions. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Start here.** Process/deployment topology (PM2 and Docker), the Control API (`:9003`) and mesh task-server (`:9002`) route maps. |
 | [`CONTROL_CONTRACT.md`](CONTROL_CONTRACT.md) | The M1 inbound/outbound contract — event envelope, entry points, backend registry, read model. Read before adding a surface or a backend. |
 | [`CONVERSATION_DATA_FLOW.md`](CONVERSATION_DATA_FLOW.md) | Where conversation/artifact data lives and how it flows; §0 is the DB-canonical migration. |

@@ -11,3 +11,9 @@ repos:
         entry: uv run --locked ruff format
         language: system
         types: [python]
+      - id: notes-projections
+        name: Check boot context and notes projections
+        entry: uv run --locked python scripts/notes/notes_tool.py --selftest
+        language: system
+        pass_filenames: false
+        files: '^(\.ai/(CONTEXT\.md|notes/)|scripts/notes/)'

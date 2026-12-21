@@ -33,7 +33,7 @@ at the reviewed revision.
 
 - For HTTP, socket, IPC, or queue input, verify execution limits and saturation, memory at 100
   concurrent calls, pre-parse bytes, deadlines, malformed input, and backing failure. Record
-  concrete deferrals in `.ai/CONTEXT.md` where project instructions require them. Reuse
+  concrete deferrals in the owning packet or [service boundary register](../../../../docs/backend/SERVICE_BOUNDARY_DEFERRALS.md). Reuse
   `BodyCapMiddleware` and `run_turn_mutation_async` for the resources they protect. A SQLite VM
   budget bounds cooperative SQL only. Preserve API wire fields, Pydantic schemas, reason codes,
   and mixed-version worker capability negotiation. For API changes use the response coverage

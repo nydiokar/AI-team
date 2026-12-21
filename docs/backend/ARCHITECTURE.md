@@ -6,8 +6,9 @@ a process. The "many equal interfaces" end state it describes was the goal of
 [`CONTROL_SURFACE_UNIFICATION.md`](../archive/control-surface-unification/CONTROL_SURFACE_UNIFICATION.md)
 (U1–U6, done).
 
-This file describes what the system **is**. Which deployment mode and which flags are
-live right now is `.ai/CONTEXT.md`'s job, not this file's.
+For the running deployment and flags, use the
+[live-state skill](../../agents/skills/checking-live-state/SKILL.md).
+Track remaining workload limits in [Service boundary deferrals](SERVICE_BOUNDARY_DEFERRALS.md).
 
 Last updated: 2026-10-05 (Control API split into per-area routers in `src/control/routes/`;
 re-grounded against `main` @ `5282fca`)
@@ -54,6 +55,22 @@ state over the task-server API.
    Manager sessions call the      └──────────────────────────────────┘
    Control API (:9003) through scripts/mcp_manager.py (MCP stdio server)
 ```
+
+### Standing runtime invariants
+
+- The controller DB is canonical for conversation, task and audit data. Preserve
+  `state/sessions/<id>.json` as the recovery fallback. Task result files can be
+  discarded once their conversation and artifacts are in `mesh_tasks`.
+- An unpinned session may use an eligible carrier. A pinned session waits for its
+  assigned node or requires an explicit operator re-pin. Its native backend
+  session ID is machine-local.
+- Session execution goes through the durable queue. Intentional file-only mode
+  supports reads. Per-turn reply, file and usage records stay auditable in
+  `mesh_tasks`.
+- Use the agent inbox as the pending-work authority. Read through
+  `db.pending_for()` and keep recovery and wake handling on that path.
+  See [A104](../../.ai/dispatch/AGENT_104_UNIFIED_AGENT_INBOX.md) and the
+  [single-source architecture regression](../../tests/test_a104_single_pending_source.py).
 
 ### Deployment modes
 

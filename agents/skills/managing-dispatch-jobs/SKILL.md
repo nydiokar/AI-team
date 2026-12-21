@@ -1,13 +1,13 @@
 ---
 name: managing-dispatch-jobs
-description: Opens, updates and closes AI-Team dispatch jobs — the AGENT_N_*.md packets in .ai/dispatch with their machine-tracked yaml state, the DISPATCH_LOG.md ledger row, and the CONTEXT.md Active Work table — using scripts/dispatch/dispatch_state.py. Use this whenever you author a new job/packet for a worker, pick a job id, change a job's status (active, blocked, done, dead), close a job with evidence, or audit what is open — including "write a packet for X", "log this", "close A97", "what's in flight".
+description: Opens, updates and closes AI-Team dispatch jobs — the AGENT_N_*.md packets in .ai/dispatch with their machine-tracked yaml state, the DISPATCH_LOG.md ledger row, and current focus pointers when priorities change — using scripts/dispatch/dispatch_state.py. Use this whenever you author a new job/packet for a worker, pick a job id, change a job's status (active, blocked, done, dead), close a job with evidence, or audit what is open — including "write a packet for X", "log this", "close A97", "what's in flight".
 ---
 
 # Managing dispatch jobs
 
 A job lives in **one** file, `.ai/dispatch/AGENT_N_<THEME>.md`. Its leading ```yaml block is the
-machine state; `DISPATCH_LOG.md` is the human index and closure surface; `.ai/CONTEXT.md` lists
-only what is open *now*. All three must agree — a job that is `done` in yaml but open in the log
+machine state; `DISPATCH_LOG.md` is the human index and closure surface. `.ai/CONTEXT.md` carries only current
+focus pointers. A job that is `done` in yaml but open in the log
 (or the reverse) is exactly the drift `--audit` exists to catch.
 
 Run the tool as `uv run --locked python scripts/dispatch/dispatch_state.py …` (call it `DS` below).
@@ -42,7 +42,7 @@ script. Never edit the yaml block with sed/regex and never hand-edit `_DISPATCH_
    (values are written raw — pass yaml literals).
 6. **Ledger**: add one row at the **top** of the DISPATCH_LOG Index table, one line only:
    `| A<N> | \`AGENT_<N>_<THEME>.md\` | <YYYY-MM-DD> | <level> | ready | **<headline>.** <one-paragraph why/what> |`
-7. **CONTEXT.md**: add a row to "Active Work" only if it is a current priority.
+7. **CONTEXT.md**: change the short Current Focus only when the project priority changes.
 8. Commit docs-only straight to `main` (`docs(dispatch): open A<N> …`).
 
 ## Update status
@@ -81,7 +81,8 @@ Only on evidence (see `reviewing-worker-deliveries`) — a closure without proof
    with a reason and surface it to the operator. Never delete or weaken the contract to get past it.
 3. Ledger row Status cell → `done — PR #<n> \`<sha>\`` (still one line); add the key caveat to
    the one-liner if there is one.
-4. CONTEXT.md: **remove** the job's Active Work row and any shift note it supersedes — no ✅ rows.
+4. Update Current Focus only if the priority changed. Use the `notes` skill for a relevant
+   handoff or to settle a superseded note.
 5. Reconcile repository resources: `uv run --locked python scripts/repo_lifecycle.py`. `--apply` deletes
    only branches merged into `origin/main` (or registry-`retired`) and clean worktrees whose HEAD is
    already contained in `origin/main`/a tag; it never touches the primary checkout or a PM2-loaded

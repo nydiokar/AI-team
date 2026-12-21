@@ -1,0 +1,12 @@
+{
+  "context_file": ".ai/CONTEXT.md",
+  "context_max_bytes": 5120,
+  "recent_notes_count": 6,
+  "categories": [
+    {"name": "process", "keywords": ["workflow", "tooling", "ci pipeline", "notes system", "repository"]},
+    {"name": "ops", "keywords": ["deployment", "deploy", "rollback", "incident", "outage", "production", "backup", "promotion"]},
+    {"name": "decision", "keywords": ["decision", "roadmap", "priority", "programme", "direction"]},
+    {"name": "mechanism", "keywords": ["contract", "lifecycle", "invariant", "protocol", "data flow"]},
+    {"name": "work", "keywords": []}
+  ]
+}

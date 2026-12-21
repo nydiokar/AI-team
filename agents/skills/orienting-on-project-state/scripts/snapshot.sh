@@ -4,12 +4,12 @@
 set -u
 REPO="$(cd "$(dirname "$0")/../../../.." && pwd)"
 cd "$REPO" || exit 1
-ROW_CHARS=240   # CONTEXT table rows run to 2k+ chars; the head of a row carries job/status/what
+ROW_CHARS=240   # Bound individual lines from the boot file and dispatch log.
 
 echo "== now: $(date -u +%Y-%m-%dT%H:%MZ)  branch=$(git branch --show-current)"
 
-echo "== CONTEXT.md — Current Focus + Active Work (rows truncated to $ROW_CHARS chars)"
-awk '/^## Current Focus/{p=1} /^## Recent shift notes/{p=0} p' .ai/CONTEXT.md \
+echo "== CONTEXT.md — Current Focus (lines truncated to $ROW_CHARS chars)"
+awk '/^## Current Focus/{p=1} /^## Where to look/{p=0} p' .ai/CONTEXT.md \
   | grep -vE '^\s*$|^---$' | cut -c1-"$ROW_CHARS" | head -45
 
 echo "== dispatch queue (dispatch_state.py --audit)"

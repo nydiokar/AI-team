@@ -28,6 +28,9 @@ jobs:
           uv sync --locked --extra telegram
           uv pip check
 
+      - name: Check boot context and notes projections
+        run: uv run --locked python scripts/notes/notes_tool.py --selftest
+
       - name: Check Python lint
         run: uv run --locked ruff check .
 

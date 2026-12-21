@@ -408,7 +408,7 @@ runs repeatably and, where safe, hands off automatically.
                  milestone file, commits at checkpoints.
 (6) CHECKPOINT   a reviewer reviews the committed diff (§5), P0/P1 only, F-tags;
                  executor fixes bounded findings.
-(7) CLOSE        closure summary + milestone → closed; update `.ai/CONTEXT.md` /
+(7) CLOSE        closure summary + milestone → closed; update
                  `.ai/dispatch/DISPATCH_LOG.md`; (Level 3) optional wiki.
 ```
 

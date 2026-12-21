@@ -48,7 +48,7 @@ reports stay at their excluded paths to preserve references; new artifacts use `
 (4) DISPATCH   write .ai/dispatch/AGENT_N_<NAME>.md (+ optional .task.md for auto-pickup)
 (5) EXECUTE    executor works the burndown, updates the `## Milestone` section, commits at checkpoints
 (6) CHECKPOINT reviewer reviews the COMMITTED diff (/code-review + /security-review)
-(7) CLOSE      append `## Closure` + set milestone closed; update CONTEXT.md + DISPATCH_LOG.md
+(7) CLOSE      append `## Closure` + set milestone closed; advance DISPATCH_LOG.md; update focus only if it changed
 ```
 
 Every stage lives in the **one dispatch file** (§ ONE-FILE RULE above): the packet, the
@@ -127,9 +127,9 @@ sequential single turns. Executor fixes bounded findings, then next slice.
 ### 7. CLOSE — [`generators/closure_summary.md`](generators/closure_summary.md)
 Append a `## Closure` section **to the dispatch doc** (not a `.closure.md` sibling):
 honest summary of what changed (per file), verification commands + results, F-tag
-outcomes, what follows. Set the `## Milestone` burndown fully ticked. Update
-`.ai/CONTEXT.md` (Shipped Ledger / Priorities) and advance the one-line `DISPATCH_LOG.md`
-row to `built`/`reviewed`/`merged`. The Level-3 wiki is optional and never a gate.
+outcomes, what follows. Set the `## Milestone` burndown fully ticked. Advance the one-line `DISPATCH_LOG.md` row to `built`/`reviewed`/`merged`.
+Update Current Focus only if priorities changed. Use the [notes skill](../../agents/skills/notes/SKILL.md)
+when the outcome changes the next session's actions. The Level-3 wiki is optional and never a gate.
 
 ---
 
@@ -194,7 +194,7 @@ live, without grepping the codebase for the port.
 docs — commits straight to `main` per branch policy.
 
 ## CONTEXT (reuse verbatim)
-- Test Cost Guard (`.ai/CONTEXT.md`): never run `python main.py status` (kills the live
+- Gateway liveness rule (`AGENTS.md`): never run `python main.py status` (kills the live
   gateway); check liveness with `curl http://127.0.0.1:9003/health`.
 
 ## ACCEPTANCE (proof, not vibes)
@@ -281,9 +281,8 @@ F-tag outcomes: F1 → fixed; F2 → fixed.
 What follows: none. No follow-up task; no `continues:`.
 ```
 
-Then tick the remaining `## Milestone (burndown)` boxes, add the one-line
-Shipped-Ledger entry to `.ai/CONTEXT.md`, and move the `DISPATCH_LOG.md` row to
-`built`.
+Then tick the remaining `## Milestone (burndown)` boxes and move the
+`DISPATCH_LOG.md` row to `built`.
 
 That is the whole loop. A fresh executor repeats it for any task, **scaling stages
 by level** — a Level-0 typo collapses to stages 1+5; a Level-3 task adds the

@@ -158,6 +158,18 @@ health endpoints and worker registration, then resume work. Rollback recreates t
 prior image digest against the unchanged state directory; never copy SQLite WAL
 files while services are running.
 
+For rollback, check the owning feature's migration and packet against the target
+image and carrier builds. When a job watch is active, prefer a forward repair:
+a pre-schema-50 gateway can read a ready job watch as a worker completion.
+See [the A109 packet](../../.ai/dispatch/AGENT_109_WATCHED_JOB_CONSUMPTION.md)
+and [A102 carrier ownership](../../.ai/dispatch/AGENT_102_UNIFY_BACKEND_PATHWAYS.md).
+
+For scheduled database backups, inspect the host's jobs and the backup tool's
+`LATEST` stamp. The historical daily backups were on-host. Verify an independent
+off-host copy and per-worker coverage before counting on disk-loss recovery.
+The [2026-10-22 backup record](../../.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md)
+contains the original cron, retention and coverage.
+
 Automatic controller failover is unsupported. Docker restarts a failed controller
 on its original host; promoting another host requires future leader fencing and a
 replicated canonical store.

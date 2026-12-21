@@ -122,7 +122,7 @@ docker compose up -d --no-build gateway task-server
 ```
 Code rollback is safe when migrations were additive. Restoring the DB backup discards every write
 since the deploy — that is an **operator decision**; propose it, don't do it. Check
-`.ai/CONTEXT.md` for standing rollback constraints (e.g. image/protocol pairs that must not be
+the [Docker runbook](../../../docs/RUNBOOKS/OPERATIONS_DOCKER.md#validate-upgrade-and-recover) for standing rollback constraints (e.g. image/protocol pairs that must not be
 rolled back across) before rolling back past a feature boundary.
 
 ## Do not
