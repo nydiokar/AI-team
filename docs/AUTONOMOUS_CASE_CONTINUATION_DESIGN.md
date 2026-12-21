@@ -467,10 +467,11 @@ process outcome.
 
 Gateway and task-server must share the controller DB, with mesh admission and
 the inbox dispatcher enabled. Migration 51 is additive. Deploy both controller
-containers together from the same image. New assignment admission defaults off.
-Set `DELEGATED_ASSIGNMENTS_ENABLED=true` in the controller environment only after the Manager MCP
-has the updated dispatch schema and the worker jobs MCP and carrier profile
-expose `assignment_disposition` to the target session. An existing pooled
+containers together from the same image. New assignment admission defaults on.
+The operator can pause or resume admission live with `scripts/ops_flag.sh off DELEGATED_ASSIGNMENTS_ENABLED`
+or `scripts/ops_flag.sh on DELEGATED_ASSIGNMENTS_ENABLED`. Before routing assignments
+to a target, verify that the Manager MCP has the updated dispatch schema and that
+the worker jobs MCP and carrier profile expose `assignment_disposition` to the target session. An existing pooled
 Claude client keeps its boot-time tool grant. Confirm the tool on a fresh client
 using the supported worker build or dynamic profile, with worker promotion
 owned by the operator. Existing sessions and live agents were not exercised by

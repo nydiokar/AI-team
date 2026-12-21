@@ -372,6 +372,12 @@ RUNTIME_FLAG_DEFINITIONS: dict[str, dict[str, str]] = {
         "registry_writable": "1",
         "description": "On quota restore, resume the paused Case immediately instead of asking the operator. Default OFF: the operator approves the resume via the session UI. When ON, the env knob CASE_QUOTA_RESUME_AUTO_MAX_USD (0 = no ceiling) still holds back any resume whose estimated cost exceeds it.",
     },
+    "DELEGATED_ASSIGNMENTS_ENABLED": {
+        "default": "1",
+        "effect_scope": "live",
+        "registry_writable": "1",
+        "description": "Admit new durable assignments. Turning this off lets existing assignments finish through the inbox.",
+    },
     "CACHE_HEARTBEAT_ACTIVE": {
         "default": "0",
         "effect_scope": "live",

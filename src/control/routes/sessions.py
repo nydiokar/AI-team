@@ -31,6 +31,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from src.control import control_api as core
@@ -694,8 +695,9 @@ def build_router(
 
         if body.expected_deliverable is not None:
             from config import config
+            from src.control.db import runtime_flag_enabled
 
-            if not config.mesh.delegated_assignments_enabled:
+            if not await run_in_threadpool(runtime_flag_enabled, "DELEGATED_ASSIGNMENTS_ENABLED"):
                 raise HTTPException(
                     status_code=503, detail="delegated_assignment_admission_disabled"
                 )
