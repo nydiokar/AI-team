@@ -24,7 +24,7 @@ as trace/history, don't build against it · 🔵 planning — spec/proposal, not
 | [`OVERVIEW.md`](OVERVIEW.md) | 🟢 | Front door — "you are here" + routing table. Not a source of truth itself. |
 | [`README.md`](README.md) | 🟢 | Repo README: product summary, commands, config, links out to canonical docs. |
 | [`QUICK_START.md`](QUICK_START.md) | 🟢 | Install + first run. |
-| [`ROADMAP.md`](ROADMAP.md) | 🟢 | Pointer only — the real roadmap lives in `.ai/CONTEXT.md`. Kept so links from `docs/` land somewhere correct. |
+| [`ROADMAP.md`](ROADMAP.md) | 🟢 | Parked work and reopening criteria. Current focus lives in `.ai/CONTEXT.md`. |
 
 ## Architecture & contracts
 
@@ -108,11 +108,11 @@ v0.6 automation; the file said the operator may delete it). Both existed only in
 | Doc | Status | What it's for |
 |---|---|---|
 | [`SESSION_STATE_TIMELINE_ARCHITECTURE_REVIEW.md`](SESSION_STATE_TIMELINE_ARCHITECTURE_REVIEW.md) | 🟢 | Adversarial review of Web UI session/job/task/artifact/telemetry state honesty (2026-07-01). |
-| [`SESSION_STATE_TIMELINE_EXECUTION_PLAN.md`](SESSION_STATE_TIMELINE_EXECUTION_PLAN.md) | 🟢 | Implementation-ready roadmap that followed the review above. Cross-check `.ai/CONTEXT.md` Shipped Ledger for what's actually landed. |
+| [`SESSION_STATE_TIMELINE_EXECUTION_PLAN.md`](SESSION_STATE_TIMELINE_EXECUTION_PLAN.md) | 🟢 | Implementation-ready roadmap that followed the review above. Cross-check the owning dispatch packets and git for what's landed. |
 | [`LLM_TURN_OBSERVABILITY_SPEC.md`](LLM_TURN_OBSERVABILITY_SPEC.md) | 🟢 | Turn-observability/usage-accounting spec (M1–M4). M1/M2/M3 shipped per `.ai/CONTEXT.md`; M4 (OpenCode) deferred. |
 | [`CONTEXT_OPTIMIZATION_INVESTMENT_SPEC.md`](CONTEXT_OPTIMIZATION_INVESTMENT_SPEC.md) | 🔵 | Provider-native baseline, context investment decision, and bounded evaluation protocol. |
 | [`OPENCODE_V2_MIGRATION_AUDIT.md`](OPENCODE_V2_MIGRATION_AUDIT.md) | 🔵 | V1→V2 protocol audit for the live `opencode-server` adapter (2026-11-26): route/auth/prompt/message/event breaks, workarounds invalidated, adoption decisions and seam map. Foundation for A119; no cutover shipped. |
-| [`SESSION_CACHE_HEARTBEAT_SPEC.md`](SESSION_CACHE_HEARTBEAT_SPEC.md) | 🟢 | Session-keyed Claude Code prompt-cache heartbeat for durable long waits. Built (A80, PR #111); act-mode flags default OFF. Open follow-ups: `.ai/CONTEXT.md` "Deferred — A80". |
+| [`SESSION_CACHE_HEARTBEAT_SPEC.md`](SESSION_CACHE_HEARTBEAT_SPEC.md) | 🟢 | Session-keyed Claude Code prompt-cache heartbeat for durable long waits. Built (A80, PR #111); act-mode flags default OFF. Open follow-ups are in the [roadmap](ROADMAP.md#parked-work). |
 | [`WORKER_CACHE_HEARTBEAT_EXTENSION.md`](WORKER_CACHE_HEARTBEAT_EXTENSION.md) | ⚪ | Rejected 2026-09-22 — extending the heartbeat to parked worker sessions. Kept for the reasoning only. |
 | [`SESSION_TURN_QUEUE_DESIGN.md`](SESSION_TURN_QUEUE_DESIGN.md) | 🔵 | Unified durable turn queue on `mesh_tasks` (A82). R0 merged + deployed 2026-10-02 with flags OFF; Stage 8 enrollment pending — see the A82 packet. |
 | [`TBD/SESSION_WAIT_STATE_GRANULARITY.md`](TBD/SESSION_WAIT_STATE_GRANULARITY.md) | 🟢 | Session state legibility — primary status + derived secondary reason. Shipped as A83 (`7c5c100`) despite the file's "not built" header and `TBD/` location. |
@@ -155,7 +155,7 @@ v0.6 automation; the file said the operator may delete it). Both existed only in
 
 ## TBD — proposals, not committed work
 
-Ideas and analyses that haven't been scheduled. See `.ai/CONTEXT.md` "Deferred"
+Ideas and analyses that haven't been scheduled. See the [roadmap](ROADMAP.md#parked-work)
 tables for the authoritative prioritization; these are the supporting writeups.
 
 | Doc | Status | What it's for |

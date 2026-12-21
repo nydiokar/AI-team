@@ -7,7 +7,7 @@ Produces the record of what changed and what follows, and the doc-update stub.
 the one dispatch doc).
 **Output (ONE-FILE RULE):** a `## Closure` **section appended to the same dispatch doc**
 `.ai/dispatch/AGENT_N_*.md` — NOT a separate `.closure.md` sibling — plus a
-`.ai/CONTEXT.md` / `.ai/dispatch/DISPATCH_LOG.md` update stub. One dispatch = one living
+`.ai/dispatch/DISPATCH_LOG.md` update stub. One dispatch = one living
 file (packet → milestone → closure). The Level-3 wiki is **optional and never a gate**.
 (Contract: `.ai/DOC_MAP.md`.)
 
@@ -35,8 +35,9 @@ file (packet → milestone → closure). The Level-3 wiki is **optional and neve
 > ```
 >
 > Then produce the **doc-update stub**:
-> - `.ai/CONTEXT.md` — a one-line Shipped-Ledger entry (or a Priorities-table
->   status change).
+> - `.ai/CONTEXT.md` — change Current Focus only if the project priority changed.
+> - A cross-session handoff — use the [notes skill](../../../agents/skills/notes/SKILL.md)
+>   when the next session needs to act on it.
 > - `.ai/dispatch/DISPATCH_LOG.md` — advance this dispatch's ONE-line index row to
 >   `built` / `reviewed` / `merged` (keep it one line — all detail stays in the
 >   dispatch doc's `## Closure` section).

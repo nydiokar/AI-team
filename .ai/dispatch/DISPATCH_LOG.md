@@ -5,7 +5,7 @@
 it's in the wrong file — move the detail into the dispatch doc.
 
 Role boundaries: [`.ai/DOC_MAP.md`](../DOC_MAP.md). Forward priorities + "what's next"
-live in [`.ai/CONTEXT.md`](../CONTEXT.md) (Current Focus + Priorities), **not here**.
+live in [`.ai/CONTEXT.md`](../CONTEXT.md) (Current Focus).
 
 **Status vocabulary:** `dispatched` (packet written, not built) · `built` (code on a
 branch) · `reviewed` (build-review folded) · `merged` (on `main`) · `blocked` (waiting

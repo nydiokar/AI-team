@@ -15,21 +15,21 @@ disagree, then picking work from the reconciled picture.
    ```bash
    .claude/skills/orienting-on-project-state/scripts/snapshot.sh
    ```
-   CONTEXT Current Focus + Active Work, `dispatch_state.py --audit`, newest DISPATCH_LOG rows,
+   CONTEXT Current Focus, `dispatch_state.py --audit`, newest DISPATCH_LOG rows,
    git status / recent main / unmerged branches / worktrees, open PRs, and live state (containers,
    image age vs main, task-server health, PM2 worker).
 2. **Reconcile.** List concrete mismatches, e.g.:
-   - a job `active` in the audit but absent from CONTEXT (or `STALE_<n>d`) — abandoned or done?
+   - a relevant `active` job flagged `STALE_<n>d` — abandoned or done?
      `git log --all --grep=A<N>` decides;
    - CONTEXT says shipped/live but `checking-live-state` shows main ahead of the image;
    - an open PR or unmerged branch nobody's ledger mentions — another loop's work: don't touch it,
      surface it;
    - a DISPATCH_LOG row `ready` whose dependency is still open.
-3. **Read only what the choice needs.** Open a packet only for the candidate jobs. For code, resolve
+3. **Read only what the choice needs.** Open a packet only for the candidate jobs.
+   Search the notes index if a prior handoff affects the choice. For code, resolve
    symbols with `python scripts/repo_index/symbol_lookup.py --defs-only <Symbol>` and read the span,
    not the file.
-4. **Choose.** The highest-ranked **unblocked** item in CONTEXT's priorities that the audit
-   agrees is open. Level 3 jobs (`docs/harness/level_rubric.md`) need operator approval before
+4. **Choose.** The highest-ranked **unblocked** item in Current Focus that the audit agrees is open. Level 3 jobs (`docs/harness/level_rubric.md`) need operator approval before
    execution — they are not "unblocked" for you without it. If nothing is genuinely unblocked or
    the arc looks complete, propose 2–3 directions (rationale, risk, payoff), recommend one, and
    escalate the choice; don't invent busywork.

@@ -6,20 +6,19 @@ coding agents (see `.ai/context/production_vision.md`). This file is the **proje
 comes from your role system prompt; this file gives you *this project's* context. The two are
 separate on purpose — do not expect your role prompt to name files or repo rules; they live here.
 
-## Read these first (canonical, in order)
-1. **`.ai/CONTEXT.md`** — hot context: what is active NOW, the **Current Priorities** table,
-   current state, and constraints. **START HERE.**
-2. **`.ai/dispatch/DISPATCH_LOG.md`** — the job ledger (the **primary human index + closure
-   surface**): what has been dispatched, is in-flight, or is still open. Job state is also
-   **machine-tracked** — each `AGENT_N_*.md` carries a ` ```yaml ` state block (protocol in
-   `.ai/dispatch/CLAUDE.md`); keep `status:` correct via
-   `scripts/dispatch/dispatch_state.py --set`, and `--audit` is the honest queue. The
-   generated `_DISPATCH_STATE.md` is a complementary query view, **never** a replacement for
-   DISPATCH_LOG.
-3. **`.ai/DOC_MAP.md`** — which document owns what.
+## Start a session
 
-Then verify against **git** (`git log`, `git status`, `git show`, `gh pr list`) — never trust
-prose over what the repository actually contains. If they conflict, surface it.
+1. Read [`.ai/CONTEXT.md`](.ai/CONTEXT.md) first for current focus and pointers.
+2. Open only what the task needs. For a handoff, skim the
+   [notes index](.ai/notes/NOTES_INDEX_GENERATED.md) and open the relevant live note.
+   For dispatch work, use the [dispatch log](.ai/dispatch/DISPATCH_LOG.md),
+   `scripts/dispatch/dispatch_state.py --audit`, and the owning packet.
+3. Reconcile claims against git and, when relevant, the running services. Use
+   [the doc map](.ai/DOC_MAP.md) to find the owner of new information.
+
+At session close, use the [notes skill](agents/skills/notes/SKILL.md) when the next
+session has a meaningful handoff. Write one categorized note and render its pointers.
+Keep closure and durable rules in their owning packets, runbooks or specs.
 
 ## Shared engineering skills
 
@@ -47,7 +46,7 @@ searches.
 
 ## "Continue the work" — what it means here
 When the objective is open-ended ("continue the project", "advance the work", "do what's next"):
-1. Read CONTEXT.md's **Current Priorities** table + DISPATCH_LOG + recent git — orient yourself.
+1. Read **Current Focus** in CONTEXT.md, the dispatch audit, relevant log rows and recent git.
 2. Identify the single highest-ranked **UNBLOCKED** item and drive it. As Manager: frame it as an
    outcome-based task, dispatch a worker, review the committed diff, and close on the evidence.
 3. If nothing is genuinely unblocked, or the current milestone arc looks complete, **derive** the
