@@ -299,6 +299,9 @@ def test_protected_close_accepts_one_dispatch_without_legacy_activity_gate(monke
     assert response.status_code == 200, response.text
     assert response.json() == {"ok": True, "closed": True, "reason": None}
     assert db.get_flow_run(case_id)["status"] == "closed"
+    detail = client.get(f"/api/work/{case_id}", headers={"Authorization": "Bearer dashboard-token"})
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["record"]["disposition"] == "objective_satisfied"
     assert (
         len(
             [

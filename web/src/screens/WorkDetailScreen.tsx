@@ -141,6 +141,14 @@ function WorkDetail({ id }: { id: string | undefined }) {
 
   const summary = detail.data?.summary;
   const meta = summary ? bucketMeta(summary.bucket) : null;
+  const disposition = detail.data?.disposition;
+  const outcomeLabel = disposition === "objective_satisfied"
+    ? "Objective verified"
+    : disposition === "cancelled" || summary?.status === "cancelled"
+      ? "Cancelled"
+      : summary?.status === "closed"
+        ? "No verification recorded"
+        : summary?.status;
   const isTerminal = summary?.status === "closed" || summary?.status === "cancelled";
   const isBlocked = summary?.status === "blocked";
 
@@ -214,9 +222,9 @@ function WorkDetail({ id }: { id: string | undefined }) {
               <div className="card-elev rounded-2xl px-4 py-4">
                 <div className="flex items-center gap-2">
                   <ToneBadge tone={meta.tone} label={meta.section} />
-                  {summary.status && (
+                  {outcomeLabel && (
                     <span className="font-mono text-[11px] text-ink-muted">
-                      {summary.status}
+                      {outcomeLabel}
                     </span>
                   )}
                 </div>

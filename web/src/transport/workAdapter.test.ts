@@ -157,6 +157,16 @@ describe("toCaseDetail — coverage + ledger honesty", () => {
     expect(d.children[0].flowRunId).toBe("flow_child");
   });
 
+  it.each([
+    ["closed", "objective_satisfied", "objective_satisfied"],
+    ["cancelled", "cancelled", "cancelled"],
+    ["closed", null, null],
+    ["closed", "unknown_disposition", null],
+  ])("reads the stored outcome for %s with disposition %s", (status, disposition, expected) => {
+    const detail = toCaseDetail({ ...raw, case: { ...baseCase, status }, record: { disposition } });
+    expect(detail.disposition).toBe(expected);
+  });
+
   it("toLedger tolerates missing sections", () => {
     const l = toLedger(undefined);
     expect(l.tasks).toEqual([]);

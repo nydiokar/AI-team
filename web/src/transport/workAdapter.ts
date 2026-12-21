@@ -151,9 +151,11 @@ export function toLedger(raw: RawCaseLedger | undefined | null): CaseLedger {
 }
 
 export function toCaseDetail(raw: RawCaseDetailResponse): CaseDetail {
+  const disposition = raw.record?.disposition;
   return {
     nextLinkCursor: raw.next_link_cursor ?? null,
     summary: toCaseSummary(raw.case),
+    disposition: disposition === "objective_satisfied" || disposition === "cancelled" ? disposition : null,
     ledger: toLedger(raw.ledger),
     parent: raw.parent ? toCaseSummary(raw.parent) : null,
     children: (raw.children ?? []).map(toCaseSummary),

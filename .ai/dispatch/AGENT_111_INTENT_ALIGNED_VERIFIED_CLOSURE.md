@@ -792,6 +792,13 @@ retired: [manager_advancement_gate_enabled, MANAGER_ADVANCEMENT_GATE, exhaustion
 stores:
   flow_runs: {writers: [src/control/db.py, 'tests/*', scripts/backfill_stale_cases.py]}
   flow_events: {writers: [src/control/db.py, 'tests/*', scripts/backfill_stale_cases.py]}
+waivers:
+  - match: 'retired:MANAGER_ADVANCEMENT_GATE'
+    path: tests/test_case_closure.py
+    reason: Regression injects a stale environment value to prove the legacy closer ignores it.
+  - match: 'retired:MANAGER_ADVANCEMENT_GATE'
+    path: tests/test_protected_case_api.py
+    reason: Regression injects a stale environment value to prove protected close ignores it.
 ```
 
 ## TRAIL / EVIDENCE
@@ -950,6 +957,42 @@ open. A commit or test count alone cannot close the dispatch.
   `deploy/20261205T1351Z-218b6b4`. The live-state probe reports zero main commits not deployed.
   The feature was not activated and no protected production behavior was exercised. The dispatch
   remains open for worker promotion, reviewer integration, held-out quality evaluation and pilots.
+
+### Lead review of #292 — 2026-12-21
+
+- **P1/P2 foundation retained. Whole-objective acceptance needs further work.** GitHub records
+  six commits in [PR #339](https://github.com/nydiokar/AI-team/pull/339), merged at `41defce8`.
+  Both required jobs passed on the [PR head](https://github.com/nydiokar/AI-team/actions/runs/47526310594)
+  and independently on the [main merge SHA](https://github.com/nydiokar/AI-team/actions/runs/47526959750).
+  The PR expressly kept #292 open. GitHub has no submitted PR review. The hand-back records
+  earlier adversarial findings and a pending final independent verdict. Read the reported test counts
+  as different selections at different revisions, not additive proof.
+- The failure was at the existing tool and DB boundaries: a delegated slice could omit binding owner
+  context, and lifecycle/reconciliation fields could stand in for proof. The retired activity gate was
+  an optional proxy. Source and offline tests confirm that protected intake and claim preparation
+  carry revisioned owner intent, and that evidence/receipts govern the existing atomic closer. The
+  compatibility path for older Cases still uses legacy acceptance. There is no second production
+  protected closer or active count gate. The retirement contract waives only the two tests that
+  inject the old environment value to verify it is inert.
+- **P3 is the next critical engineering gate.** The claim path in `MeshDB.issue_case_capability_for_claim`
+  issues Manager and Worker grants. The reviewer grant API tests issue a credential directly through
+  the DB helper. The Governor role loader has no production caller, and the opt-in benchmark skips
+  inside the test body. A Case can enforce an independent receipt before close, but normal execution
+  cannot yet provision the reviewer that produces it. Extend the existing delegated claim and inbox
+  path with the fresh, bounded Governor assignment and verify the full receipt loop with fake model
+  output before running any separately authorized calibration. Preserve an actionable fail-closed
+  state when review is unavailable.
+- **P4 projection repair.** The Work detail endpoint already returned the canonical flow record,
+  including its disposition, but the Web adapter discarded it. The detail screen now displays
+  verified closure, cancellation or missing verification from the existing payload. This is a
+  projection increment. Review/rework read-back, recovery and budget acceptance remain open.
+- Live read-only inspection found both controllers healthy on `8b21c0f`, schema 56, two online workers
+  with build mismatch, and `protected_cases_enabled=False` in both containers. This is deployment
+  and admission evidence. It does not exercise a protected Case or satisfy A102/A105.
+- [#352](https://github.com/nydiokar/AI-team/issues/352) explicitly consumes A111 and ends at the scoped
+  engineering lane. It cannot replace this packet's reviewer evaluation or reasoning/research pilot.
+  Keep #292 active for P3/P4 and the reserved P5/P6 decisions and evidence. No model evaluation,
+  production enrollment, worker promotion or pilot was performed in this review.
 
 ## Milestone (burndown)
 
