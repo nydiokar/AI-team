@@ -30,7 +30,7 @@ class Harness:
         self.db, self.orchestrator = _env(tmp_path, monkeypatch)
         self.orchestrator.notifier = SimpleNamespace(notify_task_outcome=AsyncMock())
         monkeypatch.setattr(config.mesh, "enabled", True)
-        monkeypatch.setattr(config.mesh, "delegated_assignments_enabled", True)
+        monkeypatch.delenv("DELEGATED_ASSIGNMENTS_ENABLED", raising=False)
         monkeypatch.setattr(control_api, "_dashboard_token", lambda: "offline-token")
         monkeypatch.setattr(task_server, "_worker_token", lambda: "offline-token")
         monkeypatch.setattr(task_server, "get_db", lambda: self.db)
@@ -182,10 +182,18 @@ def harness(tmp_path, monkeypatch):
     return Harness(tmp_path, monkeypatch)
 
 
-def test_staged_controller_refuses_new_assignments_and_drains_existing_work(harness, monkeypatch):
+def test_admission_flag_blocks_new_assignments_and_drains_existing_work(harness):
     h = harness
+    name = "DELEGATED_ASSIGNMENTS_ENABLED"
+    flags = h.request("GET", "/api/flags")["flags"]
+    (flag,) = [flag for flag in flags if flag["flag_name"] == name]
+    assert flag["value"] is True
+    assert flag["source"] == "default"
+    assert flag["effect_scope"] == "live"
+    assert flag["registry_writable"] is True
     assignment_id = h.dispatch()
-    monkeypatch.setattr(config.mesh, "delegated_assignments_enabled", False)
+    flag = h.request("PUT", f"/api/flags/{name}", {"value": False})["flag"]
+    assert flag["source"] == "registry"
     response = h.gateway.post(
         "/api/instructions",
         headers={**h.auth, "X-AI-Team-Principal": "automation"},
@@ -211,6 +219,8 @@ def test_staged_controller_refuses_new_assignments_and_drains_existing_work(harn
     (wake,) = _wakes(h.db)
     assert "Assignment report" in wake["prompt"]
     assert h.dispatch(legacy=True)
+    h.request("PUT", f"/api/flags/{name}", {"value": True})
+    assert h.dispatch() != assignment_id
 
 
 def test_four_detached_jobs_deliver_one_explicit_assignment_report(harness):

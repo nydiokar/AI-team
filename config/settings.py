@@ -277,7 +277,6 @@ class MeshConfig:
     local_carrier_node_id: str = ""  # MESH_LOCAL_CARRIER_NODE_ID
     worker_token: str = ""  # WORKER_TOKEN — shared mesh auth secret
     protected_cases_enabled: bool = False  # AI_TEAM_PROTECTED_CASES_ENABLED (admission only)
-    delegated_assignments_enabled: bool = False  # DELEGATED_ASSIGNMENTS_ENABLED
     jobs_read_mode: Literal["controller", "federated"] = "controller"  # JOBS_READ_MODE
     node_heartbeat_timeout_sec: int = 90  # MESH_HEARTBEAT_TIMEOUT_SEC
     oneoff_queue_timeout_sec: int = 36000  # MESH_ONEOFF_QUEUE_TIMEOUT_SEC (10 hours)
@@ -845,10 +844,6 @@ class Config:
                 self.mesh.worker_token = v
         except Exception:
             pass
-        self.mesh.delegated_assignments_enabled = os.getenv(
-            "DELEGATED_ASSIGNMENTS_ENABLED",
-            "false",
-        ).strip().lower() in ("1", "true")
         self.mesh.protected_cases_enabled = os.getenv(
             "AI_TEAM_PROTECTED_CASES_ENABLED",
             "false",
