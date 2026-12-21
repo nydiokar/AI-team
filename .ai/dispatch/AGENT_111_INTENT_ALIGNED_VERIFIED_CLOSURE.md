@@ -986,6 +986,15 @@ open. A commit or test count alone cannot close the dispatch.
   including its disposition, but the Web adapter discarded it. The detail screen now displays
   verified closure, cancellation or missing verification from the existing payload. This is a
   projection increment. Review/rework read-back, recovery and budget acceptance remain open.
+- **P2 orphan sweep repair.** The bulk cleanup route awaited the synchronous closer's result,
+  raising after the first terminal candidate had already been cancelled. The mounted-router regression
+  reproduced that failure against SQLite. The sweep now reports the closer's actual response and
+  limits protected selection to the explicit dashboard operator, using the same actor attribution as
+  manual cancellation. Legacy cleanup retains its existing credential and the same terminal writer.
+  One sweep per gateway process is admitted, with at most 500 Cases and one batch of up to 1,000
+  task links per Case. Existing Case middleware caps body reads and Pydantic rejects invalid limits.
+  Unavailable DB resources return a structured refusal. A whole-sweep deadline and peak RSS under
+  concurrent ingress are unmeasured. Keep these in P4 boundary verification before protected rollout.
 - Live read-only inspection found both controllers healthy on `8b21c0f`, schema 56, two online workers
   with build mismatch, and `protected_cases_enabled=False` in both containers. This is deployment
   and admission evidence. It does not exercise a protected Case or satisfy A102/A105.

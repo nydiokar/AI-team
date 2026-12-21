@@ -4808,6 +4808,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         dry_run: bool = False,
         reason: str = "manager_session_unavailable",
         close_terminal_orphans: bool = True,
+        protected_operator: str | None = None,
     ) -> dict[str, Any]:
         """Operator cleanup for open Cases that have no active Manager session.
 
@@ -4859,7 +4860,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         # is an orphan candidate but is interrupted→blocked, never force-closed.
         inactive_statuses = terminal_statuses | {SessionStatus.PINNED_NODE_OFFLINE.value}
 
-        for row in db.list_open_cases(limit=scan_limit):
+        for row in db.list_open_cases(
+            limit=scan_limit, include_protected=protected_operator is not None
+        ):
             case_id = str(row.get("flow_run_id") or "").strip()
             if not case_id:
                 skipped += 1
@@ -4912,6 +4915,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             if dry_run:
                 continue
 
+            actor: str = (protected_operator or "operator") if row["protected_case"] else "operator"
             if disposition == "force_close":
                 # Cancel any in-flight worker tasks first (best-effort), then force
                 # the criteria-gated close: no agent remains to satisfy the gates.
@@ -4928,16 +4932,16 @@ class TaskOrchestrator(ITaskOrchestrator):
                             self.cancel_task(tid)
                 except Exception as e:
                     logger.warning("event=sweep_worker_cancel_failed case=%s err=%s", case_id, e)
-                result = await self.close_case(
+                result = self.close_case(
                     case_id,
                     outcome="cancelled",
-                    actor="operator",
+                    actor=actor,
                     force=True,
                 )
             else:
                 result = await self.interrupt_case(
                     case_id,
-                    actor="operator",
+                    actor=actor,
                     reason=cleanup_reason,
                 )
             cleaned.append({**candidate, "result": result})

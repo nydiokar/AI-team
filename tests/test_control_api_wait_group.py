@@ -51,6 +51,7 @@ class _StubOrchestrator:
         dry_run=False,
         reason="manager_session_unavailable",
         close_terminal_orphans=True,
+        protected_operator=None,
     ):
         self.sweep_calls.append(
             {
@@ -58,6 +59,7 @@ class _StubOrchestrator:
                 "dry_run": dry_run,
                 "reason": reason,
                 "close_terminal_orphans": close_terminal_orphans,
+                "protected_operator": protected_operator,
             }
         )
         return {"ok": True, "dry_run": dry_run, "scanned": limit, "candidates": [], "cleaned": []}
@@ -255,6 +257,7 @@ def test_orphan_sweep_delegates_to_orchestrator(client, orch):
             "dry_run": True,
             "reason": "manual_cleanup",
             "close_terminal_orphans": True,
+            "protected_operator": None,
         }
     ]
 

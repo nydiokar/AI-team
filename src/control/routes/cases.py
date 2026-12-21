@@ -343,6 +343,13 @@ def build_router(
     case_write_slots = threading.BoundedSemaphore(4)
     case_review_slots = threading.BoundedSemaphore(2)
     case_evidence_slots = threading.BoundedSemaphore(4)
+    orphan_sweep_slot = threading.BoundedSemaphore(1)
+
+    def dashboard_operator(request: Request) -> str | None:
+        authorization: str = request.headers.get("authorization", "")
+        if not core._is_explicit_dashboard_credential(authorization):
+            return None
+        return "operator:web:" + hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:24]
 
     def case_store() -> Any:
         from src.control.db import get_db
@@ -1283,7 +1290,7 @@ def build_router(
             }
         },
     )
-    async def api_sweep_orphaned_cases(body: CaseOrphanSweepBody) -> JSONResponse:
+    async def api_sweep_orphaned_cases(body: CaseOrphanSweepBody, request: Request) -> JSONResponse:
         """Block stale open Cases that have no active Manager session.
 
         Service boundary checklist: bounded scan (limit 1..500), tiny JSON body,
@@ -1291,12 +1298,20 @@ def build_router(
         unavailable returns a structured error, and writes reuse ``interrupt_case``
         so cancellation/status/audit behaviour stays on the existing Case path.
         """
-        result = await orchestrator.sweep_orphaned_cases(
-            limit=body.limit,
-            dry_run=body.dry_run,
-            reason=body.reason or "manager_session_unavailable",
-            close_terminal_orphans=body.close_terminal_orphans,
-        )
+        if not orphan_sweep_slot.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="Case orphan sweep already running")
+        try:
+            result = await orchestrator.sweep_orphaned_cases(
+                limit=body.limit,
+                dry_run=body.dry_run,
+                reason=body.reason or "manager_session_unavailable",
+                close_terminal_orphans=body.close_terminal_orphans,
+                protected_operator=dashboard_operator(request),
+            )
+        except (sqlite3.Error, TimeoutError) as exc:
+            raise HTTPException(status_code=503, detail="Case orphan sweep unavailable") from exc
+        finally:
+            orphan_sweep_slot.release()
         if not result.get("ok"):
             raise HTTPException(status_code=503, detail=result)
         return JSONResponse(result)
@@ -1422,6 +1437,7 @@ def build_router(
         actor: str = "operator"
         if case is not None and case.get("protected_case"):
             capability = getattr(request.state, "case_capability", None)
+            explicit_actor: str | None = dashboard_operator(request)
             if (
                 capability is not None
                 and capability.case_id == case_id
@@ -1429,13 +1445,8 @@ def build_router(
                 and "cancel" in capability.actions
             ):
                 actor = capability.principal_id
-            elif core._is_explicit_dashboard_credential(request.headers.get("authorization")):
-                actor = (
-                    "operator:web:"
-                    + hashlib.sha256(
-                        request.headers.get("authorization", "").encode("utf-8"),
-                    ).hexdigest()[:24]
-                )
+            elif explicit_actor is not None:
+                actor = explicit_actor
             else:
                 raise HTTPException(
                     status_code=403,
