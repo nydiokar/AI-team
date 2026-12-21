@@ -82,6 +82,7 @@ export interface CaseCoverage {
 export interface CaseDetail {
   nextLinkCursor: string | null;
   summary: CaseSummary;
+  disposition: "objective_satisfied" | "cancelled" | null;
   ledger: CaseLedger;
   parent: CaseSummary | null;
   children: CaseSummary[];
