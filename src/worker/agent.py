@@ -3713,6 +3713,7 @@ class WorkerAgent:
         empty_count = 0
         try:
             while not self._shutdown.is_set():
+                self._poll_now.clear()
                 # [A82 Stage 3 rework, M3/B2] Re-send unacknowledged managed
                 # results and move durably held attempts in bounded batches.
                 # Native OpenCode reads do not delay unrelated polling.
@@ -3780,10 +3781,11 @@ class WorkerAgent:
                     wait_sec = 30 if empty_count >= 5 else 5
 
                 # Wait for next poll interval or a nudge
-                self._poll_now.clear()
+                if self._shutdown.is_set():
+                    break
                 try:
                     await asyncio.wait_for(
-                        asyncio.shield(self._poll_now.wait()),
+                        self._poll_now.wait(),
                         timeout=wait_sec,
                     )
                     empty_count = 0  # nudge received — reset backoff

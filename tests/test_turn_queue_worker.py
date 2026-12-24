@@ -252,3 +252,84 @@ def test_cancel_turn_control_row_exempt_from_scheduling_capacity():
 
     asyncio.run(_run())
     assert handled == ["cancel-turn-s-1"]
+
+
+def test_poll_preserves_nudge_received_during_fetch():
+    """A nudge during a polling pass must trigger another pass."""
+    w = _bare_worker()
+    w._pending_result_delivery = set()
+    w._delivering = set()
+    w._claim_store = None
+
+    calls = []
+
+    async def fetch():
+        calls.append(1)
+        if len(calls) == 1:
+            w._poll_now.set()
+        else:
+            w._shutdown.set()
+        return []
+
+    async def scenario():
+        w._fetch_pending = fetch
+        await asyncio.wait_for(w._poll_loop(), timeout=0.5)
+        assert len(calls) == 2
+
+    asyncio.run(scenario())
+
+
+def test_poll_does_not_wait_after_shutdown_during_fetch(monkeypatch):
+    """Shutdown during fetching must not enter another poll delay."""
+    w = _bare_worker()
+    w._pending_result_delivery = set()
+    w._delivering = set()
+    w._claim_store = None
+
+    async def fetch():
+        w._shutdown.set()
+        return []
+
+    async def forbidden_wait():
+        raise AssertionError("Polling attempted to wait after shutdown")
+
+    async def scenario():
+        w._fetch_pending = fetch
+        monkeypatch.setattr(w._poll_now, "wait", forbidden_wait)
+        await w._poll_loop()
+        assert w._shutdown.is_set()
+
+    asyncio.run(scenario())
+
+
+def test_poll_timeouts_do_not_accumulate_event_waiters(monkeypatch):
+    """Timed-out polling waits must cancel their underlying waiters."""
+    w = _bare_worker()
+    w._pending_result_delivery = set()
+    w._delivering = set()
+    w._claim_store = None
+
+    original_wait_for = asyncio.wait_for
+    timeouts = []
+    calls = []
+
+    async def accelerated_wait(awaitable, timeout):
+        timeouts.append(timeout)
+        return await original_wait_for(awaitable, timeout=0.001)
+
+    async def fetch():
+        calls.append(1)
+        if len(calls) == 7:
+            w._shutdown.set()
+        return []
+
+    async def scenario():
+        w._fetch_pending = fetch
+        monkeypatch.setattr(asyncio, "wait_for", accelerated_wait)
+        before = asyncio.all_tasks()
+        await original_wait_for(w._poll_loop(), timeout=1)
+        await asyncio.sleep(0)
+        assert not asyncio.all_tasks() - before
+        assert timeouts == [5, 5, 5, 5, 30, 30]
+
+    asyncio.run(scenario())
