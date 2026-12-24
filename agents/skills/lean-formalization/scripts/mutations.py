@@ -203,7 +203,7 @@ def main():
         print("PASS mutation: O3_competing_successors")
         report["status"] = "PASS"
 
-    except Exception as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         report["error"] = str(error)
         print(f"FAIL: {error}")
 
