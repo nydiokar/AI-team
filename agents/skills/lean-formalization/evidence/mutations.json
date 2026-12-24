@@ -1,0 +1,70 @@
+{
+  "status": "PASS",
+  "mutations": {
+    "O1_forbidden_acceptance": {
+      "status": "PASS",
+      "expected": {
+        "guardSoundCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4, SyntheticVoucher.State.held 7 0 4))\n(\"guardSoundCounterexample\",\n some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4, SyntheticVoucher.State.held 7 0 4))\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4))\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O1_O2_required_rejection": {
+      "status": "PASS",
+      "expected": {
+        "guardCompleteCounterexample": "some",
+        "requiredAccepted": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 2))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", false)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O4_O9_resource_overflow": {
+      "status": "PASS",
+      "expected": {
+        "invCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.held 7 0 1, SyntheticVoucher.Event.spend 7 1, SyntheticVoucher.State.held 7 2 1))\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O5_unreachable_outcome": {
+      "status": "PASS",
+      "expected": {
+        "targetReachable": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.held 7 1 1, SyntheticVoucher.Event.redeem 7))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O6_nonterminal_dead_end": {
+      "status": "PASS",
+      "expected": {
+        "heldCanProgress": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.held 7 0 1, SyntheticVoucher.Event.spend 7 1))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", false)\n"
+    },
+    "O7_wrong_rejection_reason": {
+      "status": "PASS",
+      "expected": {
+        "rejectReasonCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", some (SyntheticVoucher.State.held 7 0 0, SyntheticVoucher.Event.redeem 7))\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O8_non_idempotent_close": {
+      "status": "PASS",
+      "expected": {
+        "idempotencyCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.redeemed 7 1 1, SyntheticVoucher.Event.close 7, SyntheticVoucher.State.redeemed 7 2 1))\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\",\n some (SyntheticVoucher.State.redeemed 7 0 0, SyntheticVoucher.Event.close 7, SyntheticVoucher.State.redeemed 7 1 0))\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O3_competing_successors": {
+      "status": "PASS",
+      "baseline": "(\"badRelNondeterminism\", none)\n",
+      "mutated": "(\"badRelNondeterminism\", some (Walkthrough.Slot.ready 0, Walkthrough.Cmd.inc, Walkthrough.Slot.ready 1))\n"
+    }
+  },
+  "baseline": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n",
+  "source_hashes_before": {
+    "/home/cifran/dev/AI-team/agents/skills/lean-formalization/lean/Examples/Positive.lean": "50fd847af3c978ba66813b2594afe85f5feb9ca923fe944e0ed224d94af98506",
+    "/home/cifran/dev/AI-team/agents/skills/lean-formalization/lean/Examples/Walkthrough.lean": "dd51bc5ca1469ea8bac3928c719f341dc3cfaeac325d1ab53eb5daa82c9ef47c"
+  },
+  "source_hashes_after": {
+    "/home/cifran/dev/AI-team/agents/skills/lean-formalization/lean/Examples/Positive.lean": "50fd847af3c978ba66813b2594afe85f5feb9ca923fe944e0ed224d94af98506",
+    "/home/cifran/dev/AI-team/agents/skills/lean-formalization/lean/Examples/Walkthrough.lean": "dd51bc5ca1469ea8bac3928c719f341dc3cfaeac325d1ab53eb5daa82c9ef47c"
+  },
+  "sources_unchanged": true
+}
