@@ -53,25 +53,31 @@ jobs:
           uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
           --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
 
-      - name: Install backup integration tools
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y sqlite3 zstd
-
-      - name: Run tests
+      - name: Run non-root permission regression
         env:
           CLAUDE_SKIP_PERMISSIONS: "true"
           AI_TEAM_TEST_MODE: "1"
           AI_TEAM_BLOCK_LIVE_CLI: "1"
-        run: |
-          # -n auto: one xdist worker per runner core (A104 test speed). Each test
-          # still gets its own temp DB, seeded from a once-per-session migrated
-          # template (tests/conftest.py::_migrated_db_template).
-          uv run --locked --group dev --group test pytest --tb=short -n auto --durations=15 -rs
-          uv run --locked --group dev --group test pytest .claude/skills/architecture-pathway-audit/tests --tb=short
+        run: >-
+          uv run --locked --extra telegram --group dev --group test pytest
+          tests/test_codex_ownership.py::test_sweep_fails_closed_when_an_app_server_environ_is_unreadable
+          --tb=short -rs
+
+      - name: Run architecture skill tests
+        env:
+          AI_TEAM_TEST_MODE: "1"
+          AI_TEAM_BLOCK_LIVE_CLI: "1"
+          CLAUDE_SKIP_PERMISSIONS: "true"
+        run: >-
+          uv run --locked --extra telegram --group dev --group test pytest
+          .claude/skills/architecture-pathway-audit/tests --tb=short
 
   isolated-docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: docker/setup-buildx-action@v4
       - name: Build runtime and CI-profile test image
         uses: docker/build-push-action@v7
@@ -89,6 +95,12 @@ jobs:
           -e GIT_CONFIG_VALUE_0=/workspace
           -v "$GITHUB_WORKSPACE:/workspace"
           ai-team-python-tests --tb=short -n 2 --durations=15 -rs
+
+  native-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build worker image with the same Python stack
         uses: docker/build-push-action@v7
         with:
