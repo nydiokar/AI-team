@@ -313,8 +313,8 @@ def test_poll_timeouts_do_not_accumulate_event_waiters(monkeypatch):
     timeouts = []
     calls = []
 
-    async def accelerated_wait(awaitable, timeout):
-        timeouts.append(timeout)
+    async def accelerated_wait(awaitable, **kwargs):
+        timeouts.append(kwargs["timeout"])
         return await original_wait_for(awaitable, timeout=0.001)
 
     async def fetch():
