@@ -65,7 +65,7 @@ jobs:
           # -n auto: one xdist worker per runner core (A104 test speed). Each test
           # still gets its own temp DB, seeded from a once-per-session migrated
           # template (tests/conftest.py::_migrated_db_template).
-          uv run --locked --group dev --group test pytest --tb=short -n auto --durations=15
+          uv run --locked --group dev --group test pytest --tb=short -n auto --durations=15 -rs
           uv run --locked --group dev --group test pytest .claude/skills/architecture-pathway-audit/tests --tb=short
 
   isolated-docker:
@@ -88,7 +88,7 @@ jobs:
           -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory
           -e GIT_CONFIG_VALUE_0=/workspace
           -v "$GITHUB_WORKSPACE:/workspace"
-          ai-team-python-tests --tb=short -n 2 --durations=15
+          ai-team-python-tests --tb=short -n 2 --durations=15 -rs
       - name: Build worker image with the same Python stack
         uses: docker/build-push-action@v7
         with:
