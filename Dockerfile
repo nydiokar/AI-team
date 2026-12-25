@@ -65,10 +65,10 @@ RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
 # It is never selected by the production Compose targets.
 FROM controller AS python-tests
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y sqlite3 zstd \
+    && apt-get install --no-install-recommends -y sqlite3 zstd jq curl universal-ctags \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
-    uv sync --locked --group dev --group test --no-default-groups \
+    uv sync --locked --group dev --group test --no-default-groups --extra telegram \
     && uv pip check
 ENV AI_TEAM_TEST_MODE=1 AI_TEAM_BLOCK_LIVE_CLI=1 MESH_ENABLED=false HOME=/tmp/test-home
 WORKDIR /workspace
