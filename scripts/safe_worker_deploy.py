@@ -202,7 +202,16 @@ print("worker_startup_preflight_ok")
     _run([sys.executable, "-c", code.strip()])
 
 
+def _check_dependencies() -> None:
+    from src.core.dependency_check import SYNC_COMMAND, stale_dependencies
+
+    problems = stale_dependencies()
+    if problems:
+        raise RuntimeError(f"{'; '.join(problems)}. Run `{SYNC_COMMAND}` first")
+
+
 def _preflight(backends: list[str]) -> None:
+    _check_dependencies()
     _required_env(
         [
             "WORKER_NODE_ID",
