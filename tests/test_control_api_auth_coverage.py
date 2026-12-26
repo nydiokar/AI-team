@@ -3,7 +3,7 @@
 Auth is declared two ways across ``src/control/routes/`` — router-level in the
 all-authenticated areas, per-route in the mixed ones — so a new route added to a mixed
 router without ``dependencies=[Depends(require_auth)]`` would be silently public. This
-pins the public surface to the three routes that own their own auth.
+pins the routes that use their own authentication or allow anonymous access.
 """
 
 import types
@@ -12,10 +12,11 @@ from fastapi.routing import iter_route_contexts
 
 from src.control import control_api
 
-# (method, path) -> why it is not behind _require_auth.
-PUBLIC_ROUTES = {
+# (method, path) -> why it is outside the operator Bearer dependency.
+CUSTOM_AUTH_ROUTES = {
     ("GET", "/health"): "liveness probe",
     ("GET", "/api/events/stream"): "SSE; authenticates the token in the handler",
+    ("GET", "/api/agent/peers"): "requires the caller's mesh session credential",
     ("POST", "/api/sessions/{session_id}/turn-requests"): "operator Bearer OR agent-sender scope",
 }
 
@@ -33,11 +34,11 @@ def test_every_api_route_requires_auth_except_allowlist(monkeypatch):
     # depend on whether this checkout happens to contain web/dist.
     monkeypatch.setattr(control_api, "_mount_web_ui", lambda app: None)
     app = control_api.build_control_api(types.SimpleNamespace())
-    public = set()
+    custom_auth = set()
     for ctx in iter_route_contexts(app.routes):
         dependant = getattr(ctx.route, "dependant", None)
         if dependant is None:  # static mounts (web UI) carry no dependant
             continue
         if not any(getattr(c, "__name__", "") == "_require_auth" for c in _dep_calls(dependant)):
-            public |= {(m, ctx.path) for m in ctx.methods - {"HEAD"}}
-    assert public == set(PUBLIC_ROUTES)
+            custom_auth |= {(m, ctx.path) for m in ctx.methods - {"HEAD"}}
+    assert custom_auth == set(CUSTOM_AUTH_ROUTES)

@@ -2276,9 +2276,6 @@ class MeshDB:
                     "updated_at = ? WHERE session_id = ?",
                     (cid, rol, now, sid),
                 )
-                # [A82 Stage 5] A Case-binding change revokes any sender
-                # capability bound to the old (case, role), in the same txn.
-                _revoke_sender_caps(conn, now, sid, keep_case=cid, keep_role=rol)
         except Exception as e:
             logger.warning(
                 "event=set_session_case_failed session_id=%s case_id=%s err=%s",
@@ -3474,6 +3471,18 @@ class MeshDB:
         admitted: dict[str, Any] | None = None
         try:
             with self._managed_write("enqueue_turn", deadline) as conn:
+                # Revalidate even on replay: the credential or recipient may
+                # change while the request waits for the write reservation.
+                if turn_source == "agent" or sender_session_id is not None:
+                    if turn_source != "agent" or not sender_session_id or flow_run_id:
+                        raise ScopeForbiddenError("agent instructions require standalone admission")
+                    sender = _mesh_sender_principal(conn, sender_capability_hash or "")
+                    if sender["sender_session_id"] != sender_session_id:
+                        raise InvalidCredentialError("sender capability does not match sender")
+                    target = conn.execute(
+                        "SELECT owner_user_id, status FROM sessions WHERE session_id = ?", (sid,)
+                    ).fetchone()
+                    _require_mesh_peer(sender, sid, target)
                 # 1. Idempotency resolution (design §4 step 1).
                 if idempotency_key is not None:
                     existing = conn.execute(
@@ -3527,9 +3536,10 @@ class MeshDB:
                             # hold (same statement as a fresh admission).
                             _release_stop_hold(conn, sid, now)
                 if admitted is None:
+                    mesh_depth = 0
                     # 3. Canonical recipient + durable enrollment marker.
                     srow = conn.execute(
-                        "SELECT backend, status, turn_queue_enrolled, current_case_id, case_role FROM sessions "
+                        "SELECT backend, status, turn_queue_enrolled, owner_user_id, current_case_id, case_role FROM sessions "
                         "WHERE session_id = ?",
                         (sid,),
                     ).fetchone()
@@ -3546,67 +3556,34 @@ class MeshDB:
                                 "session is closed; admission refused",
                                 session_id=sid,
                             )
-                    if sender_session_id is not None:
-                        if turn_source != "agent" or not flow_run_id:
-                            raise ScopeForbiddenError("agent sender requires a canonical Case")
-                        # [A82 Stage 5 rework] Re-select the CAPABILITY row
-                        # (not revoked/rotated, carrier incarnation current)
-                        # in this txn: a revocation between the route's
-                        # validation and here is honoured. Sender-side staleness
-                        # ⇒ 401; target / role-pair ⇒ 403.
-                        cap = conn.execute(
-                            "SELECT c.role FROM mesh_sender_capabilities c "
-                            "JOIN nodes n ON n.node_id = c.node_id "
-                            "AND n.incarnation_id = c.incarnation_id "
-                            "WHERE c.token_hash = ? AND c.revoked_at IS NULL "
-                            "AND c.sender_session_id = ? AND c.case_id = ?",
-                            (sender_capability_hash or "", sender_session_id, flow_run_id),
+                    if turn_source == "agent" or sender_session_id is not None:
+                        active = conn.execute(
+                            "SELECT mesh_depth FROM mesh_tasks "
+                            "INDEXED BY idx_mesh_turns_one_active_session "
+                            "WHERE session_id = ? AND queue_protocol = 1 "
+                            "AND status IN ('pending', 'claimed', 'running', 'recovery_required') "
+                            "AND status IN ('claimed', 'running') "
+                            "AND claimed_by = ? AND claim_incarnation = ?",
+                            (sender_session_id, sender["node_id"], sender["incarnation_id"]),
                         ).fetchone()
-                        sender = conn.execute(
-                            "SELECT status, current_case_id, case_role, turn_queue_enrolled "
-                            "FROM sessions WHERE session_id = ?",
-                            (sender_session_id,),
-                        ).fetchone()
-                        case = conn.execute(
-                            "SELECT status FROM flow_runs WHERE flow_run_id = ?",
-                            (flow_run_id,),
-                        ).fetchone()
-                        manager = _case_latest_manager(conn, flow_run_id)
-                        if (
-                            cap is None
-                            or sender is None
-                            or sender["status"] in ("closed", "cancelled")
-                            or not sender["turn_queue_enrolled"]
-                            or sender["current_case_id"] != flow_run_id
-                            or sender["case_role"] != cap["role"]
-                            or (sender["case_role"] == "manager" and manager != sender_session_id)
-                            or case is None
-                            or case["status"] in self._CLOSED_STATUSES
-                        ):
-                            raise InvalidCredentialError("sender capability revoked or stale")
-                        if (
-                            sender_session_id == sid
-                            or srow is None
-                            or srow["status"] in ("closed", "cancelled")
-                            or srow["current_case_id"] != flow_run_id
-                            or not _sender_pair_allowed(sender["case_role"], srow["case_role"])
-                            or (srow["case_role"] == "manager" and manager != sid)
-                        ):
+                        if active is None:
                             raise ScopeForbiddenError(
-                                "sender and recipient no longer share an open Case"
+                                "agent instructions require an active managed turn"
                             )
+                        mesh_depth = int(active["mesh_depth"]) + 1
+                        if mesh_depth > 4:
+                            raise ScopeForbiddenError("mesh delegation depth exhausted")
                         recent = conn.execute(
-                            "SELECT COUNT(*) FROM mesh_tasks INDEXED BY idx_mesh_turns_sender_rate "
-                            "WHERE queue_protocol = 1 AND sender_session_id = ? "
-                            "AND flow_run_id = ? AND created_at >= ?",
+                            "SELECT COUNT(*) FROM mesh_tasks "
+                            "WHERE queue_protocol = 1 AND turn_source = 'agent' "
+                            "AND sender_session_id = ? AND created_at >= ?",
                             (
                                 sender_session_id,
-                                flow_run_id,
                                 (datetime.now(tz=UTC) - timedelta(minutes=10)).isoformat(),
                             ),
                         ).fetchone()[0]
                         if int(recent) >= 30:
-                            raise CapacityError("sender Case fanout limit reached", retry_after=60)
+                            raise CapacityError("sender mesh fanout limit reached", retry_after=60)
                     elif requester_session_id:
                         # [A104 I2] The session that REQUESTED this work (a
                         # dispatch): persisted in the same column an agent send
@@ -3665,6 +3642,13 @@ class MeshDB:
                         assignment_id = inherited["assignment_id"]
                         sender_session_id = inherited["requester_session_id"]
                         flow_run_id = inherited["case_id"]
+                    if inbox_message_ids:
+                        mesh_depth = _agent_inbox.mesh_wake_depth(conn, sid, inbox_message_ids)
+                    elif turn_kind == "retry" and parent_task_id:
+                        parent = conn.execute(
+                            "SELECT mesh_depth FROM mesh_tasks WHERE id = ?", (parent_task_id,)
+                        ).fetchone()
+                        mesh_depth = int(parent["mesh_depth"]) if parent else 0
                     if (
                         turn_kind == "watched_job"
                         and idempotency_key
@@ -3758,9 +3742,10 @@ class MeshDB:
                             queue_protocol, queue_sequence, turn_source, actor_identity, sender_session_id,
                             turn_kind, idempotency_scope, idempotency_key, admission_hash,
                             revision, not_before, expires_at, coalesce_key, flow_run_id,
-                            intent_bytes, lineage_state, lineage_token, lineage_lease_until, assignment_id
+                            intent_bytes, lineage_state, lineage_token, lineage_lease_until, assignment_id,
+                            mesh_depth
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?,
-                                  1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             new_id,
@@ -3790,6 +3775,7 @@ class MeshDB:
                             lineage_token,
                             _iso_in(lineage_lease_sec) if lineage_token else None,
                             assignment_id,
+                            mesh_depth,
                         ),
                     )
                     if expected_deliverable is not None:
@@ -5127,10 +5113,8 @@ class MeshDB:
         incarnation) and says which generation it already holds.
 
         * Not the current owner ⇒ ``InvalidCredentialError`` (nothing minted).
-        * Session not an active member of an open Case (or closed/unenrolled,
-          or a Manager that is not the Case's latest flow_links Manager)
-          ⇒ its live capabilities are revoked and ``None`` is returned.
-        * A live capability with the SAME binding, carrier incarnation and the
+        * A closed or unenrolled session has its capability revoked.
+        * A live mesh capability with the same carrier incarnation and the
           presented generation ⇒ the binding without a secret (no re-mint).
         * Otherwise a fresh secret, generation+1; every older row of that
           session is deleted (one capability per session; table bounded).
@@ -5167,31 +5151,19 @@ class MeshDB:
                 sid: str = row["session_id"]
                 case_id: str | None = row["current_case_id"] or None
                 role: str | None = row["case_role"] or None
-                eligible: bool = (
-                    bool(row["turn_queue_enrolled"])
-                    and row["session_status"] not in ("closed", "cancelled")
-                    and role in _SENDER_ROLES
-                    and case_id is not None
+                eligible: bool = bool(row["turn_queue_enrolled"]) and row["session_status"] not in (
+                    "closed",
+                    "cancelled",
                 )
-                if eligible:
-                    case = conn.execute(
-                        "SELECT status FROM flow_runs WHERE flow_run_id = ?",
-                        (case_id,),
-                    ).fetchone()
-                    eligible = case is not None and case["status"] not in self._CLOSED_STATUSES
-                if eligible and role == "manager":
-                    # Same latest-Manager rule as validation: a superseded
-                    # (still-affiliated / A->B->A) Manager is never minted.
-                    eligible = _case_latest_manager(conn, case_id) == sid
                 if not eligible:
                     _revoke_sender_caps(conn, now, sid)
                     return None
                 live = conn.execute(
                     "SELECT generation FROM mesh_sender_capabilities "
-                    "WHERE sender_session_id = ? AND revoked_at IS NULL AND case_id = ? "
-                    "AND role = ? AND node_id = ? AND incarnation_id = ? "
+                    "WHERE sender_session_id = ? AND revoked_at IS NULL AND scope = 'mesh' "
+                    "AND node_id = ? AND incarnation_id = ? "
                     "ORDER BY generation DESC LIMIT 1",
-                    (sid, case_id, role, node_id, incarnation_id),
+                    (sid, node_id, incarnation_id),
                 ).fetchone()
                 if (
                     live is not None
@@ -5200,8 +5172,8 @@ class MeshDB:
                 ):
                     return SenderCapabilityGrant(
                         session_id=sid,
-                        case_id=str(case_id),
-                        role=str(role),
+                        case_id=case_id,
+                        role=role,
                         generation=int(live["generation"]),
                     )
                 top = conn.execute(
@@ -5216,12 +5188,13 @@ class MeshDB:
                 conn.execute(
                     "INSERT INTO mesh_sender_capabilities "
                     "(token_hash, sender_session_id, case_id, role, node_id, incarnation_id, "
-                    "created_at, generation, issued_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "created_at, generation, issued_task_id, scope) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'mesh')",
                     (
                         _sender_cap_hash(raw),
                         sid,
-                        case_id,
-                        role,
+                        case_id or "",
+                        role or "",
                         node_id,
                         incarnation_id,
                         now,
@@ -5231,8 +5204,8 @@ class MeshDB:
                 )
             return SenderCapabilityGrant(
                 session_id=sid,
-                case_id=str(case_id),
-                role=str(role),
+                case_id=case_id,
+                role=role,
                 generation=generation,
                 token=raw,
             )
@@ -5242,71 +5215,62 @@ class MeshDB:
             raise _turn_backing_error("issue_sender_capability", task_id=task_id, err=exc)
 
     def validate_sender_capability(self, raw: str, target_session_id: str) -> "SenderIdentity":
-        """[A82 Stage 5] Validate a scoped sender capability on EVERY send:
-        unknown/revoked/stale binding (session closed, Case or role changed,
-        carrier replaced, Case closed) ⇒ ``InvalidCredentialError`` (401); a
-        valid capability whose target is not a permitted same-Case recipient
-        (cross-Case, self, unknown, closed, Manager→Manager) ⇒
-        ``ScopeForbiddenError`` (403). Read-only; returns the canonical sender."""
+        """Validate a session-bound credential and the target's mesh visibility."""
         from .turn_queue import SenderIdentity
 
         if not raw or len(raw) > 256:
             raise InvalidCredentialError("unknown sender capability")
+        capability_hash = _sender_cap_hash(raw)
         try:
             conn = self._conn()
-            row = conn.execute(
-                "SELECT c.sender_session_id, c.case_id, c.role, c.incarnation_id, "
-                "s.status, s.current_case_id, s.case_role, s.turn_queue_enrolled, "
-                "n.incarnation_id AS node_incarnation "
-                "FROM mesh_sender_capabilities c "
-                "JOIN sessions s ON s.session_id = c.sender_session_id "
-                "LEFT JOIN nodes n ON n.node_id = c.node_id "
-                "WHERE c.token_hash = ? AND c.revoked_at IS NULL",
-                (_sender_cap_hash(raw),),
-            ).fetchone()
-            if (
-                row is None
-                or row["status"] in ("closed", "cancelled")
-                or not row["turn_queue_enrolled"]
-                or row["current_case_id"] != row["case_id"]
-                or row["case_role"] != row["role"]
-                or row["node_incarnation"] != row["incarnation_id"]
-            ):
-                raise InvalidCredentialError("sender capability revoked or unknown")
-            case = conn.execute(
-                "SELECT status FROM flow_runs WHERE flow_run_id = ?",
-                (row["case_id"],),
-            ).fetchone()
-            if case is None or case["status"] in self._CLOSED_STATUSES:
-                raise InvalidCredentialError("sender Case is closed")
-            manager = _case_latest_manager(conn, row["case_id"])
-            if row["role"] == "manager" and manager != row["sender_session_id"]:
-                raise InvalidCredentialError("sender is no longer the Case's Manager")
+            sender = _mesh_sender_principal(conn, capability_hash)
             target = conn.execute(
-                "SELECT status, current_case_id, case_role FROM sessions WHERE session_id = ?",
+                "SELECT owner_user_id, status FROM sessions WHERE session_id = ?",
                 (target_session_id,),
             ).fetchone()
-            if (
-                target is None
-                or target_session_id == row["sender_session_id"]
-                or target["status"] in ("closed", "cancelled")
-                or target["current_case_id"] != row["case_id"]
-                or not _sender_pair_allowed(row["role"], target["case_role"])
-                or (target["case_role"] == "manager" and manager != target_session_id)
-            ):
-                raise ScopeForbiddenError(
-                    "recipient is not a permitted session of the sender's open Case"
-                )
+            _require_mesh_peer(sender, target_session_id, target)
             return SenderIdentity(
-                session_id=row["sender_session_id"],
-                case_id=row["case_id"],
-                role=row["role"],
-                capability_hash=_sender_cap_hash(raw),
+                session_id=sender["sender_session_id"], capability_hash=capability_hash
             )
         except TurnQueueError:
             raise
         except Exception as exc:
             raise _turn_backing_error("validate_sender_capability", err=exc)
+
+    def mesh_peers(self, raw: str, after: str) -> dict[str, Any]:
+        """Resolve the caller and page its managed peers in one read snapshot."""
+        if not raw or len(raw) > 256:
+            raise InvalidCredentialError("unknown sender capability")
+        limit = 20
+        try:
+            conn = self._conn()
+            with self.read_snapshot(budget_sec=1.0):
+                sender = _mesh_sender_principal(conn, _sender_cap_hash(raw))
+                rows = conn.execute(
+                    f"""
+                    WITH peers AS (
+                        SELECT session_id, backend, model, COALESCE(role_boot, case_role) AS role,
+                               status AS session_status, updated_at, turn_queue_hold IS NOT NULL AS held
+                        FROM sessions WHERE owner_user_id IS ? AND session_id > ? AND session_id != ?
+                          AND turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled')
+                        ORDER BY session_id LIMIT ?
+                    )
+                    SELECT peers.*, (
+                        SELECT COUNT(*) FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
+                        WHERE session_id = peers.session_id AND {_MANAGED_OPEN_PREDICATE}
+                    ) AS open_turns
+                    FROM peers ORDER BY session_id
+                    """,
+                    (sender["owner_user_id"], after, sender["sender_session_id"], limit + 1),
+                ).fetchall()
+            return {
+                "peers": [dict(row) for row in rows[:limit]],
+                "next_cursor": rows[limit - 1]["session_id"] if len(rows) > limit else None,
+            }
+        except TurnQueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise _turn_backing_error("mesh_peers", err=exc)
 
     def revoke_sender_capabilities(self, session_id: str) -> int:
         """[A82 Stage 5] Explicitly revoke every live sender capability of a
@@ -7888,10 +7852,7 @@ class MeshDB:
                 (flow_run_id, entity_type, entity_id, role, _now(), created_by, payload),
             )
             if entity_type == "session" and role == "manager":
-                # [A82 Stage 5 rework] A Manager-seat rebind revokes the
-                # superseded Manager's sender capability in the same txn.
-                _revoke_superseded_manager_caps(conn, _now(), flow_run_id)
-                # [A104 D4] ...and the replaced seat holder's pending messages of
+                # [A104 D4] The replaced seat holder's pending messages of
                 # this Case follow the rebind record to the new holder.
                 _agent_inbox.follow_case_rebind(conn, flow_run_id, _now())
             if cur.rowcount:
@@ -11487,6 +11448,7 @@ class MeshDB:
         recipient_session_id: str,
         *,
         case_id: str | None = None,
+        exact_case: bool = False,
         limit: int = _agent_inbox.PENDING_LIMIT,
     ) -> "_agent_inbox.PendingView":
         """[A104 I3] THE read of "what is waiting for this agent" — see
@@ -11495,8 +11457,31 @@ class MeshDB:
             self._conn(),
             recipient_session_id,
             case_id=case_id,
+            exact_case=exact_case,
             limit=limit,
         )
+
+    def mesh_reply_previews(
+        self, requester: str, task_ids: list[str]
+    ) -> list[tuple[str, str, str]]:
+        """Bounded text from this requester's completed standalone mesh turns."""
+        ids = task_ids[:32]
+        if not ids:
+            return []
+        with self.read_snapshot(budget_sec=1.0):
+            rows = (
+                self._conn()
+                .execute(
+                    "SELECT id, status, "
+                    "substr(COALESCE(result ->> '$.output', error, ''), 1, 768) AS preview "
+                    "FROM mesh_tasks WHERE sender_session_id = ? AND turn_source = 'agent' "
+                    "AND flow_run_id IS NULL "
+                    f"AND id IN ({','.join('?' for _ in ids)}) ORDER BY completed_at, id",
+                    (requester, *ids),
+                )
+                .fetchall()
+            )
+        return [(row["id"], row["status"], row["preview"]) for row in rows]
 
     def explicit_requester_problem(
         self,
@@ -12148,9 +12133,6 @@ class MeshDB:
             )
             if conn.execute("SELECT changes()").fetchone()[0] == 0:
                 raise TurnNotFoundError("respawned session row missing", session_id=sid)
-            _revoke_sender_caps(
-                conn, now, sid, keep_case=case_id, keep_role="manager"
-            )  # [A82 Stage 5]
             conn.execute(
                 """
                 INSERT OR IGNORE INTO flow_links (
@@ -12160,7 +12142,6 @@ class MeshDB:
                 """,
                 (case_id, sid, now),
             )
-            _revoke_superseded_manager_caps(conn, now, case_id)  # [A82 Stage 5 rework]
             # [A104 D4] Lineage is recorded (continued_from above) and the dead
             # Manager's pending messages of this Case follow the rebind.
             _agent_inbox.follow_case_rebind(conn, case_id, now)
@@ -16617,6 +16598,17 @@ def _get_migrations() -> list[tuple]:
               AND failure IN ('timeout', 'provider_unavailable', 'provider_loading');
         """,
         ),
+        (
+            57,
+            """
+            ALTER TABLE mesh_sender_capabilities ADD COLUMN scope TEXT NOT NULL DEFAULT 'case';
+            ALTER TABLE mesh_tasks ADD COLUMN mesh_depth INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX idx_mesh_turns_agent_rate ON mesh_tasks(sender_session_id, created_at)
+                WHERE queue_protocol = 1 AND turn_source = 'agent';
+            CREATE INDEX idx_sessions_mesh_peers ON sessions(owner_user_id, session_id)
+                WHERE turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled');
+        """,
+        ),
     ]
 
 
@@ -16861,22 +16853,36 @@ def _canonical_admission_hash(request: dict[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-_SENDER_ROLES = ("manager", "worker")
-
-
 def _sender_cap_hash(raw: str) -> str:
-    """[A82 Stage 5] Stored form of a sender capability (never the raw secret)."""
+    """Stored form of a sender capability (never the raw secret)."""
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _sender_pair_allowed(sender_role: str | None, target_role: str | None) -> bool:
-    """[A82 Stage 5] Same-Case sender→recipient roles: worker→Manager,
-    worker→worker and Manager→worker; never Manager→Manager or a non-member."""
-    return (
-        sender_role in _SENDER_ROLES
-        and target_role in _SENDER_ROLES
-        and not (sender_role == "manager" and target_role == "manager")
-    )
+def _mesh_sender_principal(conn: sqlite3.Connection, capability_hash: str) -> sqlite3.Row:
+    sender = conn.execute(
+        "SELECT c.sender_session_id, c.node_id, c.incarnation_id, s.owner_user_id "
+        "FROM mesh_sender_capabilities c "
+        "JOIN sessions s ON s.session_id = c.sender_session_id "
+        "JOIN nodes n ON n.node_id = c.node_id AND n.incarnation_id = c.incarnation_id "
+        "WHERE c.token_hash = ? AND c.revoked_at IS NULL AND c.scope = 'mesh' "
+        "AND s.turn_queue_enrolled = 1 AND s.status NOT IN ('closed', 'cancelled')",
+        (capability_hash,),
+    ).fetchone()
+    if sender is None:
+        raise InvalidCredentialError("sender capability revoked or unknown")
+    return sender
+
+
+def _require_mesh_peer(
+    sender: sqlite3.Row, target_session_id: str, target: sqlite3.Row | None
+) -> None:
+    if (
+        target is None
+        or target_session_id == sender["sender_session_id"]
+        or target["owner_user_id"] != sender["owner_user_id"]
+        or target["status"] in ("closed", "cancelled")
+    ):
+        raise ScopeForbiddenError("recipient is not an eligible mesh peer")
 
 
 def _case_latest_manager(conn: sqlite3.Connection, case_id: str | None) -> str | None:
@@ -16894,42 +16900,12 @@ def _case_latest_manager(conn: sqlite3.Connection, case_id: str | None) -> str |
     return str(row["entity_id"]) if row is not None else None
 
 
-def _revoke_superseded_manager_caps(conn: sqlite3.Connection, now: str, case_id: str) -> None:
-    """[A82 Stage 5 rework] Inside a Manager-link rebind txn: revoke every live
-    Manager-role sender capability of the Case not held by its CURRENT Manager
-    (the replaced/dead Manager loses Manager→worker authority with the seat)."""
-    latest = _case_latest_manager(conn, case_id)
+def _revoke_sender_caps(conn: sqlite3.Connection, now: str, session_id: str) -> None:
+    """Revoke live credentials inside the session lifecycle transaction."""
     conn.execute(
         "UPDATE mesh_sender_capabilities SET revoked_at = ? "
-        "WHERE case_id = ? AND role = 'manager' AND revoked_at IS NULL "
-        "AND sender_session_id != ?",
-        (now, case_id, latest or ""),
-    )
-
-
-def _revoke_sender_caps(
-    conn: sqlite3.Connection,
-    now: str,
-    session_id: str,
-    *,
-    keep_case: str | None = None,
-    keep_role: str | None = None,
-) -> None:
-    """[A82 Stage 5] Revoke a session's live sender capabilities inside the
-    caller's write txn — all of them, or (``keep_case`` given) only those whose
-    binding differs from the session's NEW (case, role). A revoked row is never
-    revalidated, so returning to an old Case does not resurrect a secret."""
-    if keep_case is None:
-        conn.execute(
-            "UPDATE mesh_sender_capabilities SET revoked_at = ? "
-            "WHERE sender_session_id = ? AND revoked_at IS NULL",
-            (now, session_id),
-        )
-        return
-    conn.execute(
-        "UPDATE mesh_sender_capabilities SET revoked_at = ? "
-        "WHERE sender_session_id = ? AND revoked_at IS NULL AND (case_id != ? OR role != ?)",
-        (now, session_id, keep_case, keep_role or ""),
+        "WHERE sender_session_id = ? AND revoked_at IS NULL",
+        (now, session_id),
     )
 
 

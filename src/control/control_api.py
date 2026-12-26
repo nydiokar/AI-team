@@ -302,13 +302,16 @@ async def _validate_agent_sender(raw: str, target_session_id: str) -> Any:
     """[A82 Stage 5] Validate a scoped sender capability for ``target_session_id``
     (bounded offload; read-only). 401 unknown/revoked, 403 wrong scope, 503 DB."""
     from src.control.db import get_db
+    from src.control.turn_admission import run_turn_mutation_async
     from src.control.turn_queue import TurnQueueError
 
     db = get_db()
     if db is None:
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "mesh_db_unavailable"})
     try:
-        return await asyncio.to_thread(db.validate_sender_capability, raw, target_session_id)
+        return await run_turn_mutation_async(
+            lambda: db.validate_sender_capability(raw, target_session_id)
+        )
     except TurnQueueError as err:
         http = _turn_queue_http(err)
         if http.status_code == 401:
@@ -317,8 +320,7 @@ async def _validate_agent_sender(raw: str, target_session_id: str) -> Any:
 
 
 async def _submit_agent_instruction(orchestrator: Any, body: Any, session: Any, sender: Any) -> Any:
-    """[A82 Stage 5] Agent sender → the SAME managed admission path. Source,
-    sender and Case come from the validated capability, never the request."""
+    """Submit an attributed mesh instruction through managed admission."""
     from src.control.turn_queue import TurnQueueError
     from src.orchestrator import HarnessAdmissionBlocked
 
@@ -330,7 +332,6 @@ async def _submit_agent_instruction(orchestrator: Any, body: Any, session: Any, 
             source="agent_session",
             operation_id=body.operation_id,
             sender_session_id=sender.session_id,
-            sender_case_id=sender.case_id,
             sender_capability_hash=sender.capability_hash,
             turn_queue_enrolled=True,
         )

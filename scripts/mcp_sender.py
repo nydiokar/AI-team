@@ -2,8 +2,9 @@
 """
 MCP server — ai-team scoped agent sender (A82 Stage 5).
 
-Exposes exactly ONE tool:
+Exposes two tools:
 
+  * discover_peers(after) -> GET /api/agent/peers
   * send_instruction(target_session_id, body, operation_id)
         -> POST /api/sessions/{target}/turn-requests  (managed admission)
 
@@ -38,7 +39,12 @@ _TOOLS = [
         "name": agent_sender.SEND_TOOL_NAME,
         "description": agent_sender.TOOL_DESCRIPTION,
         "inputSchema": agent_sender.TOOL_INPUT_SCHEMA,
-    }
+    },
+    {
+        "name": agent_sender.DISCOVER_TOOL_NAME,
+        "description": agent_sender.DISCOVER_DESCRIPTION,
+        "inputSchema": agent_sender.DISCOVER_SCHEMA,
+    },
 ]
 
 
@@ -81,10 +87,16 @@ def _dispatch(req: dict[str, Any]) -> None:
         params = req.get("params") or {}
         name = params.get("name", "")
         arguments = params.get("arguments") or {}
-        if name != agent_sender.SEND_TOOL_NAME or not isinstance(arguments, dict):
+        if not isinstance(arguments, dict):
+            _reply_error(id_, -32602, "Invalid tool arguments")
+        elif name == agent_sender.SEND_TOOL_NAME:
+            _reply(id_, _call_send_instruction(arguments))
+        elif name == agent_sender.DISCOVER_TOOL_NAME:
+            capability, base_url = agent_sender.stdio_capability()
+            ok, text = agent_sender.discover_peers(capability, base_url, arguments)
+            _reply(id_, {"content": [{"type": "text", "text": text}], "isError": not ok})
+        else:
             _reply_error(id_, -32601, f"Unknown tool: {name!r}")
-            return
-        _reply(id_, _call_send_instruction(arguments))
     elif id_ is not None:
         _reply_error(id_, -32601, f"Unknown method: {method!r}")
 

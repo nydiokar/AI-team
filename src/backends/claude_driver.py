@@ -1036,12 +1036,13 @@ class _SDKSession:
         slot = getattr(self, "sender_slot", None)
         if slot is not None:
             from src.control.agent_sender import (
+                DISCOVER_TOOL_FQN,
                 SENDER_SERVER_NAME,
                 SENDER_TOOL_FQN,
                 build_claude_sender_server,
             )
 
-            tools = [*tools, SENDER_TOOL_FQN]
+            tools = [*tools, SENDER_TOOL_FQN, DISCOVER_TOOL_FQN]
             mcp_servers[SENDER_SERVER_NAME] = build_claude_sender_server(slot)
         if self.case_capability:
             manager_server = _manager_mcp_server_for_case_capability(

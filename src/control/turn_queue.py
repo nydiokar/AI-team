@@ -326,8 +326,6 @@ class SenderIdentity(BaseModel):
     model_config = {"extra": "forbid", "frozen": True}
 
     session_id: str
-    case_id: str
-    role: str
     # [A82 Stage 5 rework] sha256 of the validated capability (never the raw
     # secret) so the admission txn re-selects the SAME live capability row.
     capability_hash: str | None = Field(default=None, max_length=128, repr=False, exclude=True)
@@ -342,10 +340,10 @@ class SenderCapabilityGrant(BaseModel):
     model_config = {"extra": "forbid", "frozen": True}
 
     session_id: str
-    case_id: str
-    role: str
+    case_id: str | None = None
+    role: str | None = None
     generation: int
-    operations: list[str] = Field(default_factory=lambda: ["send_instruction"])
+    operations: list[str] = Field(default_factory=lambda: ["discover_peers", "send_instruction"])
     token: str | None = Field(default=None, repr=False)
 
 

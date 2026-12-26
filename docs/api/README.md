@@ -25,7 +25,9 @@ group it belongs to, and the uniform error responses it can return. Reading
 
 ## Your first request (60 seconds)
 
-Every `/api/*` endpoint needs a bearer token (the gateway's `DASHBOARD_TOKEN`).
+Control endpoints use the gateway's `DASHBOARD_TOKEN`. Mesh discovery
+(`GET /api/agent/peers`) uses the carrier-issued `AITeamSender` session credential.
+The same credential authorizes peer instructions on the managed turn endpoint.
 `GET /health` needs none — start there:
 
 ```bash
