@@ -90,7 +90,9 @@ def _mk_orch(db: MeshDB) -> Any:
     o._compact_injected_ids = set()
     o._backends = {"claude": object()}
     o.events = []
-    o._emit_event = lambda name, task, data=None: o.events.append((name, task.id, data))
+    o._emit_event = lambda name, task, data=None: o.events.append(
+        (name, getattr(task, "id", None), data)
+    )
     o._emit_turn_telemetry = lambda name, task, data=None, **k: o.events.append(
         (name, task.id, data)
     )
@@ -258,7 +260,10 @@ def test_AUTH01_capability_minted_from_current_carrier_claim_hash_only(tmp_path,
     body = r.json()
     grant = body["sender_capability"]
     assert (grant["session_id"], grant["case_id"], grant["role"]) == (WRK, w.case_a, "worker")
-    assert grant["generation"] >= 1 and grant["operations"] == ["send_instruction"]
+    assert grant["generation"] >= 1 and grant["operations"] == [
+        "discover_peers",
+        "send_instruction",
+    ]
     tok = grant["token"]
     assert isinstance(tok, str) and len(tok) >= 40
     assert "sender_capability" not in json.dumps(body["task"]), "frozen payload must not carry it"
@@ -286,9 +291,8 @@ def test_AUTH01_capability_minted_from_current_carrier_claim_hash_only(tmp_path,
         w.db._conn().execute("SELECT COUNT(*) FROM mesh_sender_capabilities").fetchone()[0]
         == n_before
     )
-    # A standalone (no Case) enrolled session gets no capability at all.
-    _turn(w.db, "s-t1", SOLO, w.node)
-    assert _claim(w, "s-t1").json()["sender_capability"] is None
+    standalone = _cap(w, "s-t1", SOLO)
+    assert standalone != tok
     # Minting requires the carrier credential.
     _turn(w.db, "w2-t1", WRK2, w.node)
     assert w.task.post(
@@ -311,30 +315,17 @@ def test_AUTH02_validation_revocation_and_reissue(tmp_path, monkeypatch):
     assert _send(w, "f" * 43, MGR, op="forged").status_code == 401
     assert _send(w, "", MGR, op="empty").status_code == 401
     assert _send(w, "x" * 5000, MGR, op="huge").status_code == 401
-    # Case-binding change revokes; moving back does NOT resurrect it.
+    # Case affiliation is context. Rebinding and leaving a Case preserve mesh identity.
     w.db.set_session_case(WRK, w.case_b, "worker")
-    assert _send(w, cap, OUT, op="b").status_code == 401
-    w.db.set_session_case(WRK, w.case_a, "worker")
-    assert _send(w, cap, MGR, op="c").status_code == 401
-    revoked = (
-        w.db._conn()
-        .execute(
-            "SELECT revoked_at FROM mesh_sender_capabilities WHERE token_hash = ?",
-            (_sha(cap),),
-        )
-        .fetchone()
-    )
-    assert revoked is not None and revoked[0]
-    # Reissue only through the current owner's claim.
-    r = _claim(w, "w-t1")
-    cap2 = r.json()["sender_capability"]["token"]
-    assert cap2 and _send(w, cap2, MGR, op="d").status_code == 202
-    # Role change in the same Case also revokes.
-    w.db.set_session_case(WRK, w.case_a, "manager")
-    assert _send(w, cap2, WRK2, op="e").status_code == 401
-    w.db.set_session_case(WRK, w.case_a, "worker")
+    assert _send(w, cap, OUT, op="b").status_code == 202
+    w.db.set_session_case(WRK, None)
+    assert _send(w, cap, MGR, op="c").status_code == 202
+    assert not _revoked(w, cap)
+    # Explicit revocation still fences the credential until the owner claims again.
+    w.db.revoke_sender_capabilities(WRK)
+    assert _send(w, cap, MGR, op="d").status_code == 401
     cap3 = _claim(w, "w-t1").json()["sender_capability"]["token"]
-    assert _send(w, cap3, MGR, op="f").status_code == 202
+    assert cap3 and _send(w, cap3, MGR, op="f").status_code == 202
     # Carrier replacement (a new registered incarnation) revokes.
     _register(w.task, w.node, "inc-2")
     assert _send(w, cap3, MGR, op="g").status_code == 401
@@ -354,19 +345,94 @@ def test_AUTH02_validation_revocation_and_reissue(tmp_path, monkeypatch):
         )
         .fetchone()[0]
     )
-    # Case close (sender Case no longer open) ⇒ refused as revoked.
+    # Closing a Case never revokes mesh authority.
     capm = _cap(w, "m-t1", MGR)
     w.db._conn().execute(
         "UPDATE flow_runs SET status = 'closed' WHERE flow_run_id = ?", (w.case_a,)
     )
     w.db._conn().commit()
-    assert _send(w, capm, WRK, op="j").status_code == 401
+    assert _send(w, capm, WRK, op="j").status_code == 202
 
 
 # --------------------------------------------------------------------------- #
 # AUTH03 — sender binding, same-Case scope, no impersonation, fanout bound
 # --------------------------------------------------------------------------- #
-def test_AUTH03_sender_binding_and_same_case_scope(tmp_path, monkeypatch):
+def test_mesh_discovery_and_send_without_case(tmp_path, monkeypatch):
+    w = _mk_world(tmp_path, monkeypatch)
+    cap = _cap(w, "solo-t1", SOLO)
+    headers = {"Authorization": f"AITeamSender {cap}"}
+    page = w.api.get("/api/agent/peers", headers=headers)
+    assert page.status_code == 200, page.text
+    assert {peer["session_id"] for peer in page.json()["peers"]} == {WRK, WRK2, MGR, OUT}
+
+    turn = _send(w, cap, OUT)
+    assert turn.status_code == 202, turn.text
+    turn_id = turn.json()["turn_id"]
+    assert w.db.get_task(turn_id)["flow_run_id"] is None
+    assert w.db.existing_task_lineage(turn_id) is None
+    assert w.db.get_session(OUT)["current_case_id"] == w.case_b
+    assert w.db.get_session(SOLO)["current_case_id"] is None
+    assert w.orch.agent_inbox_view(SOLO)["pending"] == [{"task_id": turn_id}]
+    assert _send(w, cap, OUT).json()["turn_id"] == turn_id
+    assert w.db.activate_turn(turn_id)
+    claim = _claim(w, turn_id)
+    assert claim.status_code == 200, claim.text
+    token = claim.json()["claim_token"]
+    started = w.task.post(
+        f"/tasks/{turn_id}/start-managed",
+        json={"node_id": w.node, "claim_token": token, "incarnation_id": "inc-1"},
+        headers=WH,
+    )
+    assert started.status_code == 200, started.text
+    w.db.complete_turn(turn_id, token, {"output": "verified mesh reply"})
+    assert w.orch.agent_inbox_view(SOLO)["resolved"] == [
+        {"task_id": turn_id, "outcome": "success", "case_id": None}
+    ]
+    assert asyncio.run(w.orch._deliver_inbox(w.db, SOLO, None)) == 1
+    wake = (
+        w.db._conn()
+        .execute(
+            "SELECT prompt, flow_run_id, mesh_depth FROM mesh_tasks WHERE session_id = ? "
+            "AND turn_kind = 'continuation'",
+            (SOLO,),
+        )
+        .fetchone()
+    )
+    assert wake["flow_run_id"] is None
+    assert wake["mesh_depth"] == 1
+    assert "verified mesh reply" in wake["prompt"]
+    assert asyncio.run(w.orch._deliver_inbox(w.db, SOLO, None)) == 0
+
+
+def test_mesh_delegation_cannot_restart_a_chain_from_a_reply(tmp_path, monkeypatch):
+    w = _mk_world(tmp_path, monkeypatch)
+    cap = _cap(w, "current-turn", SOLO)
+    _raw_sql(w, "UPDATE mesh_tasks SET mesh_depth = 4 WHERE id = 'current-turn'")
+    reply = _send(w, cap, OUT)
+    assert reply.status_code == 403
+    assert "depth" in reply.json()["detail"]["message"]
+    assert _agent_rows(w.db, OUT) == []
+
+
+def test_mesh_directory_is_paginated_and_scoped_to_owner(tmp_path, monkeypatch):
+    w = _mk_world(tmp_path, monkeypatch)
+    cap = _cap(w, "solo-t1", SOLO)
+    headers = {"Authorization": f"AITeamSender {cap}"}
+    for i in range(25):
+        _new_manager_session(w, f"peer-{i:02}")
+    _raw_sql(w, "UPDATE sessions SET owner_user_id = 7 WHERE session_id = ?", OUT)
+    url = "/api/agent/peers"
+    assert w.api.get(url, headers={"Authorization": f"Bearer {ADMIN}"}).status_code == 401
+    first = w.api.get(url, headers=headers).json()
+    assert len(first["peers"]) == 20
+    second = w.api.get(url, headers=headers, params={"after": first["next_cursor"]}).json()
+    peers = [p["session_id"] for p in first["peers"] + second["peers"]]
+    assert len(peers) == len(set(peers)) == 28
+    assert second["next_cursor"] is None and OUT not in peers and SOLO not in peers
+    assert _send(w, cap, OUT).status_code == 403
+
+
+def test_AUTH03_sender_binding_and_mesh_scope(tmp_path, monkeypatch):
     w = _mk_world(tmp_path, monkeypatch)
     cap_w = _cap(w, "w-t1", WRK)
     cap_m = _cap(w, "m-t1", MGR)
@@ -377,14 +443,14 @@ def test_AUTH03_sender_binding_and_same_case_scope(tmp_path, monkeypatch):
     assert out["sender_session_id"] == WRK
     row = w.db.get_task(out["turn_id"])
     assert row["turn_source"] == "agent" and row["sender_session_id"] == WRK
-    assert row["flow_run_id"] == w.case_a and row["prompt"] == "worker to manager"
+    assert row["flow_run_id"] is None and row["prompt"] == "worker to manager"
     # Sending never re-affiliates the recipient (the Manager stays Manager).
     assert w.db.get_session(MGR)["case_role"] == "manager"
     assert w.db.get_session(MGR)["current_case_id"] == w.case_a
     assert _send(w, cap_w, WRK2, op="ww").status_code == 202  # worker → worker
     assert _send(w, cap_m, WRK, op="mw").status_code == 202  # manager → worker
-    # Refused: cross-Case, self-send, broadcast-ish / unknown targets.
-    for target in (OUT, WRK, "*", "all", "nope-session"):
+    assert _send(w, cap_m, OUT, op="cross-case").status_code == 202
+    for target in (WRK, "*", "all", "nope-session"):
         assert _send(w, cap_w, target, op=f"x-{target}").status_code == 403, target
     assert _send(w, cap_m, MGR, op="self").status_code == 403
     # Source / sender cannot be chosen by the request body.
@@ -393,14 +459,10 @@ def test_AUTH03_sender_binding_and_same_case_scope(tmp_path, monkeypatch):
     # The operation-id header must match the body's.
     assert _send(w, cap_w, MGR, op="hdr", headers={"Idempotency-Key": "other"}).status_code == 422
     assert len(_agent_rows(w.db, MGR)) == 1
-    # Role pairs: Manager→Manager and non-member roles (e.g. reviewer) refused.
-    w.db.set_session_case(WRK2, w.case_a, "manager")
-    assert _send(w, cap_m, WRK2, op="mm").status_code == 403
     w.db.set_session_case(WRK2, w.case_a, "reviewer")
-    assert _send(w, cap_w, WRK2, op="rev").status_code == 403
-    w.db.set_session_case(WRK2, w.case_a, "worker")
-    assert len(_agent_rows(w.db, WRK2)) == 1
-    # Unenrolled same-Case recipient: not a managed target (409, nothing admitted).
+    assert _send(w, cap_w, WRK2, op="rev").status_code == 202
+    assert len(_agent_rows(w.db, WRK2)) == 2
+    # Unenrolled sessions cannot execute managed instructions.
     w.db._conn().execute(
         "UPDATE sessions SET turn_queue_enrolled = 0 WHERE session_id = ?", (WRK2,)
     )
@@ -734,7 +796,7 @@ def test_AUTH06b_stdio_tool_never_falls_back_to_shared_tokens(tmp_path):
     out = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert [o["id"] for o in out] == [1, 2, 3, 4]
     tools = out[1]["result"]["tools"]
-    assert [t["name"] for t in tools] == ["send_instruction"]
+    assert [t["name"] for t in tools] == ["send_instruction", "discover_peers"]
     assert set(tools[0]["inputSchema"]["required"]) == {"target_session_id", "body", "operation_id"}
     no_cap = out[2]["result"]
     assert no_cap["isError"] and "not provisioned" in no_cap["content"][0]["text"]
@@ -857,9 +919,7 @@ def test_INT11_credentialed_worker_sends_to_busy_same_case_manager(
     for r, (text, _e) in zip(rows, outcomes):
         assert r["id"] in text and "queued" in text
         assert (
-            r["status"] == "queued"
-            and r["sender_session_id"] == WRK
-            and r["flow_run_id"] == w.case_a
+            r["status"] == "queued" and r["sender_session_id"] == WRK and r["flow_run_id"] is None
         )
     # No interruption of the busy Manager; it stays Manager of the Case.
     m = w.db.get_task("m-t1")
@@ -875,10 +935,10 @@ def test_INT11_credentialed_worker_sends_to_busy_same_case_manager(
         headers={"Authorization": f"Bearer {ADMIN}"},
     )
     assert h.status_code == 202 and h.json()["queue_sequence"] > rows[1]["queue_sequence"]
-    # Forged / cross-Case / revoked sender fail.
+    # A cached credential cannot start fresh work after its executing turn ends.
     cap = backend.driver._sender_slots[WRK].token
     assert cap and _send(w, "f" * 43, MGR, op="forged").status_code == 401
-    assert _send(w, cap, OUT, op="cross").status_code == 403
+    assert _send(w, cap, OUT, op="after-turn").status_code == 403
     # Leak sweep while the secret is still live: nowhere but carrier memory.
     surfaces: list[str] = [
         caplog.text,
@@ -958,115 +1018,18 @@ def _after_validate(w: World, monkeypatch, mutate) -> None:
     monkeypatch.setattr(w.db, "validate_sender_capability", racing)
 
 
-def test_AUTH07_respawned_manager_loses_sender_authority(tmp_path, monkeypatch):
-    """F1 (P1 inverted): a respawn rebinding the Case's Manager revokes the
-    dead Manager's capability in the same txn; the dead Manager is no longer a
-    permitted recipient; the new Manager mints and sends normally."""
-    from src.control.db import RESPAWN_ACTION
-
-    w = _mk_world(tmp_path, monkeypatch)
-    cap_m = _cap(w, "m-t1", MGR)
-    cap_w = _cap(w, "w-t1", WRK)
-    _new_manager_session(w)
-    tok = f"respawn:{w.case_a}:1"
-    w.db.enqueue_task(
-        tok,
-        None,
-        None,
-        "claude",
-        RESPAWN_ACTION,
-        {"case_id": w.case_a, "generation": 1, "dead_session_id": MGR},
-    )
-    w.db.record_respawn_link(
-        tok, case_id=w.case_a, new_session_id=NEW_MGR, dead_session_id=MGR, generation=1
-    )
-    assert w.db.case_manager_session_id(w.case_a) == NEW_MGR
-    assert _revoked(w, cap_m)
-    r = _send(w, cap_m, WRK, op="old-mgr")
-    assert r.status_code == 401 and r.headers.get("WWW-Authenticate") == "AITeamSender"
-    assert _send(w, cap_w, MGR, op="to-dead").status_code == 403
-    cap_n = _cap(w, "n-t1", NEW_MGR)
-    assert _send(w, cap_n, WRK, op="new-mgr").status_code == 202
-    assert _send(w, cap_w, NEW_MGR, op="to-new").status_code == 202
-    assert [r["sender_session_id"] for r in _agent_rows(w.db, WRK)] == [NEW_MGR]
-    assert _agent_rows(w.db, MGR) == []
-
-
-def test_AUTH07b_manager_link_rebind_revokes_old_manager(tmp_path, monkeypatch):
-    """F1: the generic ``create_flow_link(..., 'manager')`` rebind path (legacy
-    respawn) revokes the superseded Manager's capability too."""
+def test_case_manager_rebind_does_not_change_mesh_authority(tmp_path, monkeypatch):
     w = _mk_world(tmp_path, monkeypatch)
     cap_m = _cap(w, "m-t1", MGR)
     cap_w = _cap(w, "w-t1", WRK)
     _new_manager_session(w)
     w.db.create_flow_link(w.case_a, "session", NEW_MGR, "manager", created_by="system")
     w.db.set_session_case(NEW_MGR, w.case_a, "manager")
-    assert _revoked(w, cap_m)
-    assert _send(w, cap_m, WRK, op="old-mgr").status_code == 401
-    assert _send(w, cap_w, MGR, op="to-old").status_code == 403
-    cap_n = _cap(w, "n-t1", NEW_MGR)
-    assert _send(w, cap_n, WRK, op="new-mgr").status_code == 202
-    # Re-linking the CURRENT Manager (idempotent) never revokes it.
-    w.db.create_flow_link(w.case_a, "session", NEW_MGR, "manager", created_by="system")
-    assert not _revoked(w, cap_n)
-
-
-def test_AUTH07c_superseded_manager_rule_holds_without_revocation(tmp_path, monkeypatch):
-    """F1 (b): even if some rebind path forgot to revoke, validation refuses a
-    Manager sender / Manager recipient that is not the Case's latest Manager."""
-    w = _mk_world(tmp_path, monkeypatch)
-    cap_m = _cap(w, "m-t1", MGR)
-    cap_w = _cap(w, "w-t1", WRK)
-    _new_manager_session(w)
-    _raw_sql(
-        w,
-        "UPDATE sessions SET current_case_id = ?, case_role = 'manager' WHERE session_id = ?",
-        w.case_a,
-        NEW_MGR,
-    )
-    _raw_sql(
-        w,
-        "INSERT INTO flow_links (flow_run_id, entity_type, entity_id, role, created_at) "
-        "VALUES (?, 'session', ?, 'manager', ?)",
-        w.case_a,
-        NEW_MGR,
-        NOW,
-    )
-    assert not _revoked(w, cap_m)
-    assert _send(w, cap_m, WRK, op="old-mgr").status_code == 401
-    assert _send(w, cap_w, MGR, op="to-old").status_code == 403
-    assert _agent_rows(w.db, WRK) == [] and _agent_rows(w.db, MGR) == []
-
-
-@pytest.mark.parametrize("who", ["sender", "target"])
-def test_AUTH07d_admission_recheck_refuses_superseded_manager(tmp_path, monkeypatch, who):
-    """F1 (b) in the admission txn: a Manager rebind landing between validation
-    and admission ⇒ superseded Manager sender 401 / recipient 403."""
-    w = _mk_world(tmp_path, monkeypatch)
-    cap = _cap(w, "m-t1", MGR) if who == "sender" else _cap(w, "w-t1", WRK)
-    target = WRK if who == "sender" else MGR
-    _new_manager_session(w)
-
-    def rebind() -> None:
-        _raw_sql(
-            w,
-            "UPDATE sessions SET current_case_id = ?, case_role = 'manager' WHERE session_id = ?",
-            w.case_a,
-            NEW_MGR,
-        )
-        _raw_sql(
-            w,
-            "INSERT INTO flow_links (flow_run_id, entity_type, entity_id, role, created_at) "
-            "VALUES (?, 'session', ?, 'manager', ?)",
-            w.case_a,
-            NEW_MGR,
-            NOW,
-        )
-
-    _after_validate(w, monkeypatch, rebind)
-    r = _send(w, cap, target, op="race")
-    assert r.status_code == (401 if who == "sender" else 403), r.text
-    assert _agent_rows(w.db, target) == []
+    assert w.db.case_manager_session_id(w.case_a) == NEW_MGR
+    assert _send(w, cap_m, WRK, op="former-manager").status_code == 202
+    assert _send(w, cap_w, MGR, op="to-former-manager").status_code == 202
+    assert _send(w, cap_w, NEW_MGR, op="to-current-manager").status_code == 202
+    assert all(row["flow_run_id"] is None for row in _agent_rows(w.db, WRK))
 
 
 @pytest.mark.parametrize("change", ["carrier_replaced", "revoked", "rotated"])
@@ -1092,7 +1055,7 @@ def test_AUTH08b_admission_request_carries_hash_not_secret():
     from src.control.turn_admission import AdmissionRequest
     from src.control.turn_queue import SenderIdentity
 
-    ident = SenderIdentity(session_id=WRK, case_id="c", role="worker", capability_hash="h" * 64)
+    ident = SenderIdentity(session_id=WRK, capability_hash="h" * 64)
     assert "h" * 64 not in repr(ident)
     req = AdmissionRequest(
         session_id=MGR,
@@ -1112,20 +1075,14 @@ def test_AUTH08b_admission_request_carries_hash_not_secret():
     "sql,expected",
     [
         ("UPDATE sessions SET status = 'closed' WHERE session_id = 'wrk-1'", 401),
-        ("UPDATE sessions SET current_case_id = NULL WHERE session_id = 'wrk-1'", 401),
         ("UPDATE sessions SET turn_queue_enrolled = 0 WHERE session_id = 'wrk-1'", 401),
-        ("UPDATE flow_runs SET status = 'closed'", 401),
-        # A recipient closed inside the window hits the generic managed-admission
-        # closed-recipient refusal (409, every source) before the sender recheck.
-        ("UPDATE sessions SET status = 'closed' WHERE session_id = 'mgr-1'", 409),
-        ("UPDATE sessions SET current_case_id = NULL WHERE session_id = 'mgr-1'", 403),
-        ("UPDATE sessions SET case_role = 'reviewer' WHERE session_id = 'mgr-1'", 403),
+        ("UPDATE sessions SET status = 'closed' WHERE session_id = 'mgr-1'", 403),
+        ("UPDATE sessions SET owner_user_id = 7 WHERE session_id = 'mgr-1'", 403),
+        ("UPDATE sessions SET owner_user_id = 7 WHERE session_id = 'wrk-1'", 403),
     ],
 )
 def test_AUTH09_admission_recheck_status_codes(tmp_path, monkeypatch, sql, expected):
-    """F3: a sender-side change (closed / left Case / unenrolled / Case closed)
-    inside the admission window is a stale credential (401); a target-side or
-    role-pair change stays 403. Raw SQL so no revocation hides the recheck."""
+    """Loss of eligibility or ownership between preflight and admission fails closed."""
     w = _mk_world(tmp_path, monkeypatch)
     cap = _cap(w, "w-t1", WRK)
     _after_validate(w, monkeypatch, lambda: _raw_sql(w, sql))
@@ -1228,46 +1185,15 @@ def test_AUTH11_sender_http_refuses_redirects():
             srv.server_close()
 
 
-def test_AUTH12_superseded_manager_is_not_minted_at_claim(tmp_path, monkeypatch):
-    """N1: the latest-Manager rule applies at MINT too. A session still
-    affiliated as manager but not the Case's latest flow_links Manager (raw
-    rebind with no revocation, or A→B→A) gets ``sender_capability: null`` from
-    its real ``/claim-managed`` and loses any live capability; the current
-    Manager is still minted."""
+def test_case_credentials_do_not_silently_acquire_mesh_scope(tmp_path, monkeypatch):
     w = _mk_world(tmp_path, monkeypatch)
-    cap_m = _cap(w, "m-t1", MGR)
-    _new_manager_session(w)
-    # Still-affiliated after a rebind that forgot to revoke.
-    _raw_sql(
-        w,
-        "UPDATE sessions SET current_case_id = ?, case_role = 'manager' WHERE session_id = ?",
-        w.case_a,
-        NEW_MGR,
-    )
-    _raw_sql(
-        w,
-        "INSERT INTO flow_links (flow_run_id, entity_type, entity_id, role, created_at) "
-        "VALUES (?, 'session', ?, 'manager', ?)",
-        w.case_a,
-        NEW_MGR,
-        NOW,
-    )
-    assert not _revoked(w, cap_m)
-    r = _claim(w, "m-t1")  # the carrier's (re-)claim = the provisioning request
-    assert r.status_code == 200, r.text
-    assert r.json()["sender_capability"] is None
-    assert _revoked(w, cap_m)
-    cap_n = _cap(w, "n-t1", NEW_MGR)
-    assert _send(w, cap_n, WRK, op="new-mgr").status_code == 202
-    # A→B→A through the real link API: re-linking A is INSERT OR IGNORE, so B
-    # stays the Case's latest Manager; A, re-affiliated as manager, is still
-    # superseded and is not minted. B keeps its capability.
-    w.db.create_flow_link(w.case_a, "session", MGR, "manager", created_by="system")
-    w.db.set_session_case(MGR, w.case_a, "manager")
-    assert w.db.case_manager_session_id(w.case_a) == NEW_MGR
-    assert _claim(w, "m-t1").json()["sender_capability"] is None
-    assert not _revoked(w, cap_n)
-    assert _send(w, cap_n, WRK, op="b-still-current").status_code == 202
+    cap = _cap(w, "w-t1", WRK)
+    _raw_sql(w, "UPDATE mesh_sender_capabilities SET scope = 'case'")
+    assert _send(w, cap, OUT).status_code == 401
+    r = _claim(w, "w-t1", sender_capability_generation=1)
+    grant = r.json()["sender_capability"]
+    assert grant["generation"] > 1 and grant["token"] != cap
+    assert _send(w, grant["token"], OUT).status_code == 202
 
 
 def test_AUTH13_create_route_requires_json_content_type(tmp_path, monkeypatch):

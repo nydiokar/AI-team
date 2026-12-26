@@ -2163,7 +2163,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                         pauses_checked=True,
                     )
                 return 0
-        view = await asyncio.to_thread(db.pending_for, recipient, case_id=case_id)
+        view = await asyncio.to_thread(db.pending_for, recipient, case_id=case_id, exact_case=True)
         if any(m.state == "delivered" for m in view.messages):
             return 0  # one wake in flight per (recipient, Case): coalesce (T1)
         ready = view.deliverable(ib.now_iso())
@@ -2295,6 +2295,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                 sections.append(f"Continue delegated assignment {message.about_task_id}.")
         if presented:
             sections.append(self._render_wake_turn(case_id, presented))
+            if case_id is None:
+                replies = await asyncio.to_thread(db.mesh_reply_previews, recipient, presented)
+                sections.extend(
+                    f"Peer reply for {tid} ({status})\n{text}"
+                    for tid, status, text in replies
+                    if text
+                )
         if job_messages:
             job_outcomes = ", ".join(f"{m.about_job_id} ({m.outcome})" for m in job_messages)
             sections.append(
@@ -2557,9 +2564,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Compose the ONE coalesced Case-level wake message. Presents ALL
         newly-finished-unconsumed workers as a single turn (not one per worker)."""
         ids = ", ".join(presented) if presented else "(none)"
+        if case_id is None:
+            return (
+                f"[continuation] Mesh instruction outcomes are available for task(s): {ids}. "
+                "Review the results for the requests you made. Report any failures or limitations."
+            )
         return (
             "[continuation] Worker completion(s) are ready for your review on this "
-            f"Case ({case_id or 'no Case'}). Finished since your last turn: {ids}.\n"
+            f"Case ({case_id}). Finished since your last turn: {ids}.\n"
             "Run your review gate IN ORDER — do not accept-and-relay. This first return "
             "is a DRAFT to challenge, not a result to forward. FIRST apply Gate 0 "
             "(relevance before rigor): does this delivery actually move THIS Case's "
@@ -8251,7 +8263,6 @@ class TaskOrchestrator(ITaskOrchestrator):
         operation_id: str | None = None,
         turn_queue_enrolled: bool | None = None,
         sender_session_id: str | None = None,
-        sender_case_id: str | None = None,
         sender_capability_hash: str | None = None,
         requester_session_id: str | None = None,
         actor_identity: str | None = None,
@@ -8297,14 +8308,10 @@ class TaskOrchestrator(ITaskOrchestrator):
         if operation_id:
             self._stash_task_meta(task, self._TURN_OPERATION_META_KEY, operation_id)
         if sender_session_id:
-            # [A82 Stage 5] A validated agent sender (control API scoped auth):
-            # the turn ATTACHES to the sender's Case — it never re-affiliates
-            # the recipient (a Manager stays Manager) and never births a Case.
+            # Mesh instructions carry requester identity independently of Case lineage.
             self._stash_task_meta(task, "__turn_sender_session_id", sender_session_id)
             if sender_capability_hash:
                 self._stash_task_meta(task, "__turn_sender_capability_hash", sender_capability_hash)
-            if sender_case_id:
-                self._stash_task_meta(task, self._ATTACH_CASE_META_KEY, sender_case_id)
         if requester_session_id:
             # [A104 I2] The agent that REQUESTED this work (dispatch_worker); its
             # completion is addressed to that agent's inbox.
@@ -10759,9 +10766,6 @@ Generated from user description: {description}
         sender_session_id = (
             str(meta.pop("__turn_sender_session_id", "") or "") if source == "agent_session" else ""
         )
-        sender_case_id = (
-            str(meta.get(self._ATTACH_CASE_META_KEY) or "") if sender_session_id else ""
-        )
         sender_cap_hash = (
             str(meta.pop("__turn_sender_capability_hash", "") or "") if sender_session_id else ""
         )
@@ -10805,8 +10809,8 @@ Generated from user description: {description}
                         "resolved": requester or None,
                         "case_id": join_case or None,
                     }
-        if source == "agent_session" and (not sender_session_id or not sender_case_id):
-            raise ManagedUnsupportedError("agent send requires validated sender and Case")
+        if source == "agent_session" and (not sender_session_id or not sender_cap_hash):
+            raise ManagedUnsupportedError("agent send requires a validated sender")
         scope = (
             f"{principal}:{sender_session_id}:{sid}:instruction"
             if sender_session_id
@@ -10865,8 +10869,8 @@ Generated from user description: {description}
             requester_session_id=requester or None,
             actor_identity=actor_identity,
             expected_deliverable=expected,
-            flow_run_id=sender_case_id or (join_case if expected else None),
-            lineage_token=token,
+            flow_run_id=join_case if expected else None,
+            lineage_token=None if sender_session_id else token,
         )
         admission = await admit_turn_async(
             db,
@@ -10902,7 +10906,11 @@ Generated from user description: {description}
             return admission
         # COMMITTED and ours — the convergent lineage procedure (join / attach /
         # birth); any failure ⇒ typed 503, the row stays lineage-pending.
-        outcome, flow_run_id = await self._write_managed_lineage(task, str(admission), token)
+        outcome, flow_run_id = (
+            ("done", None)
+            if sender_session_id
+            else await self._write_managed_lineage(task, str(admission), token)
+        )
         if outcome == "withdrawn":
             return TurnAdmission(
                 str(admission),
@@ -11855,6 +11863,13 @@ Generated from user description: {description}
                     context += f" Last launched job: {assignment['job_id']}."
                 context += " Inspect existing work before launching or reporting."
             task.prompt = f"{task.prompt}\n\n{context}"
+        if row.get("turn_source") == "agent" and row.get("sender_session_id"):
+            task.prompt = (
+                f"[mesh instruction from session {row['sender_session_id']}]\n"
+                "This request came from another agent. Follow your existing authority and "
+                "return the useful result in your final response.\n\n"
+                f"{task.prompt}"
+            )
         session = self.session_store.get(sid) if sid else None
         # Re-resolved at activation (a repin while queued applies; a carrier
         # that deregistered makes the head back off instead of activating).
@@ -11937,6 +11952,7 @@ Generated from user description: {description}
             lambda: db.pending_for(
                 str(row.get("session_id") or ""),
                 case_id=(row.get("flow_run_id") or None),
+                exact_case=True,
             )
         )
         return None if view.carried_by(str(row["id"])) else "reviewed"

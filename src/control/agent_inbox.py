@@ -65,18 +65,18 @@ PENDING_SQL: str = (
     f"SELECT {_INBOX_COLUMNS} "
     "FROM agent_inbox INDEXED BY idx_agent_inbox_pending "
     "WHERE recipient_session_id = ? AND state IN ('pending', 'delivered') "
-    "AND (? IS NULL OR case_id = ?) "
+    "AND (NOT ? OR case_id IS ?) "
     "ORDER BY created_at ASC, message_id ASC LIMIT ?"
 )
 WATCHING_SQL: str = (
     f"SELECT {_INBOX_COLUMNS} FROM agent_inbox WHERE recipient_session_id = ? AND state = 'watching' "
-    "AND (? IS NULL OR case_id = ?) ORDER BY created_at, message_id LIMIT ?"
+    "AND (NOT ? OR case_id IS ?) ORDER BY created_at, message_id LIMIT ?"
 )
 OUTSTANDING_SQL: str = (
     "SELECT id FROM mesh_tasks INDEXED BY idx_mesh_tasks_requester_open "
     "WHERE sender_session_id = ? "
     "AND status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required') "
-    "AND assignment_id IS NULL AND (? IS NULL OR flow_run_id = ?) "
+    "AND assignment_id IS NULL AND (NOT ? OR flow_run_id IS ?) "
     "ORDER BY created_at ASC, id ASC LIMIT ?"
 )
 _ACTIVE_ASSIGNMENT_STATUS_SQL = "('active', 'waiting', 'continuing', 'unresolved')"
@@ -281,6 +281,7 @@ def pending_for(
     recipient_session_id: str,
     *,
     case_id: str | None = None,
+    exact_case: bool = False,
     limit: int = PENDING_LIMIT,
 ) -> PendingView:
     """THE answer to "what is waiting for ``recipient_session_id``?" (A104 I3).
@@ -291,7 +292,7 @@ def pending_for(
     brief, close gate, boot reconcile, heartbeat liveness, Manager tools) reads
     pending state through this function and nothing else."""
     bound = max(1, min(int(limit), PENDING_LIMIT))
-    scope = (recipient_session_id, case_id, case_id, bound)
+    scope = (recipient_session_id, exact_case or case_id is not None, case_id, bound)
     rows = conn.execute(
         f"SELECT * FROM ({PENDING_SQL}) UNION ALL SELECT * FROM ({WATCHING_SQL})",
         scope + scope,
@@ -321,7 +322,7 @@ def pending_for(
         for row in conn.execute(
             f"SELECT id FROM ({OUTSTANDING_SQL}) UNION ALL SELECT * FROM ("
             "SELECT assignment_id FROM delegated_assignments WHERE requester_session_id=? "
-            f"AND state IN {_ACTIVE_ASSIGNMENT_STATUS_SQL} AND (? IS NULL OR case_id=?) "
+            f"AND state IN {_ACTIVE_ASSIGNMENT_STATUS_SQL} AND (NOT ? OR case_id IS ?) "
             "ORDER BY updated_at DESC LIMIT ?)",
             scope + scope,
         )
@@ -347,6 +348,18 @@ def ready_recipients(
         (now, max(1, int(limit))),
     ).fetchall()
     return [(str(r["recipient_session_id"]), r["case_id"]) for r in rows]
+
+
+def mesh_wake_depth(conn: sqlite3.Connection, recipient: str, message_ids: list[str]) -> int:
+    """Carry the deepest completed mesh turn into its coalesced wake."""
+    ids = sorted(set(message_ids))
+    depth = conn.execute(
+        "SELECT MAX(t.mesh_depth) FROM agent_inbox i JOIN mesh_tasks t ON t.id = i.about_task_id "
+        f"WHERE i.message_id IN ({_placeholders(len(ids))}) "
+        "AND i.recipient_session_id = ? AND i.case_id IS NULL",
+        (*ids, recipient),
+    ).fetchone()[0]
+    return int(depth or 0)
 
 
 # --------------------------------------------------------------------------- #

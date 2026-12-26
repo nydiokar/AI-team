@@ -1,8 +1,7 @@
 """[A82 Stage 5] Scoped agent sender — the ``send_instruction`` tool core.
 
-One tool, ``send_instruction(target_session_id, body, operation_id)``, lets an
-agent in an enrolled Case session durably queue an instruction into ANOTHER
-session of the same open Case through the managed admission resource
+The tools discover managed peers and durably queue instructions through the
+managed admission resource
 (``POST /api/sessions/{id}/turn-requests``). It authenticates ONLY with the
 per-session sender capability the carrier received privately at its managed
 claim — never the shared dashboard/worker bearer (no ``_token_candidates``
@@ -40,6 +39,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 SENDER_SERVER_NAME = "ai_team_sender"
 SEND_TOOL_NAME = "send_instruction"
 SENDER_TOOL_FQN = f"mcp__{SENDER_SERVER_NAME}__{SEND_TOOL_NAME}"
+DISCOVER_TOOL_NAME = "discover_peers"
+DISCOVER_TOOL_FQN = f"mcp__{SENDER_SERVER_NAME}__{DISCOVER_TOOL_NAME}"
 # Authorization scheme of the scoped credential. Distinct from ``Bearer`` so a
 # shared admin/worker bearer can never be mistaken for an agent identity and a
 # capability can never authenticate an operator route.
@@ -52,8 +53,8 @@ HTTP_TIMEOUT_SEC = 20.0
 STDIO_SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "mcp_sender.py"
 
 TOOL_DESCRIPTION = (
-    "Queue an instruction for ANOTHER session of your current open Case (worker→Manager, "
-    "worker→worker, Manager→worker). It is durably accepted into that session's turn queue "
+    "Queue an instruction for a managed mesh peer. Use discover_peers to find one. "
+    "It is durably accepted into that session's turn queue "
     "and runs after the recipient's earlier turns; it never interrupts the recipient. The "
     "result is the accepted turn id/status — NOT confirmation the recipient has read it. "
     "Reuse the SAME operation_id when retrying the same instruction (a retry returns the "
@@ -64,7 +65,7 @@ TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "target_session_id": {
             "type": "string",
-            "description": "Recipient session id (same Case).",
+            "description": "Recipient session id from discover_peers.",
             "minLength": 1,
             "maxLength": 256,
         },
@@ -83,6 +84,22 @@ TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "required": ["target_session_id", "body", "operation_id"],
     "additionalProperties": False,
 }
+DISCOVER_DESCRIPTION = (
+    "Find managed peers across the mesh, including agents without a Case. "
+    "Session status and update time describe the saved session. Carrier readiness is checked "
+    "when sending an instruction. Pass next_cursor as after to continue."
+)
+DISCOVER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"after": {"type": "string", "maxLength": 256}},
+    "additionalProperties": False,
+}
+
+
+class DiscoverPeersArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    after: str = Field(default="", max_length=256, pattern=r"^[A-Za-z0-9_.:\-]*$")
 
 
 class SendInstructionArgs(BaseModel):
@@ -158,11 +175,41 @@ def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -
     """Single HTTP choke point (tests route it into the in-process app).
     Redirects are refused (the capability never follows one)."""
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    return _http_response(req, timeout)
+
+
+def _http_response(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
             return int(resp.status), resp.read(64 * 1024)
     except urllib.error.HTTPError as e:
         return int(e.code), e.read(64 * 1024)
+
+
+def discover_peers(
+    capability: str | None, base_url: str, raw_args: Mapping[str, Any]
+) -> tuple[bool, str]:
+    try:
+        args = DiscoverPeersArgs.model_validate(dict(raw_args))
+    except ValidationError:
+        return False, "discover_peers refused: invalid cursor or arguments"
+    if not capability or len(capability) > MAX_CAPABILITY_CHARS:
+        return False, "discover_peers refused: session credential unavailable"
+    query = urllib.parse.urlencode({"after": args.after})
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/agent/peers?{query}",
+        headers={"Authorization": f"{SENDER_AUTH_SCHEME} {capability}"},
+    )
+    try:
+        status, raw = _http_response(req, HTTP_TIMEOUT_SEC)
+        if status != 200:
+            return False, f"discover_peers refused (HTTP {status})"
+        page = json.loads(raw)
+        if isinstance(page, dict) and isinstance(page.get("peers"), list):
+            return True, json.dumps(page, ensure_ascii=False)
+    except (OSError, ValueError):
+        return False, "discover_peers failed: gateway transport or response error"
+    return False, "discover_peers failed: invalid gateway response"
 
 
 def send_instruction(
@@ -183,8 +230,7 @@ def send_instruction(
             ok=False,
             status_code=401,
             reason="not_provisioned",
-            message="sender capability not provisioned for this session (it is not an active "
-            "member of an open Case on this carrier)",
+            message="sender capability not provisioned for this managed session",
         )
     if len(capability) > MAX_CAPABILITY_CHARS:
         return SendInstructionOutcome(
@@ -260,7 +306,7 @@ def render_outcome(outcome: SendInstructionOutcome, target_session_id: str = "")
 
 def build_claude_sender_server(slot: SenderSlot) -> dict[str, Any]:
     """In-process SDK MCP server (``ClaudeAgentOptions.mcp_servers`` value)
-    exposing ONLY ``send_instruction``, reading the slot's CURRENT capability
+    reading the slot's CURRENT capability
     at call time. The HTTP call runs off the SDK loop."""
     from claude_agent_sdk import create_sdk_mcp_server, tool
 
@@ -273,7 +319,14 @@ def build_claude_sender_server(slot: SenderSlot) -> dict[str, Any]:
         text = render_outcome(outcome, str(args.get("target_session_id") or ""))
         return {"content": [{"type": "text", "text": text}], "is_error": not outcome.ok}
 
-    return dict(create_sdk_mcp_server(name=SENDER_SERVER_NAME, version="1.0.0", tools=[_send]))
+    @tool(DISCOVER_TOOL_NAME, DISCOVER_DESCRIPTION, DISCOVER_SCHEMA)
+    async def _discover(args: dict[str, Any]) -> dict[str, Any]:
+        ok, text = await asyncio.to_thread(discover_peers, slot.token, slot.base_url, args)
+        return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+
+    return dict(
+        create_sdk_mcp_server(name=SENDER_SERVER_NAME, version="1.0.0", tools=[_send, _discover])
+    )
 
 
 def codex_sender_server(token: str, base_url: str) -> dict[str, Any]:

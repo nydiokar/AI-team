@@ -16,7 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.control import control_api as core
@@ -90,13 +90,58 @@ class RecoveryAttentionPage(BaseModel):
     recent: list[RecentRecoveryDecision]
 
 
+class MeshPeerOut(BaseModel):
+    session_id: str
+    backend: str
+    model: str | None
+    role: str | None
+    session_status: str
+    updated_at: str
+    held: bool
+    open_turns: int
+
+
+class MeshPeerPage(BaseModel):
+    peers: list[MeshPeerOut]
+    next_cursor: str | None
+
+
 _RECOVERY_READ_SLOTS = threading.BoundedSemaphore(4)
+_MESH_SENDER_HEADER = APIKeyHeader(
+    name="Authorization",
+    scheme_name=_SENDER_AUTH_SCHEME,
+    description="Use the carrier-issued session credential as AITeamSender <capability>.",
+    auto_error=False,
+)
 
 
 def build_router(
     orchestrator: Any, *, require_auth: Callable[..., Any], bearer: HTTPBearer
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/agent/peers", responses={200: {"model": MeshPeerPage}})
+    async def api_mesh_peers(
+        after: str = Query("", max_length=256, pattern=r"^[A-Za-z0-9_.:\-]*$"),
+        authorization: str | None = Security(_MESH_SENDER_HEADER),
+    ) -> JSONResponse:
+        from src.control.turn_admission import run_turn_mutation_async
+        from src.control.turn_queue import BackingStoreError, InvalidCredentialError, TurnQueueError
+
+        scheme, _, capability = (authorization or "").partition(" ")
+        try:
+            if scheme.lower() != _SENDER_AUTH_SCHEME.lower():
+                raise InvalidCredentialError("mesh discovery requires a session credential")
+            db = core._db()
+            if db is None:
+                raise BackingStoreError("mesh database unavailable")
+            result = await run_turn_mutation_async(lambda: db.mesh_peers(capability.strip(), after))
+        except TurnQueueError as err:
+            http = core._turn_queue_http(err)
+            if http.status_code == 401:
+                http.headers = {"WWW-Authenticate": _SENDER_AUTH_SCHEME}
+            raise http
+        return JSONResponse(MeshPeerPage.model_validate(result).model_dump())
 
     @router.get(
         "/api/recovery-attention",

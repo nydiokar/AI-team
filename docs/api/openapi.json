@@ -1686,6 +1686,59 @@
         ]
       }
     },
+    "/api/agent/peers": {
+      "get": {
+        "summary": "Mesh Peers",
+        "operationId": "api_mesh_peers_api_agent_peers_get",
+        "security": [
+          {
+            "AITeamSender": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_.:\\-]*$",
+              "default": "",
+              "title": "After"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshPeerPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
     "/api/recovery-attention": {
       "get": {
         "summary": "Recovery Attention",
@@ -7661,6 +7714,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           },
@@ -11250,6 +11304,96 @@
         ],
         "title": "MeshHealthOut"
       },
+      "MeshPeerOut": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "backend": {
+            "type": "string",
+            "title": "Backend"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "session_status": {
+            "type": "string",
+            "title": "Session Status"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "held": {
+            "type": "boolean",
+            "title": "Held"
+          },
+          "open_turns": {
+            "type": "integer",
+            "title": "Open Turns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "backend",
+          "model",
+          "role",
+          "session_status",
+          "updated_at",
+          "held",
+          "open_turns"
+        ],
+        "title": "MeshPeerOut"
+      },
+      "MeshPeerPage": {
+        "properties": {
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/MeshPeerOut"
+            },
+            "type": "array",
+            "title": "Peers"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers",
+          "next_cursor"
+        ],
+        "title": "MeshPeerPage"
+      },
       "MeshReconcileOut": {
         "properties": {
           "total": {
@@ -11529,6 +11673,21 @@
             "type": "boolean",
             "title": "Manual",
             "default": false
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fallback",
+                  "missing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
           },
           "editable": {
             "type": "boolean",
@@ -15651,6 +15810,12 @@
       "HTTPBearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "AITeamSender": {
+        "type": "apiKey",
+        "description": "Use the carrier-issued session credential as AITeamSender <capability>.",
+        "in": "header",
+        "name": "Authorization"
       }
     },
     "responses": {

@@ -1,5 +1,12 @@
 # Agent messaging: assessment and design direction
 
+**Historical assessment for PR #287.** The current A115 objective allows
+discovery, instructions and outcomes independently of Case affiliation. The
+Case restrictions, stage sequence and proposed tool names below describe the
+original A82 design and the options considered for its follow-up. See
+[A115](../.ai/dispatch/A115_AGENT_DISCOVERY_FOR_DELEGATION.md) for the current
+contract and closure gates.
+
 **Status:** assessment and proposed direction; no implementation authorized by this document
 
 **Reviewed against:** repository `main` at `0d94810` plus the committed A82/A104 evidence below
