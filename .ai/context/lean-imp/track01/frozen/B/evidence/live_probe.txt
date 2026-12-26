@@ -1,0 +1,4 @@
+$ curl -s http://127.0.0.1:9003/health
+{"status":"ok","governor":{"sdk_max_turns":null,"sdk_max_budget_usd":null},"turn_queue":{"coverage_ok":true},"build":{"version":"1.0.0","git_sha":"3600737"}}
+$ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9003/api/work
+401

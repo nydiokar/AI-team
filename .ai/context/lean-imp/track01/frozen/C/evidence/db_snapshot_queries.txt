@@ -1,0 +1,57 @@
+Sat Dec 26 10:11:03 UTC 2026
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select status, backend, count(*) n from mesh_tasks where queue_protocol=1 group by 1,2 order by 3 desc;"
+status|backend|n
+withdrawn|claude|1578
+completed|claude|496
+completed|codex|294
+failed|codex|47
+failed|claude|44
+completed|opencode-server|25
+withdrawn|codex|18
+failed|opencode-server|14
+cancelled|claude|11
+cancelled|codex|7
+cancelled|opencode-server|6
+withdrawn|opencode-server|3
+recovery_required|opencode-server|1
+running|claude|1
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select r.task_id, quote(r.native_id) native_id, r.state, r.native_state, r.mode, r.observation_kind, r.attempts, r.revision, r.reason, r.observed_at, r.approved_at, r.requested_decision, r.resolved_at from native_turn_recoveries r;"
+task_id|native_id|state|native_state|mode|observation_kind|attempts|revision|reason|observed_at|approved_at|requested_decision|resolved_at
+task_29c34416|''|attention|unknown|observe|ambiguity|1|5|The original native admission checkpoint is unavailable|2026-12-24T13:29:21.156894+00:00|2026-12-24T13:29:07.910239+00:00||
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select id, session_id, backend, status, started_at, updated_at, claimed_by, blocked_reason, cancel_token is not null as cancel_requested, cancel_requested_at from mesh_tasks where id='task_29c34416';"
+id|session_id|backend|status|started_at|updated_at|claimed_by|blocked_reason|cancel_requested|cancel_requested_at
+task_29c34416|b7a91a5d12ca|opencode-server|recovery_required|2026-12-12T22:16:55.142086+00:00|2026-12-13T10:10:41.804526+00:00|Horse|carrier: invoked attempt without a delivered result|1|2026-12-12T22:21:05.057660+00:00
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select session_id, status, turn_queue_hold from sessions where session_id=(select session_id from mesh_tasks where id='task_29c34416');"
+session_id|status|turn_queue_hold
+b7a91a5d12ca|closed|
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select count(*) queued_behind from mesh_tasks where session_id=(select session_id from mesh_tasks where id='task_29c34416') and queue_protocol=1 and status in ('queued','pending');"
+queued_behind
+0
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select coalesce(status,'<NULL>') status, count(*) n from flow_runs group by 1;"
+status|n
+<NULL>|3
+blocked|3
+cancelled|112
+closed|487
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select count(*) cases_with_decision_status from flow_runs where lower(trim(status)) in ('needs_decision','awaiting_operator','awaiting_approval','review','in_review','review_requested','rework','rework_requested');"
+cases_with_decision_status
+0
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select state, count(*) from delegated_assignments group by 1;"
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select status, count(*) from approvals group by 1;"
+status|count(*)
+approved|10
+cancelled|1
+rejected|33
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select max(updated_at) snapshot_latest_task_update from mesh_tasks;"
+snapshot_latest_task_update
+2026-12-26T10:01:45.101222+00:00
+

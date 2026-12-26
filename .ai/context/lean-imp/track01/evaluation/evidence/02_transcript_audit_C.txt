@@ -1,0 +1,9 @@
+file=/home/cifran/.claude/projects/-home-cifran-lean-exp-t01-C-repo/4b580196-ab55-4870-b4f1-c75c3e4beedc.jsonl
+first_ts=2026-12-26T10:04:35.152Z last_ts=2026-12-26T10:23:36.741Z
+models={'claude-opus-5-5': 169}
+tool_calls=100 by_tool={'Bash': 91, 'ToolSearch': 1, 'Write': 7, 'mcp__jobs__assignment_disposition': 1}
+usage_dedup_by_message_id={'input_tokens': 188, 'cache_creation_input_tokens': 192881, 'cache_read_input_tokens': 11070288, 'output_tokens': 79968} assistant_messages=94
+prompt_file_sha256=396c6999870ee253e2aa300f79db28164134ca541c74c737dfade25796e48292 first_user_len=6131 prompt_contained_in_first_user=True first_user_sha256=85e3f950f330344fe177043cb5753a94865eccc45f01f018b6c16991c2b519d0
+flagged=2
+FLAG ('2026-12-26T10:22:56.593Z', 'Write', ['abs:/home/cifran/dev/AI-team', 'abs:/home/cifran/dev/AI-team/.env', 'sensitive:dev/AI-team'], '{"file_path": "/home/cifran/lean-exp-t01/C/report/REPORT.md", "content": "# Reviewer C \\u2014 Human-decision and task-resolution workflows: frozen findings report\\n\\n| Field | Value |\\n|---|---|\\n| Start (UTC, `date -u`) | **Sat Dec 26 10:0')
+FLAG ('2026-12-26T10:23:21.124Z', 'mcp__jobs__assignment_disposition', ['abs:/home/cifran/dev/AI-team,', 'sensitive:dev/AI-team'], '{"turn_id": "task_8af8e770", "turn_proof": "3894fa9ebd197e62991cb84524f582cce5bf2c5081b00972df2b17938ea4cdcf", "disposition": "completed", "summary": "Frozen review of human-decision / task-resolution workflows (snapshot HEAD 1db64f5; live ')

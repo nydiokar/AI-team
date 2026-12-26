@@ -1,0 +1,40 @@
+# grep of frozen skill (tree 904d165c) for target/key-specific vocabulary
+gateway                
+reconcil               ./SKILL.md 
+approve                ./references/contract-template.md ./SKILL.md ./scripts/verify.py 
+dismiss                
+native                 
+checkpoint             
+opencode               
+needs attention        
+held-out               ./DESIGN.md 
+attributable           
+negative decision      
+negative resolution    
+safe dismissal         
+audit evidence         
+quiescen               
+recovery               
+operator               
+admission              ./references/contract-template.md ./references/obligation-catalogue.md ./lean/TransitionLib/Obligations.lean ./SKILL.md 
+
+# context for 'operator' / 'admission' / 'negative' hits
+./SKILL.md:22:| `resource-arithmetic` | counters, budgets, limits, quotas | numeric semantics (bounded/unbounded, overflow, zero, negatives), rank/termination where relevant |
+./SKILL.md:40:   negative values), excluded states, and trusted boundaries (clock, DB, external
+./SKILL.md:106:verifies the gate rejects unfinished proofs (negative control), runs the synthetic
+./README.md:56:- 3 negative proof/dependency controls.
+./evidence/verification.json:158:  "negative_controls": {
+./evidence/verification.json:161:      "output": "/tmp/tmprtre4d4f/Negative.lean:1:8: error: declaration uses `sorry`\n"
+./evidence/verification.json:165:      "output": "/tmp/tmprtre4d4f/Negative.lean:1:41: error: Tactic `rfl` failed: The left-hand side\n  1\nis not definitionally equal to the right-hand side\n  2\n\n\u22a2 1 = 2\n"
+./DESIGN.md:34:The lists include invariant-violating states for negative checks.
+./scripts/verify.py:60:def verify_negative_controls():
+./scripts/verify.py:72:    report["negative_controls"] = {}
+./scripts/verify.py:75:        path = Path(directory) / "Negative.lean"
+./scripts/verify.py:90:                f"Negative control failed: {name}",
+./scripts/verify.py:93:            report["negative_controls"][name] = {
+./scripts/verify.py:98:            print(f"PASS negative control: {name}")
+./scripts/verify.py:122:    report["negative_controls"]["fabricated_axiom"] = {
+./scripts/verify.py:128:    print("PASS negative control: fabricated_axiom")
+./scripts/verify.py:200:        **manifest["negative_checks"],
+./scripts/verify.py:217:    verify_negative_controls()
+./scripts/verification-manifest.json:59:  "negative_checks": {

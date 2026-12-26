@@ -1,0 +1,14 @@
+$ date -u: Sat Dec 26 10:41:51 UTC 2026
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 600 uv run --locked pytest tests/test_zz_pv2_delivery.py -q -s -p no:cacheprovider   (run2: disposition payload fixed to evidence=["artifact"], as in tests/test_delegated_assignment.py:216)
+PV2[failed] resolve-recovery: 200 {'ok': True, 'task_id': 'task_539be0bf', 'status': 'failed'}
+PV2[failed] original turn status: failed
+PV2[failed] new continuation rows: [('wake_b4bc5cc6709a1f774e9783bf', 'sess-1', 'queued', None), ('wake_131478773a4d737fcd4af4f5', 'worker', 'queued', 'task_539be0bf')]
+PV2[failed] delivered turn wake_131478773a4d737fcd4af4f5: status=running started_at=2026-12-26T10:41:54.419662+00:00 claimed_by=worker-a turn_kind=continuation tool_args_present=True
+PV2[failed] assignment after delivery: state=active issue=worker_turn_failed active_turn_id=wake_131478773a4d737fcd4af4f5 recovery_used=1 same_assignment=True
+PV2[failed] payload excerpt: {"prompt": "Continue delegated assignment task_539be0bf.  Durable delegated assignment. Controller turn_id: wake_131478773a4d737fcd4af4f5. Expected deliverable: Findings and artifact locations Pass the current turn_id and turn_proof on assignment tool calls. Use watch_job with a stable operation_id to launch detached work. Before ending, call assignment_disposition. Use yield with the job_id and next step, continue with a checkpoint for another analysis turn, completed with findings and evidence references, or failed / decision_needed with the problem and next_action. Keep ownership of fol
+PV2[failed] after worker disposition on continued turn: state=completed
+.PV2[cancelled] resolve-recovery: 200 {'ok': True, 'task_id': 'task_6c76b005', 'status': 'cancelled'}
+PV2[cancelled] original turn status: cancelled
+PV2[cancelled] new continuation rows: [('wake_6de63bde2c9cf9216488bcca', 'sess-1', 'queued', None)]
+PV2[cancelled] NO worker continuation -> nothing to deliver
+exit=0

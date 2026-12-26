@@ -1,0 +1,7 @@
+$ pnpm exec vitest run src/lib/turnQueue.test.ts src/lib/workPresentation.test.ts
+
+ Test Files  2 passed (2)
+      Tests  38 passed (38)
+   Start at  12:10:09
+   Duration  1.64s (transform 61%, worker 21%, import 14%, tests 5%)
+

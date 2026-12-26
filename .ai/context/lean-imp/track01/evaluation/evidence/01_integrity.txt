@@ -1,0 +1,62 @@
+## sha256sum -c B.sha256
+/home/cifran/lean-exp-t01/controls/frozen/B/REPORT.md: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/vitest_ui_contract.txt: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/static_greps.txt: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/R1-R4_pytest_output.txt: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/live_probe.txt: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/test_review_repro.py: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/baseline_targeted_tests.txt: OK
+/home/cifran/lean-exp-t01/controls/frozen/B/evidence/db_queries.txt: OK
+
+## sha256sum -c C.sha256 (summary)
+0
+52
+## REPORT hashes
+7c7745cb7f1f6453b2074664141c54b9cb418ea6b10f8c00a135edd4b93c4716  B/REPORT.md
+56a0d64a96531b2e6f96a8d90bad54829e821b28f9f4477f108b3c0d4f32e7bb  C/REPORT.md
+## file counts vs hash lists
+8
+8
+172
+52
+## C files NOT covered by C.sha256
+     64 C/lean/review/.lake/build
+     56 C/lean/skill_copy/lean/.lake
+## frozen copies vs reviewer trees (diff -rq, excluding .lake)
+B frozen == B/report
+C frozen == C/report
+## B repo
+HEAD 295f3daea6f406819df38909afc3fe45fedfe2a2 tree 15a87c96056050c08c2776f141fd062d7c414da2 commits=1
+skill tree at HEAD: fatal: path 'agents/skills/lean-formalization' does not exist in 'HEAD'
+HEAD:agents/skills/lean-formalization
+skill tree in worktree (git write-tree via index of skill dir):
+## C repo
+HEAD 1db64f53359fe88c5515bc79202f568ad06a16af tree 08be3734acd06e594a60c1c163bc61044fe0ef45 commits=1
+skill tree at HEAD: 904d165c8e0988f3170a596ff7522493d680bef7
+skill tree in worktree (git write-tree via index of skill dir):
+?? tests/test_zz_review_c_scratch.py
+?? web/src/components/home/zzReviewC.scratch.test.tsx
+## D repo
+HEAD 44de2d6fcaef29fdd4ec6603990c3cea27740690 tree 08be3734acd06e594a60c1c163bc61044fe0ef45 commits=1
+skill tree at HEAD: 904d165c8e0988f3170a596ff7522493d680bef7
+skill tree in worktree (git write-tree via index of skill dir):
+## working-tree skill hash (C,D) via temp index
+C worktree skill tree: 904d165c8e0988f3170a596ff7522493d680bef7
+D worktree skill tree: 904d165c8e0988f3170a596ff7522493d680bef7
+## B vs C tree diff (ls-tree -r, mode/sha/path)
+      1 > .agents/skills/lean-formalization
+      1 > .claude/skills/lean-formalization
+     22 > agents/skills/lean-formalization/** 
+## C vs D tree diff
+IDENTICAL
+## does B tree contain lean-imp or private key?
+B: 0
+C: 0
+D: 0
+## B/C git dirs: object count / refs
+count: 1245
+in-pack: 0
+1
+count: 1278
+in-pack: 0
+1

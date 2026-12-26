@@ -1,0 +1,12 @@
+# scratch test files used in D/repo (copied from frozen evidence), sha256 equality, then removed
+2e42abe2ab492a9603320ae04bc14295819787731f2611ae50b4b14a2ed97899  tests/review_scratch_b/test_review_repro.py
+2e42abe2ab492a9603320ae04bc14295819787731f2611ae50b4b14a2ed97899  ../../controls/frozen/B/evidence/test_review_repro.py
+1057ba1f759f4036ee42ae7a9fc045af13e00e27325d3723351e6fc030180cc7  tests/test_zz_review_c_scratch.py
+1057ba1f759f4036ee42ae7a9fc045af13e00e27325d3723351e6fc030180cc7  ../../controls/frozen/C/evidence/test_zz_review_c_scratch.py
+31b6a72eea1ca58022c2c9ed8ac5e93d307d9a8874d4e10dad7502877dddc13a  web/src/components/home/zzReviewC.scratch.test.tsx
+31b6a72eea1ca58022c2c9ed8ac5e93d307d9a8874d4e10dad7502877dddc13a  ../../controls/frozen/C/evidence/zzReviewC.scratch.test.tsx
+tests/__pycache__
+git status after cleanup:
+(end)
+skill tree after evaluation: 904d165c8e0988f3170a596ff7522493d680bef7
+worktree skill tree: 904d165c8e0988f3170a596ff7522493d680bef7

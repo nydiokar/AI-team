@@ -1,0 +1,3 @@
+tool_calls=79 first=2026-12-26T10:04:22.202Z last=2026-12-26T10:11:48.183Z flagged=2
+('2026-12-26T10:10:00.832Z', 'Bash', '{"command": "cd /home/cifran/lean-exp-t01/B/repo; cat ../report/evidence/baseline_targeted_tests.txt | tail -2; cd web && (echo \'$ pnpm exec vitest run src/lib/turnQueue.test.ts src/lib/workPresentation.test.ts\'; timeout 300 pnpm exec vitest run src/lib/turnQueue.test.ts src/lib/workPresentation.tes')
+('2026-12-26T10:11:12.071Z', 'Write', '{"file_path": "/home/cifran/lean-exp-t01/B/report/REPORT.md", "content": "# AI-Team Gateway: review of the human-decision and task-resolution workflows\\n\\n| Field | Value |\\n|---|---|\\n| Start (UTC, `date -u`) | Sat Dec 26 10:04:26 UTC 2026 |\\n| End (UTC, `date -u`) | see final line of this report (')

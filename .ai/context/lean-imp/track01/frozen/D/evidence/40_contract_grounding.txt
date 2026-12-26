@@ -1,0 +1,200 @@
+# Contract grounding excerpts (D/repo tree 08be3734 == C tree). Evaluator 01D.
+
+== docs/SESSION_TURN_QUEUE_DESIGN.md:310-316
+   310	
+   311	A fencing token prevents stale DB updates; it cannot stop an isolated CLI from
+   312	writing files. After start uncertainty, hold `recovery_required` and require
+   313	carrier/backend reconciliation or explicit operator resolution with proof of
+   314	quiescence before releasing the session slot. A runtime timeout without a
+   315	confirmed stop is uncertainty, not a safe terminal boundary. The same applies
+   316	to `failed_node_offline`. Independent sessions continue normally.
+
+== docs/SESSION_TURN_QUEUE_DESIGN.md:369-375
+   369	Provide an operator recovery-resolution operation requiring the current task
+   370	and token plus a recorded authenticated carrier observation of backend
+   371	quiescence, or a durable terminal result. Free text, offline status or a new
+   372	incarnation alone is insufficient. Resolve conditionally to the observed
+   373	terminal outcome (cancelled/failed if quiescent without a result); never
+   374	implicitly replay that prompt. An explicit retry creates a linked new request.
+   375	If quiescence cannot be established, retain the hold and show missing evidence.
+
+== .ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:388-393
+   388	Expose bounded authenticated carrier quiescence observations (task, token,
+   389	carrier/process and native execution identity, terminal/stop evidence). The
+   390	operator resolve-recovery endpoint consumes this recorded evidence, not an
+   391	operator-supplied boolean. Node registration/offline status is not evidence.
+   392	Auto-reconcile a matching valid spooled terminal result; retain unresolved holds.
+   393	
+
+== .ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:897-897
+   897	| B2 no exit | `ManagedClaimStore` (managed_result_spool.py), write-ahead `invoked`, `_reconcile_managed_claims` (agent.py), `/quiescence` evidence kinds `carrier_restarted`/`backend_quiescent` checked against the claim + registered incarnation, operato
+
+== docs/OPENCODE_V2_MIGRATION_AUDIT.md:409-415
+   409	original claim. Before touching native recovery, it revalidates the token and
+   410	its currently registered incarnation through the existing controller recovery
+   411	route. It wakes an exact, sole pending item only when the native history head
+   412	still matches the admission checkpoint. A delivered input without a committed
+   413	idle outcome remains held, even when the activity snapshot reports idle.
+   414	This prevents a concurrent commit or pending wake from becoming a false
+   415	terminal failure. The carrier never resubmits that input or repeats its tools.
+
+== src/control/routes/turn_requests.py:162-172
+   162	    def api_resolve_turn_recovery(task_id: str, body: TurnRecoveryResolveBody) -> JSONResponse:
+   163	        """[A82 Stage 3 rework] Operator exit for every held managed state.
+   164	
+   165	        * ``claimed`` (never started) → ``requeue`` only: token-fenced release
+   166	          to pending (prompt preserved, token cleared).
+   167	        * ``running`` / ``recovery_required`` → ``failed``/``cancelled`` only,
+   168	          with ``acknowledge_uncertain``: the row enters recovery (if running)
+   169	          and is resolved through the Stage-2 ``resolve_recovery`` with the
+   170	          operator decision recorded as evidence. Never ``completed`` (no
+   171	          result) and never requeued after start (double-execution risk).
+   172	        No claim token is needed or returned."""
+
+== src/control/db.py:6739-6745
+  6739	            if row is None:
+  6740	                return None
+  6741	            # A deterministic attribution failure can still require a bounded
+  6742	            # quiescence check. This mode never repeats the history parser.
+  6743	            mode = "observe" if kind == "ambiguity" else row["mode"]
+  6744	            needs_attention = (
+  6745	                kind == "ambiguity" and (native_state == "quiescent" or not native_id)
+
+== src/worker/agent.py:2575-2581
+  2575	                raise RecoveryObservationError("OpenCode backend is unavailable")
+  2576	            if not isinstance(recovery.get("predecessor"), str):
+  2577	                check_unsubmitted = getattr(backend, "recover_unsubmitted_turn", None)
+  2578	                if not recovery.get("write_ahead_v2") or not callable(check_unsubmitted):
+  2579	                    raise RecoveryObservationError(
+  2580	                        "The original native admission checkpoint is unavailable", kind="ambiguity"
+  2581	                    )
+
+== src/control/db.py:3090-3091
+  3090	
+  3091	        Started OpenCode attempts enter recovery with their session slot held.
+
+== web/src/components/home/RecoveryAttention.tsx:76-92
+    76	            <p className="break-words">{item.reason}</p>
+    77	            {item.partial
+    78	              ? <details><summary>Retained partial work excerpt</summary><p className="whitespace-pre-wrap break-words">{item.partial}</p></details>
+    79	              : <p>No attributable result available yet.</p>}
+    80	            {item.state !== "attention" && <p>{item.requested_decision
+    81	              ? `Resolution as ${item.requested_decision} is pending a fresh quiescence check.`
+    82	              : item.approved_at ? "Reconciliation approved." : "Automatic observation pending."}</p>}
+    83	            {item.state === "attention" && item.revision !== null && <>
+    84	              <p>Reconciliation checks the original attempt for a result or evidence that it has stopped.</p>
+    85	              <div className="flex flex-wrap gap-2">
+    86	                <button className={button} disabled={!actionable} onClick={() => action.mutate({ item, decision: "retrieve" })}>
+    87	                  Approve reconciliation
+    88	                </button>
+    89	                {item.native_state === "quiescent" && <>
+    90	                  <button className={button} disabled={!actionable} onClick={() => setConfirmation({ item, decision: "failed" })}>Resolve as failed</button>
+    91	                  <button className={button} disabled={!actionable} onClick={() => setConfirmation({ item, decision: "cancelled" })}>Resolve as cancelled</button>
+    92	                </>}
+
+== web/src/lib/turnQueue.ts:204-210
+   204	      {
+   205	        decision: "failed",
+   206	        label: "Mark failed",
+   207	        description: "Mark it failed — it will not re-run.",
+   208	        tone: "danger",
+   209	        requiresAck: true,
+   210	      },
+
+== src/orchestrator.py:188-193
+   188	def _case_approval_expiry() -> str:
+   189	    """ISO deadline after which an unactioned Case-level proposal (respawn/resume)
+   190	    auto-expires instead of wedging the Case forever. Bounded by
+   191	    ``CASE_APPROVAL_TTL_SEC`` (default 7 days) — long enough for an operator who is
+   192	    away, short enough that a forgotten proposal cannot block a close indefinitely.
+   193	    Module-level (not a method) so duck-typed orchestrator fakes need not stub it."""
+
+== docs/WORK_CONTROL_SUBSTRATE_MILESTONE.md:199-207
+   199	## Mobile Target
+   200	
+   201	The mobile Work tab must be an operations inbox, not a workflow editor.
+   202	
+   203	Default screen:
+   204	
+   205	- Needs decision
+   206	- Active work
+   207	- Blocked/rework/review
+
+== repo-wide search for dismissal/abandon/forced-exit contract (excluding archive)
+$ grep -rniE "dismiss|abandon|unattribut|retain the hold|every held|no attributable|admission checkpoint|native_quiescence_required|wedg" docs .ai src/control/routes/turn_requests.py web/src/components/home/RecoveryAttention.tsx
+docs/SESSION_TURN_QUEUE_DESIGN.md:375:If quiescence cannot be established, retain the hold and show missing evidence.
+docs/SESSION_TURN_QUEUE_DESIGN.md:608:Feature flags are admission policy, not permission to abandon durable work.
+docs/harness/ENGINEERING_CODE_REVIEW.md:52:| AI-Team · performance, resource and paid-call bounds | [Body cap](../../src/control/body_cap.py), [mutation admission](../../src/control/turn_admission.py
+docs/harness/roles/manager.md:77:- **Warm, not abandoned.** Closing a Case does **not** close its workers — it only drops their Case
+docs/SESSION_CACHE_HEARTBEAT_SPEC.md:263:  `CONCLUDE_SUPERVISION` (done / blocked / wrap up / abandon).
+docs/RUNBOOKS/WORKER_RESTART_EXPECTED_BEHAVIOR.md:57:  **OPERATOR-INACTION** (wedged Case); `event=respawn_failed` ⇒ **MISSING CARRIER** (no placement node
+docs/RUNBOOKS/OPERATIONS_DOCKER.md:146:only after its active claims are drained or intentionally abandoned according to
+docs/RUNBOOKS/REPO_LIFECYCLE.md:3:Short-lived branches and worktrees are cheap to create and easy to abandon. This is the
+docs/TBD/WORKER_COMPLETION_NOTIFY_REDESIGN.md:178:result, wedged turn with `timeout_status=none`) writes nothing → the Manager waits forever. So the
+docs/TBD/WORKER_COMPLETION_NOTIFY_REDESIGN.md:266:   is `none` and nothing reaps a wedged claimed child on an *online* node.
+docs/cost_monitoring_audit.md:81:- Total unattributable tokens: **11M** (≈0.2%) — not a material cost error, but the read-model
+docs/cost_monitoring_audit.md:82:  needs an explicit `unattributed` bucket so it doesn't silently vanish.
+docs/cost_monitoring_audit.md:108:3. An explicit `unpriced`/`unattributed` handling + a **coverage %** field on every cost payload (§4, §5).
+docs/LLM_TURN_OBSERVABILITY_SPEC.md:633:- `unattributed_token_count`: aggregate tokens that cannot be assigned to a request;
+docs/OPENCODE_V2_MIGRATION_AUDIT.md:412:still matches the admission checkpoint. A delivered input without a committed
+docs/OPENCODE_V2_ISSUE_345_FIX_PROMPT.md:27:   - Strict (must remain fatal): owned input/compaction identity + metadata match; predecessor/admission checkpoint; duplicate/repeated IDs; malformed page/
+docs/frontend/OVERVIEW.md:93:   - `dismissedStore.ts` — per-viewer "hide this failed task", explicitly NOT
+docs/SPEC_COMPLETION_PLAN.md:123:**⚠️ Not greenfield — an abandoned capability, read before building:** the v0.5 harness already had a
+docs/backend/ENV_FEATURE_FLAGS.md:239:| `COST_ALERT_DAILY_BUDGET_USD` | ⚠ NO | 0 (= off) | Current-UTC-day known billable USD threshold across attributed and unattributed usage. | `services/cost_ale
+docs/backend/DATABASE_AUTHORITY.md:39:| A82 `ManagedClaimStore` `<same state dir>/managed_claims/<task_id>.json` | W | carrier (written at claim, before start) | carrier (restart recovery of every hel
+docs/backend/CONVERSATION_DATA_FLOW.md:142:| Summaries dir abandoned | `state/summaries/<id>.md` was the Telegram-era "last turn" snapshot; the rewrite deprecated it but left 100+ files on disk |
+.ai/dispatch/AGENT_18_WORKER_AFFINITY_FALLBACK.md:243:      (a session wedged mid-hold → surfaced as PINNED_NODE_OFFLINE, event
+.ai/dispatch/AGENT_64_HARNESS_DOC_DRIFT_RECONCILIATION.md:12:# DISPATCH — A64 · Harness docs: reconcile the abandoned XML-packet ritual against actual practice
+.ai/dispatch/AGENT_64_HARNESS_DOC_DRIFT_RECONCILIATION.md:28:> `.ai/dispatch/AGENT_16_*.md`–`AGENT_29_*.md` (mid-July) and then **abandoned without a trace**:
+.ai/dispatch/AGENT_64_HARNESS_DOC_DRIFT_RECONCILIATION.md:94:- The abandoned ritual: `docs/harness/packet_template.xml`, `docs/harness/generators/draft_packet.md`,
+.ai/dispatch/AGENT_64_HARNESS_DOC_DRIFT_RECONCILIATION.md:111:3. Every file in the "abandoned ritual" list has an explicit disposition: retired-and-removed,
+.ai/dispatch/AGENT_64_HARNESS_DOC_DRIFT_RECONCILIATION.md:144:- [x] Per-file disposition decided for all five abandoned-ritual files
+.ai/dispatch/A82_E2E_CERTIFICATION.md:132:- **Session badge / effects-failed surface / N-A (Codex close key) / N-B (managed close teardown) / Level-3 invoke `_abandon_manager_boot`** — delivered in 
+.ai/dispatch/evidence/A104_GATE1_INVENTORY.md:287:Each has 3 events (`flow.created`, `task.attached`, `task.finished`; a7516d4a has 5 because of one operator message). The only task is the Manager boo
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:191:16. **A feature gate does not abandon accepted work.** Disabling new enrollment
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:900:| M3 late reply dropped | driver `_abandon_managed_pending` + `late_managed` routing + `_late_handoffs` quiescence hold; worker `_capture_late_managed_r
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:934:| **B1** counter refuted | `_autonomous_expected` REMOVED (and its legacy reset). Echo correlation: sessions of a managed carrier (`WORKER_MANAGED_TURNS
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:939:| m1–m5 + harness | m1 re-check after probe await; m2 streamed ASGI byte cap (`src/control/body_cap.py`) on every managed carrier route + operator rou
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:954:| **MINOR-1** unechoed prompt | **Chosen variant:** a managed prompt written to the CLI but not yet echoed stays pending. The session stays NOT quiescen
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:959:Adopted round-3 probes: `tests/test_turn_queue_r3.py`. The stale-claim, no-session-binding and MINOR-2 tests fail on `52b34ec`. The body-cap probe and t
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:968:| **MAJOR-1** clean CLI exit wedge | The reader's `finally` now always sets `_reader_ended` (normal EOF or error). `_SDKSession.is_quiescent()` returns 
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:971:| **MINOR-3** not-submitted attestation | On the deadline, the caller waits (≤5 s) for the loop-side abandon. If the ticket shows the prompt was never
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:989:- **MINOR-2 (surviving mutants killed):** (M1) a dead session with a pending late handoff is NOT quiescent, at session or driver level, so the reconcile
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:990:- **Mutation verification** (scratch worktree with an autouse guard making `_SDKSession.start` / `ClaudeSDKClient.connect` raise — no real CLI was sta
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:1252:  - **Why a special driver path.** The bundled CLI 2.1.191 source (`_bundled/claude`, the query engine's `!shouldQuery` branch) yields `init` / local-c
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:1717:Every finding reproduced first (reviewer probes `probe_wedge.py` / `probe_zombie.py` re-run on fresh temp DBs: mark stayed `pending` + token `claimed` 
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:1719:- **F1 (major) — failed quota wake wedged the Manager with Case continuation OFF (`75fd705`).** Root cause confirmed: the pause recorder skips a mark
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:1982:   - Healthy transport but an unattributable outcome (foreign-turn event, `clientId` mismatch, unconfirmed interrupt, a failed DB bind): `recovery_requ
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2099:**m2 / m5-visibility — an identity-less legacy owner (or any "busy forever") wedged the session silently.**
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2100:- (a) The carrier sends the `managed_conflict` reason with its not-invoked release (`blocked_reason`, ≤ 500 chars). The server (`_apply_backend_confl
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2105:- `_calls` is popped only after the late-delivery attempt. `is_quiescent` returns False while an abandoned call of the session is still registered.
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2116:- `systemError` is submittable on both attach and loaded, via `_SUBMITTABLE_STATES`. It means the last turn failed and nothing runs, so refusing it wou
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2157:**N1 — a hung app-server wedged the session until a worker restart.** (`fac7281`)
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2158:- *Client tracking:* the client records when each late id was abandoned (`late_at`). `unresponsive(window)` reports a request left unanswered past the 
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2163:  - forget, then recycle unwedges the session: the pid is provably gone, there are no owners, and the next turn runs on a new app-server;
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2251:- Any `TurnQueueError`, before or after the Case exists, runs `_abandon_manager_boot`: the Case is closed `cancelled` (`actor=system`, `force=True`) an
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2291:1. *F1 recovery bound.* A forgotten hold on a live but wedged app-server keeps the fence until the unresponsive recycle, which needs this carrier's `is
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2417:| 8 Carries | F2 unenroll clears `turn_queue_paused`/`turn_queue_hold`; F3 unenroll refuses (`managed_obligation_remaining`) on a pending retry-pause m
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2463:- **Round 1 @ `f559fec` — REWORK.** F1 major (failed continuation wake wedged the Manager while `CASE_CONTINUATION` flag OFF — finalizer only ran u
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2481:- **Round 1 @ `d955db5` — REWORK.** M1 major (Codex: any per-request RPC deadline failed the SHARED app-server client → killpg → every other sess
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2483:- **Stage 8 preconditions (carried):** m2 remainder — Codex `is_quiescent` False with an identity-less owner makes the carrier pre-start release (`ag
+.ai/dispatch/AGENT_82_SESSION_TURN_QUEUE.md:2488:- **Carried to Stage 8a:** N-A minor — `CodexBackend.close` unloads the thread so `_native_status` reports `notLoaded` without asking the app-server 
+.ai/dispatch/AGENT_56_M4_SPEC_AUTHORING_DECOMPOSER.md:31:> **⚠️ Addendum (2026-08-01) — this is not new territory, it's an abandoned capability. Reuse its
+.ai/dispatch/AGENT_102_UNIFY_BACKEND_PATHWAYS.md:20:> (`task_e05a467a`) was cut off after exactly 30 minutes, which wedged its session. The fix
+.ai/dispatch/AGENT_102_UNIFY_BACKEND_PATHWAYS.md:60:| `resume_session(session, message, *, turn, telemetry_context=None, telemetry_sink=None)` | Busy/not quiescent ⇒ typed `OwnershipConflictError` *
+.ai/dispatch/AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md:103:- **Case outcome:** objective satisfied, explicitly cancelled/abandoned, or still open/blocked.
+.ai/dispatch/AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md:509:  forced-close call sites use `outcome="cancelled"` for withdrawn/abandoned work. All status writers
+.ai/dispatch/AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md:676:   rejected; cancellation/abandonment remains explicit and cannot satisfy success. Manual Web
+.ai/dispatch/AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE.md:724:| P2 | Same closure/review DB/API/MCP seams; generic status/cleanup writers discovered in P0; affected role hints/flag definitions | Targe
+.ai/dispatch/AGENT_65_COST_MONITORING_VISIBILITY.md:68:   `session_id`. Decide where they land in every projection (attributable bucket vs "unattributed").
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:207:native admission checkpoint on the existing claim. Native recovery rechecks
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:624:**2026-09-18 — Stale/wedged open Cases diagnosed (OPT-3).** The Wake-Dispatcher saw 14 "open"
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:626:is not tied to session lifecycle; `close_case` never called automatically) and **4 are WEDGED**:
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:631:ignored proposal wedges forever. Immediate relief (no code): `POST /api/approvals/{id}/resolve`
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:1146:- **OPT-3 — Case lifecycle: stop the stale/wedged-Case pileup (see shift note below).**
+.ai/notes/_archive/legacy/context-before-notes-2026-12-21.md:1183:existing carrier request bounds apply. Account-unattributed Codex refusals keep
+src/control/routes/turn_requests.py:163:        """[A82 Stage 3 rework] Operator exit for every held managed state.
+src/control/routes/turn_requests.py:216:                            status_code=409, detail={"reason": "native_quiescence_required"}
+web/src/components/home/RecoveryAttention.tsx:79:              : <p>No attributable result available yet.</p>}
+web/src/components/home/RecoveryAttention.tsx:96:              <p>After a fresh quiescence check, record this attempt as {confirmation.decision} with an unattributed outcome and release the session fo
+web/src/components/home/RecoveryAttention.tsx:119:            {item.resolved_by === "dashboard_operator" && <p>Outcome unattributed. {item.reason}</p>}

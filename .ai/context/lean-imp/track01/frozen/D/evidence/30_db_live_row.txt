@@ -1,0 +1,19 @@
+$ sha256sum /home/cifran/lean-exp-t01/shared/mesh-snapshot.db
+22a5487a7b11b19c4a93d7dabd3dfe6f9016f32348d2cebc60465b169dd36dd7  /home/cifran/lean-exp-t01/shared/mesh-snapshot.db
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select id, session_id, backend, status, queue_protocol, created_at, started_at, updated_at, cancel_requested_at, claimed_by, substr(blocked_reason,1,160) blocked_reason, length(prompt) prompt_len, substr(error,1,120) error, result is not null has_result from mesh_tasks where id='task_29c34416';"
+id|session_id|backend|status|queue_protocol|created_at|started_at|updated_at|cancel_requested_at|claimed_by|blocked_reason|prompt_len|error|has_result
+task_29c34416|b7a91a5d12ca|opencode-server|recovery_required|1|2026-12-12T22:16:54.880011+00:00|2026-12-12T22:16:55.142086+00:00|2026-12-13T10:10:41.804526+00:00|2026-12-12T22:21:05.057660+00:00|Horse|carrier: invoked attempt without a delivered result|215||0
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select * from native_turn_recoveries where task_id='task_29c34416';"
+task_id|native_id|state|mode|observation_kind|attempts|revision|next_at|observer_incarnation|native_state|reason|partial|observed_at|approved_at|decision|requested_decision|requested_note|resolved_at|resolved_by|result_preview|late_result|late_preview
+task_29c34416||attention|observe|ambiguity|1|5|1798118966.15691|96ec1deabd564f1394daa3ddc2a3808c|unknown|The original native admission checkpoint is unavailable||2026-12-24T13:29:21.156894+00:00|2026-12-24T13:29:07.910239+00:00||||||||
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select session_id, status, backend, created_at, updated_at from sessions where session_id=(select session_id from mesh_tasks where id='task_29c34416');"
+session_id|status|backend|created_at|updated_at
+b7a91a5d12ca|closed|opencode-server|2026-12-12T22:15:50.952622+00:00|2026-12-12T22:26:36.435424+00:00
+
+$ sqlite3 -readonly -header /home/cifran/lean-exp-t01/shared/mesh-snapshot.db "select status, backend, count(*) from mesh_tasks where queue_protocol=1 and status in ('recovery_required','running','claimed') group by 1,2;"
+status|backend|count(*)
+recovery_required|opencode-server|1
+running|claude|1
+

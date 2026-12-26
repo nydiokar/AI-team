@@ -1,0 +1,2 @@
+# evaluator side-effect check: files under C/repo/.git with mtime after CONTROLS.md (12:24 local)
+32 loose objects (22 blob, 10 tree) = exactly the agents/skills/lean-formalization subtree; mtimes freshened by evaluator's temp-index 'git add'+'write-tree' at ~10:26Z; content-addressed, no content change; HEAD 1db64f5 / tree 08be3734 unchanged; git fsck clean; worktree status unchanged (2 untracked scratch files left by C).

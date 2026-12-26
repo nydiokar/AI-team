@@ -1,0 +1,15 @@
+$ grep -rnE "awaiting_operator|awaiting_approval|needs_decision" src --include=*.py
+src/control/work_read_model.py:23:BUCKETS = ("needs_decision", "blocked", "review", "active", "closed", "unknown")
+src/control/work_read_model.py:29:_DECISION_STATUSES = {"needs_decision", "awaiting_operator", "awaiting_approval"}
+src/control/work_read_model.py:68:        return "needs_decision"
+src/control/routes/work.py:108:    needs_decision: int
+src/control/routes/work.py:343:        filters to one attention section (needs_decision|blocked|review|active|
+
+$ grep -rn "sweep_orphaned_cases\|expire_stale_approvals" src --include=*.py
+src/control/db.py:10185:            # open-ended gate); expire_stale_approvals() flips past-due rows to
+src/control/db.py:10260:    def expire_stale_approvals(self, *, limit: int = 500) -> int:
+src/control/routes/cases.py:1293:    async def api_sweep_orphaned_cases(body: CaseOrphanSweepBody, request: Request) -> JSONResponse:
+src/control/routes/cases.py:1304:            result = await orchestrator.sweep_orphaned_cases(
+src/orchestrator.py:4804:    async def sweep_orphaned_cases(
+src/orchestrator.py:4827:        Also enforces the approval TTL (``expire_stale_approvals``) so an ignored
+src/orchestrator.py:4845:                expired_approvals = db.expire_stale_approvals()

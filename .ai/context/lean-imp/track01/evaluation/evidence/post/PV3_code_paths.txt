@@ -1,0 +1,344 @@
+# PV-3 static code-path evidence (D/repo tree 08be3734). Commands: sed -n <range>p <file> | nl
+
+== src/control/db.py:6741-6758
+  6741	            # A deterministic attribution failure can still require a bounded
+  6742	            # quiescence check. This mode never repeats the history parser.
+  6743	            mode = "observe" if kind == "ambiguity" else row["mode"]
+  6744	            needs_attention = (
+  6745	                kind == "ambiguity" and (native_state == "quiescent" or not native_id)
+  6746	            ) or row["attempts"] >= 4
+  6747	            if row["mode"] == "observe" and row["reason"]:
+  6748	                reason = row["reason"]
+  6749	            if row["attempts"] >= 4 and kind == "transient":
+  6750	                reason = "Native observation budget exhausted. " + reason
+  6751	            conn.execute(
+  6752	                """UPDATE native_turn_recoveries
+  6753	                   SET state=?, mode=?, observation_kind=?, native_state=?, observed_at=?, revision=revision+1,
+  6754	                       next_at=?, reason=?,
+  6755	                       partial=CASE WHEN ?='' THEN partial ELSE ? END WHERE task_id=?""",
+  6756	                (
+  6757	                    "attention" if needs_attention else "waiting",
+  6758	                    mode,
+
+== src/control/db.py:6786-6792
+  6786	    def approve_native_recovery(self, task_id: str, revision: int) -> str:
+  6787	        with self._managed_write("approve_native_recovery") as conn:
+  6788	            row = conn.execute(
+  6789	                """UPDATE native_turn_recoveries
+  6790	                   SET state='waiting', mode='retrieve', attempts=0, next_at=0,
+  6791	                       revision=revision+1, native_state='unknown', approved_at=?, requested_decision=NULL
+  6792	                   WHERE task_id=? AND state='attention' AND revision=?
+
+== src/worker/agent.py:2503-2521
+  2503	    async def _reconcile_opencode_recovery(
+  2504	        self, tid: str, tok: str, rec: dict, recovery: dict
+  2505	    ) -> None:
+  2506	        from src.backends.opencode_v2 import RECOVERY_PARTIAL_LIMIT, RecoveryObservationError
+  2507	
+  2508	        now = time.monotonic()
+  2509	        if now < self._held_probe_at.get(tid, 0):
+  2510	            return
+  2511	        if not rec.get("recovery_acked") and not await self._enter_managed_recovery(
+  2512	            tid,
+  2513	            tok,
+  2514	            rec.get("reason") or "OpenCode attempt without a delivered result",
+  2515	            verify_incarnation=True,
+  2516	        ):
+  2517	            return
+  2518	        native_id = str(recovery.get("backend_session_id") or "")
+  2519	        route = f"/tasks/{tid}/native-recovery"
+  2520	        identity = {
+  2521	            "node_id": self.cfg.node_id,
+
+== src/worker/agent.py:2566-2595
+  2566	
+  2567	        backend = (self._backends or {}).get("opencode-server")
+  2568	        recover = getattr(backend, "recover_turn", None)
+  2569	        action = str(recovery.get("action") or "")
+  2570	        session = self._session_for(
+  2571	            str(rec.get("session_id") or ""), "opencode-server", {"session": recovery}
+  2572	        )
+  2573	        try:
+  2574	            if not callable(recover):
+  2575	                raise RecoveryObservationError("OpenCode backend is unavailable")
+  2576	            if not isinstance(recovery.get("predecessor"), str):
+  2577	                check_unsubmitted = getattr(backend, "recover_unsubmitted_turn", None)
+  2578	                if not recovery.get("write_ahead_v2") or not callable(check_unsubmitted):
+  2579	                    raise RecoveryObservationError(
+  2580	                        "The original native admission checkpoint is unavailable", kind="ambiguity"
+  2581	                    )
+  2582	                result = await asyncio.to_thread(check_unsubmitted, session)
+  2583	            else:
+  2584	                result = await asyncio.to_thread(
+  2585	                    recover,
+  2586	                    session,
+  2587	                    turn_uuid=str(rec.get("turn_uuid") or ""),
+  2588	                    native_claim=recovery,
+  2589	                    cancel_requested=bool(rec.get("cancel_requested")),
+  2590	                    observe_only=bool(permission["observe_only"]),
+  2591	                )
+  2592	            if result is None:
+  2593	                raise RecoveryObservationError(
+  2594	                    "OpenCode recovery returned no terminal evidence", kind="ambiguity"
+  2595	                )
+
+== src/worker/agent.py:2713-2738
+  2713	                    done += 1
+  2714	                continue
+  2715	            recovery = rec.get("native_recovery")
+  2716	            native = isinstance(recovery, dict)
+  2717	            if rec.get("backend") == "opencode-server":
+  2718	                if not native:
+  2719	                    recovery = rec.get("native_preflight") or {}
+  2720	                if background_native:
+  2721	                    active = getattr(self, "_opencode_recovery_task", None)
+  2722	                    if active is not None and active.done():
+  2723	                        try:
+  2724	                            active.result()
+  2725	                        except Exception:
+  2726	                            logger.warning("event=opencode_recovery_pass_failed", exc_info=True)
+  2727	                        self._opencode_recovery_task = None
+  2728	                        active = None
+  2729	                    if active is None and time.monotonic() >= self._held_probe_at.get(tid, 0):
+  2730	                        self._opencode_recovery_task = asyncio.create_task(
+  2731	                            self._reconcile_opencode_recovery(tid, tok, rec, recovery),
+  2732	                        )
+  2733	                        self._reconcile_cursor = tid
+  2734	                else:
+  2735	                    await self._reconcile_opencode_recovery(tid, tok, rec, recovery)
+  2736	                    if tid not in self._managed_claims:
+  2737	                        done += 1
+  2738	                continue
+
+== src/worker/agent.py:2766-2790
+  2766	                    continue
+  2767	            proof: dict[str, Any] | None = None
+  2768	            if rec.get("incarnation_id") != self._incarnation_id:
+  2769	                # B2: a previous process's attempt resolves ONLY with proof that
+  2770	                # the recorded backend process is gone; otherwise it is held for
+  2771	                # the operator route (no auto-resolve on a guess).
+  2772	                proof = self._backend_process_gone(rec)
+  2773	                if proof is None:
+  2774	                    if await self._probe_held_attempt(tid, tok, rec, "no process proof"):
+  2775	                        done += 1
+  2776	                    continue
+  2777	                kind = "carrier_restarted"
+  2778	            else:
+  2779	                session = self._session_for(
+  2780	                    str(rec.get("session_id") or ""), str(rec.get("backend") or "")
+  2781	                )
+  2782	                if not await self._backend_quiescent(str(rec.get("backend") or ""), session):
+  2783	                    # Still owed by a live backend: keep holding, but consult
+  2784	                    # the server (rate-limited) so an operator resolution is a
+  2785	                    # real exit (the backend wait is then forgotten).
+  2786	                    if await self._probe_held_attempt(tid, tok, rec, "backend not quiescent"):
+  2787	                        done += 1
+  2788	                    continue
+  2789	                kind = "backend_quiescent"
+  2790	            if tid in self._pending_result_delivery:
+
+== src/worker/agent.py:3966-3986
+  3966	                        return
+  3967	                    try:
+  3968	                        native_preflight = {}
+  3969	                        if task_row.get("backend") == "opencode-server":
+  3970	                            frozen = task_row.get("payload") or {}
+  3971	                            session_payload = (
+  3972	                                frozen.get("session") if isinstance(frozen, dict) else None
+  3973	                            )
+  3974	                            session_payload = (
+  3975	                                session_payload if isinstance(session_payload, dict) else {}
+  3976	                            )
+  3977	                            native_preflight = {
+  3978	                                "native_preflight": {
+  3979	                                    "write_ahead_v2": True,
+  3980	                                    "repo_path": session_payload.get("repo_path") or "",
+  3981	                                    "backend_session_id": session_payload.get("backend_session_id")
+  3982	                                    or "",
+  3983	                                }
+  3984	                            }
+  3985	                        self._claim_record(
+  3986	                            task_id, invoked=True, turn_uuid=turn_uuid, **native_preflight
+
+== src/worker/agent.py:2098-2113
+  2098	        return task_row, claim_token
+  2099	
+  2100	    def _record_backend_process(self, task_id: str, ident: dict[str, Any]) -> bool:
+  2101	        """[A82 Stage 3 rework 4, B2] Persist the backend process identity for
+  2102	        this attempt (called by the backend right before the prompt is
+  2103	        submitted) — the only basis on which a successor carrier may claim the
+  2104	        backend is gone."""
+  2105	        if not isinstance(ident, dict) or not isinstance(ident.get("pid"), int):
+  2106	            return False
+  2107	        identity = dict(ident)
+  2108	        recovery = identity.pop("native_recovery", None)
+  2109	        fields = {"native_recovery": recovery} if isinstance(recovery, dict) else {}
+  2110	        try:
+  2111	            self._claim_record(
+  2112	                task_id, backend_pid=ident["pid"], backend_identity=identity, **fields
+  2113	            )
+
+== src/backends/opencode.py:251-258
+   251	    oc_session_id: str = ""
+   252	    reserved_session_id: str = ""
+   253	    kind: str = "turn"  # "turn" | "compaction"
+   254	    message_id: str = ""  # native user or compaction inbox ID
+   255	    target_model: dict[str, str] | None = None
+   256	    repo_path: str = ""
+   257	    predecessor: str = ""
+   258	    phase: str = "reserved"  # reserved | submitted | held
+
+== src/backends/opencode.py:800-810
+   800	        if turn.on_process is None:
+   801	            return
+   802	        record = dict(ident)
+   803	        record["native_recovery"] = {
+   804	            "repo_path": entry.repo_path,
+   805	            "backend_session_id": entry.oc_session_id,
+   806	            "action": "compact_session" if entry.kind == "compaction" else "resume_session",
+   807	            "scope": str(self._native_data),
+   808	            "predecessor": entry.predecessor,
+   809	        }
+   810	        recorded = turn.on_process(record)
+
+== src/backends/opencode.py:978-1000
+   978	        *,
+   979	        turn_uuid: str,
+   980	        native_claim: Mapping[str, object],
+   981	        cancel_requested: bool = False,
+   982	        observe_only: bool = False,
+   983	    ) -> ExecutionResult | None:
+   984	        """Recover the fenced native projection after the carrier loses its attempt."""
+   985	        predecessor = native_claim.get("predecessor")
+   986	        if (
+   987	            native_claim.get("scope") != str(self._native_data)
+   988	            or not turn_uuid
+   989	            or not session.backend_session_id
+   990	            or not isinstance(predecessor, str)
+   991	        ):
+   992	            raise RecoveryObservationError(
+   993	                "OpenCode recovery requires its original native store and session", kind="ambiguity"
+   994	            )
+   995	        entry = _ManagedTurn(
+   996	            turn_uuid=turn_uuid,
+   997	            session_id=session.session_id,
+   998	            message_id=managed_message_id(turn_uuid),
+   999	            kind="compaction" if native_claim.get("action") == "compact_session" else "turn",
+  1000	            predecessor=predecessor,
+
+== src/backends/opencode.py:1010-1045
+  1010	    def recover_unsubmitted_turn(self, session: Session) -> ExecutionResult:
+  1011	        """Read a V2 attempt whose carrier crashed before its admission record.
+  1012	
+  1013	        The live path cannot submit without successfully storing that record.
+  1014	        Check the existing native reservation, if it exists, for quiescence.
+  1015	        """
+  1016	        from src.control.turn_queue import RecoveryRequiredError
+  1017	
+  1018	        if not session.repo_path:
+  1019	            raise RecoveryObservationError(
+  1020	                "OpenCode pre-admission workspace is unavailable", kind="ambiguity"
+  1021	            )
+  1022	        lock = self._managed_acquire(session)
+  1023	        try:
+  1024	            entry = _ManagedTurn(turn_uuid="", session_id=session.session_id)
+  1025	            try:
+  1026	                early = self._managed_native_session(entry, session, time.time())
+  1027	            except RecoveryRequiredError as exc:
+  1028	                raise RecoveryObservationError(str(exc), kind="ambiguity") from exc
+  1029	            if early is not None:
+  1030	                raise RecoveryObservationError("OpenCode pre-admission session is unavailable")
+  1031	            if entry.oc_session_id:
+  1032	                state = self._recovery_native_state(entry)
+  1033	                if state != "quiescent":
+  1034	                    raise RecoveryObservationError(
+  1035	                        "OpenCode pre-admission session has unsettled work", native_state=state
+  1036	                    )
+  1037	            return ExecutionResult(
+  1038	                False,
+  1039	                "",
+  1040	                backend_session_id=entry.oc_session_id,
+  1041	                errors=["OpenCode stopped before admitting the original input."],
+  1042	                error_class="provider_error",
+  1043	            )
+  1044	        finally:
+  1045	            self._managed_release(lock)
+
+== src/backends/opencode.py:1603-1620
+  1603	    def is_quiescent(self, session: Session) -> bool:
+  1604	        sid = session.session_id or ""
+  1605	        with self._lock:
+  1606	            entries = [e for e in self._managed.values() if e.session_id == sid]
+  1607	            known = self._native.get(sid)
+  1608	        for e in entries:
+  1609	            if e.phase != "held" or self._entry_in_flight(e) is not False:
+  1610	                return False
+  1611	        oc_id = session.backend_session_id or (known[1] if known else "")
+  1612	        if not oc_id:
+  1613	            return True
+  1614	        key = (
+  1615	            self._server_key(session.repo_path)
+  1616	            if session.repo_path
+  1617	            else (known[0] if known else "")
+  1618	        )
+  1619	        if not key or self._ensure_server(key, session.repo_path):
+  1620	            return False
+
+== src/backends/opencode_v2.py:26-40
+    26	class RecoveryObservationError(RecoveryRequiredError):
+    27	    """The original attempt is still recoverable, or its native state is ambiguous."""
+    28	
+    29	    def __init__(
+    30	        self,
+    31	        reason: str,
+    32	        *,
+    33	        kind: Literal["transient", "ambiguity"] = "transient",
+    34	        native_state: Literal["unknown", "active", "quiescent"] = "unknown",
+    35	        partial: str = "",
+    36	    ) -> None:
+    37	        super().__init__(reason[:500])
+    38	        self.kind = kind
+    39	        self.native_state = native_state
+    40	        self.partial = partial[:RECOVERY_PARTIAL_LIMIT]
+
+== docs/OPENCODE_V2_MIGRATION_AUDIT.md:409-420
+   409	original claim. Before touching native recovery, it revalidates the token and
+   410	its currently registered incarnation through the existing controller recovery
+   411	route. It wakes an exact, sole pending item only when the native history head
+   412	still matches the admission checkpoint. A delivered input without a committed
+   413	idle outcome remains held, even when the activity snapshot reports idle.
+   414	This prevents a concurrent commit or pending wake from becoming a false
+   415	terminal failure. The carrier never resubmits that input or repeats its tools.
+   416	
+   417	A clean worker restart may have no recovery claim to open the store. The
+   418	carrier's pre-start quiescence check can open the same fenced private V2
+   419	server for an existing native session. It requires an authenticated idle
+   420	state and an empty native inbox before the carrier starts the claim. An
+
+== docs/OPENCODE_V2_ISSUE_345_FIX_PROMPT.md:27-27
+    27	   - Strict (must remain fatal): owned input/compaction identity + metadata match; predecessor/admission checkpoint; duplicate/repeated IDs; malformed page/cursor; foreign ingress/admission evidence inside owned interval; ambiguous t
+
+== docs/SESSION_TURN_QUEUE_DESIGN.md:369-375
+   369	Provide an operator recovery-resolution operation requiring the current task
+   370	and token plus a recorded authenticated carrier observation of backend
+   371	quiescence, or a durable terminal result. Free text, offline status or a new
+   372	incarnation alone is insufficient. Resolve conditionally to the observed
+   373	terminal outcome (cancelled/failed if quiescent without a result); never
+   374	implicitly replay that prompt. An explicit retry creates a linked new request.
+   375	If quiescence cannot be established, retain the hold and show missing evidence.
+
+== predecessor type: every assignment in opencode.py
+257:    predecessor: str = ""
+808:            "predecessor": entry.predecessor,
+881:            entry.predecessor = self._native_checkpoint(entry)
+884:            if self._native_checkpoint(entry) != entry.predecessor:
+985:        predecessor = native_claim.get("predecessor")
+990:            or not isinstance(predecessor, str)
+1000:            predecessor=predecessor,
+1128:            if checkpoint != entry.predecessor:
+1130:                    "OpenCode pending input has a competing predecessor", kind="ambiguity"
+1360:            not entry.predecessor
+1389:            predecessor=entry.predecessor,
+
+== live row (read-only snapshot): native_id, reason
+task_29c34416|''|observe|ambiguity|unknown|The original native admission checkpoint is unavailable
