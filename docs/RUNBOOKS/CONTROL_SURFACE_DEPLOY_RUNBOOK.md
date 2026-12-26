@@ -15,7 +15,7 @@ Owner: Nyd · Last updated: 2026-06-23
 - The box is on the Tailscale tailnet (`tailscale ip -4` returns an address).
 - System Python has `fastapi`, `uvicorn`, `pytest` (these live in the **system**
   Python, not `.venv`).
-- Node + npm available on the box (or build `web/dist` elsewhere and copy it).
+- Node + pnpm available on the box (or build `web/dist` elsewhere and copy it).
 
 ## 1. Build the Web UI bundle (REQUIRED — `web/dist` is gitignored)
 
@@ -26,8 +26,8 @@ bundle won't read the injected token.
 
 ```bash
 cd web
-npm ci
-npm run build          # emits web/dist/{index.html,assets/*}
+pnpm install --frozen-lockfile
+pnpm run build         # emits web/dist/{index.html,assets/*}
 cd ..
 ```
 

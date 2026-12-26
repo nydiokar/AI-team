@@ -39,7 +39,7 @@ full process and HTTP surface.
 
 ## Quick start (Linux)
 
-Prerequisites: Python 3.12+, uv 0.13.16, a supported local agent CLI, and pnpm for building
+Prerequisites: Python 3.12+, uv 0.13.16 or newer, a supported local agent CLI, and pnpm for building
 the web UI. Telegram is optional.
 
 ```bash
@@ -130,7 +130,7 @@ Some end-to-end tests can invoke paid agent CLIs. They are opt-in; see
 
 ## Python dependency profiles
 
-The Python 3.12 environment is locked by `uv.lock`; use uv 0.13.16.
+The Python 3.12 environment is locked by `uv.lock`; use uv 0.13.16 or newer.
 
 | Profile | Command |
 | --- | --- |

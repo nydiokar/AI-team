@@ -125,8 +125,9 @@ interpreter commands against the already-prepared runtime.
 
 - `requires-python = ">=3.12"` preserves the supported Python 3.12 minimum; no
   dependency migration requires changing it.
-- `uv==0.13.16` is deliberately exact in project metadata, CI setup and Docker
-  image to make lock and command semantics consistent.
+- uv is pinned exactly in CI setup and the Docker image. Project metadata only sets
+  the minimum (`>=0.13.16`, since 2026-12-26): an exact pin there failed every
+  Dependabot uv bump.
 - `setuptools==84.2.1` is an exact PEP 517 build-backend requirement because
   `uv.lock` resolves project dependencies, not isolated build-system requirements.
 - Runtime/dev/test/optional package declarations use lower bounds at the tested

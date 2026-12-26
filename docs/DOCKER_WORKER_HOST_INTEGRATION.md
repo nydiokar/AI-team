@@ -77,8 +77,8 @@ The common cause of (1)-(3) is the **synthetic-identity semantics**, not four un
 ```
 HOST (physical machine)            CONTAINER (managed execution env)      CONTROLLER (gateway+task-server)
 ─────────────────────────          ─────────────────────────────         ────────────────────────────────
-• human/backend identity           • pinned Claude CLI  (2.1.281)         • orchestration / scheduling
-• Claude auth  (~/.claude          • pinned Codex CLI   (0.156.1)         • canonical app state (mesh.db)
+• human/backend identity           • pinned Claude CLI  (2.1.358)         • orchestration / scheduling
+• Claude auth  (~/.claude          • pinned Codex CLI   (0.180.0)         • canonical app state (mesh.db)
    /.credentials.json, .claude.json)• pinned pnpm / node / python deps    • quota_windows.db (ingest)
 • Codex auth  (~/.codex/auth.json) • worker daemon (worker_main.py)       • telemetry after ingestion
 • user Claude/Codex settings       • worker-private runtime state:        • control-only persistence
@@ -176,7 +176,7 @@ host-side path syntax differs, carried in platform-specific `.env`/override file
 
 | field | Claude Code | Codex | MCP (jobs+manager) | Git |
 |---|---|---|---|---|
-| container executable | `@anthropic-ai/claude-code@2.1.281` (Dockerfile `worker-agents`) | `@openai/codex@0.156.1` | n/a (stdio server via launcher) | `git` (apt, Dockerfile `runtime`) |
+| container executable | `@anthropic-ai/claude-code@2.1.358` (Dockerfile `worker-agents`) | `@openai/codex@0.180.0` | n/a (stdio server via launcher) | `git` (apt, Dockerfile `runtime`) |
 | version policy | pinned in image; `CLAUDE_SDK_CLI_PATH` can override | pinned in image | ships with repo | distro pin |
 | host-authoritative auth path | `~/.claude/.credentials.json` | `~/.codex/auth.json` | (uses gateway tokens via .env) | n/a |
 | host-authoritative config path | `~/.claude/settings.json`, `~/.claude.json` | `~/.codex/config.toml` | `~/.claude.json` `mcpServers`, `~/.codex/config.toml` `[mcp_servers.*]` | `~/.gitconfig` |

@@ -13,17 +13,17 @@ license = "MIT"
 dependencies = [
   "watchdog>=7.1.1",
   "pydantic>=2.14.4",
-  "python-dotenv>=1.2.4",
+  "python-dotenv>=1.2.5",
   "pyyaml>=6.0.5",
-  "fastapi>=0.168.1",
+  "fastapi>=0.168.5",
   "uvicorn[standard]>=0.58.0",
-  "python-multipart>=0.0.34",
-  "claude-agent-sdk>=0.2.197",
+  "python-multipart>=0.0.37",
+  "claude-agent-sdk>=0.2.205",
   "anyio>=4.16.0",
   "httpx>=0.28.1",
   "pywebpush>=2.5.0",
   "pandas>=3.1.2",
-  "pyarrow>=26.0.1",
+  "pyarrow>=27.0.0",
   # [A82] backend-process liveness proof for managed-turn recovery; also makes
   # reap_stale_worker_children real (it was a silent no-op without psutil).
   "psutil>=7.2.2",
@@ -47,7 +47,7 @@ telegram = [
 
 [dependency-groups]
 dev = [
-  "ruff>=0.17.7",
+  "ruff>=0.17.8",
   "mypy>=2.5.0",
   "pre-commit>=4.0",
 ]
@@ -58,7 +58,7 @@ test = [
 ]
 
 [tool.uv]
-required-version = "==0.13.16"
+required-version = ">=0.13.16"
 default-groups = ["dev", "test"]
 
 [tool.setuptools]

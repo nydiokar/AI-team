@@ -49,7 +49,7 @@ so it mirrors the code rather than drifting from it.
 
 ## Getting started
 
-Prerequisites: Python 3.12+, uv 0.13.16, pnpm (for the web UI), and at least one supported agent CLI
+Prerequisites: Python 3.12+, uv 0.13.16 or newer, pnpm (for the web UI), and at least one supported agent CLI
 (Claude Code, Codex, or OpenCode).
 
 ```bash

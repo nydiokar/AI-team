@@ -47,6 +47,9 @@ if str(src_path) not in sys.path:
 
 def main() -> None:
     """Load the role environment before importing worker configuration."""
+    from src.core.dependency_check import require_synced_environment
+
+    require_synced_environment()
     try:
         from dotenv import load_dotenv
 

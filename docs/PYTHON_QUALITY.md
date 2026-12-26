@@ -11,7 +11,7 @@ file types.
 
 ## Operator and contributor commands
 
-Run from the repository root with uv 0.13.16.
+Run from the repository root with uv 0.13.16 or newer.
 
 ```bash
 uv sync --locked --extra telegram
