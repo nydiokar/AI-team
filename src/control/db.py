@@ -3558,8 +3558,11 @@ class MeshDB:
                             )
                     if turn_source == "agent" or sender_session_id is not None:
                         active = conn.execute(
-                            "SELECT mesh_depth FROM mesh_tasks WHERE session_id = ? "
-                            "AND queue_protocol = 1 AND status IN ('claimed', 'running') "
+                            "SELECT mesh_depth FROM mesh_tasks "
+                            "INDEXED BY idx_mesh_turns_one_active_session "
+                            "WHERE session_id = ? AND queue_protocol = 1 "
+                            "AND status IN ('pending', 'claimed', 'running', 'recovery_required') "
+                            "AND status IN ('claimed', 'running') "
                             "AND claimed_by = ? AND claim_incarnation = ?",
                             (sender_session_id, sender["node_id"], sender["incarnation_id"]),
                         ).fetchone()
