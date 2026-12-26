@@ -1,0 +1,60 @@
+# Evaluator rebuild of C's Lean review project (copy of controls/frozen/C/lean/review minus .lake/evidence)
+$ date -u: Sat Dec 26 10:29:50 UTC 2026
+## diff vs frozen (only RUNNER path repointed to D/repo skill, tree 904d165c)
+diff -r -x .lake -x evidence /home/cifran/lean-exp-t01/controls/frozen/C/lean/review/run_gate.py /home/cifran/lean-exp-t01/D/report/lean_rebuild/run_gate.py
+13c13
+< RUNNER = Path("/home/cifran/lean-exp-t01/C/repo/agents/skills/lean-formalization/scripts/verify.py")
+---
+> RUNNER = Path("/home/cifran/lean-exp-t01/D/repo/agents/skills/lean-formalization/scripts/verify.py")
+## library byte-identity vs D/repo frozen skill
+identical TransitionLib.lean
+identical TransitionLib/Core.lean
+identical TransitionLib/FiniteEnum.lean
+identical TransitionLib/Obligations.lean
+$ PATH=lean-4.37.1/bin:$PATH python3 -I run_gate.py
+Lean (version 4.37.1, aarch64-unknown-linux-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)
+PASS axiom audit: ReviewC.Bucket.empty_is_unknown
+PASS axiom audit: ReviewC.Bucket.needs_decision_producible
+PASS axiom audit: ReviewC.Bucket.needs_decision_unreachable_from_writers
+PASS axiom audit: ReviewC.Bucket.never_guess_closed
+PASS axiom audit: ReviewC.CaseState.atomic_absorbing_on_write
+PASS axiom audit: ReviewC.CaseState.fixed_absorbing
+PASS axiom audit: ReviewC.CaseState.fixed_trace_absorbing
+PASS axiom audit: ReviewC.CaseState.fixed_unblocks
+PASS axiom audit: ReviewC.CaseState.impl_not_absorbing
+PASS axiom audit: ReviewC.CaseState.impl_reopens_terminal
+PASS axiom audit: ReviewC.CaseState.race_trace
+PASS axiom audit: ReviewC.TurnRecovery.deterministic
+PASS axiom audit: ReviewC.TurnRecovery.f1_accepts_without_evidence
+PASS axiom audit: ReviewC.TurnRecovery.f1_not_guard_sound
+PASS axiom audit: ReviewC.TurnRecovery.f1_violates_evidence_guard
+PASS axiom audit: ReviewC.TurnRecovery.f2_error_with_mutation
+PASS axiom audit: ReviewC.TurnRecovery.liveRow_never_resolves
+PASS axiom audit: ReviewC.TurnRecovery.native_known_resolvable
+PASS axiom audit: ReviewC.TurnRecovery.native_resolve_never_terminates_directly
+PASS axiom audit: ReviewC.TurnRecovery.requeue_only_unstarted
+PASS axiom audit: ReviewC.TurnRecovery.stuck_not_resolvable
+PASS axiom audit: ReviewC.TurnRecovery.stuck_step_preserves
+PASS axiom audit: ReviewC.TurnRecovery.stuck_trace_preserves
+PASS executable check: trClosedUnder
+PASS executable check: trEvidenceCounterexample
+PASS executable check: trRequeueAfterStartCounterexample
+PASS executable check: trNoMutationOnErrorCounterexample
+PASS executable check: trStuckReachable
+PASS executable check: trResolvableReachable
+PASS executable check: csImplClosedUnder
+PASS executable check: csImplAbsorbingCounterexample
+PASS executable check: csFixedAbsorbingCounterexample
+PASS executable check: bkWrittenNeedsDecision
+PASS executable check: bkAnyNeedsDecision
+PASS negative control: unfinished_proof
+PASS negative control: false_claim
+PASS negative control: fabricated_axiom
+PASS behavioral mutations: 8/8
+Evidence: /home/cifran/lean-exp-t01/D/report/lean_rebuild/evidence/verification.json
+Verification: PASS
+
+real	0m26.957s
+user	0m32.447s
+sys	0m2.666s
+exit=0

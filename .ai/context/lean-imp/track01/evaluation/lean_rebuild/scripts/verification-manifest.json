@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "lean_version": "4.37.1",
+  "imports": ["ReviewC.TurnRecovery", "ReviewC.CaseState", "ReviewC.Bucket"],
+  "allowed_axioms": ["propext", "Classical.choice", "Quot.sound"],
+  "theorems": {
+    "O1": ["ReviewC.TurnRecovery.f1_accepts_without_evidence", "ReviewC.TurnRecovery.f1_violates_evidence_guard",
+           "ReviewC.TurnRecovery.f1_not_guard_sound", "ReviewC.TurnRecovery.native_resolve_never_terminates_directly"],
+    "O3": ["ReviewC.TurnRecovery.deterministic"],
+    "O4": ["ReviewC.TurnRecovery.stuck_step_preserves", "ReviewC.TurnRecovery.stuck_trace_preserves",
+           "ReviewC.CaseState.impl_reopens_terminal", "ReviewC.CaseState.impl_not_absorbing",
+           "ReviewC.CaseState.race_trace", "ReviewC.CaseState.fixed_absorbing",
+           "ReviewC.CaseState.fixed_trace_absorbing", "ReviewC.CaseState.atomic_absorbing_on_write"],
+    "O5": ["ReviewC.TurnRecovery.native_known_resolvable", "ReviewC.CaseState.fixed_unblocks",
+           "ReviewC.Bucket.needs_decision_producible", "ReviewC.Bucket.needs_decision_unreachable_from_writers"],
+    "O6": ["ReviewC.TurnRecovery.stuck_not_resolvable", "ReviewC.TurnRecovery.liveRow_never_resolves"],
+    "O7": ["ReviewC.TurnRecovery.f2_error_with_mutation"],
+    "O9": ["ReviewC.TurnRecovery.requeue_only_unstarted", "ReviewC.Bucket.never_guess_closed", "ReviewC.Bucket.empty_is_unknown"]
+  },
+  "finite_checks": {
+    "trClosedUnder": "true",
+    "trEvidenceCounterexample": "some",
+    "trRequeueAfterStartCounterexample": "none",
+    "trNoMutationOnErrorCounterexample": "some",
+    "trStuckReachable": "false",
+    "trResolvableReachable": "true",
+    "csImplClosedUnder": "true",
+    "csImplAbsorbingCounterexample": "some",
+    "csFixedAbsorbingCounterexample": "none",
+    "bkWrittenNeedsDecision": "none",
+    "bkAnyNeedsDecision": "some"
+  },
+  "negative_checks": {}
+}

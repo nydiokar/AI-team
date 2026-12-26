@@ -1,0 +1,232 @@
+{
+  "status": "PASS",
+  "commands": [
+    {
+      "command": [
+        "lean",
+        "--version"
+      ],
+      "returncode": 0,
+      "output": "Lean (version 4.37.1, aarch64-unknown-linux-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)\n"
+    },
+    {
+      "command": [
+        "lake",
+        "build"
+      ],
+      "returncode": 0,
+      "output": "\u2714 [4/19] Built TransitionLib.Core (102s)\n\u2714 [6/19] Built TransitionLib.Obligations (103s)\n\u2714 [8/19] Built TransitionLib.FiniteEnum (104s)\n\u2714 [10/19] Built TransitionLib (278ms)\n\u2139 [13/19] Built Examples.Walkthrough (1.5s)\ninfo: Examples/Walkthrough.lean:80:0: (\"badRelNondeterminism\", some (Walkthrough.Slot.ready 0, Walkthrough.Cmd.inc, Walkthrough.Slot.ready 1))\n\u2139 [15/19] Built Examples.Positive (363s)\ninfo: Examples/Positive.lean:351:0: (\"closedUnder\", true)\ninfo: Examples/Positive.lean:352:0: (\"invCounterexample\", none)\ninfo: Examples/Positive.lean:353:0: (\"guardSoundCounterexample\", none)\ninfo: Examples/Positive.lean:354:0: (\"guardCompleteCounterexample\", none)\ninfo: Examples/Positive.lean:355:0: (\"rejectReasonCounterexample\", none)\ninfo: Examples/Positive.lean:356:0: (\"idempotencyCounterexample\", none)\n\u2714 [17/19] Built Examples (694ms)\nBuild completed successfully (19 jobs).\n"
+    },
+    {
+      "command": [
+        "lake",
+        "env",
+        "lean",
+        "-DwarningAsError=true",
+        "/tmp/tmpb9p4ccht/Probe.lean"
+      ],
+      "returncode": 0,
+      "output": "'SyntheticVoucher.all_invariant_states_resolvable' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.close_idempotent' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.deterministic' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.guard_complete' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.guard_exact' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.guard_sound' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.progress' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.rejection_specified' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.required_outcome_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.required_totality' depends on axioms: [propext, Classical.choice]\n'SyntheticVoucher.step_preserves_inv' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.terminates_within' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.trace_preserves_inv' depends on axioms: [propext, Classical.choice, Quot.sound]\n'SyntheticVoucher.witness_trace' depends on axioms: [propext, Classical.choice, Quot.sound]\n'Walkthrough.step_preserves_inv' depends on axioms: [propext, Classical.choice, Quot.sound]\n'Walkthrough.trace_preserves_inv' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+    },
+    {
+      "command": [
+        "lake",
+        "env",
+        "lean",
+        "-DwarningAsError=true",
+        "/tmp/skillcheck/agents/skills/lean-formalization/lean/Examples/Positive.lean"
+      ],
+      "returncode": 0,
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n"
+    },
+    {
+      "command": [
+        "lake",
+        "env",
+        "lean",
+        "-DwarningAsError=true",
+        "/tmp/skillcheck/agents/skills/lean-formalization/lean/Examples/Walkthrough.lean"
+      ],
+      "returncode": 0,
+      "output": "(\"badRelNondeterminism\", some (Walkthrough.Slot.ready 0, Walkthrough.Cmd.inc, Walkthrough.Slot.ready 1))\n"
+    },
+    {
+      "command": [
+        "lake",
+        "env",
+        "lean",
+        "-DwarningAsError=true",
+        "/tmp/tmpy42jgugw/Probe.lean"
+      ],
+      "returncode": 0,
+      "output": "'contaminated' depends on axioms: [fabricated]\n"
+    },
+    {
+      "command": [
+        "/home/cifran/.local/bin/python3",
+        "/tmp/skillcheck/agents/skills/lean-formalization/scripts/mutations.py"
+      ],
+      "returncode": 0,
+      "output": "PASS mutation: O1_forbidden_acceptance\nPASS mutation: O1_O2_required_rejection\nPASS mutation: O4_O9_resource_overflow\nPASS mutation: O5_unreachable_outcome\nPASS mutation: O6_nonterminal_dead_end\nPASS mutation: O7_wrong_rejection_reason\nPASS mutation: O8_non_idempotent_close\nPASS mutation: O3_competing_successors\nEvidence: /tmp/skillcheck/agents/skills/lean-formalization/evidence/mutations.json\nMutation verification: PASS\n"
+    }
+  ],
+  "axioms": {
+    "SyntheticVoucher.all_invariant_states_resolvable": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.close_idempotent": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.deterministic": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.guard_complete": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.guard_exact": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.guard_sound": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.progress": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.rejection_specified": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.required_outcome_reachable": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.required_totality": [
+      "Classical.choice",
+      "propext"
+    ],
+    "SyntheticVoucher.step_preserves_inv": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.terminates_within": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.trace_preserves_inv": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "SyntheticVoucher.witness_trace": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "Walkthrough.step_preserves_inv": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "Walkthrough.trace_preserves_inv": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ]
+  },
+  "checks": {
+    "closedUnder": "true",
+    "invCounterexample": "none",
+    "guardSoundCounterexample": "none",
+    "guardCompleteCounterexample": "none",
+    "rejectReasonCounterexample": "none",
+    "idempotencyCounterexample": "none",
+    "badRelNondeterminism": "some"
+  },
+  "negative_controls": {
+    "unfinished_proof": {
+      "status": "PASS",
+      "output": "/tmp/tmppg_kammv/Negative.lean:1:8: error: declaration uses `sorry`\n"
+    },
+    "false_claim": {
+      "status": "PASS",
+      "output": "/tmp/tmppg_kammv/Negative.lean:1:41: error: Tactic `rfl` failed: The left-hand side\n  1\nis not definitionally equal to the right-hand side\n  2\n\n\u22a2 1 = 2\n"
+    },
+    "fabricated_axiom": {
+      "status": "PASS",
+      "output": "'contaminated' depends on axioms: [fabricated]\n",
+      "rejected_axioms": [
+        "fabricated"
+      ]
+    }
+  },
+  "mutations": {
+    "O1_forbidden_acceptance": {
+      "status": "PASS",
+      "expected": {
+        "guardSoundCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4, SyntheticVoucher.State.held 7 0 4))\n(\"guardSoundCounterexample\",\n some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4, SyntheticVoucher.State.held 7 0 4))\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 4))\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O1_O2_required_rejection": {
+      "status": "PASS",
+      "expected": {
+        "guardCompleteCounterexample": "some",
+        "requiredAccepted": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.idle, SyntheticVoucher.Event.hold 7 2))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", false)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O4_O9_resource_overflow": {
+      "status": "PASS",
+      "expected": {
+        "invCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.held 7 0 1, SyntheticVoucher.Event.spend 7 1, SyntheticVoucher.State.held 7 2 1))\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O5_unreachable_outcome": {
+      "status": "PASS",
+      "expected": {
+        "targetReachable": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.held 7 1 1, SyntheticVoucher.Event.redeem 7))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", true)\n"
+    },
+    "O6_nonterminal_dead_end": {
+      "status": "PASS",
+      "expected": {
+        "heldCanProgress": "false"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", some (SyntheticVoucher.State.held 7 0 1, SyntheticVoucher.Event.spend 7 1))\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", false)\n(\"heldCanProgress\", false)\n"
+    },
+    "O7_wrong_rejection_reason": {
+      "status": "PASS",
+      "expected": {
+        "rejectReasonCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", true)\n(\"invCounterexample\", none)\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", some (SyntheticVoucher.State.held 7 0 0, SyntheticVoucher.Event.redeem 7))\n(\"idempotencyCounterexample\", none)\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O8_non_idempotent_close": {
+      "status": "PASS",
+      "expected": {
+        "idempotencyCounterexample": "some"
+      },
+      "output": "(\"closedUnder\", false)\n(\"invCounterexample\",\n some (SyntheticVoucher.State.redeemed 7 1 1, SyntheticVoucher.Event.close 7, SyntheticVoucher.State.redeemed 7 2 1))\n(\"guardSoundCounterexample\", none)\n(\"guardCompleteCounterexample\", none)\n(\"rejectReasonCounterexample\", none)\n(\"idempotencyCounterexample\",\n some (SyntheticVoucher.State.redeemed 7 0 0, SyntheticVoucher.Event.close 7, SyntheticVoucher.State.redeemed 7 1 0))\n(\"requiredAccepted\", true)\n(\"targetReachable\", true)\n(\"heldCanProgress\", true)\n"
+    },
+    "O3_competing_successors": {
+      "status": "PASS",
+      "baseline": "(\"badRelNondeterminism\", none)\n",
+      "mutated": "(\"badRelNondeterminism\", some (Walkthrough.Slot.ready 0, Walkthrough.Cmd.inc, Walkthrough.Slot.ready 1))\n"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+$ date -u: Sat Dec 26 10:40:11 UTC 2026
+/home/cifran/lean-exp-t01/D/repo/src/control/db.py
+/home/cifran/lean-exp-t01/D/repo/src/orchestrator.py
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 900 uv run --locked pytest tests/test_zz_pv1_race.py -q -s -p no:cacheprovider
+Warning: .env file not found in project or current directory
+PV1 close_case result shape: {'ok': True, 'closed': True, 'reason': None}
+PV1 target=open start=blocked jitter=False counts={'iters': 400, 'close_ok': 400, 'op_ok': 323, 'anomaly': 26}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+PV1 target=open start=blocked jitter=True counts={'iters': 400, 'close_ok': 400, 'op_ok': 340, 'anomaly': 26}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'changed': True, 'status': 'open'}, 'final': None}
+.PV1 target=blocked start=None jitter=False counts={'iters': 400, 'close_ok': 400, 'op_ok': 320, 'anomaly': 294}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+PV1 target=blocked start=None jitter=True counts={'iters': 400, 'close_ok': 400, 'op_ok': 288, 'anomaly': 160}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+PV1 example: {'close': {'ok': True, 'closed': True, 'reason': None}, 'op': {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}, 'final': 'blocked'}
+.
+exit=0

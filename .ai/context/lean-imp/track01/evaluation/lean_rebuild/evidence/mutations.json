@@ -1,0 +1,70 @@
+{
+  "status": "PASS",
+  "sources_unchanged": true,
+  "mutations": [
+    {
+      "name": "tr_nonnative_requires_carrier_quiescence",
+      "kind": "fail",
+      "expect": "f1_accepts_without_evidence",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmpm2y5xhjs/TurnRecovery.lean:162:2: error: Tactic `rfl` failed: The left-hand side\n  implStep f1Witness (Ev.resolve Dec.failed true false)\nis not definitionally equal to the right-hand side\n  Outcome.ok\n    (let __src := f1Witness;\n    { status := St.failed, native := __src.native, carrierQuiescent := __src.carrierQuiescent, rs := __src.rs,\n      nstate := __src.nstate, nativeIdKnown := __src.nativeIdKnown, requested := __src.requested })\n\n\u22a2 implStep f1Witness (Ev.resolve Dec.failed true false) =\n    Outcome.ok\n      (let __src := f1Witness;\n      { status := St.failed, native := __src.native, carrierQuiescent := __src.carrierQuiescent, rs := __src.rs,\n        nstate := __src.nstate, nativeIdKnown := __src.nativeIdKnown, requested := __src.requested })\n/tmp/tmpm2y5xhjs/TurnRecovery.lean:167:49: error: Application type mismatch: The argument\n  rfl\nhas type\n  ?m.7 = ?m.7\nbut is expected to have type\n  implStep f1Witness (Ev.resolve Dec.failed true false) =\n    Outcome.ok\n      (let __src := f1Witness;\n      { status := St.failed, native := __src.native, carrierQuiescent := __src.carrierQuiescent, rs := __src.rs,\n        nstate := __src.nstate, nativeIdKnown := __src.nativeIdKnown, requested := __src.requested })\nin the application\n  h\n    (let __src := f1Witness;\n    { status := St.failed, native := __src.native, carrierQuiescent := __src.carrierQuiescent, rs := __src.rs,\n      nstate := __src.nstate, nativeIdKnown := __src.nativeIdKnown, requested := __src.requested })\n    rfl\n(\"trClosedUnder\", true)\n(\"trEvidenceCounterexample\", none)\n(\"trRequeueAfterStartCounterexample\", none)\n(\"trNoMutationOnErrorCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  true))\n(\"trStuckReachable\", false)\n(\"trResolvableReachable\", true)\n"
+    },
+    {
+      "name": "tr_observe_ignores_missing_identity",
+      "kind": "fail",
+      "expect": "stuck_step_preserves",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmp63hw120w/TurnRecovery.lean:206:84: error: unsolved goals\ncase h_1\ns : TS\nhn : s.native = true\nhk : s.nativeIdKnown = false\nhst : s.status = St.recovery\nh\u271d : s.rs = RecS.waiting\nx\u271d : Option Dec\nd\u271d : Dec\nheq\u271d : s.requested = some d\u271d\n\u22a2 d\u271d.toSt = St.recovery\n(\"trClosedUnder\", true)\n(\"trEvidenceCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  ReviewC.TurnRecovery.Ev.resolve (ReviewC.TurnRecovery.Dec.failed) true false,\n  { status := ReviewC.TurnRecovery.St.failed,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none }))\n(\"trRequeueAfterStartCounterexample\", none)\n(\"trNoMutationOnErrorCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  true))\n(\"trStuckReachable\", true)\n(\"trResolvableReachable\", true)\n"
+    },
+    {
+      "name": "tr_allow_requeue_after_start",
+      "kind": "fail",
+      "expect": "requeue_only_unstarted",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmpuqju5_qs/TurnRecovery.lean:184:52: error: Tactic `rfl` failed: The left-hand side\n  { status := St.pending, native := true, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n      nativeIdKnown := s.nativeIdKnown, requested := s.requested }.status\nis not definitionally equal to the right-hand side\n  St.running\n\ncase running.isTrue.refl\ns : TS\nd : Dec\na w : Bool\nhn : s.native = true\nhs : s.status = St.running\nh\u271d : d = Dec.requeue\n\u22a2 { status := St.pending, native := true, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n        nativeIdKnown := s.nativeIdKnown, requested := s.requested }.status =\n    St.running\n/tmp/tmpuqju5_qs/TurnRecovery.lean:184:52: error: Tactic `rfl` failed: The left-hand side\n  { status := St.pending, native := true, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n      nativeIdKnown := s.nativeIdKnown, requested := s.requested }.status\nis not definitionally equal to the right-hand side\n  St.recovery\n\ncase recovery.isTrue.refl\ns : TS\nd : Dec\na w : Bool\nhn : s.native = true\nhs : s.status = St.recovery\nh\u271d : d = Dec.requeue\n\u22a2 { status := St.pending, native := true, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n        nativeIdKnown := s.nativeIdKnown, requested := s.requested }.status =\n    St.recovery\n/tmp/tmpuqju5_qs/TurnRecovery.lean:189:79: error: unsolved goals\ncase running\ns s' : TS\na w : Bool\nhs : s.status = St.running\nh :\n  { status := St.pending, native := s.native, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n      nativeIdKnown := s.nativeIdKnown, requested := s.requested } =\n    s'\n\u22a2 False\n\ncase recovery\ns s' : TS\na w : Bool\nhs : s.status = St.recovery\nh :\n  { status := St.pending, native := s.native, carrierQuiescent := s.carrierQuiescent, rs := s.rs, nstate := s.nstate,\n      nativeIdKnown := s.nativeIdKnown, requested := s.requested } =\n    s'\n\u22a2 False\n/tmp/tmpuqju5_qs/TurnRecovery.lean:206:84: error: unsolved goals\ncase resolve.isTrue\ns : TS\nhn : s.native = true\nhk : s.nativeIdKnown = false\nhst : s.status = St.recovery\nd\u271d : Dec\nack\u271d withRev\u271d : Bool\nh\u271d : d\u271d = Dec.requeue\n\u22a2 False\n(\"trClosedUnder\", true)\n(\"trEvidenceCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  ReviewC.TurnRecovery.Ev.resolve (ReviewC.TurnRecovery.Dec.failed) true false,\n  { status := ReviewC.TurnRecovery.St.failed,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none }))\n(\"trRequeueAfterStartCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  ReviewC.TurnRecovery.Ev.resolve (ReviewC.TurnRecovery.Dec.requeue) false false,\n  { status := ReviewC.TurnRecovery.St.pending,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none }))\n(\"trNoMutationOnErrorCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  true))\n(\"trStuckReachable\", false)\n(\"trResolvableReachable\", true)\n"
+    },
+    {
+      "name": "tr_route_atomic_on_failure",
+      "kind": "fail",
+      "expect": "f2_error_with_mutation",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmpdzz0yugn/TurnRecovery.lean:270:2: error: unsolved goals\ncase right\nh : (routeNonNative f1Witness true).fst = f1Witness\nthis : True\n\u22a2 False\n(\"trClosedUnder\", true)\n(\"trEvidenceCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  ReviewC.TurnRecovery.Ev.resolve (ReviewC.TurnRecovery.Dec.failed) true false,\n  { status := ReviewC.TurnRecovery.St.failed,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none }))\n(\"trRequeueAfterStartCounterexample\", none)\n(\"trNoMutationOnErrorCounterexample\", none)\n(\"trStuckReachable\", false)\n(\"trResolvableReachable\", true)\n"
+    },
+    {
+      "name": "tr_close_session_terminates_hold",
+      "kind": "fail",
+      "expect": "stuck_step_preserves",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmpfyr7l0w0/TurnRecovery.lean:206:84: error: unsolved goals\ncase closeSession\ns : TS\nhn : s.native = true\nhk : s.nativeIdKnown = false\nhst : s.status = St.recovery\n\u22a2 False\n(\"trClosedUnder\", true)\n(\"trEvidenceCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  ReviewC.TurnRecovery.Ev.resolve (ReviewC.TurnRecovery.Dec.failed) true false,\n  { status := ReviewC.TurnRecovery.St.failed,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none }))\n(\"trRequeueAfterStartCounterexample\", none)\n(\"trNoMutationOnErrorCounterexample\",\n some ({ status := ReviewC.TurnRecovery.St.running,\n    native := false,\n    carrierQuiescent := false,\n    rs := ReviewC.TurnRecovery.RecS.none,\n    nstate := ReviewC.TurnRecovery.NS.unknown,\n    nativeIdKnown := false,\n    requested := none },\n  true))\n(\"trStuckReachable\", true)\n(\"trResolvableReachable\", true)\n"
+    },
+    {
+      "name": "cs_impl_write_compare_and_set",
+      "kind": "fail",
+      "expect": "impl_reopens_terminal",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmp9z3smqq9/CaseState.lean:95:0: error: Not a definitional equality: the left-hand side\n  implStep raceState Ev.opWrite\nis not definitionally equal to the right-hand side\n  Outcome.ok { status := CS.open_, pc := PC.idle }\n/tmp/tmp9z3smqq9/CaseState.lean:96:75: error: Type mismatch\n  rfl\nhas type\n  ?m.7 = ?m.7\nbut is expected to have type\n  implStep raceState Ev.opWrite = Outcome.ok { status := CS.open_, pc := PC.idle }\n/tmp/tmp9z3smqq9/CaseState.lean:108:30: error: Application type mismatch: The argument\n  rfl\nhas type\n  ?m.39 = ?m.39\nbut is expected to have type\n  execRel implStep\n    { status := CS.cancelled,\n      pc :=\n        { status := { status := CS.blocked, pc := PC.idle }.status,\n            pc := PC.read { status := CS.blocked, pc := PC.idle }.status }.pc }\n    Ev.opWrite ?m.34\nin the application\n  Reaches.cons rfl\n(\"csImplClosedUnder\", true)\n(\"csImplAbsorbingCounterexample\", none)\n(\"csFixedAbsorbingCounterexample\", none)\n"
+    },
+    {
+      "name": "cs_fixed_drops_current_check",
+      "kind": "fail",
+      "expect": "fixed_absorbing",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmp48p7o7hy/CaseState.lean:124:6: error: unsolved goals\ncase h_1.isFalse\ns s' : S\nht : s.status.terminal = true\nx\u271d : PC\nseen\u271d : CS\nheq\u271d : s.pc = PC.read seen\u271d\nh : Outcome.ok { status := CS.open_, pc := PC.idle } = Outcome.ok s'\nhcond : seen\u271d.terminal = false\n\u22a2 s'.status.terminal = true\n/tmp/tmp48p7o7hy/CaseState.lean:125:14: error: This simp argument is unused:\n  ht\n\nHint: Omit it from the simp argument list.\n  [apply] simp at hcond\n\nNote: This linter can be disabled with `set_option linter.unusedSimpArgs false`\n(\"csImplClosedUnder\", true)\n(\"csImplAbsorbingCounterexample\",\n some ({ status := ReviewC.CaseState.CS.closed, pc := ReviewC.CaseState.PC.read (ReviewC.CaseState.CS.open_) },\n  ReviewC.CaseState.Ev.opWrite,\n  { status := ReviewC.CaseState.CS.open_, pc := ReviewC.CaseState.PC.idle }))\n(\"csFixedAbsorbingCounterexample\",\n some ({ status := ReviewC.CaseState.CS.closed, pc := ReviewC.CaseState.PC.read (ReviewC.CaseState.CS.open_) },\n  ReviewC.CaseState.Ev.opWrite,\n  { status := ReviewC.CaseState.CS.open_, pc := ReviewC.CaseState.PC.idle }))\n"
+    },
+    {
+      "name": "bk_writer_emits_awaiting_operator",
+      "kind": "fail",
+      "expect": "needs_decision_unreachable_from_writers",
+      "returncode": 1,
+      "status": "PASS",
+      "output": "/tmp/tmpso8qpa1_/Bucket.lean:63:73: error: Tactic `decide` proved that the proposition\n  \u2200 (s : Status), s \u2208 written \u2192 \u2200 (g : Stage), g \u2208 allStage \u2192 caseBucket s g \u2260 Bucket.needsDecision\nis false\n(\"bkWrittenNeedsDecision\", some (ReviewC.Bucket.Status.awaitingOperator, ReviewC.Bucket.Stage.none))\n(\"bkAnyNeedsDecision\", some (ReviewC.Bucket.Status.needsDecision, ReviewC.Bucket.Stage.none))\n"
+    }
+  ]
+}

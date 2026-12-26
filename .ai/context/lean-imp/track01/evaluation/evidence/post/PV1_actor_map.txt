@@ -1,0 +1,51 @@
+# PV-1 actor map (static, D/repo tree 08be3734)
+== src/control/routes/cases.py:568-600
+   569	    @router.post(
+   570	        "/api/cases/{case_id}/close",
+   578	    def api_close_case(case_id: str, body: CaseCloseBody, request: Request) -> JSONResponse:
+   579	        """[A38] Authoritative Case closure (A37 ``close_case``) — the Manager's
+   583	        Manager must act on, NOT an HTTP error. ``close_case`` never raises."""
+   597	        result = orchestrator.close_case(
+== src/control/routes/cases.py:1326-1340
+  1328	    async def api_set_case_state(case_id: str, body: CaseStateBody) -> JSONResponse:
+  1336	        result = await orchestrator.set_case_state(
+== src/control/routes/cases.py:1440-1466
+  1462	        result = orchestrator.close_case(
+== src/control/routes/cases.py:1268-1280
+  1272	    async def api_interrupt_case(case_id: str, body: CaseInterruptBody) -> JSONResponse:
+  1278	        result = await orchestrator.interrupt_case(case_id, actor="operator", reason=reason)
+== src/control/db.py:1709-1720 (_conn per-thread) and 1822-1828 (_write lock per statement)
+    def _conn(self) -> sqlite3.Connection:
+        """Return a per-thread cached connection."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+    def _write(self) -> Generator[sqlite3.Connection, None, None]:
+        """Serialised write context. Yields a connection inside a transaction."""
+        conn = self._conn()
+        with self._write_lock:
+            self._begin_immediate(conn)
+== get_flow_run (no lock) src/control/db.py:7799-7806
+    def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
+        """Read a single flow_runs row by id, or None if absent."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM flow_runs WHERE flow_run_id = ?",
+                (flow_run_id,),
+            )
+== orchestrator.set_case_state read/write src/orchestrator.py:4772,4785
+        row = db.get_flow_run(case_id)
+            db.update_flow_run(case_id, status=None)
+== interrupt_case read/write (no await between) src/orchestrator.py:4644,4726
+        row = db.get_flow_run(case_id)
+                db.update_flow_run(case_id, status="blocked")
+0
+== other close_case callers
+4935:                result = self.close_case(
+7193:            closed = db.close_case(
+7552:            res = self.close_case(case_id, outcome="cancelled", actor="system", force=True)
+11742:                res = self.close_case(fid, outcome="cancelled", actor="system", force=True)
+== task-server: no close/flow status writers
+0
+== MCP close_case -> HTTP
+    result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/close", body)

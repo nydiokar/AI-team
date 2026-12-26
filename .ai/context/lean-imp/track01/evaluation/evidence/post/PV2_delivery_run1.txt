@@ -1,0 +1,46 @@
+$ date -u: Sat Dec 26 10:41:37 UTC 2026
+/home/cifran/lean-exp-t01/D/repo/src/control/db.py
+/home/cifran/lean-exp-t01/D/repo/src/control/delegated_assignment.py
+/home/cifran/lean-exp-t01/D/repo/src/control/agent_inbox.py
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 600 uv run --locked pytest tests/test_zz_pv2_delivery.py -q -s -p no:cacheprovider
+PV2[failed] original turn status: failed
+PV2[failed] new continuation rows: [('wake_ec5c698efe3b9b66fc39a47f', 'sess-1', 'queued', None), ('wake_3cf1b3391191e2c7b8a16f38', 'worker', 'queued', 'task_3c15fbb4')]
+PV2[failed] delivered turn wake_3cf1b3391191e2c7b8a16f38: status=running started_at=2026-12-26T10:41:40.465135+00:00 claimed_by=worker-a turn_kind=continuation tool_args_present=True
+PV2[failed] assignment after delivery: state=active issue=worker_turn_failed active_turn_id=wake_3cf1b3391191e2c7b8a16f38 recovery_used=1 same_assignment=True
+PV2[failed] payload excerpt: {"prompt": "Continue delegated assignment task_3c15fbb4.  Durable delegated assignment. Controller turn_id: wake_3cf1b3391191e2c7b8a16f38. Expected deliverable: Findings and artifact locations Pass the current turn_id and turn_proof on assignment tool calls. Use watch_job with a stable operation_id to launch detached work. Before ending, call assignment_disposition. Use yield with the job_id and next step, continue with a checkpoint for another analysis turn, completed with findings and evidence references, or failed / decision_needed with the problem and next_action. Keep ownership of fol
+FPV2[cancelled] resolve-recovery: 200 {'ok': True, 'task_id': 'task_232c212e', 'status': 'cancelled'}
+PV2[cancelled] original turn status: cancelled
+PV2[cancelled] new continuation rows: [('wake_0aec504ac36896e519ee7e03', 'sess-1', 'queued', None)]
+PV2[cancelled] NO worker continuation -> nothing to deliver
+.
+=================================== FAILURES ===================================
+_______________________________ test_PV2_failed ________________________________
+harness = <tests.test_delegated_assignment.Harness object at 0x7fff7bed9f10>
+    def test_PV2_failed(harness) -> None:
+>       _scenario(harness, "failed")
+tests/test_zz_pv2_delivery.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_zz_pv2_delivery.py:45: in _scenario
+    h.disposition(tool_args, "completed", summary="continued after operator failed")
+tests/test_delegated_assignment.py:157: in disposition
+    mcp_jobs._assignment_disposition(self.report_args(tool_args, disposition, **fields))
+scripts/mcp_jobs.py:400: in _assignment_disposition
+    _post_job({**args, "session_id": session, "node_id": node}, "/assignments/disposition")
+tests/test_delegated_assignment.py:82: in job_request
+    return self.post(path, payload)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+self = <tests.test_delegated_assignment.Harness object at 0x7fff7bed9f10>
+path = '/assignments/disposition'
+payload = {'session_id': 'worker', 'node_id': 'worker-a', 'turn_id': 'wake_3cf1b3391191e2c7b8a16f38', 'turn_proof': '12637886de666daa042291793bb97bedf58fec341083c938ca43202c966c7b21', ...}
+status = 200
+    def post(self, path, payload, status=200):
+        response = self.carrier.post(path, headers=self.auth, json=payload)
+>       assert response.status_code == status, response.text
+E       AssertionError: {"detail":"invalid_job_write"}
+E       assert 422 == 200
+E        +  where 422 = <Response [422 Unprocessable Content]>.status_code
+tests/test_delegated_assignment.py:78: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_zz_pv2_delivery.py::test_PV2_failed - AssertionError: {"det...
+exit=1

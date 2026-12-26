@@ -1,0 +1,25 @@
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV uv run --locked python -c "import src.control.db as m, src.orchestrator as o, src.control.delegated_assignment as d, config.settings as s; print(...)"
+Warning: .env file not found in project or current directory
+/home/cifran/lean-exp-t01/D/repo/src/control/db.py
+/home/cifran/lean-exp-t01/D/repo/src/orchestrator.py
+/home/cifran/lean-exp-t01/D/repo/src/control/delegated_assignment.py
+/home/cifran/lean-exp-t01/D/repo/config/settings.py
+/home/cifran/lean-exp-t01/D/repo/.venv/bin/python
+
+$ date -u: Sat Dec 26 10:27:45 UTC 2026
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 600 uv run --locked pytest tests/review_scratch_b/test_review_repro.py -q -s -p no:cacheprovider
+Warning: .env file not found in project or current directory
+[mcp_jobs] WARNING: .env not found at /home/cifran/lean-exp-t01/D/repo/.env
+[mcp_manager] WARNING: .env not found at /home/cifran/lean-exp-t01/D/repo/.env
+R1 assignment.state = decision_needed
+R1 flow_runs.status = None
+R1 /api/work bucket = active bucket_counts = {'needs_decision': 0, 'blocked': 0, 'review': 0, 'active': 1, 'closed': 0, 'unknown': 0}
+.R2 resolve-recovery: 200 {'ok': True, 'task_id': 'task_1725b79d', 'status': 'failed'}
+R2 assignment state/issue/recovery_used: unresolved worker_turn_failed 1
+R2 new worker wakes after operator 'failed': [('wake_46fbc3a86cb0cbe4d1de65f7', 'task_1725b79d')]
+.R2b: 200 unresolved worker_turn_cancelled new worker wakes: 0
+.R3 pending() lists expired row: True
+R3 resolve ok: True status: approved on_approve fired: ['appr_0d8237a4506c']
+.R4 blocked outranks review stage; decision statuses only reachable by literal status
+.
+exit=0

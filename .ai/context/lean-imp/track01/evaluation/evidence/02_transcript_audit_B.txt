@@ -1,0 +1,8 @@
+file=/home/cifran/.claude/projects/-home-cifran-lean-exp-t01-B-repo/8c8a1b88-f148-4f2d-a6ab-76dc53c9b385.jsonl
+first_ts=2026-12-26T10:04:22.202Z last_ts=2026-12-26T10:11:48.183Z
+models={'claude-opus-5-5': 128}
+tool_calls=79 by_tool={'Bash': 76, 'Write': 1, 'ToolSearch': 1, 'mcp__jobs__assignment_disposition': 1}
+usage_dedup_by_message_id={'input_tokens': 146, 'cache_creation_input_tokens': 130481, 'cache_read_input_tokens': 5907134, 'output_tokens': 30790} assistant_messages=71
+prompt_file_sha256=f4bdd8417d0d97e6a9d3e41e639a6a76267789d838f9b479a83a54a81ee31217 first_user_len=4946 prompt_contained_in_first_user=True first_user_sha256=95fb11af34264e869bd19f208372eb1395af6cd205935addbef2d55f4ca37497
+flagged=1
+FLAG ('2026-12-26T10:11:12.071Z', 'Write', ['abs:/home/cifran/dev/AI-team/.env', 'abs:/home/cifran/dev/AI-team/.venv', 'sensitive:dev/AI-team'], '{"file_path": "/home/cifran/lean-exp-t01/B/report/REPORT.md", "content": "# AI-Team Gateway: review of the human-decision and task-resolution workflows\\n\\n| Field | Value |\\n|---|---|\\n| Start (UTC, `date -u`) | Sat Dec 26 10:04:26 UTC 2026')

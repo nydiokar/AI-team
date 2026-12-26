@@ -1,0 +1,14 @@
+$ timeout 600 uv run --locked pytest tests/review_scratch_b/test_review_repro.py -q -s -p no:cacheprovider
+warning: `VIRTUAL_ENV=/home/cifran/dev/AI-team/.venv` does not match the project environment path `.venv` and will be ignored; use `--active` to target the active environment instead
+Loaded environment from: /home/cifran/dev/AI-team/.env
+R1 assignment.state = decision_needed
+R1 flow_runs.status = None
+R1 /api/work bucket = active bucket_counts = {'needs_decision': 0, 'blocked': 0, 'review': 0, 'active': 1, 'closed': 0, 'unknown': 0}
+.R2 resolve-recovery: 200 {'ok': True, 'task_id': 'task_ad466dc2', 'status': 'failed'}
+R2 assignment state/issue/recovery_used: unresolved worker_turn_failed 1
+R2 new worker wakes after operator 'failed': [('wake_c17c0869b433e29766292be3', 'task_ad466dc2')]
+.R2b: 200 unresolved worker_turn_cancelled new worker wakes: 0
+.R3 pending() lists expired row: True
+R3 resolve ok: True status: approved on_approve fired: ['appr_386d1cdbd9c2']
+.R4 blocked outranks review stage; decision statuses only reachable by literal status
+.

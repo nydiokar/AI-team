@@ -1,0 +1,7 @@
+$ date -u: Sat Dec 26 10:40:45 UTC 2026
+$ (rerun) env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 900 uv run --locked pytest tests/test_zz_pv1_race.py -q -s -p no:cacheprovider
+PV1 target=open start=blocked jitter=False counts={'iters': 400, 'close_ok': 400, 'op_ok': 328, 'anomaly': 26}
+PV1 target=open start=blocked jitter=True counts={'iters': 400, 'close_ok': 400, 'op_ok': 354, 'anomaly': 26}
+.PV1 target=blocked start=None jitter=False counts={'iters': 400, 'close_ok': 400, 'op_ok': 320, 'anomaly': 275}
+PV1 target=blocked start=None jitter=True counts={'iters': 400, 'close_ok': 400, 'op_ok': 311, 'anomaly': 251}
+exit=0 wall=19s

@@ -1,0 +1,26 @@
+$ date -u: Sat Dec 26 10:31:50 UTC 2026
+$ cd web && env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV timeout 300 pnpm exec vitest run src/components/home/zzReviewC.scratch.test.tsx
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:32). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /home/cifran/lean-exp-t01/D/repo/web
+
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  12:31:50
+   Duration  1.45s (environment 53%, import 22%, transform 18%, tests 6%, worker 1%)
+
+exit=0
+
+$ ... vitest run src/lib/turnQueue.test.ts src/lib/workPresentation.test.ts (B evidence rerun)
+ RUN  v5.1.2 /home/cifran/lean-exp-t01/D/repo/web
+
+
+ Test Files  2 passed (2)
+      Tests  38 passed (38)
+   Start at  12:31:52
+   Duration  412ms (transform 72%, import 13%, tests 9%, worker 6%)
+
+exit=0

@@ -1,0 +1,16 @@
+name = "reviewc"
+version = "0.1.0"
+defaultTargets = ["TransitionLib", "ReviewC"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "TransitionLib"
+srcDir = "."
+roots = ["TransitionLib"]
+
+[[lean_lib]]
+name = "ReviewC"
+srcDir = "."
+roots = ["ReviewC"]

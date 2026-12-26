@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "lean_version": "4.37.1",
+  "imports": [
+    "Examples.Positive",
+    "Examples.Walkthrough"
+  ],
+  "allowed_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "theorems": {
+    "O1": [
+      "SyntheticVoucher.guard_sound",
+      "SyntheticVoucher.guard_complete",
+      "SyntheticVoucher.guard_exact"
+    ],
+    "O2": [
+      "SyntheticVoucher.required_totality"
+    ],
+    "O3": [
+      "SyntheticVoucher.deterministic"
+    ],
+    "O4": [
+      "SyntheticVoucher.step_preserves_inv",
+      "SyntheticVoucher.trace_preserves_inv",
+      "Walkthrough.step_preserves_inv",
+      "Walkthrough.trace_preserves_inv"
+    ],
+    "O5": [
+      "SyntheticVoucher.witness_trace",
+      "SyntheticVoucher.required_outcome_reachable"
+    ],
+    "O6": [
+      "SyntheticVoucher.progress",
+      "SyntheticVoucher.terminates_within",
+      "SyntheticVoucher.all_invariant_states_resolvable"
+    ],
+    "O7": [
+      "SyntheticVoucher.rejection_specified"
+    ],
+    "O8": [
+      "SyntheticVoucher.close_idempotent"
+    ],
+    "O9": [
+      "SyntheticVoucher.step_preserves_inv",
+      "SyntheticVoucher.terminates_within"
+    ]
+  },
+  "finite_checks": {
+    "closedUnder": "true",
+    "invCounterexample": "none",
+    "guardSoundCounterexample": "none",
+    "guardCompleteCounterexample": "none",
+    "rejectReasonCounterexample": "none",
+    "idempotencyCounterexample": "none"
+  },
+  "negative_checks": {
+    "badRelNondeterminism": "some"
+  }
+}

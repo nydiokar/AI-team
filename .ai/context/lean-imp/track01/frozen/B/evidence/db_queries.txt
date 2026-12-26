@@ -1,0 +1,39 @@
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select status, current_stage, count(*) from flow_runs group by 1,2 order by 3 desc;"
+closed|objective_lock|411
+closed|closure|73
+cancelled|queued|64
+cancelled|closure|27
+cancelled|objective_lock|16
+cancelled|execution|5
+|objective_lock|3
+blocked|objective_lock|3
+closed|execution|2
+closed|decomposed|1
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select count(*) from flow_runs where status in ('needs_decision','awaiting_operator','awaiting_approval');"
+0
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select action,status,quote(resolved_by),count(*) from approvals group by 1,2,3;"
+case_manager_respawn|cancelled|'operator'|1
+case_manager_respawn|rejected|''|5
+case_manager_respawn|rejected|'operator_cleanup_2026-09-18'|4
+case_resume|approved|''|10
+case_resume|rejected|''|23
+case_resume|rejected|'manager:A87-case-closeout'|1
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select count(*) from approvals where status='pending';"
+0
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select state,count(*) from delegated_assignments group by 1;"
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select count(*) from delegated_assignments;"
+0
+
+$ sqlite3 -readonly ../../shared/mesh-snapshot.db "select status,count(*) from mesh_tasks where queue_protocol=1 group by 1;"
+cancelled|24
+completed|815
+failed|105
+recovery_required|1
+running|1
+withdrawn|1599
+

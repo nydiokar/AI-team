@@ -1,0 +1,16 @@
+name = "lean-formalization"
+version = "0.1.0"
+defaultTargets = ["TransitionLib", "Examples"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "TransitionLib"
+srcDir = "."
+roots = ["TransitionLib"]
+
+[[lean_lib]]
+name = "Examples"
+srcDir = "."
+roots = ["Examples"]

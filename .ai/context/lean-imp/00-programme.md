@@ -22,3 +22,6 @@ Each track produces a design/assumptions record, Lean source and build instructi
 
 ## Stop conditions
 Default experimental cap: 6 agent-hours per track (track 01 may use 8 including evaluation); adjustable by the owner. Stop sooner when acceptance is reached, evidence is exhausted, or missing contracts prevent a defensible model. Record blockers rather than invent requirements. No expansion into concurrency, distributed deadlocks, compiler verification or whole-codebase proofs. No proof-count targets.
+
+## Status
+- 2026-12-26 — Track 01 complete: verdict **INCONCLUSIVE** (counterfactual PARTIAL pending owner contract ruling). See [`01-track01-final-report.md`](01-track01-final-report.md) and the evidence bundle [`track01/`](track01/). Before Track 02: exclude all Track 01 findings from novelty, and keep evaluator-only material out of any reviewer-reachable tree (the Track 01 key is committed here; reviewers must work from history-free snapshots that exclude this directory).

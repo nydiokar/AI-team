@@ -1,0 +1,33 @@
+$ date -u
+Sat Dec 26 10:20:26 UTC 2026
+$ env -u PYTHONPATH -u AI_TEAM_ENV_FILE -u VIRTUAL_ENV uv run --locked pytest tests/test_zz_review_c_scratch.py -q -s -p no:cacheprovider
+Warning: .env file not found in project or current directory
+R1 response: 200 {'ok': True, 'task_id': 'task_59e164cd', 'status': 'failed'}
+R1 row.status: failed | row.error: recovery_resolved: {"acknowledged_uncertain": true, "note": "x", "quiescent": true, "source": "operator", "task_id": "task_59e164cd", "terminal": true, "terminal_status": "failed"}
+.R2 response: 503 {'detail': {'reason': 'db_unavailable'}}
+R2 row.status after failed request: recovery_required | operator: n
+.R3 observation -> {'state': 'attention', 'native_state': 'unknown', 'revision': 2}
+R3 resolve failed: 409 {'detail': {'ok': False, 'reason': 'ownership_conflict'}}
+R3 resolve cancelled: 409 {'detail': {'ok': False, 'reason': 'ownership_conflict'}}
+R3 resolve without native_revision: 409 {'detail': {'reason': 'native_quiescence_required'}}
+R3 approve cycle 0: 200 {'ok': True, 'task_id': 'task_2b61db3b', 'status': 'recovery_required'}
+R3 observation -> {'state': 'attention', 'native_state': 'unknown', 'revision': 5}
+R3 approve cycle 1: 200 {'ok': True, 'task_id': 'task_2b61db3b', 'status': 'recovery_required'}
+R3 observation -> {'state': 'attention', 'native_state': 'unknown', 'revision': 8}
+R3 approve cycle 2: 200 {'ok': True, 'task_id': 'task_2b61db3b', 'status': 'recovery_required'}
+R3 observation -> {'state': 'attention', 'native_state': 'unknown', 'revision': 11}
+R3 close_session_turns -> session_id='sess-1' withdrawn=[] active_task_id='task_2b61db3b'
+.R4 concurrent close committed; status now: cancelled
+R4 set_case_state result: {'ok': True, 'changed': True, 'status': 'open'}
+R4 final flow_runs.status: None bucket: active
+.R4b sequential reopen attempt: {'ok': False, 'reason': 'case_terminal', 'status': 'cancelled'}
+.R5 buckets reachable from written statuses: ['active', 'blocked', 'closed', 'unknown'] of ('needs_decision', 'blocked', 'review', 'active', 'closed', 'unknown')
+.R4c concurrent close committed; status now: closed
+R4c set_case_state(blocked) result: {'ok': True, 'cancelled_tasks': [], 'already': False, 'status': 'blocked'}
+R4c final flow_runs.status: 'blocked' bucket: blocked
+.
+exit=0
+--- module provenance
+Warning: .env file not found in project or current directory
+/home/cifran/lean-exp-t01/C/repo/src/control/db.py
+/home/cifran/lean-exp-t01/C/repo/src/orchestrator.py
