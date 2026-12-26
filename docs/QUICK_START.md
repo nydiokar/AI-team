@@ -17,8 +17,8 @@ Build the Web UI (served by the gateway itself — see `docs/frontend/DEV_AND_BU
 
 ```powershell
 cd web
-npm install
-npm run build
+pnpm install --frozen-lockfile
+pnpm build
 cd ..
 ```
 

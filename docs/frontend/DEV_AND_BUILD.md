@@ -4,8 +4,8 @@
 
 ```
 cd web
-npm install
-npm run dev        # vite, http://localhost:5180
+pnpm install --frozen-lockfile
+pnpm run dev        # vite, http://localhost:5180
 ```
 
 `vite.config.ts` proxies `/api` and `/health` to the gateway's embedded
@@ -14,7 +14,7 @@ running** (see `docs/RUNBOOKS/OPERATIONS_PM2.md`) for the dev server to show
 live data; point elsewhere with:
 
 ```
-VITE_API_TARGET=http://<tailscale-ip>:9003 npm run dev
+VITE_API_TARGET=http://<tailscale-ip>:9003 pnpm run dev
 ```
 
 You'll hit `TokenGate` on first load — paste the gateway's `DASHBOARD_TOKEN`.
@@ -23,8 +23,8 @@ It persists to `localStorage`, so subsequent loads skip the gate.
 ## Testing
 
 ```
-npm run test        # vitest run
-npm run typecheck   # tsc -b, no emit
+pnpm run test        # vitest run
+pnpm run typecheck   # tsc -b, no emit
 ```
 
 - `vitest.config.ts` is **deliberately separate** from `vite.config.ts` — Vite
@@ -45,8 +45,8 @@ being a devDependency — check before assuming e2e tests run in CI.
 ## Building
 
 ```
-npm run build       # tsc -b && vite build → web/dist/
-npm run preview      # serve the built dist/ locally
+pnpm run build       # tsc -b && vite build → web/dist/
+pnpm run preview      # serve the built dist/ locally
 ```
 
 Two things `vite.config.ts` does that matter if a build looks wrong:
