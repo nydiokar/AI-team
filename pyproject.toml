@@ -58,7 +58,7 @@ test = [
 ]
 
 [tool.uv]
-required-version = ">=0.13.16"
+# No required-version: Dependabot runs an older uv and refuses the project over it.
 default-groups = ["dev", "test"]
 
 [tool.setuptools]

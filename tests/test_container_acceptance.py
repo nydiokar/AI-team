@@ -95,6 +95,11 @@ def test_every_dependabot_group_can_be_merged_automatically() -> None:
     assert "'-patch-minor-'" in workflow
 
 
+def test_dependabot_can_run_its_own_uv() -> None:
+    """Dependabot's uv lags releases; it rejects a project requiring a newer one."""
+    assert "required-version" not in tomllib.loads(PYPROJECT.read_text())["tool"]["uv"]
+
+
 # --------------------------------------------------------------------------
 # Single dependency authority: pyproject + uv.lock. No second authority,
 # no runtime pip-install of a runtime into a running container.
