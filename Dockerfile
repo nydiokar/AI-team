@@ -6,7 +6,8 @@ FROM ${NODE_IMAGE} AS node-runtime
 
 FROM node-runtime AS web-build
 WORKDIR /build/web
-RUN npm install --global pnpm@12.31.0
+COPY deploy/agent-runtimes/package.json /opt/agent-runtimes/package.json
+RUN npm install --global "pnpm@$(node -p 'require("/opt/agent-runtimes/package.json").dependencies.pnpm')"
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=ai-team-pnpm,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store \
@@ -82,31 +83,15 @@ COPY --from=node-runtime /usr/local /usr/local
 RUN apt-get update \
     && apt-get install --no-install-recommends -y curl \
     && rm -rf /var/lib/apt/lists/*
-# Coding-agent runtimes are pinned as build ARGs so Renovate can bump them via
-# PR (datasource=npm) rather than editing a RUN line by hand. These are the
-# single source of truth for the requested versions; the acceptance harness
-# asserts requested (this ARG) vs actual (installed) at runtime. Do NOT
-# reintroduce a `RUN npm install <pkg>@<literal>` — that breaks Renovate's
-# ability to track the version and the requested-vs-actual assertion.
-# renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.31.0
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.358
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.180.0
+# Coding-agent runtimes are pinned in deploy/agent-runtimes/package.json, the single
+# source Dependabot updates. Do not add a version literal here: nothing would bump it.
+COPY deploy/agent-runtimes/package.json /opt/agent-runtimes/package.json
 # Build-time git SHA of the checkout the image was built from (image identity
 # for the acceptance inventory). Optional; defaults to "unknown" for a plain
 # `docker build` without the harness.
 ARG AI_TEAM_GIT_SHA=unknown
-# Recorded into the image so the running container can report requested versions
-# and its own identity without needing the build context (the harness reads these).
-ENV AI_TEAM_REQUESTED_CODEX_VERSION=${CODEX_VERSION} \
-    AI_TEAM_REQUESTED_CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} \
-    AI_TEAM_REQUESTED_PNPM_VERSION=${PNPM_VERSION} \
-    AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
-RUN npm install --global --omit=dev \
-        pnpm@${PNPM_VERSION} \
-        @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
-        @openai/codex@${CODEX_VERSION} \
+ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
+RUN npm install --global --omit=dev $(node -p \
+        'Object.entries(require("/opt/agent-runtimes/package.json").dependencies).map((d) => d.join("@")).join(" ")') \
     && chown -R ai-team:ai-team /usr/local/lib/node_modules
 CMD ["python", "worker_main.py"]

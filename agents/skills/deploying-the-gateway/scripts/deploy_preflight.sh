@@ -34,9 +34,11 @@ fi
 echo "== migrations"
 LIVE_SCHEMA="$(curl -s --max-time 5 "http://$(docker port ai-team-task-server-1 9002/tcp 2>/dev/null | head -1)/health" \
   | python3 -c 'import json,sys; print((json.load(sys.stdin).get("db") or {}).get("schema_version",""))' 2>/dev/null)"
-HEAD_SCHEMA="$(grep -oE '^\s+\(([0-9]+), """' src/control/db.py | grep -oE '[0-9]+' | sort -n | tail -1)"
+HEAD_SCHEMA="$(python3 -c 'import re; print(max(map(int, re.findall(r"^\s+\(\s*(\d+),\s*\"", open("src/control/db.py").read(), re.M))))' 2>/dev/null)"
 echo "live schema_version=${LIVE_SCHEMA:-unknown}  HEAD max migration=$HEAD_SCHEMA"
-if [ -z "$LIVE_SCHEMA" ]; then
+if [ -z "$HEAD_SCHEMA" ]; then
+  stop "cannot read the highest migration from src/control/db.py"
+elif [ -z "$LIVE_SCHEMA" ]; then
   stop "cannot read live schema_version — task-server unhealthy? investigate before deploying"
 elif [ "$HEAD_SCHEMA" -gt "$LIVE_SCHEMA" ]; then
   echo "MIGRATIONS WILL APPLY on startup ($LIVE_SCHEMA -> $HEAD_SCHEMA): DB backup is mandatory, rollback needs the backup"
@@ -48,10 +50,13 @@ df -h --output=avail,target /var/lib/docker 2>/dev/null | tail -1 | sed 's/^/doc
 
 echo
 if [ "$STOP" -ne 0 ]; then echo "PREFLIGHT: STOP — fix the findings above"; exit 1; fi
+# Roll back to the image that is running: ai-team:local may be a newer, undeployed build.
+LIVE_IMAGE="$(docker ps --filter name=ai-team-gateway-1 --format '{{.Image}}')"
+[ -n "$LIVE_IMAGE" ] || stop "gateway is not running — no live image to keep for rollback"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
 echo "PREFLIGHT: GO. Commands for this deploy:"
 echo "  sqlite3 ~/ai-team-data/controller/state/mesh.db \".backup '$HOME/ai-team-data/backups/mesh-pre-$HEAD_SHA-$STAMP.db'\""
-echo "  docker tag ai-team:local ai-team:pre-$HEAD_SHA"
+echo "  docker tag $LIVE_IMAGE ai-team:pre-$HEAD_SHA"
 echo "  AI_TEAM_GIT_SHA=$HEAD_SHA docker compose build gateway"
 echo "  docker compose up -d --no-build gateway task-server"
 echo "  docker tag ai-team:local ai-team:prod-$HEAD_SHA"

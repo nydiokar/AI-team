@@ -135,15 +135,13 @@ interpreter commands against the already-prepared runtime.
   override rules. The lower bounds are retained as the minimum versions tested
   by this candidate, not as compatibility ceilings.
 
-### Dependabot and operator settings
+### Automatic updates
 
-`.github/dependabot.yml` schedules weekly Python/uv, GitHub Actions, Docker and
-`web/` npm checks, groups non-critical patch/minor updates, leaves major and listed
-critical runtime updates individually reviewable, and caps open PRs. It configures
-no auto-merge or deployment. Repository administrators must enable the dependency
-graph and Dependabot alerts/security updates in GitHub repository settings; those
-security-alert and security-update switches cannot be activated by this file.
-Every update PR remains subject to existing required CI checks.
+Dependabot checks Python, web, Docker, Actions and `deploy/agent-runtimes` weekly.
+Minor and patch updates merge themselves once CI passes; major updates and workflow
+changes wait for review. A worker installs the locked packages each time it starts, so
+`git pull` and `pm2 restart` are sufficient there. The gateway image always builds from
+the lock.
 
 ### Historical and intentional exceptions
 
