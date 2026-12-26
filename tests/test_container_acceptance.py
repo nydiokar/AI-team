@@ -119,7 +119,7 @@ def test_python_deps_install_from_locked_uv_project(dockerfile: str) -> None:
     assert "COPY pyproject.toml uv.lock ./" in dockerfile
     assert "uv sync --locked --no-install-project --no-default-groups" in dockerfile
     assert "uv sync --locked --no-default-groups --no-editable" in dockerfile
-    assert "ghcr.io/astral-sh/uv:0.13.16 AS uv-bin" in dockerfile
+    assert re.search(r"ghcr\.io/astral-sh/uv:\d+\.\d+\.\d+ AS uv-bin", dockerfile)
     dockerignore = DOCKERIGNORE.read_text().splitlines()
     assert "!uv.lock" in dockerignore
     assert "!constraints.txt" not in dockerignore
@@ -130,6 +130,9 @@ def test_no_redundant_dependency_manifests() -> None:
         "requirements.txt would duplicate the pyproject/uv.lock dependency authority"
     )
     assert not (REPO / "constraints.txt").exists()
+    # Dependabot parses every root *.txt as a manifest: a committed pip freeze with
+    # a file:// path aborted all of its Python updates from 2026-12-16.
+    assert [path.name for path in REPO.glob("*.txt")] == []
 
 
 def test_no_runtime_pip_install_of_a_runtime(dockerfile: str) -> None:

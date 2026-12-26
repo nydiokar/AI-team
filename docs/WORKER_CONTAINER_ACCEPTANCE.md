@@ -6,7 +6,7 @@ acceptance gate is DEFERRED to a docker-capable environment** — see
 2026-09-25. Branch `feat/worker-container-acceptance`.
 
 **Current Python dependency path (2026-12-17):** `pyproject.toml` plus the
-hash-bearing `uv.lock`, installed by uv 0.13.16 during image builds. The
+hash-bearing `uv.lock`, installed by uv 0.14.0 during image builds. The
 `controller` target adds Telegram; Web Push and the dispatch Parquet data stack
 are required runtime dependencies in both controller and worker images. The
 Ollama feature remains optional and is not installed in either production profile.
@@ -37,7 +37,7 @@ The `Dockerfile` is multi-stage:
 |---|---|---|
 | `node-runtime` | `node:22-bookworm-slim` | Node toolchain source |
 | `web-build` | `node-runtime` | Builds the web UI with pnpm |
-| `uv-bin` | `ghcr.io/astral-sh/uv:0.13.16` | Supplies the pinned uv executable to build stages |
+| `uv-bin` | `ghcr.io/astral-sh/uv:0.14.0` | Supplies the pinned uv executable to build stages |
 | `runtime` | `python:3.12-slim-bookworm` | Required runtime dependencies, including Web Push and dispatch Parquet data stack, installed from `uv.lock` with `uv sync --locked`; includes built web dist and no optional extras |
 | `controller` | `runtime` | Adds the Telegram extra from the same lockfile |
 | `worker-agents` | `runtime` | Adds Node, coding-agent runtimes, and `curl`; Telegram and Ollama remain absent |
@@ -149,7 +149,7 @@ Minimal refinement of the existing `worker-agents` stage — **not** a duplicate
 Dockerfile (RESERVED R1: reuse the existing deploy convention). Change:
 
 - The three coding-agent runtime versions were **literals inside a `RUN npm
-  install` line** (`@openai/codex@0.156.1`, `@anthropic-ai/claude-code@2.1.281`,
+  install` line** (`@openai/codex@0.180.0`, `@anthropic-ai/claude-code@2.1.358`,
   `pnpm@10.30.2`) — not machine-trackable by Renovate and impossible to assert
   requested-vs-actual against.
 - They are now **Renovate-readable Docker build ARGs** with

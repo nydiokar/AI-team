@@ -6,7 +6,7 @@ FROM ${NODE_IMAGE} AS node-runtime
 
 FROM node-runtime AS web-build
 WORKDIR /build/web
-RUN npm install --global pnpm@10.30.2
+RUN npm install --global pnpm@12.31.0
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=ai-team-pnpm,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store \
@@ -16,7 +16,7 @@ RUN pnpm build
 
 # Python dependencies are keyed only by the project metadata and lockfile, so
 # source edits reuse the dependency layer.
-FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv-bin
 
 FROM ${PYTHON_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -89,11 +89,11 @@ RUN apt-get update \
 # reintroduce a `RUN npm install <pkg>@<literal>` — that breaks Renovate's
 # ability to track the version and the requested-vs-actual assertion.
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=10.30.2
+ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.281
+ARG CLAUDE_CODE_VERSION=2.1.358
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.156.1
+ARG CODEX_VERSION=0.180.0
 # Build-time git SHA of the checkout the image was built from (image identity
 # for the acceptance inventory). Optional; defaults to "unknown" for a plain
 # `docker build` without the harness.
