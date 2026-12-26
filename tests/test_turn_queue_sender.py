@@ -422,6 +422,7 @@ def test_mesh_directory_is_paginated_and_scoped_to_owner(tmp_path, monkeypatch):
         _new_manager_session(w, f"peer-{i:02}")
     _raw_sql(w, "UPDATE sessions SET owner_user_id = 7 WHERE session_id = ?", OUT)
     url = "/api/agent/peers"
+    assert w.api.get(url).status_code == 401
     assert w.api.get(url, headers={"Authorization": f"Bearer {ADMIN}"}).status_code == 401
     first = w.api.get(url, headers=headers).json()
     assert len(first["peers"]) == 20
