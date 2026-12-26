@@ -144,9 +144,8 @@ python main.py health     # expect OK (telegram + a backend present)
    ```bash
    python scripts/safe_worker_deploy.py
    ```
-   `git pull` does not update the venv. When `uv.lock` changed, stop the worker and run
-   `uv sync --locked --no-default-groups` first (Windows locks files a running worker has
-   open). A worker refuses to start on a venv older than its checkout requires.
+   When `uv.lock` changed, use `git pull` and `pm2 restart ai-team-worker` instead. The
+   worker installs the locked packages before it starts, and does not start without them.
    The script starts `ai-team-worker-canary` with `WORKER_CANARY=true`, waits for
    the controller to see that canary heartbeat, and only then restarts the real
    `ai-team-worker`. If canary startup or heartbeat fails, the existing worker

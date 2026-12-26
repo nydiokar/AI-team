@@ -13,11 +13,13 @@ docs/WORKER_CONTAINER_ACCEPTANCE.md. Nothing here claims those were run.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 DOCKERFILE = REPO / "Dockerfile"
@@ -28,6 +30,7 @@ PYPROJECT = REPO / "pyproject.toml"
 UV_LOCK = REPO / "uv.lock"
 CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 DOCKERIGNORE = REPO / ".dockerignore"
+DEPENDABOT = REPO / ".github" / "dependabot.yml"
 
 
 @pytest.fixture(scope="module")
@@ -71,44 +74,25 @@ def test_compose_worker_cannot_regain_privileges(compose_worker: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# Codex pinned via a Renovate-readable Docker build ARG (not a literal RUN pin).
+# Global tools are pinned in the one file Dependabot updates.
 # --------------------------------------------------------------------------
-def test_codex_pinned_as_renovate_readable_arg(dockerfile: str) -> None:
-    """Codex must be pinned as an ARG with a Renovate datasource annotation,
-    and the RUN line must consume the ARG (not a hardcoded literal)."""
-    assert re.search(
-        r"#\s*renovate:\s*datasource=npm\s+depName=@openai/codex\s*\n"
-        r"ARG\s+CODEX_VERSION=\d+\.\d+\.\d+",
-        dockerfile,
-    ), "CODEX_VERSION must be a Renovate-annotated build ARG"
-    assert "@openai/codex@${CODEX_VERSION}" in dockerfile, (
-        "the npm install must consume the CODEX_VERSION ARG"
+def test_global_tools_are_pinned_where_dependabot_updates_them(dockerfile: str) -> None:
+    manifest = json.loads((REPO / "deploy/agent-runtimes/package.json").read_text())
+    assert set(manifest["dependencies"]) == {"@anthropic-ai/claude-code", "@openai/codex", "pnpm"}
+    assert all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in manifest["dependencies"].values())
+    assert "directory: /deploy/agent-runtimes" in DEPENDABOT.read_text()
+    assert not re.search(r"(codex|claude-code|pnpm)@\d", dockerfile), (
+        "a version literal in the Dockerfile is never updated"
     )
 
 
-def test_claude_code_pinned_as_renovate_readable_arg(dockerfile: str) -> None:
-    assert re.search(
-        r"#\s*renovate:\s*datasource=npm\s+depName=@anthropic-ai/claude-code\s*\n"
-        r"ARG\s+CLAUDE_CODE_VERSION=\d+\.\d+\.\d+",
-        dockerfile,
-    ), "CLAUDE_CODE_VERSION must be a Renovate-annotated build ARG"
-    assert "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" in dockerfile
-
-
-def test_no_hardcoded_agent_version_literal_in_run(dockerfile: str) -> None:
-    """Guard against reintroducing a literal `<pkg>@1.2.3` in a RUN line, which
-    would break Renovate tracking and the requested-vs-actual assertion."""
-    assert not re.search(r"@openai/codex@\d+\.\d+\.\d+", dockerfile), (
-        "codex version must be an ARG, not a hardcoded literal"
-    )
-    assert not re.search(r"@anthropic-ai/claude-code@\d+\.\d+\.\d+", dockerfile)
-
-
-def test_requested_versions_recorded_in_env(dockerfile: str) -> None:
-    """The image must record requested versions in ENV so a running container
-    can report requested-vs-actual without the build context."""
-    assert "AI_TEAM_REQUESTED_CODEX_VERSION=${CODEX_VERSION}" in dockerfile
-    assert "AI_TEAM_REQUESTED_CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}" in dockerfile
+def test_every_dependabot_group_can_be_merged_automatically() -> None:
+    """The merge workflow selects PRs by this suffix in the branch Dependabot creates."""
+    config = yaml.safe_load(DEPENDABOT.read_text())
+    groups = [name for update in config["updates"] for name in update["groups"]]
+    assert groups and all(name.endswith("-patch-minor") for name in groups)
+    workflow = (REPO / ".github" / "workflows" / "merge-dependencies.yml").read_text()
+    assert "'-patch-minor-'" in workflow
 
 
 # --------------------------------------------------------------------------

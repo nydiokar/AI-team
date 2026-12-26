@@ -203,11 +203,13 @@ print("worker_startup_preflight_ok")
 
 
 def _check_dependencies() -> None:
-    from src.core.dependency_check import SYNC_COMMAND, stale_dependencies
+    from src.worker_environment import environment_problems
 
-    problems = stale_dependencies()
-    if problems:
-        raise RuntimeError(f"{'; '.join(problems)}. Run `{SYNC_COMMAND}` first")
+    # The canary shares the live worker's venv, so it cannot test new packages.
+    if problems := environment_problems():
+        raise RuntimeError(
+            f"{'; '.join(problems)}. Restart the worker with pm2 instead: it installs them"
+        )
 
 
 def _preflight(backends: list[str]) -> None:

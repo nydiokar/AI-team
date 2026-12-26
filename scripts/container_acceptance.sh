@@ -86,8 +86,7 @@ log "runtime inventory"
 run --entrypoint sh "${IMAGE}" -c '
   set -e
   echo "image_git_sha=${AI_TEAM_GIT_SHA:-unset}"
-  echo "requested_codex=${AI_TEAM_REQUESTED_CODEX_VERSION:-unset}"
-  echo "requested_claude_code=${AI_TEAM_REQUESTED_CLAUDE_CODE_VERSION:-unset}"
+  echo "requested_runtimes=$(node -p "JSON.stringify(require(\"/opt/agent-runtimes/package.json\").dependencies)")"
   echo "actual_codex=$(codex --version 2>/dev/null || echo MISSING)"
   echo "actual_claude_code=$(claude --version 2>/dev/null || echo MISSING)"
   echo "claude_agent_sdk=$(python -c "import claude_agent_sdk as m; print(getattr(m,\"__version__\",\"?\"))" 2>/dev/null || echo MISSING)"
@@ -96,7 +95,7 @@ run --entrypoint sh "${IMAGE}" -c '
 '
 
 # requested-vs-actual Codex assertion (ACCEPTANCE 1).
-REQ="$(run --entrypoint sh "${IMAGE}" -c 'printf %s "${AI_TEAM_REQUESTED_CODEX_VERSION:-}"')"
+REQ="$(run --entrypoint sh "${IMAGE}" -c 'node -p "require(\"/opt/agent-runtimes/package.json\").dependencies[\"@openai/codex\"]"')"
 ACT="$(run --entrypoint sh "${IMAGE}" -c 'codex --version 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | head -n1 || true')"
 log "codex requested=${REQ} actual=${ACT}"
 if [ -z "${ACT}" ]; then

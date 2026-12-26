@@ -1,0 +1,38 @@
+name: Merge dependency updates
+
+# Merges Dependabot's grouped patch and minor updates once CI has passed on the
+# exact commit. Major updates stay open for review. Runs no code from the PR.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(github.event.workflow_run.head_branch, '-patch-minor-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(gh pr list --head "$BRANCH" --base main --author "app/dependabot" \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            echo "No open Dependabot PR for $BRANCH"
+            exit 0
+          fi
+          gh pr merge "$number" --merge --match-head-commit "$SHA"

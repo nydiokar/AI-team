@@ -148,19 +148,10 @@ The production worker needs only:
 Minimal refinement of the existing `worker-agents` stage — **not** a duplicate
 Dockerfile (RESERVED R1: reuse the existing deploy convention). Change:
 
-- The three coding-agent runtime versions were **literals inside a `RUN npm
-  install` line** (`@openai/codex@0.180.0`, `@anthropic-ai/claude-code@2.1.358`,
-  `pnpm@10.30.2`) — not machine-trackable by Renovate and impossible to assert
-  requested-vs-actual against.
-- They are now **Renovate-readable Docker build ARGs** with
-  `# renovate: datasource=npm depName=...` annotations, consumed by the `RUN`
-  line as `@openai/codex@${CODEX_VERSION}` etc. Renovate's `regexManagers` /
-  built-in ARG support can now bump them via PR.
-- The requested versions are recorded into image `ENV`
-  (`AI_TEAM_REQUESTED_CODEX_VERSION`, `..._CLAUDE_CODE_VERSION`,
-  `..._PNPM_VERSION`) so a *running* container can report requested-vs-actual
-  without the build context. An optional `AI_TEAM_GIT_SHA` build-arg records
-  image identity.
+- The coding-agent runtimes and pnpm are pinned in `deploy/agent-runtimes/package.json`,
+  which Dependabot updates and the Dockerfile installs from.
+- That file is copied into the image, so a *running* container can report
+  requested-vs-actual. `AI_TEAM_GIT_SHA` records image identity.
 
 Unchanged and preserved: non-root `ai-team` (uid 10001); Python deps via
 `pyproject.toml`/`uv.lock` (one declaration and one resolution authority); no runtime installs;

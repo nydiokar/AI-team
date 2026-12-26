@@ -1,0 +1,10 @@
+{
+  "name": "ai-team-agent-runtimes",
+  "private": true,
+  "description": "Exact versions of the global tools the Dockerfile installs. Dependabot updates this file.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0",
+    "pnpm": "12.31.0"
+  }
+}

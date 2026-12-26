@@ -1,4 +1,7 @@
 version: 2
+# Groups named "*-patch-minor" merge themselves when CI passes
+# (.github/workflows/merge-dependencies.yml). Major updates get their own PR for review.
+# The cooldown keeps a freshly published, possibly compromised release out.
 updates:
   - package-ecosystem: uv
     directory: /
@@ -7,52 +10,56 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 8
     groups:
-      python-development-tools:
+      # Separate, so an SDK change that breaks our driver does not hold back the rest.
+      claude-agent-sdk-patch-minor:
         patterns:
-          - pre-commit
-          - mypy
-          - pytest*
-          - ruff
+          - claude-agent-sdk
         update-types:
           - minor
           - patch
-      python-other-patch-minor:
+      python-patch-minor:
         patterns:
           - "*"
         exclude-patterns:
-          - anyio
           - claude-agent-sdk
-          - cryptography
-          - fastapi
-          - httpcore
-          - httpcore2
-          - httpx
-          - httpx2
-          - pydantic
-          - pydantic-core
-          - psutil
-          - python-multipart
-          - python-telegram-bot
-          - sse-starlette
-          - starlette
-          - uvicorn
-          - watchdog
         update-types:
           - minor
           - patch
 
-  - package-ecosystem: github-actions
-    directory: /
+  - package-ecosystem: npm
+    directory: /web
     schedule:
       interval: weekly
       day: monday
       time: "09:00"
       timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 8
+    groups:
+      web-patch-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: /deploy/agent-runtimes
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     groups:
-      actions-patch-minor:
+      agent-runtimes-patch-minor:
         patterns:
           - "*"
         update-types:
@@ -66,6 +73,8 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     groups:
       docker-patch-minor:
@@ -75,16 +84,18 @@ updates:
           - minor
           - patch
 
-  - package-ecosystem: npm
-    directory: /web
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
       interval: weekly
       day: monday
       time: "09:00"
       timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     groups:
-      web-patch-minor:
+      actions-patch-minor:
         patterns:
           - "*"
         update-types:

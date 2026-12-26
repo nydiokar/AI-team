@@ -15,6 +15,7 @@
 !config/
 !scripts/
 !deploy/docker-entrypoint.sh
+!deploy/agent-runtimes/package.json
 
 !web/package.json
 !web/pnpm-lock.yaml

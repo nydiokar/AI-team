@@ -72,6 +72,27 @@ jobs:
           uv run --locked --extra telegram --group dev --group test pytest
           .claude/skills/architecture-pathway-audit/tests --tb=short
 
+  worker-update:
+    # Workers run on Windows and Linux from a checkout, not an image. Start from old,
+    # damaged packages and prove that a restart alone brings them to the lock.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.14.0
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen --no-default-groups
+      - run: uv pip install claude-agent-sdk==0.2.180
+      - run: uv run --no-sync python tests/fixtures/worker_update_smoke.py
+
   isolated-docker:
     runs-on: ubuntu-latest
     steps:
