@@ -12,9 +12,22 @@ from src.control.turn_queue import RecoveryRequiredError
 OWNER_KEY = "ai-team.turn.v1"
 HISTORY_LIMIT = 200
 RECOVERY_PARTIAL_LIMIT = 4096
-# Releases this adapter's native contract was verified against. Mesh tools additionally
-# need the session stamp on MCP calls (seen on 2.6.7); without it they refuse.
-V2_VERSIONS = ("2.4.2", "2.6.7")
+# The one release this adapter's native contract, including SESSION_RULES, was verified
+# against. Check for new tools that reach other sessions before accepting another.
+V2_VERSION = "2.6.7"
+
+# Built-in tools that write to, stop, move or schedule work in ANY session on the shared
+# server, without asking. An injected prompt would act with the neighbour's identity, and
+# a created or scheduled run would escape managed admission. Applied per session: these
+# rules come last, so a project's own configuration cannot lift them, and subagents
+# inherit them. Exact names, because a rule for an unknown name has no effect.
+SESSION_RULES: list[dict[str, str]] = [
+    {"action": f"opencode_session_{name}", "resource": "*", "effect": "deny"}
+    for name in ("create", "prompt", "interrupt", "move", "rename")
+] + [
+    {"action": f"automation_{name}", "resource": "*", "effect": "deny"}
+    for name in ("create", "update", "pause", "resume", "delete")
+]
 
 
 class InvalidTranscript(ValueError):
@@ -158,6 +171,16 @@ def _foreign_ingress(
     return None
 
 
+def _is_instruction_notice(item: dict) -> bool:
+    metadata = item.get("metadata")
+    return (
+        item.get("type") == "system"
+        and isinstance(metadata, dict)
+        and metadata.get("notice") == "instructions"
+        and OWNER_KEY not in metadata
+    )
+
+
 def native_outcome(
     page: object,
     item_id: str,
@@ -214,7 +237,12 @@ def native_outcome(
             or metadata.get(OWNER_KEY) != turn_uuid
         ):
             raise InvalidTranscript(f"OpenCode input identity mismatch: {_msg_diag(item)}")
-    older = messages[input_index + 1 : input_index + 2]
+    # A run whose instructions or tools changed since the last one opens with OpenCode's
+    # own notice, stored just before the input that started it.
+    before = input_index + 1
+    while before < len(messages) and _is_instruction_notice(messages[before]):
+        before += 1
+    older = messages[before : before + 1]
     if predecessor:
         if not older or older[0]["id"] != predecessor:
             actual = _msg_diag(older[0]) if older else "none"

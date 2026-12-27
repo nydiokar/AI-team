@@ -166,3 +166,13 @@ def server_config(existing: str | None, url: str) -> str:
         "timeout": {"execution": int((agent_sender.HTTP_TIMEOUT_SEC + 5) * 1000)},
     }
     return json.dumps(config)
+
+
+def mcp_status(page: Any) -> str:
+    """Connection status of the mesh endpoint in a ``GET /api/mcp`` page, or ''."""
+    servers = page.get("data") if isinstance(page, dict) else None
+    for server in servers if isinstance(servers, list) else []:
+        if isinstance(server, dict) and server.get("name") == agent_sender.SENDER_SERVER_NAME:
+            status = server.get("status")
+            return str(status.get("status") or "") if isinstance(status, dict) else ""
+    return ""

@@ -30,11 +30,12 @@ from pydantic import BaseModel, ConfigDict
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-from src.backends.opencode_mesh import MeshToolBroker, server_config
+from src.backends.opencode_mesh import MeshToolBroker, mcp_status, server_config
 from src.backends.opencode_v2 import (
     HISTORY_LIMIT,
     OWNER_KEY,
-    V2_VERSIONS,
+    SESSION_RULES,
+    V2_VERSION,
     InvalidTranscript,
     NativeOutcome,
     RecoveryObservationError,
@@ -255,6 +256,7 @@ class _ManagedTurn(BaseModel):
     kind: str = "turn"  # "turn" | "compaction"
     message_id: str = ""  # native user or compaction inbox ID
     target_model: dict[str, str] | None = None
+    target_rules: Any = None  # the native session's current permission rules
     repo_path: str = ""
     predecessor: str = ""
     phase: str = "reserved"  # reserved | submitted | held
@@ -562,6 +564,7 @@ class OpenCodeServerBackend(CodingBackend):
     # durable recovery record. Only a proven running attempt can be interrupted.
     # ------------------------------------------------------------------
     _MANAGED_POLL_SEC: float = 1.0
+    _MESH_READY_SEC: float = 15.0
     _MANAGED_ACK_TIMEOUT_SEC: int = 30
     _MANAGED_RECONCILE_TRIES: int = 5
     _UNREACHABLE_TERMINATE_SEC: float = 60.0  # [m6] a LIVE serve refusing connections this long
@@ -578,16 +581,15 @@ class OpenCodeServerBackend(CodingBackend):
 
     def _mesh_credential(self, native_id: str) -> str | None:
         """Credential of the gateway session whose managed turn is running natively as
-        ``native_id``. Idle, held, finished and child sessions have none."""
-        with self._lock:
-            for entry in self._managed.values():
-                if entry.oc_session_id == native_id and entry.phase == "submitted":
-                    return self._sender_tokens.get(entry.session_id)
+        ``native_id``. Idle, held, finished and child sessions have none. Reads a
+        snapshot: ``_lock`` is held while another repo's server starts."""
+        for entry in tuple(self._managed.values()):
+            if entry.oc_session_id == native_id and entry.phase == "submitted":
+                return self._sender_tokens.get(entry.session_id)
         return None
 
     def _server_pids(self) -> set[int]:
-        with self._lock:
-            return {proc.pid for proc in self._procs.values() if proc.poll() is None}
+        return {proc.pid for proc in tuple(self._procs.values()) if proc.poll() is None}
 
     def _managed_reserve(self, entry: _ManagedTurn) -> None:
         """Register ``entry`` as THE active attempt of its session, or raise a
@@ -697,6 +699,7 @@ class OpenCodeServerBackend(CodingBackend):
                     "OpenCode session location does not match the pinned workspace"
                 )
             entry.target_model = info.get("model")
+            entry.target_rules = info.get("permissions")
             if entry.reserved_session_id:
                 self._commit_native_session_reservation(entry)
                 session.backend_session_id = oc_id
@@ -714,7 +717,11 @@ class OpenCodeServerBackend(CodingBackend):
         from src.control.turn_queue import RecoveryRequiredError
 
         agent = self._session_agent(session) or "build"
-        body: dict[str, Any] = {"title": session.session_id, "agent": agent}
+        body: dict[str, Any] = {
+            "title": session.session_id,
+            "agent": agent,
+            "permissions": SESSION_RULES,
+        }
         if not entry.reserved_session_id:
             entry.reserved_session_id = _new_native_session_id()
             try:
@@ -756,6 +763,7 @@ class OpenCodeServerBackend(CodingBackend):
                 execution_time=time.time() - start,
             )
         entry.target_model = body.get("model")
+        entry.target_rules = created.get("permissions")
         self._commit_native_session_reservation(entry)
         session.backend_session_id = oc_id
         entry.oc_session_id = oc_id
@@ -1306,6 +1314,42 @@ class OpenCodeServerBackend(CodingBackend):
                 raise OwnershipConflictError(
                     "OpenCode could not select the requested session model"
                 )
+        if entry.target_rules != SESSION_RULES:
+            # Also reaches sessions created before these rules existed.
+            _, err = self._http(
+                entry.key,
+                "PATCH",
+                self._session_route(entry.oc_session_id),
+                {"permissions": SESSION_RULES},
+                timeout=5,
+            )
+            if err:
+                raise OwnershipConflictError(
+                    "OpenCode could not isolate the session from its neighbours"
+                )
+        self._await_mesh_tools(entry)
+
+    def _await_mesh_tools(self, entry: _ManagedTurn) -> None:
+        """OpenCode connects its MCP servers in the background, and a turn submitted
+        first runs without their tools. Bounded; the turn never depends on the mesh."""
+        directory = quote(str(Path(entry.repo_path).resolve()), safe="")
+        deadline = time.monotonic() + self._MESH_READY_SEC
+        status = ""
+        while time.monotonic() < deadline and not entry.cancel_armed:
+            page, err = self._http(
+                entry.key, "GET", f"/api/mcp?location%5Bdirectory%5D={directory}", timeout=5
+            )
+            status = mcp_status(page) if not err else ""
+            if status == "connected":
+                return
+            if status not in ("", "pending"):
+                break
+            time.sleep(0.2)
+        logger.warning(
+            "event=opencode_mesh_tools_unavailable session_id=%s status=%s",
+            entry.session_id,
+            status or "unknown",
+        )
 
     def _native_checkpoint(self, entry: _ManagedTurn, *, recovery: bool = False) -> str:
         from src.control.turn_queue import OwnershipConflictError
@@ -2049,10 +2093,10 @@ class OpenCodeServerBackend(CodingBackend):
                         check=True,
                     )
                     version = check.stdout.strip().removeprefix("opencode ").removeprefix("v")
-                    if version not in V2_VERSIONS:
+                    if version != V2_VERSION:
                         self._release_server_slot_locked(key)
                         return (
-                            f"OpenCode {' or '.join(V2_VERSIONS)} is required on the worker "
+                            f"OpenCode {V2_VERSION} is required on the worker "
                             f"PATH; found {version[:40] or 'an unreadable version'}."
                         )
                     proc = subprocess.Popen(
@@ -2097,7 +2141,7 @@ class OpenCodeServerBackend(CodingBackend):
                     ready = (
                         isinstance(health, dict)
                         and health.get("pid") == proc.pid
-                        and health.get("version") == version
+                        and health.get("version") == V2_VERSION
                     )
                     if not ready:
                         raise RuntimeError("OpenCode health endpoint returned an invalid response")
