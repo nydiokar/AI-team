@@ -24,6 +24,7 @@ import type {
   RawProject,
   RawModelOption,
   RawUploadResult,
+  StagedFile,
   RawJob,
   RawTurn,
   RawSessionUsage,
@@ -102,15 +103,17 @@ async function post<T>(
   if (!res.ok) {
     // FastAPI nests the command envelope under `detail`. Our envelope carries a
     // stable machine `reason` and, when a reject has human context (e.g. a bad
-    // repo_path → "Path does not exist."), a `detail` string. Prefer that human
-    // string; fall back to the machine reason, then the HTTP status line.
+    // repo_path → "Path does not exist."), a `detail` string; turn-queue refusals
+    // call it `message`. Prefer that human string; fall back to the machine
+    // reason, then the HTTP status line.
     const inner = (data as { detail?: unknown }).detail;
     const envelope =
       inner && typeof inner === "object"
-        ? (inner as { reason?: string; detail?: string })
-        : (data as { reason?: string; detail?: string });
+        ? (inner as { reason?: string; detail?: string; message?: string })
+        : (data as { reason?: string; detail?: string; message?: string });
     const message =
       envelope.detail ||
+      envelope.message ||
       envelope.reason ||
       (typeof inner === "string" ? inner : "") ||
       `${res.status} ${res.statusText}`;
@@ -559,13 +562,7 @@ export const api = {
       sessionId?: string;
       cwd?: string;
       targetFiles?: string[];
-      uploadAttachment?: {
-        path: string;
-        stagedFile?: {
-          file_id: string;
-          filename: string;
-        };
-      };
+      uploadAttachments?: { path: string; stagedFile?: StagedFile }[];
       /** [Session-fork] Verbatim digest of the marked messages carried over from a
        *  forked source session — injected once as reference-only prior context on
        *  this (the new session's first) turn. Omit on every normal turn. */
@@ -583,12 +580,11 @@ export const api = {
         session_id: args.sessionId ?? null,
         cwd: args.cwd ?? null,
         target_files: args.targetFiles ?? null,
-        upload_attachment: args.uploadAttachment
-          ? {
-              path: args.uploadAttachment.path,
-              staged_file: args.uploadAttachment.stagedFile ?? null,
-            }
-          : null,
+        upload_attachments:
+          args.uploadAttachments?.map((a) => ({
+            path: a.path,
+            staged_file: a.stagedFile ?? null,
+          })) ?? null,
         continue_inline: args.continueInline ?? null,
         case_id: args.caseId ?? null,
       },
@@ -769,13 +765,9 @@ export const api = {
     token: string,
     sessionId: string,
     file: File,
-    instruction?: string,
   ): Promise<RawUploadResult> {
     const fd = new FormData();
     fd.append("file", file);
-    if (instruction?.trim()) {
-      fd.append("instruction", instruction.trim());
-    }
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/upload`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },

@@ -224,6 +224,8 @@ def test_unavailable_probe_does_not_hide_healthy_adapters(monkeypatch):
         {"session": ["bad"]},
         {"prompt": ["bad"]},
         {"metadata": {"staged_file": "bad"}},
+        {"metadata": {"staged_files": "bad"}},
+        {"metadata": {"staged_files": ["bad"]}},
     ],
 )
 def test_malformed_task_payload_is_rejected_before_backend_or_attachment_access(payload):

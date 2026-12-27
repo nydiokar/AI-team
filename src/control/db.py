@@ -5284,6 +5284,20 @@ class MeshDB:
         except Exception as exc:
             raise _turn_backing_error("revoke_sender_capabilities", session_id=session_id, err=exc)
 
+    def node_accepts_staged_files(self, node_id: str) -> bool:
+        """Whether the node's last heartbeat advertised multi-file turns. Offline
+        nodes keep their last answer, so a queued turn is judged the same way."""
+        row = (
+            self._conn()
+            .execute("SELECT live_state FROM nodes WHERE node_id = ?", (node_id,))
+            .fetchone()
+        )
+        try:
+            state = json.loads((row[0] if row else None) or "{}")
+        except (TypeError, ValueError):
+            return False
+        return isinstance(state, dict) and state.get("staged_files") is True
+
     def node_managed_backends(self, node_id: str, *, live: bool = True) -> list[str]:
         """[A82 Stage 4a rework] Backends the node REGISTERED as managed-capable
         (persisted at registration, so any gateway process can resolve a carrier

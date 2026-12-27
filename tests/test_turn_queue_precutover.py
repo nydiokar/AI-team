@@ -301,6 +301,55 @@ def test_PC04b_malformed_staged_ref_refused_422(tmp_path, monkeypatch, bad):
     assert _managed_rows(db) == [] and _protocol0_rows(db, "fetch_staged_file") == []
 
 
+STAGED_MANY = [
+    dict(STAGED),
+    {"file_id": "fedcba9876543210", "filename": "shot.png"},
+]
+
+
+def _advertise_staged_files(db, node="worker-a"):
+    db.heartbeat_node(node, live_state=json.dumps({"v": 1, "staged_files": True}))
+
+
+def test_PC04c_several_staged_files_ride_one_managed_turn(tmp_path, monkeypatch):
+    db, o = _setup(tmp_path, monkeypatch)
+    _advertise_staged_files(db)
+    tid = _submit(o, extra_metadata={"staged_files": [dict(r) for r in STAGED_MANY]})
+    assert _pass(db, o).activated == 1
+    metadata = json.loads(db.get_task(tid)["payload"])["metadata"]
+    assert metadata["staged_files"] == STAGED_MANY and "staged_file" not in metadata
+
+
+def test_PC04d_outdated_carrier_refuses_several_files_but_takes_one(tmp_path, monkeypatch):
+    """An older worker ignores ``staged_files``; admitting the turn would run the
+    prompt without its attachments."""
+    db, o = _setup(tmp_path, monkeypatch)
+    with pytest.raises(tq.CarrierUpgradeRequiredError, match="needs an update"):
+        _submit(o, extra_metadata={"staged_files": [dict(r) for r in STAGED_MANY]})
+    assert _managed_rows(db) == []
+    _submit(o, extra_metadata={"staged_file": dict(STAGED)})
+    assert len(_managed_rows(db)) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        "spec.md",
+        [dict(STAGED), {"file_id": "../etc", "filename": "a.txt"}],
+        [dict(STAGED), {"file_id": "fedcba9876543210", "filename": "SPEC.md"}],
+        [{"file_id": f"{i:016x}", "filename": f"{i}.txt"} for i in range(11)],
+    ],
+    ids=["empty", "not-a-list", "one-traversal", "same-name-on-windows", "too-many"],
+)
+def test_PC04e_malformed_staged_files_refused_422(tmp_path, monkeypatch, bad):
+    db, o = _setup(tmp_path, monkeypatch)
+    _advertise_staged_files(db)
+    with pytest.raises(tq.MalformedTurnError):
+        _submit(o, extra_metadata={"staged_files": bad})
+    assert _managed_rows(db) == []
+
+
 def test_PC05_file_only_delivery_is_protocol0_control_row(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch)
     meta = {"staged_file": dict(STAGED), "task_type": "fetch_staged_file"}
@@ -403,6 +452,58 @@ def test_PC06b_web_upload_without_instruction_carries_to_next_instruction(tmp_pa
     assert len(rows) == 1
     assert json.loads(rows[0]["payload"])["metadata"]["staged_file"] == body["staged_file"]
     assert _sess().status == SessionStatus.IDLE
+
+
+def test_PC06d_several_web_uploads_with_the_same_name_reach_one_turn(tmp_path, monkeypatch):
+    """Phones name every photo ``image.jpg``; each keeps its own path."""
+    db, o, _repo, stage_root, c = _web_app(tmp_path, monkeypatch)
+    _advertise_staged_files(db)
+    uploads = []
+    for name, data in (("image.jpg", b"one"), ("IMAGE.jpg", b"two"), ("notes.md", b"three")):
+        r = c.post(
+            "/api/sessions/sess-1/upload",
+            headers={"Authorization": "Bearer tok"},
+            files={"file": (name, data)},
+        )
+        assert r.status_code == 200, r.text
+        uploads.append(r.json())
+    assert [u["path"] for u in uploads] == [
+        "uploads/image.jpg",
+        "uploads/IMAGE_1.jpg",
+        "uploads/notes.md",
+    ]
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok"},
+        json={
+            "description": "compare them",
+            "session_id": "sess-1",
+            "upload_attachments": [
+                {"path": u["path"], "staged_file": u["staged_file"]} for u in uploads
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    rows = _managed_rows(db)
+    assert len(rows) == 1
+    refs = json.loads(rows[0]["payload"])["metadata"]["staged_files"]
+    assert refs == [u["staged_file"] for u in uploads]
+    held = [(stage_root / ref["file_id"] / ref["filename"]).read_bytes() for ref in refs]
+    assert held == [b"one", b"two", b"three"]
+
+
+def test_PC06e_too_many_attachments_are_refused_at_the_api(tmp_path, monkeypatch):
+    db, _o, _repo, _stage_root, c = _web_app(tmp_path, monkeypatch)
+    r = c.post(
+        "/api/instructions",
+        headers={"Authorization": "Bearer tok"},
+        json={
+            "description": "read",
+            "session_id": "sess-1",
+            "upload_attachments": [{"path": f"uploads/{i}"} for i in range(11)],
+        },
+    )
+    assert r.status_code == 422 and _managed_rows(db) == []
 
 
 def test_PC06c_web_upload_refused_admission_cleans_stage_and_keeps_status(tmp_path, monkeypatch):
@@ -603,6 +704,79 @@ def test_PC08b_carrier_fetch_failure_never_invokes_backend(tmp_path):
     out = asyncio.run(agent_mod._execute_task(_staged_row(repo), {"claude": _LegacyRun()}, http))
     assert out["success"] is False and out["error_class"] == "managed_unsupported"
     assert http.calls == []
+
+
+def _staged_many_row(repo):
+    row = _staged_row(repo)
+    row["payload"]["metadata"] = {"staged_files": [dict(r) for r in STAGED_MANY]}
+    return row
+
+
+def test_PC08d_carrier_fetches_every_staged_file_before_one_invoke(tmp_path):
+    from src.worker import agent as agent_mod
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    http = _StageHTTP()
+    b = _StagedBackend(repo, log=http.calls)
+    own = tq.ManagedTurnOwnership(
+        task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged"
+    )
+    out = asyncio.run(
+        agent_mod._execute_task(_staged_many_row(repo), {"claude": b}, http, ownership=own)
+    )
+    assert out["success"] is True
+    assert sorted(p.name for p in (repo / "uploads").iterdir()) == ["shot.png", "spec.md"]
+    paths = [f"/files/{r['file_id']}" for r in STAGED_MANY]
+    assert http.calls == [
+        *(("GET", p) for p in paths),
+        ("INVOKE",),
+        *(("DELETE", p) for p in paths),
+    ]
+
+
+def test_PC08e_one_unavailable_file_holds_the_whole_turn(tmp_path):
+    from src.worker import agent as agent_mod
+
+    class _SecondFails(_StageHTTP):
+        def get_bytes(self, path, timeout=60):
+            self.fail = path.endswith(STAGED_MANY[1]["file_id"])
+            return super().get_bytes(path, timeout)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    b, http = _StagedBackend(repo), _SecondFails()
+    own = tq.ManagedTurnOwnership(
+        task_id="t-1", session_id="s", node_id="n", claim_token="tok", turn_uuid="u-staged"
+    )
+    out = asyncio.run(
+        agent_mod._execute_task(_staged_many_row(repo), {"claude": b}, http, ownership=own)
+    )
+    assert b.seen == [] and out["error_class"] == "managed_conflict"
+    assert STAGED_MANY[1]["file_id"] in out["errors"][0]
+    # Both staged copies survive, so the next attempt can fetch them again.
+    assert not [call for call in http.calls if call[0] == "DELETE"]
+
+
+def test_PC08f_worker_heartbeat_unlocks_multi_file_turns(tmp_path, monkeypatch):
+    """The real worker heartbeat, through the real endpoint, opens the gate."""
+    from fastapi.testclient import TestClient
+
+    import src.control.node_registry as nr_mod
+    from src.control import task_server as tsrv
+    from tests.test_turn_queue_carrier_integration import NODE, TOKEN, _ClientHTTP, _worker
+
+    mdb = db_mod.MeshDB(str(tmp_path / "mesh.db"))
+    monkeypatch.setattr(tsrv, "get_db", lambda: mdb)
+    monkeypatch.setattr(db_mod, "get_db", lambda: mdb)
+    monkeypatch.setattr(nr_mod, "_registry", nr_mod.NodeRegistry())
+    monkeypatch.setattr(tsrv, "_worker_token", lambda: TOKEN)
+    http = _ClientHTTP(TestClient(tsrv.app))
+    w = _worker(tmp_path, http)
+    w.cfg.quota_observe_enabled = False
+    assert mdb.node_accepts_staged_files(NODE) is False
+    http.post("/nodes/heartbeat", {"node_id": NODE, "live_state": w._live_state()})
+    assert mdb.node_accepts_staged_files(NODE) is True
 
 
 class _LegacyRun:

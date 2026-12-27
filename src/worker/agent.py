@@ -823,6 +823,14 @@ async def _fetch_staged_file(
     return str(dest)
 
 
+def _staged_refs(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every file staged for this task: the single ``staged_file`` and/or the
+    ``staged_files`` of a multi-file turn."""
+    metadata = payload.get("metadata") or {}
+    single = metadata.get("staged_file")
+    return [*([single] if single else []), *(metadata.get("staged_files") or [])]
+
+
 async def _delete_staged_file(staged: dict[str, Any], http: "_HTTP") -> None:
     """Best-effort removal of the controller's staged copy."""
     file_id = staged.get("file_id", "")
@@ -920,6 +928,14 @@ async def _execute_task(
             and payload["metadata"].get("staged_file") is not None
             and not isinstance(payload["metadata"]["staged_file"], dict)
         )
+        or (
+            isinstance(payload.get("metadata"), dict)
+            and payload["metadata"].get("staged_files") is not None
+            and not (
+                isinstance(payload["metadata"]["staged_files"], list)
+                and all(isinstance(ref, dict) for ref in payload["metadata"]["staged_files"])
+            )
+        )
     ):
         return {
             "success": False,
@@ -957,45 +973,46 @@ async def _execute_task(
             "error_class": "managed_unsupported",
         }
 
-    # Fetch any file staged on the controller before backend execution
-    staged = (payload.get("metadata") or {}).get("staged_file")
-    fetched: str | None = None
-    if staged and http is not None:
-        try:
-            fetched = await _fetch_staged_file(
-                staged, payload, http, delete=not managed, strict=managed
-            )
-        except StagedFileMissing:
-            # [A82 pre-cutover rework, F4] Definitively gone (404): a terminal,
-            # visible failure — a requeue could never fetch it (it would block
-            # the session's queue head forever). Nothing was invoked.
+    # Fetch every file staged on the controller before backend execution
+    staged_refs = _staged_refs(payload)
+    for staged in staged_refs:
+        fetched: str | None = None
+        if http is not None:
+            try:
+                fetched = await _fetch_staged_file(
+                    staged, payload, http, delete=not managed, strict=managed
+                )
+            except StagedFileMissing:
+                # [A82 pre-cutover rework, F4] Definitively gone (404): a terminal,
+                # visible failure — a requeue could never fetch it (it would block
+                # the session's queue head forever). Nothing was invoked.
+                return {
+                    "success": False,
+                    "output": "",
+                    "errors": [
+                        f"staged_file_missing: {str(staged.get('file_id', ''))[:64]} "
+                        "(the gateway no longer holds the attachment; re-send it)"
+                    ],
+                    "files_modified": [],
+                    "execution_time": 0.0,
+                    "timestamp": datetime.now(tz=UTC).isoformat(),
+                    "return_code": 1,
+                    "error_class": "staged_file_missing",
+                }
+        if managed and fetched is None:
+            # [A82 pre-cutover P2] Never run a managed turn without its files: a
+            # pre-submit refusal ⇒ the carrier releases the attempt NOT invoked
+            # with this visible reason (prompt kept; repeated refusals back off).
             return {
                 "success": False,
                 "output": "",
-                "errors": [
-                    f"staged_file_missing: {str(staged.get('file_id', ''))[:64]} "
-                    "(the gateway no longer holds the attachment; re-send it)"
-                ],
+                "errors": [f"staged_file_unavailable: {str(staged.get('file_id', ''))[:64]}"],
                 "files_modified": [],
                 "execution_time": 0.0,
                 "timestamp": datetime.now(tz=UTC).isoformat(),
                 "return_code": 1,
-                "error_class": "staged_file_missing",
+                "error_class": "managed_conflict",
             }
-    if managed and staged and fetched is None:
-        # [A82 pre-cutover P2] Never run a managed turn without its file: a
-        # pre-submit refusal ⇒ the carrier releases the attempt NOT invoked
-        # with this visible reason (prompt kept; repeated refusals back off).
-        return {
-            "success": False,
-            "output": "",
-            "errors": [f"staged_file_unavailable: {str(staged.get('file_id', ''))[:64]}"],
-            "files_modified": [],
-            "execution_time": 0.0,
-            "timestamp": datetime.now(tz=UTC).isoformat(),
-            "return_code": 1,
-            "error_class": "managed_conflict",
-        }
 
     # Repo inspection tasks: read-only (or commit) ops against the session's
     # repo, which lives on THIS worker. No backend needed — the gateway routes
@@ -1023,7 +1040,8 @@ async def _execute_task(
     if action == "fetch_staged_file":
         return {
             "success": True,
-            "output": f"File delivered to uploads/{(staged or {}).get('filename', '')}",
+            "output": "File delivered to "
+            + ", ".join(f"uploads/{ref.get('filename', '')}" for ref in staged_refs),
             "errors": [],
             "files_modified": [],
             "execution_time": 0.0,
@@ -1254,7 +1272,7 @@ async def _execute_task(
                 telemetry_sink=sink,
             )
             if (
-                staged
+                staged_refs
                 and http is not None
                 and getattr(raw, "error_class", "")
                 not in (
@@ -1263,7 +1281,8 @@ async def _execute_task(
                     "recovery_ambiguity",
                 )
             ):
-                await _delete_staged_file(staged, http)
+                for ref in staged_refs:
+                    await _delete_staged_file(ref, http)
         elif action == "run_oneoff":
             cwd = payload.get("metadata", {}).get("cwd", "")
             raw = await asyncio.to_thread(
@@ -3257,6 +3276,9 @@ class WorkerAgent:
             # Commit this worker process loaded; the task-server compares it
             # with its own build to surface gateway/worker version skew.
             "build_sha": build_info().git_sha,
+            # This worker fetches metadata.staged_files; the gateway refuses
+            # multi-file turns for a worker that does not say so.
+            "staged_files": True,
             "python_version": sys.version.split()[0],
         }
         from config import config

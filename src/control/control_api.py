@@ -57,6 +57,7 @@ from pydantic import (
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
 from src.control.app_metrics import RequestTimingMiddleware
+from src.control.turn_queue import MAX_TURN_ATTACHMENTS
 from src.core import observability
 
 
@@ -443,6 +444,9 @@ class InstructionBody(BaseModel):
     cwd: str | None = None
     target_files: list[str] | None = None
     upload_attachment: UploadedFileAttachment | None = None
+    upload_attachments: list[UploadedFileAttachment] | None = Field(
+        default=None, max_length=MAX_TURN_ATTACHMENTS
+    )
     # [A32] Optional Manager→worker lineage. When a Manager session dispatches a
     # worker via mcp_manager, it passes its own flow_run id (the case). Stamped
     # onto the child's flow_runs row. Absent/None on every normal Telegram/Web request.
@@ -1300,8 +1304,16 @@ def _instruction_extra_metadata(body: InstructionBody) -> dict[str, Any] | None:
     metadata: dict[str, Any] = dict(_fork_carry_meta(body.continue_inline) or {})
     if body.expected_deliverable:
         metadata["__expected_deliverable"] = body.expected_deliverable
-    if body.upload_attachment and body.upload_attachment.staged_file:
-        metadata["staged_file"] = dict(body.upload_attachment.staged_file)
+    attachments: list[UploadedFileAttachment] = [
+        *([body.upload_attachment] if body.upload_attachment else []),
+        *(body.upload_attachments or []),
+    ]
+    staged: list[dict[str, str]] = [dict(a.staged_file) for a in attachments if a.staged_file]
+    # One file keeps the original key, which every deployed worker understands.
+    if len(staged) == 1:
+        metadata["staged_file"] = staged[0]
+    elif staged:
+        metadata["staged_files"] = staged
     # None (not {}) for an empty carry-over: submit_instruction treats
     # extra_metadata=None as a byte-identical legacy boot turn, and callers
     # (e.g. tests / fork-continuity) rely on that exact distinction.
@@ -1311,6 +1323,22 @@ def _instruction_extra_metadata(body: InstructionBody) -> dict[str, Any] | None:
 def _upload_attached_instruction(instruction: str, file_path: str) -> str:
     clean_instruction: str = instruction.strip()
     return f"{clean_instruction}\n\n📎 File: `{file_path}`" if clean_instruction else ""
+
+
+def _unique_staged_name(staging_root: Path, name: str) -> str:
+    """``name``, suffixed if another staged file already holds it.
+
+    Staged files land in one ``uploads/`` directory on the worker, so two photos
+    both called ``image.jpg`` would overwrite each other. Compared case-insensitively
+    because workers also run on Windows."""
+    taken: set[str] = {p.name.casefold() for p in staging_root.glob("*/*")}
+    stem, suffix = Path(name).stem, Path(name).suffix
+    candidate: str = name
+    counter: int = 1
+    while candidate.casefold() in taken:
+        candidate = f"{stem}_{counter}{suffix}"
+        counter += 1
+    return candidate
 
 
 def _upload_error(status_code: int, reason: str, detail: str = "") -> HTTPException:
@@ -1367,7 +1395,7 @@ async def _store_session_upload(
         ".lnk",
     }
     if ext in blocked_exts:
-        raise _upload_error(400, "dangerous_extension")
+        raise _upload_error(400, "dangerous_extension", f"{ext} files are not allowed")
 
     try:
         from config import config as _cfg
@@ -1376,7 +1404,7 @@ async def _store_session_upload(
     except Exception:
         max_mb = 0
     if max_mb > 0 and len(content) > max_mb * 1024 * 1024:
-        raise _upload_error(413, "file_too_large")
+        raise _upload_error(413, "file_too_large", f"Over the {max_mb} MB limit")
 
     safe_name: str = _re.sub(r"[^\w.\-]", "_", raw_name)[:200] or "upload"
     if not safe_name.strip("._"):
@@ -1387,7 +1415,13 @@ async def _store_session_upload(
     remote_node = session_node(session)
     if remote_node is not None or enrolled:
         stage_id: str = _uuid.uuid4().hex[:16]
-        stage_dir = _upload_staging_root() / stage_id
+        staging_root = _upload_staging_root()
+        # No await between this check and the write below, so concurrent uploads
+        # cannot be given the same name.
+        safe_name = _unique_staged_name(staging_root, safe_name)
+        file_path = f"uploads/{safe_name}"
+        attached_instruction = _upload_attached_instruction(instruction or "", file_path)
+        stage_dir = staging_root / stage_id
         dest = (stage_dir / safe_name).resolve()
         try:
             dest.relative_to(stage_dir.resolve())

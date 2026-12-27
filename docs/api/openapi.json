@@ -10828,6 +10828,21 @@
               }
             ]
           },
+          "upload_attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UploadedFileAttachment"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Attachments"
+          },
           "parent_flow_run_id": {
             "anyOf": [
               {
