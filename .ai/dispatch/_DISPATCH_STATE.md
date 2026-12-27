@@ -4,11 +4,11 @@
 
 | status | job_id | created | updated | depends_on | proof | flags |
 |---|---|---|---|---|---|---|
+| active | A115_AGENT_DISCOVERY_FOR_DELEGATION | 2026-11-15 | 2026-12-27 | — | — |  |
 | active | AGENT_105_CROSS_PROCESS_TURN_SIGNAL | 2026-10-09 | 2026-11-06 | — | ✓ | STALE_50d |
-| active | AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE | 2026-11-09 | 2026-12-05 | — | — | STALE_21d |
+| active | AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE | 2026-11-09 | 2026-12-05 | — | — | STALE_22d |
 | active | AGENT_117_TELEMETRY_CONTEXT_ECONOMICS | 2026-11-17 | 2026-11-18 | — | ✓ | STALE_39d |
 | active | AGENT_118_OPENCODE_REPLY_RECOVERY | 2026-11-18 | 2026-12-12 | — | ✓ | STALE_15d |
-| ready | A115_AGENT_DISCOVERY_FOR_DELEGATION | 2026-11-15 | 2026-11-15 | — | — |  |
 | ready | AGENT_122_AUTONOMY_BASELINE | 2026-12-16 | 2026-12-16 | — | — |  |
 | ready | AGENT_127_WATCHED_JOB_DURABILITY | 2026-12-27 | 2026-12-27 | — | — |  |
 | ready | AGENT_63_QUOTA_COORDINATOR_INDEPENDENT_AUDIT | 2026-08-01 | 2026-08-03 | — | — |  |
