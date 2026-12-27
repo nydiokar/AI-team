@@ -19,6 +19,7 @@ from src.services.quota_operations import (
     execute_quota_operation,
 )
 from src.services.quota_policy_store import (
+    QUIET_OBSERVE_INTERVAL_SEC,
     PolicyConflict,
     QuotaPolicy,
     QuotaPolicyStore,
@@ -26,6 +27,7 @@ from src.services.quota_policy_store import (
 )
 from src.services.quota_provider_registry import QUOTA_PROVIDER_SPECS
 from src.services.quota_window_coordinator import (
+    _EXHAUSTED_SETTLE_SEC,
     QuotaAdapterStatus,
     QuotaWindowCoordinator,
     normalize_utc,
@@ -513,7 +515,7 @@ class QuotaScheduler:
                         op.provider,
                         op.principal_hash,
                         warm,
-                        observe_due=at + policy.observe_interval_sec,
+                        observe_due=at + self._observe_delay(conn, policy, receipt, now),
                         prewarm_due=prewarm_due,
                     )
                 else:
@@ -549,6 +551,55 @@ class QuotaScheduler:
             else:
                 self._verify(conn, op, policy, now, warm, sample, receipt)
         return context
+
+    def _observe_delay(
+        self,
+        conn: sqlite3.Connection,
+        policy: QuotaPolicy,
+        receipt: QuotaReceipt | None,
+        now: datetime,
+    ) -> float:
+        """Poll less often while nothing moves; any change or doubt keeps the policy interval."""
+        base = policy.observe_interval_sec
+        readings = receipt.evidence.snapshots if receipt and receipt.evidence else []
+        if not readings:
+            return base
+        delay = float(max(base, QUIET_OBSERVE_INTERVAL_SEC))
+        for reading in readings:
+            key = (reading.provider, reading.principal_hash, reading.bucket_id)
+            latest = self.policies.store.latest_snapshot(*key)
+            observed = normalize_utc(latest["observed_at"]) if latest else None
+            # The Codex idle proof needs closely spaced readings.
+            if latest is None or observed is None or codex_projected_reset(latest):
+                return base
+            # A precheck can run seconds before this poll; compare across a real gap.
+            previous = conn.execute(
+                """SELECT * FROM snapshots
+                   WHERE provider=? AND principal_hash=? AND bucket_id=? AND observed_at<=?
+                   ORDER BY observed_at DESC, created_at DESC LIMIT 1""",
+                (*key, utc_iso(observed - timedelta(seconds=base / 2))),
+            ).fetchone()
+            if previous is None or latest["used_percent"] is None:
+                return base
+            if any(
+                latest[field] != previous[field]
+                for field in ("used_percent", "limit_reached", "telemetry_quality")
+            ):
+                return base
+            reset, previous_reset = (
+                normalize_utc(latest["reset_at"]),
+                normalize_utc(previous["reset_at"]),
+            )
+            if reset is None or previous_reset is None:
+                if reset is not previous_reset:
+                    return base
+                continue
+            if abs(reset - previous_reset) > CODEX_RESET_TOLERANCE:
+                return base
+            until_reset = (reset - now).total_seconds()
+            if until_reset > 0:
+                delay = min(delay, until_reset + _EXHAUSTED_SETTLE_SEC)
+        return max(float(base), delay)
 
     def _codex_precheck(
         self,

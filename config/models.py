@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,16 @@ def is_advisory(backend: str) -> bool:
     return backend in _ADVISORY_BACKENDS
 
 
+@lru_cache(maxsize=256)
+def _warn_passthrough_once(backend: str, name: str) -> None:
+    """Session lists resolve a model per row, so warn once per model per process."""
+    logger.warning(
+        "event=model_unknown_passthrough backend=%s model=%r — not in catalog, using as-is",
+        backend,
+        name,
+    )
+
+
 def validate(backend: str, name: str | None) -> str | None:
     """Validate a stored/typed model name for a backend.
 
@@ -310,11 +321,7 @@ def validate(backend: str, name: str | None) -> str | None:
         return None
     # Advisory backend (opencode*): trust the caller; the worker's provider set
     # is unknown to the gateway. Pass through with a warning.
-    logger.warning(
-        "event=model_unknown_passthrough backend=%s model=%r — not in catalog, using as-is",
-        backend,
-        name,
-    )
+    _warn_passthrough_once(backend, name)
     return name
 
 

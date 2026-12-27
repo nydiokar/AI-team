@@ -1414,7 +1414,7 @@ def _window_state_for(
     )
     spec = spec_for_provider(provider)
     if spec is not None and spec.observable and not spec.local_observer:
-        # Worker observations use a fixed timer, not this process's adaptive
+        # Worker observations follow the quota policy, not this process's adaptive
         # schedule. A read must not extend the life of a vanished worker's data.
         next_observe_due_at = None
     # Threaded from the adapter at observation time (A78 §1); absent on old

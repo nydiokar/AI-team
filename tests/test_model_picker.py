@@ -122,12 +122,25 @@ def test_codex_validation_accepts_advertised_model_without_warning(monkeypatch, 
 
 
 def test_codex_validation_passes_through_when_catalog_unavailable(monkeypatch, caplog):
+    models_module._warn_passthrough_once.cache_clear()
     monkeypatch.setattr(models_module, "_CODEX_MODEL_CACHE", (1.0, []))
 
     with caplog.at_level("WARNING"):
         assert validate("codex", "gpt-future") == "gpt-future"
 
     assert "model_unknown_passthrough" in caplog.text
+
+
+def test_unknown_model_warns_once_per_model(monkeypatch, caplog):
+    models_module._warn_passthrough_once.cache_clear()
+    monkeypatch.setattr(models_module, "_CODEX_MODEL_CACHE", (1.0, []))
+
+    with caplog.at_level("WARNING"):
+        for _ in range(30):
+            assert validate("codex", "gpt-repeated") == "gpt-repeated"
+        validate("codex", "gpt-other")
+
+    assert caplog.text.count("event=model_unknown_passthrough") == 2
 
 
 def test_codex_picker_uses_only_machine_catalog(monkeypatch):
