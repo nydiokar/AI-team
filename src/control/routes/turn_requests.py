@@ -12,6 +12,7 @@ import asyncio
 import sqlite3
 import threading
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
@@ -20,6 +21,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.control import control_api as core
+from src.control.agent_capacity import CapacityRequestBody
 
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
@@ -70,6 +72,9 @@ class RecoveryAttentionItem(BaseModel):
     approved_at: str | None
     revision: int | None
     requested_decision: str | None
+    no_native_session: bool = Field(
+        description="Nothing can be verified: a decision resolves the attempt at once."
+    )
 
 
 class RecentRecoveryDecision(BaseModel):
@@ -99,11 +104,29 @@ class MeshPeerOut(BaseModel):
     updated_at: str
     held: bool
     open_turns: int
+    title: str | None
+    project: str
+    carrier_ready: bool
 
 
 class MeshPeerPage(BaseModel):
     peers: list[MeshPeerOut]
     next_cursor: str | None
+
+
+class CapacityRequestOut(BaseModel):
+    request_id: str
+    operation_id: str
+    state: str = Field(
+        description="awaiting_approval, allocating, admitted, refused, expired or failed"
+    )
+    reason: str | None
+    decided_by: str | None
+    session_id: str | None
+    turn_id: str | None
+    turn_status: str | None
+    expires_at: str
+    idempotent_replay: bool
 
 
 _RECOVERY_READ_SLOTS = threading.BoundedSemaphore(4)
@@ -113,6 +136,29 @@ _MESH_SENDER_HEADER = APIKeyHeader(
     description="Use the carrier-issued session credential as AITeamSender <capability>.",
     auto_error=False,
 )
+
+
+async def _as_mesh_sender[Result](
+    authorization: str | None, operation: Callable[[Any, str], Result]
+) -> Result:
+    """Run one bounded DB operation under a session's mesh credential."""
+    from src.control.turn_admission import run_turn_mutation_async
+    from src.control.turn_queue import BackingStoreError, InvalidCredentialError, TurnQueueError
+
+    scheme, _, capability = (authorization or "").partition(" ")
+    raw = capability.strip()
+    try:
+        if scheme.lower() != _SENDER_AUTH_SCHEME.lower() or not 0 < len(raw) <= 256:
+            raise InvalidCredentialError("a session credential is required")
+        db = core._db()
+        if db is None:
+            raise BackingStoreError("mesh database unavailable")
+        return await run_turn_mutation_async(lambda: operation(db, raw))
+    except TurnQueueError as err:
+        http = core._turn_queue_http(err)
+        if http.status_code == 401:
+            http.headers = {"WWW-Authenticate": _SENDER_AUTH_SCHEME}
+        raise http
 
 
 def build_router(
@@ -125,23 +171,61 @@ def build_router(
         after: str = Query("", max_length=256, pattern=r"^[A-Za-z0-9_.:\-]*$"),
         authorization: str | None = Security(_MESH_SENDER_HEADER),
     ) -> JSONResponse:
-        from src.control.turn_admission import run_turn_mutation_async
-        from src.control.turn_queue import BackingStoreError, InvalidCredentialError, TurnQueueError
+        def read(db: Any, capability: str) -> dict[str, Any]:
+            page = db.mesh_peers(capability, after)
+            live = db.live_managed_backends()
+            for peer in page["peers"]:
+                node = orchestrator._managed_carrier_node(SimpleNamespace(**peer))
+                peer["carrier_ready"] = peer["backend"] in live.get(node, ())
+            return page
 
-        scheme, _, capability = (authorization or "").partition(" ")
-        try:
-            if scheme.lower() != _SENDER_AUTH_SCHEME.lower():
-                raise InvalidCredentialError("mesh discovery requires a session credential")
-            db = core._db()
-            if db is None:
-                raise BackingStoreError("mesh database unavailable")
-            result = await run_turn_mutation_async(lambda: db.mesh_peers(capability.strip(), after))
-        except TurnQueueError as err:
-            http = core._turn_queue_http(err)
-            if http.status_code == 401:
-                http.headers = {"WWW-Authenticate": _SENDER_AUTH_SCHEME}
-            raise http
+        result = await _as_mesh_sender(authorization, read)
         return JSONResponse(MeshPeerPage.model_validate(result).model_dump())
+
+    @router.post(
+        "/api/agent/capacity-requests",
+        status_code=202,
+        responses={202: {"model": CapacityRequestOut, "description": "Durable receipt."}},
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": CapacityRequestBody.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def api_request_capacity(
+        request: Request,
+        authorization: str | None = Security(_MESH_SENDER_HEADER),
+    ) -> JSONResponse:
+        """An agent asks for a new agent. The gateway decides, allocates and reports;
+        the caller never creates a session. Authenticated before the body is parsed."""
+        from src.services import capacity_allocation
+
+        await _as_mesh_sender(authorization, lambda db, raw: db.capacity_requester(raw))
+        body = core._parse_json_model(
+            CapacityRequestBody, await request.body(), request.headers.get("content-type")
+        )
+        result = await _as_mesh_sender(
+            authorization,
+            lambda db, raw: capacity_allocation.request(orchestrator, db, raw, body),
+        )
+        if result["state"] == "allocating":
+            from src.control.turn_scheduler import notify_turn_queue_changed
+
+            notify_turn_queue_changed()
+        return JSONResponse(CapacityRequestOut(**result).model_dump(), status_code=202)
+
+    @router.get("/api/agent/capacity-requests", responses={200: {"model": CapacityRequestOut}})
+    async def api_capacity_request_status(
+        operation_id: str = Query(min_length=1, max_length=256),
+        authorization: str | None = Security(_MESH_SENDER_HEADER),
+    ) -> JSONResponse:
+        result = await _as_mesh_sender(
+            authorization, lambda db, raw: db.capacity_status(raw, operation_id)
+        )
+        return JSONResponse(CapacityRequestOut(**result).model_dump())
 
     @router.get(
         "/api/recovery-attention",
@@ -260,15 +344,21 @@ def build_router(
                         raise HTTPException(
                             status_code=409, detail={"reason": "native_quiescence_required"}
                         )
-                    session_id = db.request_native_resolution(
+                    session_id, outcome = db.request_native_resolution(
                         task_id, body.native_revision, body.decision, body.note
                     )
+                    held = outcome == "recovery_required"
+                    if not held:
+                        from src.control.turn_scheduler import notify_turn_queue_changed
+
+                        notify_turn_queue_changed()  # the session's queue is released
                     emit_turn_queue_changed(
-                        session_id, "recovery_required", turn_id=task_id, status="recovery_required"
+                        session_id,
+                        "recovery_required" if held else "resolved",
+                        turn_id=task_id,
+                        status=outcome,
                     )
-                    return JSONResponse(
-                        {"ok": True, "task_id": task_id, "status": "recovery_required"}
-                    )
+                    return JSONResponse({"ok": True, "task_id": task_id, "status": outcome})
                 if status == "running":
                     db.enter_recovery(task_id, token, reason=f"operator: {body.note}"[:500])
                 evidence = {

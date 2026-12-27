@@ -8,11 +8,28 @@
  * (the gated action's files aren't enumerated) → empty; `stale` is false (a live
  * pending row by definition).
  */
-import type { ApprovalRequest } from "../domain/models";
+import type { ApprovalRequest, CapacityAsk } from "../domain/models";
 import type { RawApproval } from "./rawApi";
 
 function narrowRisk(risk: string): ApprovalRequest["risk"] {
   return risk === "low" || risk === "high" ? risk : "medium";
+}
+
+function toCapacityAsk(raw: RawApproval): CapacityAsk | null {
+  if (raw.action !== "agent_capacity" || !raw.payload) return null;
+  try {
+    const ask = JSON.parse(raw.payload) as Record<string, string | null>;
+    return {
+      objective: ask.objective ?? "",
+      backend: ask.backend ?? "",
+      model: ask.model ?? "",
+      effort: ask.effort ?? null,
+      nodeId: ask.node_id ?? "",
+      repoPath: ask.repo_path ?? "",
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function toApproval(raw: RawApproval): ApprovalRequest {
@@ -28,6 +45,7 @@ export function toApproval(raw: RawApproval): ApprovalRequest {
     stale: false,
     expiresAt: raw.expires_at,
     createdAt: raw.created_at,
+    capacity: toCapacityAsk(raw),
   };
 }
 

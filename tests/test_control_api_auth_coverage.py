@@ -17,6 +17,8 @@ CUSTOM_AUTH_ROUTES = {
     ("GET", "/health"): "liveness probe",
     ("GET", "/api/events/stream"): "SSE; authenticates the token in the handler",
     ("GET", "/api/agent/peers"): "requires the caller's mesh session credential",
+    ("GET", "/api/agent/capacity-requests"): "requires the caller's mesh session credential",
+    ("POST", "/api/agent/capacity-requests"): "requires the caller's mesh session credential",
     ("POST", "/api/sessions/{session_id}/turn-requests"): "operator Bearer OR agent-sender scope",
 }
 

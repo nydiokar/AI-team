@@ -30,9 +30,11 @@ from pydantic import BaseModel, ConfigDict
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
+from src.backends.opencode_mesh import MeshToolBroker, mcp_status, server_config
 from src.backends.opencode_v2 import (
     HISTORY_LIMIT,
     OWNER_KEY,
+    SESSION_RULES,
     V2_VERSION,
     InvalidTranscript,
     NativeOutcome,
@@ -41,6 +43,7 @@ from src.backends.opencode_v2 import (
     native_outcome,
     validate_history_page,
 )
+from src.control.agent_sender import sender_base_url
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
     ensure_node_on_path,
@@ -253,6 +256,7 @@ class _ManagedTurn(BaseModel):
     kind: str = "turn"  # "turn" | "compaction"
     message_id: str = ""  # native user or compaction inbox ID
     target_model: dict[str, str] | None = None
+    target_rules: Any = None  # the native session's current permission rules
     repo_path: str = ""
     predecessor: str = ""
     phase: str = "reserved"  # reserved | submitted | held
@@ -395,6 +399,10 @@ class OpenCodeServerBackend(CodingBackend):
         # [A82 Step 4b] managed-turn bookkeeping (memory only).
         self._managed: dict[str, _ManagedTurn] = {}  # turn_uuid -> attempt
         self._armed_cancels: set[str] = set()  # cancels for not-yet-seen turns
+        self._sender_tokens: dict[str, str] = {}  # gateway sid -> mesh credential
+        self._mesh_tools = MeshToolBroker(
+            self._mesh_credential, self._server_pids, lambda: sender_base_url(os.environ)
+        )
         self._native: dict[str, tuple[str, str]] = {}  # gateway sid -> (server key, native id)
         self._refused_since: dict[str, float] = {}  # [m6] server key -> first refusal (monotonic)
         self._refused_last: dict[str, float] = {}  # [m6] server key -> latest refusal (monotonic)
@@ -514,6 +522,7 @@ class OpenCodeServerBackend(CodingBackend):
         # attempts' late watchers (their entries stay, so quiescence still
         # follows native truth until resolved / forgotten).
         with self._lock:
+            self._sender_tokens.pop(session.session_id or "", None)
             for entry in self._managed.values():
                 if entry.phase == "held" and entry.session_id == (session.session_id or ""):
                     entry.forgotten = True
@@ -545,6 +554,7 @@ class OpenCodeServerBackend(CodingBackend):
                 terminate_many_popen(procs)
             for _ in range(slot_count):
                 self._server_slots.release()
+        self._mesh_tools.stop()
 
     # ------------------------------------------------------------------
     # [A82 Step 4b] Managed (protocol-1) turn contract — OpenCode native.
@@ -554,20 +564,32 @@ class OpenCodeServerBackend(CodingBackend):
     # durable recovery record. Only a proven running attempt can be interrupted.
     # ------------------------------------------------------------------
     _MANAGED_POLL_SEC: float = 1.0
+    _MESH_READY_SEC: float = 15.0
     _MANAGED_ACK_TIMEOUT_SEC: int = 30
     _MANAGED_RECONCILE_TRIES: int = 5
     _UNREACHABLE_TERMINATE_SEC: float = 60.0  # [m6] a LIVE serve refusing connections this long
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
-        """Fail closed. OpenCode's only MCP seams are per server PROCESS
-        (``opencode.json`` / ``OPENCODE_CONFIG_CONTENT`` at launch) or per
-        directory INSTANCE (``POST /mcp``, "add MCP server to the system"); there
-        is no per-session MCP config. One ``opencode serve`` is shared by every
-        session in the repo, so provisioning one session's scoped sender token
-        would hand it to its neighbours (and a launch-time config would put the
-        raw token in the child env / on disk). Agent send is therefore not
-        available on OpenCode."""
-        return False
+        """Keep one session's mesh credential in worker memory. It never enters the
+        shared server's configuration, environment or store (``opencode_mesh``)."""
+        with self._lock:
+            if token:
+                self._sender_tokens[session_id] = token
+            else:
+                self._sender_tokens.pop(session_id, None)
+        return True
+
+    def _mesh_credential(self, native_id: str) -> str | None:
+        """Credential of the gateway session whose managed turn is running natively as
+        ``native_id``. Idle, held, finished and child sessions have none. Reads a
+        snapshot: ``_lock`` is held while another repo's server starts."""
+        for entry in tuple(self._managed.values()):
+            if entry.oc_session_id == native_id and entry.phase == "submitted":
+                return self._sender_tokens.get(entry.session_id)
+        return None
+
+    def _server_pids(self) -> set[int]:
+        return {proc.pid for proc in tuple(self._procs.values()) if proc.poll() is None}
 
     def _managed_reserve(self, entry: _ManagedTurn) -> None:
         """Register ``entry`` as THE active attempt of its session, or raise a
@@ -677,6 +699,7 @@ class OpenCodeServerBackend(CodingBackend):
                     "OpenCode session location does not match the pinned workspace"
                 )
             entry.target_model = info.get("model")
+            entry.target_rules = info.get("permissions")
             if entry.reserved_session_id:
                 self._commit_native_session_reservation(entry)
                 session.backend_session_id = oc_id
@@ -694,7 +717,11 @@ class OpenCodeServerBackend(CodingBackend):
         from src.control.turn_queue import RecoveryRequiredError
 
         agent = self._session_agent(session) or "build"
-        body: dict[str, Any] = {"title": session.session_id, "agent": agent}
+        body: dict[str, Any] = {
+            "title": session.session_id,
+            "agent": agent,
+            "permissions": SESSION_RULES,
+        }
         if not entry.reserved_session_id:
             entry.reserved_session_id = _new_native_session_id()
             try:
@@ -736,6 +763,7 @@ class OpenCodeServerBackend(CodingBackend):
                 execution_time=time.time() - start,
             )
         entry.target_model = body.get("model")
+        entry.target_rules = created.get("permissions")
         self._commit_native_session_reservation(entry)
         session.backend_session_id = oc_id
         entry.oc_session_id = oc_id
@@ -1286,6 +1314,42 @@ class OpenCodeServerBackend(CodingBackend):
                 raise OwnershipConflictError(
                     "OpenCode could not select the requested session model"
                 )
+        if entry.target_rules != SESSION_RULES:
+            # Also reaches sessions created before these rules existed.
+            _, err = self._http(
+                entry.key,
+                "PATCH",
+                self._session_route(entry.oc_session_id),
+                {"permissions": SESSION_RULES},
+                timeout=5,
+            )
+            if err:
+                raise OwnershipConflictError(
+                    "OpenCode could not isolate the session from its neighbours"
+                )
+        self._await_mesh_tools(entry)
+
+    def _await_mesh_tools(self, entry: _ManagedTurn) -> None:
+        """OpenCode connects its MCP servers in the background, and a turn submitted
+        first runs without their tools. Bounded; the turn never depends on the mesh."""
+        directory = quote(str(Path(entry.repo_path).resolve()), safe="")
+        deadline = time.monotonic() + self._MESH_READY_SEC
+        status = ""
+        while time.monotonic() < deadline and not entry.cancel_armed:
+            page, err = self._http(
+                entry.key, "GET", f"/api/mcp?location%5Bdirectory%5D={directory}", timeout=5
+            )
+            status = mcp_status(page) if not err else ""
+            if status == "connected":
+                return
+            if status not in ("", "pending"):
+                break
+            time.sleep(0.2)
+        logger.warning(
+            "event=opencode_mesh_tools_unavailable session_id=%s status=%s",
+            entry.session_id,
+            status or "unknown",
+        )
 
     def _native_checkpoint(self, entry: _ManagedTurn, *, recovery: bool = False) -> str:
         from src.control.turn_queue import OwnershipConflictError
@@ -1953,7 +2017,13 @@ class OpenCodeServerBackend(CodingBackend):
             self._authorization = "Basic " + base64.b64encode(
                 f"opencode:{password}".encode()
             ).decode("ascii")
-            env.update(XDG_DATA_HOME=str(data), OPENCODE_PASSWORD=password)
+            env.update(
+                XDG_DATA_HOME=str(data),
+                OPENCODE_PASSWORD=password,
+                OPENCODE_CONFIG_CONTENT=server_config(
+                    env.get("OPENCODE_CONFIG_CONTENT"), self._mesh_tools.start()
+                ),
+            )
             yield {"pass_fds": (fd,), "start_new_session": True}
         finally:
             os.close(fd)
@@ -2025,7 +2095,10 @@ class OpenCodeServerBackend(CodingBackend):
                     version = check.stdout.strip().removeprefix("opencode ").removeprefix("v")
                     if version != V2_VERSION:
                         self._release_server_slot_locked(key)
-                        return f"OpenCode {V2_VERSION} is required on the worker PATH."
+                        return (
+                            f"OpenCode {V2_VERSION} is required on the worker "
+                            f"PATH; found {version[:40] or 'an unreadable version'}."
+                        )
                     proc = subprocess.Popen(
                         cmd,
                         cwd=repo_path,

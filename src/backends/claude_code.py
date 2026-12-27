@@ -374,6 +374,10 @@ class ClaudeCodeBackend(CodingBackend):
         probe = getattr(self._driver, "is_session_quiescent", None)
         return bool(callable(probe) and probe(session.session_id))
 
+    def quiescence_reason(self, session: Session) -> str | None:
+        probe = getattr(self._driver, "session_busy_reason", None)
+        return (probe(session.session_id) or None) if callable(probe) else None
+
     def run_oneoff(
         self,
         cwd: str,

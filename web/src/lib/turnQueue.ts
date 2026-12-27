@@ -220,6 +220,7 @@ const BLOCKED_REASON_LABEL: Record<string, string> = {
   prepare_failed: "Could not prepare — retrying",
   operator_stop: "Stopped by operator",
   carrier_offline: "Carrier offline — waits for it to return",
+  backend_conflict: "The agent was not ready — retrying automatically",
   legacy_work_draining: "Waiting for a pre-cutover turn to finish — starts shortly after",
 };
 
@@ -237,6 +238,11 @@ export function effectsFailedLabel(count: number | null | undefined): string | n
 export function blockedReasonLabel(reason: string | null | undefined): string | null {
   const raw = (reason ?? "").trim();
   if (!raw) return null;
+  if (raw.startsWith("backend_conflict: session_not_quiescent")) {
+    if (raw.endsWith(": agent_working")) return "The agent is still working";
+    if (raw.endsWith(": background_jobs")) return "The agent's background jobs are still running";
+    return "The session is still busy";
+  }
   const key = raw.split(/[:\s]/, 1)[0];
   return BLOCKED_REASON_LABEL[key] ?? humanize(key);
 }
@@ -254,6 +260,8 @@ export const PAUSE_REASON_LABEL: Record<string, string> = {
   retry: "Paused — a retry is pending · clears automatically",
   manager_rebound: "Held — this Case moved to a new Manager session",
   carrier_offline: "Waiting — the worker node is offline",
+  agent_busy:
+    "Waiting — this session is still busy with earlier work. Your message is sent automatically when it finishes",
   backoff: "Waiting — backing off, will retry shortly",
   legacy_draining: "Waiting — a prior task is still finishing",
   lineage: "Preparing — committing Case lineage",

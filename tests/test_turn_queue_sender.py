@@ -363,7 +363,10 @@ def test_mesh_discovery_and_send_without_case(tmp_path, monkeypatch):
     headers = {"Authorization": f"AITeamSender {cap}"}
     page = w.api.get("/api/agent/peers", headers=headers)
     assert page.status_code == 200, page.text
-    assert {peer["session_id"] for peer in page.json()["peers"]} == {WRK, WRK2, MGR, OUT}
+    peers = {peer["session_id"]: peer for peer in page.json()["peers"]}
+    assert set(peers) == {WRK, WRK2, MGR, OUT}
+    assert peers[OUT]["project"] == "repo" and peers[OUT]["carrier_ready"] is True
+    assert "/tmp/repo" not in page.text and w.node not in page.text
 
     turn = _send(w, cap, OUT)
     assert turn.status_code == 202, turn.text
@@ -577,8 +580,8 @@ def test_AUTH05_claude_and_codex_mcp_provisioning_is_per_session(tmp_path, monke
     assert oa.mcp_servers[name]["type"] == "sdk" and ob.mcp_servers[name]["type"] == "sdk"
     assert oa.mcp_servers[name]["instance"] is not ob.mcp_servers[name]["instance"]
     assert name not in (oc.mcp_servers or {})
-    assert agent_sender.SENDER_TOOL_FQN in oa.allowed_tools
-    assert agent_sender.SENDER_TOOL_FQN not in oc.allowed_tools
+    assert set(agent_sender.TOOL_FQNS) <= set(oa.allowed_tools)
+    assert not set(agent_sender.TOOL_FQNS) & set(oc.allowed_tools)
     # User/project MCP settings preserved: no strict replacement, settings untouched.
     assert oa.strict_mcp_config is False and oa.setting_sources == oc.setting_sources
     # The secret is in neither the CLI env nor its argv nor the global env.
@@ -797,7 +800,8 @@ def test_AUTH06b_stdio_tool_never_falls_back_to_shared_tokens(tmp_path):
     out = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert [o["id"] for o in out] == [1, 2, 3, 4]
     tools = out[1]["result"]["tools"]
-    assert [t["name"] for t in tools] == ["send_instruction", "discover_peers"]
+    assert [t["name"] for t in tools] == [t.name for t in agent_sender.TOOLS]
+    assert "request_capacity" in {t["name"] for t in tools}
     assert set(tools[0]["inputSchema"]["required"]) == {"target_session_id", "body", "operation_id"}
     no_cap = out[2]["result"]
     assert no_cap["isError"] and "not provisioned" in no_cap["content"][0]["text"]

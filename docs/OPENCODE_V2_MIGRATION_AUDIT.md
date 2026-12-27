@@ -212,7 +212,7 @@ the Python adapter's contract tests prove drift is a recurring cost.
 | `prompt_async` returns 204; a lost ack is reconciled by polling for the message id (`:797-824`) | V1 contract | V2 returns the admitted inbox item; id reuse is a native `409`. Reconcile with native semantics. |
 | Compaction via `POST /summarize` with provider/model and pre-snapshot ids (`:869-920`) | V1 contract plus A118's known compaction gap | V2 `compact` takes `{id?, delivery?}`. A118's structural defect is independent and must be resolved by its own reviewed ownership contract. |
 | One unauthenticated server per repo dir, max 8 slots (`:1415-1489`) | V1 loopback service | V2 still permits standalone `serve`, but requires password; if the managed service is adopted instead, re-certify slot/FD/memory bounds and shared-service isolation. |
-| No per-session MCP (`:494-496`) | OpenCode config is per process/directory | Still true in V2; keep capability off. Do not leak a sender token to neighbouring sessions. |
+| No per-session MCP (`:494-496`) | OpenCode config is per process/directory | Configuration is still shared, but 2.6.7 stamps every MCP call with the native session ID. `src/backends/opencode_mesh.py` resolves that to the active managed turn and keeps the credential in worker memory. 2.6.7 also always offers built-in tools that prompt, stop, move or schedule work in any session on the server, so the adapter denies them on every session it runs. |
 | `OPENCODE_SERVER_ENABLED=false` in `.env.example` | Legacy flag | Dead since A102; remove from examples/docs when touching config. |
 
 ---
@@ -354,8 +354,12 @@ guard and the A102/A118 ownership contracts remain authoritative.
 
 ## 10. Worker cutover and rollback
 
-The existing `opencode-server` backend speaks V2 and requires OpenCode
-**2.4.2** first on the worker's actual PATH. The native worker deploy preflight
+The existing `opencode-server` backend speaks V2 and requires OpenCode **2.6.7**
+(`V2_VERSION`) first on the worker's actual PATH. On 2026-12-27 the adapter ran create,
+resume after a server restart, compact, cancel and a follow-up on it with a free model.
+An OpenCode self-update stops new OpenCode turns until the new release is verified,
+which includes checking its built-in tools for new ways to reach another session
+(`SESSION_RULES`). The native worker deploy preflight
 and authenticated readiness check both enforce the pin. The default private
 store is `opencode-data` under the carrier state directory. Set
 `OPENCODE_V2_DATA_HOME` in the worker's env file to retain an existing private
@@ -431,7 +435,7 @@ unavailable store, unknown state or pending native input keeps the turn queued.
 2. Deploy a controller with the incarnation-verifying recovery response
    before activating any V2 worker. Keep the existing worker on its current
    profile until the provider gate passes. Use a distinct canary identity,
-   disposable workspace and private XDG data directory. Confirm the actual worker's resolved binary is V2.4.2. Enqueue
+   disposable workspace and private XDG data directory. Confirm the actual worker's resolved binary is a listed release. Enqueue
    a gateway turn, verify its canonical result and native session ID, then
    drain and restart the canary. Verify that a follow-up is claimed and uses
    the same native ID after the restart. Inspect one native tool result,

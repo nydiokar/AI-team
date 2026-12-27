@@ -1739,6 +1739,170 @@
         ]
       }
     },
+    "/api/agent/capacity-requests": {
+      "post": {
+        "summary": "Request Capacity",
+        "description": "An agent asks for a new agent. The gateway decides, allocates and reports;\nthe caller never creates a session. Authenticated before the body is parsed.",
+        "operationId": "api_request_capacity_api_agent_capacity_requests_post",
+        "security": [
+          {
+            "AITeamSender": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Durable receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityRequestOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "What an agent may ask for. The model is always explicit: a backend default\nmust never decide the cost of work somebody else approves.",
+                "properties": {
+                  "operation_id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "title": "Operation Id",
+                    "type": "string"
+                  },
+                  "objective": {
+                    "minLength": 1,
+                    "title": "Objective",
+                    "type": "string"
+                  },
+                  "backend": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9\\-]+$",
+                    "title": "Backend",
+                    "type": "string"
+                  },
+                  "model": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "title": "Model",
+                    "type": "string"
+                  },
+                  "effort": {
+                    "anyOf": [
+                      {
+                        "maxLength": 32,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Effort"
+                  },
+                  "node_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Node Id"
+                  },
+                  "repo_path": {
+                    "anyOf": [
+                      {
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Repo Path"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "objective",
+                  "backend",
+                  "model"
+                ],
+                "title": "CapacityRequestBody",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      },
+      "get": {
+        "summary": "Capacity Request Status",
+        "operationId": "api_capacity_request_status_api_agent_capacity_requests_get",
+        "security": [
+          {
+            "AITeamSender": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityRequestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
     "/api/recovery-attention": {
       "get": {
         "summary": "Recovery Attention",
@@ -7433,6 +7597,33 @@
               }
             ],
             "title": "Flow Run Id"
+          },
+          "effect_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect State"
+          },
+          "effect_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect Error"
+          },
+          "effect_attempts": {
+            "type": "integer",
+            "title": "Effect Attempts",
+            "default": 0
           }
         },
         "type": "object",
@@ -7846,6 +8037,100 @@
           "heartbeats"
         ],
         "title": "CacheHeartbeatsOut"
+      },
+      "CapacityRequestOut": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "title": "Operation Id"
+          },
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "awaiting_approval, allocating, admitted, refused, expired or failed"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "turn_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Status"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "operation_id",
+          "state",
+          "reason",
+          "decided_by",
+          "session_id",
+          "turn_id",
+          "turn_status",
+          "expires_at",
+          "idempotent_replay"
+        ],
+        "title": "CapacityRequestOut"
       },
       "CaseBrief": {
         "properties": {
@@ -11366,6 +11651,25 @@
           "open_turns": {
             "type": "integer",
             "title": "Open Turns"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "project": {
+            "type": "string",
+            "title": "Project"
+          },
+          "carrier_ready": {
+            "type": "boolean",
+            "title": "Carrier Ready"
           }
         },
         "type": "object",
@@ -11377,7 +11681,10 @@
           "session_status",
           "updated_at",
           "held",
-          "open_turns"
+          "open_turns",
+          "title",
+          "project",
+          "carrier_ready"
         ],
         "title": "MeshPeerOut"
       },
@@ -13056,6 +13363,11 @@
               }
             ],
             "title": "Requested Decision"
+          },
+          "no_native_session": {
+            "type": "boolean",
+            "title": "No Native Session",
+            "description": "Nothing can be verified: a decision resolves the attempt at once."
           }
         },
         "type": "object",
@@ -13072,7 +13384,8 @@
           "observed_at",
           "approved_at",
           "revision",
-          "requested_decision"
+          "requested_decision",
+          "no_native_session"
         ],
         "title": "RecoveryAttentionItem"
       },

@@ -211,7 +211,7 @@ it("shows a durable recovery and sends a revision-bound decision only after conf
     task_id: "task-held", session_id: "session-held", backend: "opencode-server",
     status: "recovery_required", state: "attention", native_state: "quiescent", started_at: started,
     observed_at: started, approved_at: null, requested_decision: null, reason: "Checkpoint mismatch",
-    partial: "Partial response", revision: 4,
+    partial: "Partial response", revision: 4, no_native_session: false,
   };
   let resolved = false;
   const fetchRecovery = vi.fn(async (path: string, init?: RequestInit) => {
@@ -247,4 +247,35 @@ it("shows a durable recovery and sends a revision-bound decision only after conf
   await act(async () => button("Confirm failed").click());
   await vi.waitFor(() => expect(container.textContent).toContain("Dashboard operator"));
   expect(container.textContent).toContain("Late result retained");
+});
+
+
+it("lets the operator clear an attempt that never had a native session", async () => {
+  const item = {
+    task_id: "task-blank", session_id: "session-blank", backend: "opencode-server",
+    status: "recovery_required", state: "attention", native_state: "unknown", started_at: "2026-12-12T22:16:55Z",
+    observed_at: "2026-12-27T13:39:24Z", approved_at: null, requested_decision: null,
+    reason: "The original native admission checkpoint is unavailable", partial: null, revision: 8,
+    no_native_session: true,
+  };
+  let resolved = false;
+  const fetchRecovery = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith("/api/recovery-attention?")) {
+      return Response.json({ items: resolved ? [] : [item], next: null, recent: [] });
+    }
+    expect(path).toBe("/api/turn-requests/task-blank/resolve-recovery");
+    expect(JSON.parse(String(init?.body))).toMatchObject({ decision: "cancelled", native_revision: 8 });
+    resolved = true;
+    return Response.json({ ok: true, status: "cancelled", task_id: item.task_id });
+  });
+  vi.stubGlobal("fetch", fetchRecovery);
+  useAuthStore.getState().setToken("dashboard");
+  render();
+  await vi.waitFor(() => expect(container.textContent).toContain("never recorded an OpenCode session"));
+  const button = (label: string) => [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === label);
+  expect(button("Approve reconciliation")).toBeUndefined();
+  act(() => button("Resolve as cancelled")!.click());
+  expect(container.textContent).not.toContain("After a fresh quiescence check");
+  await act(async () => button("Confirm cancelled")!.click());
+  await vi.waitFor(() => expect(container.textContent).toContain("No unresolved turn recoveries"));
 });

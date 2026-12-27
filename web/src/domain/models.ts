@@ -196,6 +196,17 @@ export interface ApprovalRequest {
   stale: boolean;
   expiresAt: string | null;
   createdAt: string;
+  /** What an agent is asking for when `action` is a request for a new session. */
+  capacity: CapacityAsk | null;
+}
+
+export interface CapacityAsk {
+  objective: string;
+  backend: string;
+  model: string;
+  effort: string | null;
+  nodeId: string;
+  repoPath: string;
 }
 
 // ── Artifact ─ 🟡 PARTIAL (gap-doc §2/§6) ──────────────────────────────────

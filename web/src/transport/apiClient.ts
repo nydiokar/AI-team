@@ -251,6 +251,7 @@ export interface RecoveryAttentionItem {
   approved_at: string | null;
   revision: number | null;
   requested_decision: string | null;
+  no_native_session: boolean;
 }
 
 export interface RecoveryAttentionPage {
