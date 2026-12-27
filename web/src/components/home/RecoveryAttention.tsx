@@ -81,19 +81,21 @@ export function RecoveryAttention() {
               ? `Resolution as ${item.requested_decision} is pending a fresh quiescence check.`
               : item.approved_at ? "Reconciliation approved." : "Automatic observation pending."}</p>}
             {item.state === "attention" && item.revision !== null && <>
-              <p>Reconciliation checks the original attempt for a result or evidence that it has stopped.</p>
+              <p>{item.no_native_session
+                ? "This attempt never recorded an OpenCode session, so checking it again cannot find a result. Resolve it to clear it from this list."
+                : "Reconciliation checks the original attempt for a result or evidence that it has stopped."}</p>
               <div className="flex flex-wrap gap-2">
-                <button className={button} disabled={!actionable} onClick={() => action.mutate({ item, decision: "retrieve" })}>
+                {!item.no_native_session && <button className={button} disabled={!actionable} onClick={() => action.mutate({ item, decision: "retrieve" })}>
                   Approve reconciliation
-                </button>
-                {item.native_state === "quiescent" && <>
+                </button>}
+                {(item.native_state === "quiescent" || item.no_native_session) && <>
                   <button className={button} disabled={!actionable} onClick={() => setConfirmation({ item, decision: "failed" })}>Resolve as failed</button>
                   <button className={button} disabled={!actionable} onClick={() => setConfirmation({ item, decision: "cancelled" })}>Resolve as cancelled</button>
                 </>}
               </div>
             </>}
             {confirmation?.item.task_id === item.task_id && <div className="space-y-2 rounded-lg border border-warn/30 p-2" role="group" aria-label="Confirm resolution">
-              <p>After a fresh quiescence check, record this attempt as {confirmation.decision} with an unattributed outcome and release the session for new messages. Partial evidence stays available.</p>
+              <p>{item.no_native_session ? "Record" : "After a fresh quiescence check, record"} this attempt as {confirmation.decision} with an unattributed outcome and release the session for new messages. Partial evidence stays available.</p>
               <div className="flex flex-wrap gap-2">
                 <button className={button} onClick={() => setConfirmation(null)}>Keep in inbox</button>
                 <button className={button} disabled={!actionable || item.revision !== confirmation.item.revision}
