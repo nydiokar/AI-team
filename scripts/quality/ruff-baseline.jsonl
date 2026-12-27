@@ -282,7 +282,6 @@
 ["src/backends/claude_driver.py", "BLE001", "Do not catch blind exception: `Exception`", "af7af263f110845533798a9e03b3e56f732a5917520c0653ac2888527eff9da9"]
 ["src/backends/claude_driver.py", "BLE001", "Do not catch blind exception: `Exception`", "c2bb549a6da73a259376d74b858caa5b5b8f77713ff044bad20beefeeb76b53c"]
 ["src/backends/claude_driver.py", "BLE001", "Do not catch blind exception: `Exception`", "d5d0807479f0163d3b94482293a2d8f17842e3123a4b6836cda98e01e1f5aeff"]
-["src/backends/claude_driver.py", "BLE001", "Do not catch blind exception: `Exception`", "e6ee79d2082af0fb4ba7ab7398db3575b34e60b896f2cb990f86ff2ed234488e"]
 ["src/backends/claude_driver.py", "BLE001", "Do not catch blind exception: `Exception`", "f28cd5ea8f83361270d8a90c96c353a5d1de21b30891342f9cca232fbea33f40"]
 ["src/backends/claude_driver.py", "S110", "`try`-`except`-`pass` detected, consider logging the exception", "516ce41e01bd273ac5d074e489b28fceb587c8cd917498617c26ae194a2ad35f"]
 ["src/backends/claude_driver.py", "S110", "`try`-`except`-`pass` detected, consider logging the exception", "516ce41e01bd273ac5d074e489b28fceb587c8cd917498617c26ae194a2ad35f"]

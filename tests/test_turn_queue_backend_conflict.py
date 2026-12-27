@@ -249,6 +249,23 @@ def test_m2_backoff_grows_across_reactivation_for_the_same_reason_and_resets_on_
     assert row["blocked_attempts"] == 0 and row["blocked_reason"] is None
 
 
+def test_a_busy_session_is_rechecked_within_15_seconds(db, tmp_path, monkeypatch):
+    """A session still running native work frees up without notice, so the waiting
+    message must not sit out the generic 300 s backoff after the agent finishes."""
+    monkeypatch.setattr(agent_mod, "_execute_task", _FakeBackend())
+    w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
+    w._backends = {"claude": _Busy("agent_working")}
+    _seed_turn(db, "t-c", "sess-c")
+    for _ in range(3):
+        _run_one(w, "t-c")
+    for _ in range(8):  # well past where 3 s * 2^n exceeds the cap
+        _reactivate(db, "t-c")
+        _run_one(w, "t-c")
+    row = _row(db, "t-c")
+    assert row["status"] == "queued" and row["blocked_attempts"] == 11
+    assert 0 < _backoff_sec(row) <= 15.0
+
+
 def test_m2_a_different_refusal_reason_restarts_the_count(db, tmp_path, monkeypatch):
     monkeypatch.setattr(agent_mod, "_execute_task", _Conflict())
     w = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))

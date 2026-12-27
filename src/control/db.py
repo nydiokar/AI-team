@@ -5900,7 +5900,12 @@ class MeshDB:
             if (flags["blocked_until"] and str(flags["blocked_until"]) > ts) or (
                 flags["not_before"] and str(flags["not_before"]) > ts
             ):
-                return {"blocked": True, "pause_reason": "backoff", "resume_case_id": None}
+                busy = _conflict_class(reason) == _SESSION_BUSY_CONFLICT
+                return {
+                    "blocked": True,
+                    "pause_reason": "agent_busy" if busy else "backoff",
+                    "resume_case_id": None,
+                }
             if flags["lineage_state"] == "pending":
                 return {"blocked": True, "pause_reason": "lineage", "resume_case_id": None}
             return dict(empty)
@@ -16970,6 +16975,12 @@ def _apply_turn_block(
 # retried at once before it backs off in `queued`.
 _BACKEND_CONFLICT_BACKOFF_AFTER = 3
 
+# A session still running native work (an agent continuing on its own, or its
+# background jobs) frees up without notice: re-check at most every 15 s so the
+# waiting message starts soon after, not after the generic 300 s cap.
+_SESSION_BUSY_CONFLICT = "backend_conflict: session_not_quiescent"
+_SESSION_BUSY_BACKOFF_CAP_SEC = 15.0
+
 
 def _apply_backend_conflict(
     conn: sqlite3.Connection, task_id: str, reason: str, previous: sqlite3.Row | None = None
@@ -17009,7 +17020,10 @@ def _apply_backend_conflict(
         "updated_at = ? WHERE id = ? AND queue_protocol = 1 AND status = 'pending'",
         (attempts - 1, _now(), task_id),
     )
-    _apply_turn_block(conn, task_id, bounded)
+    busy = _conflict_class(bounded) == _SESSION_BUSY_CONFLICT
+    _apply_turn_block(
+        conn, task_id, bounded, cap_sec=_SESSION_BUSY_BACKOFF_CAP_SEC if busy else None
+    )
 
 
 def _conflict_class(blocked_reason: str | None) -> str:

@@ -104,7 +104,11 @@ export function TurnQueuePanel({
   // [A101] `blocked`/`pause_reason` also surface the gate holds the overlay used
   // to hide (quota, transient, retry, rebind, carrier, backoff, legacy, lineage),
   // so a waiting message is never "N waiting" with no reason.
-  const held = page.paused || page.hold != null || Boolean(page.blocked);
+  const operatorHeld = page.paused || page.hold != null;
+  const held = operatorHeld || Boolean(page.blocked);
+  // Resume only releases an operator pause/stop; every other hold clears itself
+  // (or has its own decision), so promising "until you resume" there is wrong.
+  const agentBusy = !operatorHeld && page.pause_reason === "agent_busy";
   const holdReason =
     page.hold != null ? blockedReasonLabel(page.hold) : pauseReasonLabel(page.pause_reason);
   const effectsFailed = effectsFailedLabel(page.effects_failed);
@@ -259,7 +263,7 @@ export function TurnQueuePanel({
 
   const toggleQueue = () =>
     void run(() =>
-      held
+      operatorHeld
         ? api.resumeTurnRequests(token, sessionId)
         : api.pauseTurnRequests(token, sessionId),
     );
@@ -300,7 +304,7 @@ export function TurnQueuePanel({
         )}
         {held && (needsAttention || waitingCount > 0) && (
           <span className="ml-auto flex shrink-0 items-center gap-1 text-warn">
-            <Pause className="size-3" /> Paused
+            {!agentBusy && <Pause className="size-3" />} {agentBusy ? "Agent busy" : "Paused"}
           </span>
         )}
       </button>
@@ -332,23 +336,24 @@ export function TurnQueuePanel({
             type="button"
             disabled={busy}
             onClick={toggleQueue}
-            aria-pressed={held}
+            aria-pressed={operatorHeld}
             className={cn(
               "ml-auto flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] disabled:opacity-50",
-              held
+              operatorHeld
                 ? "border-warn/40 bg-warn/10 text-warn hover:bg-warn/15"
                 : "border-hairline text-ink-soft hover:bg-surface-2",
             )}
           >
-            {held ? <Play className="size-3" /> : <Pause className="size-3" />}
-            {held ? "Resume" : "Pause"}
+            {operatorHeld ? <Play className="size-3" /> : <Pause className="size-3" />}
+            {operatorHeld ? "Resume" : "Pause"}
           </button>
         )}
       </div>
 
       {held && (
         <p className="px-3 pb-1.5 text-[11px] text-warn" title={page.hold ?? undefined}>
-          {holdReason ? `${holdReason} — ` : "Queue paused — "}nothing new starts until you resume.
+          {holdReason ?? "Queue paused"}
+          {operatorHeld ? " — nothing new starts until you resume." : "."}
         </p>
       )}
 
