@@ -5039,7 +5039,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         db = get_db()
         if db is None:
             return
+        # A flip seen now happened after the previous scan began, so that start
+        # bounds which sessions this restart lost.
+        scan_started = now_iso()
+        since = getattr(self, "_last_restart_scan_at", scan_started)
         rows = await asyncio.to_thread(db.list_nodes)
+        self._last_restart_scan_at = scan_started
         seen = getattr(self, "_seen_incarnations", None)
         if seen is None:
             seen = {}
@@ -5055,7 +5060,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 continue  # first sighting (baseline) or unchanged
             # Incarnation flipped since we last looked ⇒ the worker/node restarted.
             try:
-                lost = await asyncio.to_thread(db.count_lost_sessions_for_node, node_id)
+                lost = await asyncio.to_thread(db.count_sessions_lost_since, node_id, since)
             except Exception:
                 lost = 0
             logger.warning(

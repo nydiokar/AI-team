@@ -663,10 +663,13 @@ class NotificationService:
         emit_event("node_restart_notification", session_id=None)
 
         title = f"🔄 Worker restarted — {node_id}"
-        body = (
-            f"[{node_id}] restarted; {lost_sessions} session(s) marked lost and being "
-            f"re-established (fresh fork / respawn)."
+        impact = (
+            f"{lost_sessions} idle Claude session(s) lost their agent process. Nothing is "
+            f"respawned now; each starts a new process on its next message or wake."
+            if lost_sessions
+            else "No idle Claude session lost its agent process."
         )
+        body = f"[{node_id}] restarted. {impact}"
         self._maybe_push_restart(node_id=node_id, title=title, body=body)
 
         tg = self._telegram
@@ -681,10 +684,8 @@ class NotificationService:
         if target and tg:
             text = (
                 f"🔄 *Worker restarted* — `{node_id}`\n"
-                f"{lost_sessions} session(s) marked lost; the harness is re-establishing "
-                f"them automatically (A98 fresh-fork / respawn).\n"
-                f"Incarnation `{(old_incarnation or '?')[:8]}` → `{(new_incarnation or '?')[:8]}`.\n\n"
-                f"Watch recovery in the Web UI → /sessions"
+                f"{impact}\n"
+                f"Incarnation `{(old_incarnation or '?')[:8]}` → `{(new_incarnation or '?')[:8]}`."
             )
             try:
                 await tg.notify_completion(

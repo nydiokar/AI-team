@@ -53,7 +53,7 @@ def _orch(notifier):
 def _patch_nodes(monkeypatch, nodes, lost=2):
     db = types.SimpleNamespace(
         list_nodes=lambda status=None: nodes,
-        count_lost_sessions_for_node=lambda nid: lost,
+        count_sessions_lost_since=lambda nid, since: lost,
     )
     monkeypatch.setattr("src.control.db.get_db", lambda: db)
 
@@ -81,6 +81,74 @@ async def test_o5_incarnation_flip_notifies_once(monkeypatch):
     assert n.calls[0]["lost_sessions"] == 2
     assert n.calls[0]["old_incarnation"] == "inc1"
     assert n.calls[0]["new_incarnation"] == "inc2"
+
+
+@pytest.mark.asyncio
+async def test_o5_counts_only_sessions_lost_by_this_restart(monkeypatch, tmp_path):
+    """The page reports this restart, not every row still flagged from older ones:
+    `lost` clears only on a session's next turn, and closing leaves it in place."""
+    from src.control.db import MeshDB
+    from src.core.interfaces import Session
+
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
+
+    def add(session_id, status, driver_status):
+        db.upsert_session(
+            Session(
+                session_id=session_id,
+                backend="claude",
+                repo_path="/tmp/repo",
+                status=status,
+                created_at="2026-12-01T00:00:00+00:00",
+                updated_at="2026-12-01T00:00:00+00:00",
+                machine_id="Horse",
+                driver_type="sdk",
+                driver_status=driver_status,
+            )
+        )
+
+    def register(incarnation):
+        db.upsert_node("Horse", "127.0.0.1", 9001, ["claude"], 2, incarnation_id=incarnation)
+
+    add("old-closed", SessionStatus.CLOSED, "lost")
+    add("old-dormant", SessionStatus.AWAITING_INPUT, "lost")
+    add("open-live", SessionStatus.AWAITING_INPUT, "live")
+    register("inc1")
+    n = _Notifier()
+    o = _orch(n)
+    await o._detect_node_restarts_once()  # baseline
+
+    register("inc2")
+    assert db.mark_driver_sessions_lost_for_node("Horse") == 1
+    await o._detect_node_restarts_once()
+    register("inc3")  # a second restart with nothing live left to lose
+    assert db.mark_driver_sessions_lost_for_node("Horse") == 0
+    await o._detect_node_restarts_once()
+
+    assert [c["lost_sessions"] for c in n.calls] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [0, 3])
+async def test_o5_notice_does_not_claim_a_mass_respawn(monkeypatch, lost):
+    from src.services.notification_service import NotificationService
+
+    sent = []
+
+    class _Telegram:
+        async def notify_completion(self, task_id, text, **kw):
+            sent.append(text)
+
+    svc = NotificationService(types.SimpleNamespace(telegram_interface=_Telegram()))
+    pushed = []
+    monkeypatch.setattr(svc, "_maybe_push_restart", lambda **kw: pushed.append(kw["body"]))
+    await svc.notify_restart(node_id="Horse", lost_sessions=lost, chat_id=1)
+
+    for text in (sent[0], pushed[0]):
+        assert "re-establish" not in text
+        assert ("No idle Claude session lost" in text) is (lost == 0)
+        assert ("3 idle Claude session(s)" in text) is (lost == 3)
 
 
 # ----------------------------- O7 --------------------------------------------
