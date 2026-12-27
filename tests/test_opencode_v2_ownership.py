@@ -455,3 +455,37 @@ def test_private_writer_does_not_override_competing_managed_admission() -> None:
             predecessor="",
             private_writer=True,
         )
+
+
+def _after_checkpoint(*between: dict) -> str:
+    idle = {"id": "msg_idle", "type": "idle", "outcome": "succeeded"}
+    answer = {"id": "msg_answer", "type": "assistant", "finish": "stop"}
+    return native_outcome(
+        {"data": [idle, answer, user(), *between, user("msg_old")], "cursor": {}},
+        "msg_owner",
+        "turn",
+        compaction=False,
+        predecessor="msg_old",
+    ).state
+
+
+def test_an_instruction_notice_before_the_input_is_not_foreign() -> None:
+    # Observed on 2.6.7 when a session's tools changed between two turns.
+    notice = {
+        "id": "msg_notice",
+        "type": "system",
+        "text": "Code Mode catalog updated.",
+        "metadata": {"notice": "instructions", "instructionSources": ["core/codemode"]},
+    }
+    assert _after_checkpoint(notice) == "completed"
+    assert _after_checkpoint({**notice, "id": "msg_2"}, notice) == "completed"
+    for foreign in (
+        {**notice, "id": "msg_foreign", "type": "synthetic"},
+        {**notice, "id": "msg_foreign", "metadata": {}},
+        {**notice, "id": "msg_foreign", "metadata": {"notice": "instructions", OWNER_KEY: "other"}},
+        {"id": "msg_foreign", "type": "user"},
+    ):
+        with pytest.raises(InvalidTranscript, match="admission checkpoint"):
+            _after_checkpoint(foreign)
+        with pytest.raises(InvalidTranscript, match="admission checkpoint"):
+            _after_checkpoint(notice, foreign)

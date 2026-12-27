@@ -18,7 +18,9 @@ import pytest
 
 from src.backends import opencode_mesh
 from src.backends.opencode import OpenCodeServerBackend, _ManagedTurn
+from src.backends.opencode_v2 import SESSION_RULES
 from src.control import agent_sender
+from src.control.turn_queue import OwnershipConflictError
 from src.core.interfaces import Session, SessionStatus
 from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401 — autouse guard
 from tests.test_turn_queue_sender import OUT, SOLO, WRK, _agent_rows, _cap, _mk_world
@@ -251,3 +253,75 @@ def test_the_endpoint_survives_a_server_restart(backend, calls):
     backend.provision_sender_capability("gw-1", "cred-1")
     _run(backend, "gw-1", "ses_1")
     assert _tool(backend._mesh_tools.start(), "ses_1", "discover_peers", {})[0]
+
+
+# OpenCode 2.6.7 offers every session built-in tools that act on any other one. ------ #
+
+
+class _Native:
+    """The native routes a turn's preparation uses, with scripted MCP statuses."""
+
+    def __init__(self, statuses: list[str], patch_error: str | None = None) -> None:
+        self.statuses, self.patch_error = statuses, patch_error
+        self.patched: list[Any] = []
+
+    def __call__(self, _key: str, method: str, path: str, body: Any = None, **_: Any) -> Any:
+        if method == "PATCH":
+            self.patched.append((path, body))
+            return ({}, self.patch_error)
+        if path.startswith("/api/mcp?"):
+            status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+            servers = [{"name": "jobs", "status": {"status": "connected"}}]
+            servers.append({"name": "ai_team_sender", "status": {"status": status}})
+            return ({"data": servers}, None)
+        assert path.endswith("/inbox")
+        return ({"data": []}, None)
+
+
+def _prepare(backend: Any, native: _Native, monkeypatch: Any, rules: Any = None) -> None:
+    monkeypatch.setattr(backend, "_http", native)
+    monkeypatch.setattr(backend, "_MESH_READY_SEC", 1.0)
+    entry = _run(backend, SOLO, "ses_a", "reserved")
+    entry.repo_path, entry.target_rules = "/repo", rules
+    session = Session(
+        session_id=SOLO,
+        backend="opencode-server",
+        repo_path="/repo",
+        status=SessionStatus.IDLE,
+        created_at="",
+        updated_at="",
+    )
+    monkeypatch.setattr(backend, "_native_model", lambda _s: None)
+    backend._prepare_native_turn(entry, session)
+
+
+def test_no_turn_runs_with_tools_that_reach_a_neighbour(backend, monkeypatch):
+    denied = {r["action"] for r in SESSION_RULES if r["effect"] == "deny"}
+    assert {"opencode_session_prompt", "automation_update", "opencode_session_create"} <= denied
+
+    native = _Native(["connected"])
+    _prepare(backend, native, monkeypatch)  # also a session older than the rules
+    assert native.patched == [("/api/session/ses_a", {"permissions": SESSION_RULES})]
+
+    native = _Native(["connected"])
+    _prepare(backend, native, monkeypatch, rules=SESSION_RULES)
+    assert native.patched == []
+
+    with pytest.raises(OwnershipConflictError):  # never run without them
+        _prepare(backend, _Native(["connected"], "HTTP 500 x"), monkeypatch)
+
+
+def test_a_turn_waits_for_its_mesh_tools_but_never_depends_on_them(backend, monkeypatch):
+    native = _Native(["pending", "pending", "connected"])
+    _prepare(backend, native, monkeypatch, rules=SESSION_RULES)
+    assert native.statuses == ["connected"]
+    _prepare(backend, _Native(["failed"]), monkeypatch, rules=SESSION_RULES)
+    _prepare(backend, _Native(["pending"]), monkeypatch, rules=SESSION_RULES)  # times out
+
+
+def test_mesh_tools_answer_while_another_server_is_starting(backend, calls):
+    backend.provision_sender_capability(SOLO, "cred")
+    _run(backend, SOLO, "ses_a")
+    url = backend._mesh_tools.start()
+    with backend._lock:  # held for a whole server start
+        assert _tool(url, "ses_a", "discover_peers", {})[0]
