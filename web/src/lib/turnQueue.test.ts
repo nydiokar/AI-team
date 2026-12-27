@@ -71,6 +71,7 @@ describe("[A101] pauseReasonLabel — projected hold reasons get human copy", ()
     expect(pauseReasonLabel("manager_rebound")).toContain("new Manager");
     expect(pauseReasonLabel("carrier_offline")).toContain("offline");
     expect(pauseReasonLabel("backoff")).toContain("backing off");
+    expect(pauseReasonLabel("agent_busy")).toContain("sent automatically");
     expect(pauseReasonLabel("legacy_draining")).toContain("finishing");
     expect(pauseReasonLabel("lineage")).toContain("lineage");
     expect(pauseReasonLabel("operator_pause")).toBe("Queue paused");
@@ -111,6 +112,14 @@ describe("UI01 queue card labels — same id moves Waiting → Starting → Work
     );
     expect(blockedReasonLabel(null)).toBeNull();
     expect(blockedReasonLabel("weird_reason: x")).toBe("Weird reason");
+    expect(blockedReasonLabel("backend_conflict: session_not_quiescent: agent_working")).toBe(
+      "The agent is still working",
+    );
+    expect(blockedReasonLabel("backend_conflict: session_not_quiescent: background_jobs")).toContain(
+      "background jobs",
+    );
+    expect(blockedReasonLabel("backend_conflict: session_not_quiescent")).toBe("The session is still busy");
+    expect(blockedReasonLabel("backend_conflict: other")).toContain("retrying automatically");
   });
 
   // [A99 D5] Sender identity is required and must never be a bare

@@ -398,6 +398,10 @@ def test_SDK03_held_native_background_task_retains_ownership():
             "session reported quiescent while a background task is still running "
             "— held native work must retain ownership"
         )
+        assert sess.busy_reason() == "background_jobs"
+        _emit_autonomous(sess, fake, _assistant("Continuing on my own."))
+        time.sleep(0.2)
+        assert sess.busy_reason() == "agent_working"
     finally:
         sess.close()
 
@@ -476,6 +480,7 @@ def test_SDK04c_quiescence_requires_all_three_signals():
         assert oracle() is True, (
             "oracle failed to recognise genuine quiescence when all three signals hold"
         )
+        assert sess.busy_reason() == ""
     finally:
         sess.close()
 

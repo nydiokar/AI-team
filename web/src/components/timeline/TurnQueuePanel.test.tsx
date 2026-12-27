@@ -294,6 +294,24 @@ describe("TurnQueuePanel — pause (D9), recovery incl. requeue (F1), errors", (
     expect(container.textContent).toContain("daily quota reached");
   });
 
+  it("a message waiting on a busy agent says it sends itself and offers no Resume", async () => {
+    render(
+      <TurnQueuePanel
+        sessionId="s1"
+        page={page(
+          [summary("t1", { blocked_reason: "backend_conflict: session_not_quiescent: agent_working" })],
+          { blocked: true, pause_reason: "agent_busy" },
+        )}
+        ownedIds={owned("t1")}
+      />,
+    );
+    expect(button("Show turn queue").textContent).not.toContain("Paused");
+    await expand();
+    expect(container.textContent).toContain("sent automatically");
+    expect(container.textContent).not.toContain("until you resume");
+    expect(button("Pause")).toBeTruthy();
+  });
+
   it("[A101] a transient hold is labelled as auto-retrying", async () => {
     render(
       <TurnQueuePanel

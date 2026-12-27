@@ -173,6 +173,20 @@ def test_backoff_blocked_until(tmp_path: Any) -> None:
     assert tid not in _head_ids(db)
 
 
+def test_backoff_on_a_busy_agent_is_reported_as_agent_busy(tmp_path: Any) -> None:
+    db = _db(tmp_path)
+    tid = _enqueue(db, flow_run_id=CASE)
+    with db._write() as conn:
+        conn.execute(
+            "UPDATE mesh_tasks SET blocked_until = '2099-01-01T00:00:00+00:00', "
+            "blocked_reason = 'backend_conflict: session_not_quiescent: agent_working' "
+            "WHERE id = ?",
+            (tid,),
+        )
+    assert _state(db) == {"blocked": True, "pause_reason": "agent_busy", "resume_case_id": None}
+    assert tid not in _head_ids(db)
+
+
 # --------------------------------------------------------------------------- #
 # 7. Legacy work draining — a still-live protocol-0 EXECUTION row owns the
 #    session process; no managed turn starts beside it.

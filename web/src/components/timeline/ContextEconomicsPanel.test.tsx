@@ -1,8 +1,13 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionContextEconomics } from "../../domain/models";
 import { ContextEconomicsPanel } from "./ContextEconomicsPanel";
 import { contextTokens } from "./SessionTurns";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const base: SessionContextEconomics = {
   recommendation: "unavailable", threshold: .8, coldWriteUsd: null, warmReadUsd: null,
@@ -74,4 +79,21 @@ it("preserves unknown recovery buckets and provider-specific input semantics", (
   expect(html).toContain("Input 100");
   expect(html).toContain("cache read -, cache write -, output -");
   expect(html).not.toContain("Uncached input");
+});
+
+it("leads with a plain summary, and a dismissed entry stays hidden until new evidence arrives", () => {
+  const row = { taskId: "c1", status: "completed", reclaimedTokens: 326000, reclaimedRatio: .88,
+    avoidedReadUsdPerRequest: .1631, observedCompactionUsd: null, breakEvenWarmRequests: null };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const show = (rows: typeof row[]) =>
+    act(() => root.render(<ContextEconomicsPanel economics={{ ...base, compactions: rows }} />));
+  show([row]);
+  expect(container.querySelector("summary")?.textContent).toContain("no action needed");
+  act(() => container.querySelector<HTMLButtonElement>("button[aria-label='Dismiss context history']")!.click());
+  expect(container.querySelector("details")).toBeNull();
+  show([row, { ...row, taskId: "c2" }]);
+  expect(container.textContent).toContain("Compaction c2");
+  expect(container.textContent).not.toContain("Compaction c1");
+  act(() => root.unmount());
 });

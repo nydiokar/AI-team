@@ -1671,26 +1671,29 @@ class _SDKSession:
         a running background task (SDK04a), or a task-finished notification with a
         continuation still streaming (SDK04b), are both non-quiescent. Reads a
         snapshot; any race can only report MORE conservatively (still busy)."""
+        return not self.busy_reason()
+
+    def busy_reason(self) -> str:
+        """ "" iff quiescent (:meth:`is_quiescent`), else the short,
+        operator-visible reason the session is not."""
         try:
             from claude_agent_sdk import TERMINAL_TASK_STATUSES
-        except Exception:  # pragma: no cover
+        except ImportError:  # pragma: no cover
             TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "killed", "stopped"})
         if self._pending:
-            return False
+            return "turn_running"
         if self._reader_ended:
             # [A82 Stage 3 rework 6] The CLI exited (clean EOF or error): no
             # native work can be in flight — only an un-handed-off late reply.
-            return not self._late_handoffs
-        if not self._last_query_terminal:
-            return False
-        if self._assistant_in_flight:
-            return False
+            return "late_reply_delivery_pending" if self._late_handoffs else ""
+        if not self._last_query_terminal or self._assistant_in_flight:
+            return "agent_working"
         if self._late_handoffs:
-            return False
+            return "late_reply_delivery_pending"
         for status in list(self._bg_task_status.values()):
             if status not in TERMINAL_TASK_STATUSES:
-                return False
-        return True
+                return "background_jobs"
+        return ""
 
     def send(
         self,
@@ -2410,6 +2413,12 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         # A session whose CLI exited (reader ended) reports quiescent itself,
         # unless a late reply is still being handed off.
         return sdk_sess.is_quiescent()
+
+    def session_busy_reason(self, session_id: str) -> str:
+        """Why :meth:`is_session_quiescent` is False, or "" when it is not."""
+        with self._lock:
+            sdk_sess = self._sessions.get(session_id)
+        return "" if sdk_sess is None or sdk_sess._closed else sdk_sess.busy_reason()
 
     def _run_turn(
         self,

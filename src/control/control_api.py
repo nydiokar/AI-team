@@ -559,7 +559,8 @@ class TurnRequestPageOut(BaseModel):
     # it carries NO new behaviour; it only lets the session window surface the
     # hold reason + the (unchanged) resume decision co-located with the composer.
     # ``pause_reason`` ∈ {operator_hold, operator_pause, quota, transient, retry,
-    # manager_rebound, carrier_offline, backoff, legacy_draining, lineage}.
+    # manager_rebound, carrier_offline, agent_busy, backoff, legacy_draining,
+    # lineage}.
     blocked: bool = False
     pause_reason: str | None = None
     resume_case_id: str | None = None
