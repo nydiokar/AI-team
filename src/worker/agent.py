@@ -49,6 +49,7 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 _REGISTRATION_TIMEOUT_SECONDS = 30
 _REGISTRATION_RETRY_MAX_SECONDS = 30.0
 _MODEL_CAPABILITIES_REFRESH_SECONDS = 24 * 60 * 60
+QUOTA_ACK_SUMMARY_SEC = 60 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -1595,6 +1596,8 @@ class WorkerAgent:
         from src.worker.managed_result_spool import MAX_CONCURRENT_DELIVERIES
 
         self._result_delivery_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DELIVERIES)
+        self._quota_acks = 0
+        self._quota_acks_since = time.monotonic()
         self._delivering: set = set()
         # Envelopes the server refused whose dead-letter move failed: skipped by
         # replay (never re-POSTed forever).
@@ -2254,6 +2257,19 @@ class WorkerAgent:
         logger.warning("event=managed_turn_recovery_required task_id=%s", task_id)
         return True
 
+    def _note_quota_receipt_acked(self) -> None:
+        """Quota polls run all day: report them as one hourly count, not a line each."""
+        self._quota_acks += 1
+        elapsed = time.monotonic() - self._quota_acks_since
+        if elapsed >= QUOTA_ACK_SUMMARY_SEC:
+            logger.info(
+                "event=quota_receipts_acked count=%d minutes=%d",
+                self._quota_acks,
+                elapsed // 60,
+            )
+            self._quota_acks = 0
+            self._quota_acks_since = time.monotonic()
+
     async def _post_managed_result_once(
         self, task_id: str, claim_token: str, envelope: dict[str, Any]
     ) -> bool:
@@ -2295,7 +2311,10 @@ class WorkerAgent:
                 )
                 return False
         if self._prune_result_spool_on_receipt(task_id, claim_token, receipt):
-            logger.info("event=managed_result_acked task_id=%s", task_id)
+            if quota:
+                self._note_quota_receipt_acked()
+            else:
+                logger.info("event=managed_result_acked task_id=%s", task_id)
             return True
         logger.warning(
             "event=managed_result_unacked task_id=%s — receipt did not match "

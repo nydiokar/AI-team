@@ -248,7 +248,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 |------|----------|---------|---------|-----------|
 | `QUOTA_COORDINATOR_ENABLED` | ✅ YES | false | Starts the shared quota scheduler and enables its policy API. Each provider has independent observation and prewarming switches. | `orchestrator.py`, `quota_scheduler.py` |
 | `QUOTA_DB_PATH` | ✅ YES | `state/quota_windows.db` | Dedicated SQLite store for quota observations. | `config/settings.py`, `quota_window_coordinator.py` |
-| `QUOTA_OBSERVE_INTERVAL_SEC` | ✅ YES | 300 | Worker observation cadence for provider plan quota (Claude `get_usage`, Codex `account/rateLimits/read`; no model turn). | `worker/config.py`, `worker/agent.py` |
+| `QUOTA_OBSERVE_INTERVAL_SEC` | ✅ YES | 300 | Initial observation cadence for provider plan quota; the live value is `observe_interval_sec` in the quota policy. While consecutive readings are identical the scheduler waits 780s instead (Claude `get_usage`, Codex `account/rateLimits/read`; no model turn). | `worker/config.py`, `worker/agent.py` |
 | `QUOTA_OBSERVE_MAX_INTERVAL_SEC` | ✅ YES | 21600 | Maximum adaptive sleep once reset telemetry is known. | `config/settings.py`, `quota_window_coordinator.py` |
 | `QUOTA_RESET_PROBE_LEAD_SEC` | ✅ YES | 900 | Resume probing this many seconds before a known reset boundary. | `config/settings.py`, `quota_window_coordinator.py` |
 | `CLAUDE_GET_USAGE_TIMEOUT_SEC` | ✅ YES | 60.0 | Timeout for the canonical Claude quota read: a Python Agent SDK control request with subtype `get_usage`. This is server-backed subscription quota telemetry, not token estimation or status-line parsing. | `config/settings.py`, `quota_window_coordinator.py`, `claude_usage_control.py` |

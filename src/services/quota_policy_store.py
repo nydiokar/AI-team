@@ -15,6 +15,10 @@ from src.services.quota_provider_registry import spec_for_provider
 from src.services.quota_window_coordinator import QuotaWindowStore, normalize_utc, utc_now
 from src.services.quota_window_prewarmer import PrewarmState, QuotaWindowPrewarmer
 
+#: Wait between polls while consecutive readings are identical. It stays below the
+#: 15-minute stale limit on worker readings, leaving room for a slow (90s) read.
+QUIET_OBSERVE_INTERVAL_SEC = 780
+
 POLICY_DDL = """
 CREATE TABLE IF NOT EXISTS quota_policies (
     provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, policy TEXT NOT NULL
@@ -253,7 +257,8 @@ class QuotaPolicyStore:
             ):
                 continue
             policy = QuotaPolicy.model_validate_json(row["policy"])
-            expires = observed + timedelta(seconds=policy.observe_interval_sec + 60)
+            interval = max(policy.observe_interval_sec, QUIET_OBSERVE_INTERVAL_SEC)
+            expires = observed + timedelta(seconds=interval + 60)
             spent = bool(row["limit_reached"]) or used >= 100
             if reset is not None:
                 expires = reset if spent else min(reset, expires)

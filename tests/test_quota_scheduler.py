@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -26,6 +27,8 @@ from src.services.quota_window_coordinator import (
     QuotaWindowStore,
     TelemetryQuality,
     _principal_hash,
+    normalize_utc,
+    utc_iso,
     utc_now,
 )
 from src.worker.agent import WorkerAgent
@@ -165,6 +168,8 @@ def quota(tmp_path, monkeypatch):
     agent._delivering = set()
     agent._delivery_parked = set()
     agent._result_delivery_semaphore = asyncio.Semaphore(2)
+    agent._quota_acks = 0
+    agent._quota_acks_since = time.monotonic()
     return SimpleNamespace(
         scheduler=scheduler,
         db=db,
@@ -226,6 +231,92 @@ async def test_independent_switches_through_api_and_carrier(quota, provider, obs
     state = windows["quota_policy"]["providers"][provider]["state"]
     assert state["activations_today"] == int(warm)
     assert state["last_outcome"] == ("opened" if warm else "")
+
+
+def _age_snapshots(quota, seconds):
+    """Move stored readings into the past, as if the poll ran that long ago."""
+    with quota.coordinator.store._write() as conn:
+        for row in conn.execute("SELECT rowid, observed_at FROM snapshots").fetchall():
+            aged = normalize_utc(row["observed_at"]) - timedelta(seconds=seconds)
+            conn.execute(
+                "UPDATE snapshots SET observed_at=? WHERE rowid=?", (utc_iso(aged), row["rowid"])
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+async def test_observation_backs_off_only_while_readings_are_identical(
+    quota, monkeypatch, provider
+):
+    start = utc_now()
+    reading = {"used": 7, "reset": start + timedelta(hours=3)}
+    weekly_reset = start + timedelta(days=4)
+
+    async def claude(**_):
+        window = {"utilization": reading["used"], "resets_at": reading["reset"].isoformat()}
+        weekly = {"utilization": 20, "resets_at": weekly_reset.isoformat()}
+        return {
+            "rate_limits_available": True,
+            "subscription_type": "max",
+            "rate_limits": {"five_hour": window, "seven_day": weekly},
+        }
+
+    def codex(_timeout):
+        if reading["used"] is None:
+            raise RuntimeError("provider unavailable")
+        return {
+            "primary": {
+                "used_percent": reading["used"],
+                "window_minutes": 300,
+                "resets_at": int(reading["reset"].timestamp()),
+            },
+            "secondary": {
+                "used_percent": 20,
+                "window_minutes": 10080,
+                "resets_at": int(weekly_reset.timestamp()),
+            },
+        }
+
+    monkeypatch.setattr(claude_usage_control, "read_claude_usage_raw_with_new_client", claude)
+    monkeypatch.setattr(quota.fake, "read_account_rate_limits", codex)
+    assert configure(quota, provider, True, False).status_code == 200
+
+    async def poll():
+        """Run one due observation and return the wait it scheduled."""
+        _age_snapshots(quota, 300)
+        with quota.coordinator.store._write() as conn:
+            conn.execute("UPDATE quota_schedule SET next_observe=0")
+        now = utc_now()
+        for _ in range(3):
+            await tick(quota, now=now)
+        due = quota.scheduler.read_status()["providers"][provider]["next_observe"]
+        return due - now.timestamp()
+
+    assert await poll() == pytest.approx(300)  # nothing to compare with yet
+    assert await poll() == pytest.approx(780)
+    reading["used"] = 8
+    assert await poll() == pytest.approx(300)
+    assert await poll() == pytest.approx(780)
+    reading["reset"] = utc_now() + timedelta(minutes=8)
+    assert await poll() == pytest.approx(300)
+    # Unchanged, but the window ends first: look again just after the reset.
+    assert await poll() == pytest.approx(8 * 60 + 30, abs=5)
+    reading["used"] = None
+    assert await poll() == pytest.approx(300)
+
+
+@pytest.mark.asyncio
+async def test_quota_acks_are_logged_as_one_summary(quota, caplog):
+    assert configure(quota, "claude", True, False).status_code == 200
+    with caplog.at_level("INFO", logger="src.worker.agent"):
+        for _ in range(3):
+            await tick(quota)
+        assert quota.agent._quota_acks == 1
+        assert "_acked" not in caplog.text
+        quota.agent._quota_acks_since -= 3600
+        quota.agent._note_quota_receipt_acked()
+    assert caplog.text.count("event=quota_receipts_acked count=2 minutes=60") == 1
+    assert quota.agent._quota_acks == 0
 
 
 @pytest.mark.asyncio
@@ -305,7 +396,7 @@ async def test_codex_home_reads_only_the_selected_provider_reply(quota, monkeypa
         w.bucket_id
         for w in quota.scheduler.policies.current_codex_windows(now + timedelta(minutes=4))
     ] == ["codex_seven_day"]
-    assert quota.scheduler.policies.current_codex_windows(now + timedelta(minutes=7)) == []
+    assert quota.scheduler.policies.current_codex_windows(now + timedelta(minutes=15)) == []
     assert configure(quota, "codex", True, False, rev=1, principal_hash="a" * 64).status_code == 200
     assert home() == []
 
