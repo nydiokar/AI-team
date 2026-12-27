@@ -16760,7 +16760,10 @@ def _get_migrations() -> list[tuple]:
         ),
         (
             58,
-            """
+            # A database from main's own migration 13 has no approvals table yet:
+            # _ensure_merged_schema only repairs that after this list has run.
+            _APPROVALS_SCHEMA_SQL
+            + """;
             ALTER TABLE approvals ADD COLUMN effect_state TEXT;
             ALTER TABLE approvals ADD COLUMN effect_error TEXT;
             ALTER TABLE approvals ADD COLUMN effect_attempts INTEGER NOT NULL DEFAULT 0;
