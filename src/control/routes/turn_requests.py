@@ -72,6 +72,9 @@ class RecoveryAttentionItem(BaseModel):
     approved_at: str | None
     revision: int | None
     requested_decision: str | None
+    no_native_session: bool = Field(
+        description="Nothing can be verified: a decision resolves the attempt at once."
+    )
 
 
 class RecentRecoveryDecision(BaseModel):
@@ -341,15 +344,21 @@ def build_router(
                         raise HTTPException(
                             status_code=409, detail={"reason": "native_quiescence_required"}
                         )
-                    session_id = db.request_native_resolution(
+                    session_id, outcome = db.request_native_resolution(
                         task_id, body.native_revision, body.decision, body.note
                     )
+                    held = outcome == "recovery_required"
+                    if not held:
+                        from src.control.turn_scheduler import notify_turn_queue_changed
+
+                        notify_turn_queue_changed()  # the session's queue is released
                     emit_turn_queue_changed(
-                        session_id, "recovery_required", turn_id=task_id, status="recovery_required"
+                        session_id,
+                        "recovery_required" if held else "resolved",
+                        turn_id=task_id,
+                        status=outcome,
                     )
-                    return JSONResponse(
-                        {"ok": True, "task_id": task_id, "status": "recovery_required"}
-                    )
+                    return JSONResponse({"ok": True, "task_id": task_id, "status": outcome})
                 if status == "running":
                     db.enter_recovery(task_id, token, reason=f"operator: {body.note}"[:500])
                 evidence = {

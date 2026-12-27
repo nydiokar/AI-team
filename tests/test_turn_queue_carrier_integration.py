@@ -1382,6 +1382,72 @@ def test_native_recovery_backoff_exhaustion_and_stale_observation(db, monkeypatc
     assert reserve(db)["run"]
 
 
+def test_an_attempt_without_a_native_session_can_be_resolved(db, monkeypatch):
+    """No carrier can ever verify it, so the decision must not wait for one."""
+    from src.control import control_api
+
+    client = TestClient(ts.app)
+    task_id, session_id = "t-opencode-blank", "sess-blank"
+    _register_node(client, managed_backends=("opencode-server",))
+    _seed_turn(db, task_id, session_id, backend="opencode-server")
+    token = db.claim_turn(task_id, NODE, "worker_daemon", "i")
+    db.start_turn(task_id, token, incarnation_id="i")
+    assert db.enter_recovery(task_id, token, "invoked attempt without a delivered result")
+
+    def observe(incarnation: str) -> int:
+        lease = db.reserve_native_recovery(
+            task_id, token, NODE, incarnation, "", reason="lost", observe_only=False, partial=""
+        )
+        db.record_native_recovery(
+            task_id,
+            token,
+            NODE,
+            incarnation,
+            "",
+            lease["revision"],
+            kind="ambiguity",
+            native_state="unknown",
+            reason="checkpoint unavailable",
+            partial="",
+        )
+        (item,) = db.list_native_recoveries("", 25)
+        assert item["state"] == "attention"
+        return item["revision"]
+
+    monkeypatch.setattr(control_api, "_db", lambda: db)
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: "dashboard")
+    dashboard = TestClient(control_api.build_control_api(object()))
+    auth = {"Authorization": "Bearer dashboard"}
+
+    def resolve(revision: int):
+        return dashboard.post(
+            f"/api/turn-requests/{task_id}/resolve-recovery",
+            headers=auth,
+            json={
+                "decision": "failed",
+                "acknowledge_uncertain": True,
+                "native_revision": revision,
+            },
+        )
+
+    # The process that ran the attempt may still be starting it.
+    revision = observe("i")
+    assert not db.list_native_recoveries("", 25)[0]["no_native_session"]
+    assert resolve(revision).status_code == 409
+
+    db.approve_native_recovery(task_id, revision)
+    _register_node(client, managed_backends=("opencode-server",), incarnation_id="i2")
+    revision = observe("i2")
+    assert db.list_native_recoveries("", 25)[0]["no_native_session"]
+    assert resolve(revision - 1).status_code == 409
+    done = resolve(revision)
+    assert done.status_code == 200 and done.json()["status"] == "failed"
+    row = db.get_task(task_id)
+    assert row["status"] == "failed" and row["error_class"] == "outcome_unattributed"
+    assert dashboard.get("/api/recovery-attention", headers=auth).json()["items"] == []
+    assert resolve(revision).status_code == 409
+
+
 def test_v2_native_compaction_recovery_commits_original_result_once(db, tmp_path, monkeypatch):
     import base64
 
