@@ -46,9 +46,11 @@ rollout; a separate investigation job does not gate starting the build.
 <a id="A124"></a>
 <a id="A125"></a>
 <a id="A126"></a>
+<a id="A127"></a>
 
 | # | Dispatch | Date | Level | Status | One-line |
 |---|---|---|---|---|---|
+| A127 | `AGENT_127_WATCHED_JOB_DURABILITY.md` | 2026-12-27 | 3 | ready | **Make `watch_job` durable, exactly-once, fast and controllable.** [#389](https://github.com/nydiokar/AI-team/issues/389) · Jobs die with the worker, can be reported `lost` after succeeding, and wake their session slowly. Four slices; operator authorized everything except worker restarts. |
 | A122 | `AGENT_122_AUTONOMY_BASELINE.md` | 2026-12-16 | 3 | ready | [#352](https://github.com/nydiokar/AI-team/issues/352) · Start the minimum software autonomy programme with a pinned lane, writer map and independent engineering oracle. |
 | A123 | `AGENT_123_AUTONOMY_PROTECTED_CASE.md` | 2026-12-16 | 3 | blocked | After A122, consume A111 P1–P3 and prove one protected Case from intake through independent closure. |
 | A124 | `AGENT_124_AUTONOMY_PROGRESSION.md` | 2026-12-16 | 3 | blocked | After A123, prove enforced bounds, automatic progression, repair, recovery and actionable read-back through A111 P4. |
