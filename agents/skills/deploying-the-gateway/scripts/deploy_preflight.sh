@@ -34,7 +34,7 @@ fi
 echo "== migrations"
 LIVE_SCHEMA="$(curl -s --max-time 5 "http://$(docker port ai-team-task-server-1 9002/tcp 2>/dev/null | head -1)/health" \
   | python3 -c 'import json,sys; print((json.load(sys.stdin).get("db") or {}).get("schema_version",""))' 2>/dev/null)"
-HEAD_SCHEMA="$(python3 -c 'import re; print(max(map(int, re.findall(r"^\s+\(\s*(\d+),\s*\"", open("src/control/db.py").read(), re.M))))' 2>/dev/null)"
+HEAD_SCHEMA="$(python3 -c 'import re; src = open("src/control/db.py").read(); print(max(map(int, re.findall(r"^ {8}\((?:\n {12})?(\d+),", src[src.index("def _get_migrations"):], re.M))))' 2>/dev/null)"
 echo "live schema_version=${LIVE_SCHEMA:-unknown}  HEAD max migration=$HEAD_SCHEMA"
 if [ -z "$HEAD_SCHEMA" ]; then
   stop "cannot read the highest migration from src/control/db.py"
