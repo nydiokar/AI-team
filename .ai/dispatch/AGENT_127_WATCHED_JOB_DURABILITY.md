@@ -195,6 +195,8 @@ Anything else that is reversible: decide, note it in the PR, continue.
 - The host is a Raspberry Pi. A browser check failed while pytest ran in parallel; run heavy checks alone.
 - The migration means a DB backup before deploying slice 3. The preflight prints the command.
 - Commit after every step and tick the milestones here, so another agent can resume from this file.
+- `main` rejects direct pushes until the `test` and `isolated-docker` checks pass, docs included
+  (seen 2026-12-27; `AGENTS.md` still says otherwise). Update this packet inside your slice PRs.
 
 ## TRAIL / EVIDENCE (fill at close)
 
