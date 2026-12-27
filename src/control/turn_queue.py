@@ -192,6 +192,15 @@ class CarrierOfflineError(CarrierUnavailableError):
         return f"carrier_offline: {self.context.get('node_id') or ''}"
 
 
+class CarrierUpgradeRequiredError(TurnQueueError):
+    """409 — the assigned carrier runs a build that cannot fetch several staged
+    files for one turn. Refused before admission: an older carrier ignores
+    ``staged_files`` and would run the prompt without its attachments."""
+
+    status_code = 409
+    code = "carrier_upgrade_required"
+
+
 class LegacyExecutionRefusedError(TurnQueueError):
     """409 — a protocol-0 (legacy) EXECUTION row for a session enrolled in the
     managed turn queue, refused at the DB insert / claim boundary (design §3
@@ -298,6 +307,10 @@ class ManagedTurnOwnership(BaseModel):
     # the prompt under it, and a late reply is bound back to EXACTLY this
     # attempt by it — never by session.
     turn_uuid: str | None = None
+
+
+# Attachments one managed turn may carry (each is fetched before the invoke).
+MAX_TURN_ATTACHMENTS = 10
 
 
 class StagedFileRef(BaseModel):

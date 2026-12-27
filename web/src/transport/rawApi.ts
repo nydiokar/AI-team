@@ -374,6 +374,12 @@ export interface RawModelOption {
   efforts?: string[];
 }
 
+/** A file the gateway holds until the session's worker fetches it. */
+export interface StagedFile {
+  file_id: string;
+  filename: string;
+}
+
 // POST /api/sessions/{id}/upload (multipart) → RawUploadResult
 export interface RawUploadResult {
   ok: boolean;
@@ -385,10 +391,7 @@ export interface RawUploadResult {
   delivery?: "local" | "pending_instruction" | "attached";
   task_id?: string;
   instruction?: string;
-  staged_file?: {
-    file_id: string;
-    filename: string;
-  };
+  staged_file?: StagedFile;
 }
 
 // GET /api/jobs → { running: RawJob[], recent: RawJob[] }

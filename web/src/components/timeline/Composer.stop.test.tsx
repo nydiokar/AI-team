@@ -52,7 +52,7 @@ it("restores stopping feedback from the server and clears it on terminal confirm
     expect(container.textContent).toContain("Stop requested");
     act(() => root.render(<Composer sessionId="s" running={false} />));
     expect(container.querySelector('[role="status"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Upload file"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Attach files"]')).not.toBeNull();
     Object.assign(mocks.stop, { isSuccess: true });
     act(() => root.render(<Composer sessionId="s" running activeTurnId="second" />));
     expect(container.querySelector('[role="status"]')).toBeNull();

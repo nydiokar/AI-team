@@ -15,6 +15,7 @@ import { api, ApiError, newIdempotencyKey } from "../transport/apiClient";
 import { useAuthStore } from "../stores/authStore";
 import { useForkStore } from "../stores/forkStore";
 import type { Session } from "../domain/models";
+import type { StagedFile } from "../transport/rawApi";
 
 /** What the UI shows about an in-flight command (spec §9.2). */
 export type DeliveryState = "idle" | "sending" | "acknowledged" | "rejected";
@@ -33,13 +34,7 @@ export function useSubmitInstruction() {
       description: string;
       sessionId?: string;
       idempotencyKey?: string;
-      uploadAttachment?: {
-        path: string;
-        stagedFile?: {
-          file_id: string;
-          filename: string;
-        };
-      };
+      uploadAttachments?: { path: string; stagedFile?: StagedFile }[];
       /** [Session-fork] Carry-over attached on the forked session's FIRST turn. */
       continueInline?: string;
       caseId?: string;
@@ -49,7 +44,7 @@ export function useSubmitInstruction() {
         {
           description: vars.description,
           sessionId: vars.sessionId,
-          uploadAttachment: vars.uploadAttachment,
+          uploadAttachments: vars.uploadAttachments,
           continueInline: vars.continueInline,
           caseId: vars.caseId,
         },
@@ -273,8 +268,8 @@ export function useKeepSession() {
 export function useUploadFile() {
   const token = useAuthStore((s) => s.token);
   return useMutation({
-    mutationFn: (vars: { sessionId: string; file: File; instruction?: string }) =>
-      api.uploadFile(token, vars.sessionId, vars.file, vars.instruction),
+    mutationFn: (vars: { sessionId: string; file: File }) =>
+      api.uploadFile(token, vars.sessionId, vars.file),
     retry: false,
   });
 }

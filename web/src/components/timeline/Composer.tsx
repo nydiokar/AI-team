@@ -2,23 +2,12 @@ import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { ArrowUp, Square, Paperclip } from "lucide-react";
 import { Button } from "../ui/Button";
 import { ApiError, newIdempotencyKey } from "../../transport/apiClient";
-import {
-  useSubmitInstruction,
-  useStopSession,
-  useUploadFile,
-} from "../../hooks/useSessionActions";
+import { MAX_ATTACHMENTS, useAttachments } from "../../hooks/useAttachments";
+import { useSubmitInstruction, useStopSession } from "../../hooks/useSessionActions";
 import { useSentStore } from "../../stores/sentStore";
 import { useDraftStore } from "../../stores/draftStore";
 import { useForkStore } from "../../stores/forkStore";
-
-interface PendingUpload {
-  fileRef: string;
-  path: string;
-  stagedFile?: {
-    file_id: string;
-    filename: string;
-  };
-}
+import { AttachmentList } from "./AttachmentList";
 
 export function Composer({
   sessionId,
@@ -38,8 +27,8 @@ export function Composer({
   const [text, setText] = useState(
     () => useDraftStore.getState().bySession[sessionId] ?? "",
   );
-  const [uploadBanner, setUploadBanner] = useState<string | null>(null);
-  const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
+  const { attachments, add, retry, remove, take, restore } = useAttachments(sessionId);
+  const [overLimit, setOverLimit] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -51,7 +40,7 @@ export function Composer({
     if (lastSessionRef.current !== sessionId) {
       lastSessionRef.current = sessionId;
       setText(useDraftStore.getState().bySession[sessionId] ?? "");
-      setPendingUpload(null);
+      setOverLimit(0);
     }
   }, [sessionId]);
 
@@ -77,7 +66,6 @@ export function Composer({
   const stopRequested = stopping || (running && stop.isSuccess && stop.variables === sessionId
     && stop.data?.cancelled && (!activeTurnId || stop.data.task_id === activeTurnId));
   const stopPending = stop.isPending && stop.variables === sessionId;
-  const upload = useUploadFile();
   const addSent = useSentStore((s) => s.add);
   const updateSent = useSentStore((s) => s.update);
   // [Session-fork] Any carry-over stashed for THIS (forked) session rides in on the
@@ -85,13 +73,18 @@ export function Composer({
   // it, and clear on success so subsequent turns are normal.
   const clearCarry = useForkStore((s) => s.clearCarry);
 
-  const send = (overrideText?: string) => {
-    const baseBody = (overrideText ?? text).trim();
-    const body =
-      pendingUpload && !baseBody.includes(pendingUpload.fileRef)
-        ? `${baseBody}\n\n${pendingUpload.fileRef}`.trim()
-        : baseBody;
-    if (!body || submit.isPending) return;
+  const uploading = attachments.filter((a) => a.status === "uploading").length;
+  const failed = attachments.filter((a) => a.status === "failed").length;
+  const canSend = !!text.trim() && !submit.isPending && !uploading && !failed;
+
+  const send = () => {
+    if (!canSend) return;
+    const instruction = text.trim();
+    const files = take();
+    const body = files.length
+      ? `${instruction}\n\n${files.map((f) => `📎 File: \`${f.path}\``).join("\n")}`
+      : instruction;
+    setOverLimit(0);
     const id = newIdempotencyKey();
     const carry = useForkStore.getState().bySession[sessionId];
     addSent({
@@ -111,11 +104,8 @@ export function Composer({
         description: body,
         sessionId,
         idempotencyKey: id,
-        uploadAttachment: pendingUpload
-          ? {
-              path: pendingUpload.path,
-              stagedFile: pendingUpload.stagedFile,
-            }
+        uploadAttachments: files.length
+          ? files.map((f) => ({ path: f.path!, stagedFile: f.stagedFile }))
           : undefined,
         // A fork carries ONLY the marked-message digest onto its first turn. Fork is
         // a pure session action (session→session lineage via `continued_from`), so it
@@ -126,85 +116,33 @@ export function Composer({
       {
         onSuccess: (res) => {
           updateSent(id, { delivery: "acknowledged", taskId: res.task_id });
-          if (pendingUpload && body.includes(pendingUpload.fileRef)) {
-            setPendingUpload(null);
-            setUploadBanner(null);
-          }
           // The fork context has been delivered — never attach it again.
           if (carry) clearCarry(sessionId);
         },
         onError: () => {
           updateSent(id, { delivery: "rejected" });
-          updateText(body);
+          updateText(instruction);
+          restore(files);
         },
       },
     );
   };
 
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    // Copy first: clearing the input (so the same file can be picked again)
+    // also empties its live FileList.
+    const files = Array.from(e.target.files ?? []);
     e.target.value = "";
-    const instructionText = text.trim();
-    setUploadBanner(`Uploading ${file.name}…`);
-    upload.mutate(
-      { sessionId, file, instruction: instructionText || undefined },
-      {
-        onSuccess: (res) => {
-          setUploadBanner(null);
-          const fileRef = `📎 File: \`${res.path}\``;
-          const uploadId = newIdempotencyKey();
-          addSent({
-            id: uploadId,
-            sessionId,
-            text: `File \`${res.path}\` uploaded.`,
-            createdAt: new Date().toISOString(),
-            delivery: "acknowledged",
-            taskId: res.task_id ?? null,
-          });
-          const instruction = res.instruction ?? (
-            instructionText ? `${instructionText}\n\n${fileRef}` : null
-          );
-          if (instruction) {
-            const id = newIdempotencyKey();
-            addSent({
-              id,
-              sessionId,
-              text: instruction,
-              createdAt: new Date().toISOString(),
-              delivery: "acknowledged",
-              taskId: res.task_id ?? null,
-            });
-            setPendingUpload(null);
-            updateText("");
-          } else {
-            // No instruction yet — keep a visible chat trace and attach the file
-            // reference to the next typed message, matching the file+caption UX.
-            setPendingUpload({
-              fileRef,
-              path: res.path,
-              stagedFile: res.staged_file,
-            });
-            setUploadBanner(
-              `Saved ${res.filename} (${Math.round(res.size / 1024)} KB) → ${res.path}. Type an instruction to use it.`,
-            );
-          }
-        },
-        onError: (err) => {
-          const uploadId = newIdempotencyKey();
-          addSent({
-            id: uploadId,
-            sessionId,
-            text: `Upload failed: ${String(err.message)}`,
-            createdAt: new Date().toISOString(),
-            delivery: "rejected",
-            taskId: null,
-          });
-          setUploadBanner("Upload failed.");
-        },
-      },
-    );
+    if (files.length) setOverLimit(add(files));
   };
+
+  const attachmentHint = failed
+    ? "Retry or remove the failed file to send."
+    : uploading
+      ? `Uploading ${uploading} ${uploading === 1 ? "file" : "files"}…`
+      : attachments.length && !text.trim()
+        ? "Type an instruction to send with the attached files."
+        : null;
 
   const rejected = submit.isError;
   // A 409 from the Level-3 admission gate is terminal for this send — retrying
@@ -227,8 +165,14 @@ export function Composer({
       className="border-t border-hairline bg-surface-1/95 px-3 py-2.5 backdrop-blur-xl"
       style={{ paddingBottom: "max(0.625rem, env(safe-area-inset-bottom))" }}
     >
-      {uploadBanner && (
-        <p className="mb-1.5 px-1 text-[11px] text-ink-soft">{uploadBanner}</p>
+      <AttachmentList attachments={attachments} onRetry={retry} onRemove={remove} />
+      {attachmentHint && (
+        <p aria-live="polite" className="mb-1.5 px-1 text-[11px] text-ink-soft">{attachmentHint}</p>
+      )}
+      {overLimit > 0 && (
+        <p role="alert" className="mb-1.5 px-1 text-[11px] text-warn">
+          Up to {MAX_ATTACHMENTS} files per message — {overLimit} not added.
+        </p>
       )}
       {(stopPending || stopRequested) && (
         <p role="status" className="mb-1.5 px-1 text-[11px] text-ink-soft">
@@ -243,13 +187,31 @@ export function Composer({
       {!running && stop.isSuccess && stop.variables === sessionId && !stop.data?.cancelled && (
         <p role="status" className="mb-1.5 px-1 text-[11px] text-ink-soft">No active turn to stop.</p>
       )}
-      {rejected && !uploadBanner && (
+      {rejected && (
         <p className="mb-1.5 px-1 text-[11px] text-bad">
           {blockedMessage ?? "Send failed — tap send to retry."}
         </p>
       )}
       <div className="flex items-end gap-2">
-        {running ? (
+        {/* The attach button never moves or disappears: a turn starting must not
+            put Stop under a finger that was reaching for it. */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={handleFiles}
+          aria-hidden
+        />
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={attachments.length >= MAX_ATTACHMENTS}
+          className="flex size-11 shrink-0 items-center justify-center rounded-full border border-hairline text-ink-muted hover:bg-surface-2 disabled:opacity-50"
+          aria-label="Attach files"
+        >
+          <Paperclip className="size-5" />
+        </button>
+        {running && (
           <button
             onClick={() => stop.mutate(sessionId)}
             disabled={stopPending}
@@ -258,24 +220,6 @@ export function Composer({
           >
             <Square className="size-4" fill="currentColor" />
           </button>
-        ) : (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="hidden"
-              onChange={handleFile}
-              aria-hidden
-            />
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={upload.isPending}
-              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-hairline text-ink-muted hover:bg-surface-2 disabled:opacity-50"
-              aria-label="Upload file"
-            >
-              <Paperclip className="size-5" />
-            </button>
-          </>
         )}
         <textarea
           ref={textareaRef}
@@ -290,8 +234,8 @@ export function Composer({
         <Button
           size="icon"
           aria-label="Send"
-          disabled={!text.trim() || submit.isPending}
-          onClick={() => send()}
+          disabled={!canSend}
+          onClick={send}
         >
           <ArrowUp className="size-5" />
         </Button>

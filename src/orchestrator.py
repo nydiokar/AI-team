@@ -10727,7 +10727,11 @@ Generated from user description: {description}
         NOT touch BUSY / last_task_id / last_user_message / native id."""
         from src.control.db import _canonical_admission_hash, get_db
         from src.control.turn_admission import AdmissionRequest, admit_turn_async
-        from src.control.turn_queue import ManagedUnsupportedError, TurnAdmission
+        from src.control.turn_queue import (
+            CarrierUpgradeRequiredError,
+            ManagedUnsupportedError,
+            TurnAdmission,
+        )
         from src.control.turn_scheduler import notify_turn_queue_changed
 
         meta = task.metadata or {}
@@ -10761,6 +10765,10 @@ Generated from user description: {description}
             if meta.get("task_type") == "fetch_staged_file":
                 return await self._deliver_staged_file_control(task, sid, ref)
             meta["staged_file"] = ref.model_dump()
+        if meta.get("staged_files") is not None:
+            meta["staged_files"] = [
+                ref.model_dump() for ref in self._staged_file_refs(meta["staged_files"], sid)
+            ]
         db = get_db()
         principal = self._MANAGED_SOURCE_PRINCIPAL.get(source, source)
         sender_session_id = (
@@ -10837,6 +10845,17 @@ Generated from user description: {description}
             operation_id = f"task:{task.id}"
         backend = self._resolve_task_backend(task)
         carrier, offline = self._managed_admission_carrier(self.session_store.get(sid), backend)
+        if (
+            db is not None
+            and meta.get("staged_files")
+            and not await asyncio.to_thread(db.node_accepts_staged_files, carrier)
+        ):
+            raise CarrierUpgradeRequiredError(
+                f"Worker '{carrier}' needs an update before it can receive several files "
+                "in one message. Send one file at a time until then.",
+                session_id=sid,
+                node_id=carrier,
+            )
         # Admit FIRST (no side effect before the durable decision): a refused
         # admission leaves no Case lineage. The row is inserted in the DURABLE
         # "lineage pending" state (never activatable) under this request's
@@ -10954,6 +10973,20 @@ Generated from user description: {description}
                 f"invalid staged_file reference: {e.errors()[0].get('msg', 'invalid')}"[:300],
                 session_id=sid,
             ) from None
+
+    def _staged_file_refs(self, raw: Any, sid: str) -> "list[StagedFileRef]":
+        """Validated refs of a multi-file turn, or a typed 422. Names must differ:
+        every file lands in the same ``uploads/`` directory."""
+        from src.control.turn_queue import MAX_TURN_ATTACHMENTS, MalformedTurnError
+
+        if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_TURN_ATTACHMENTS:
+            raise MalformedTurnError(
+                f"staged_files must list 1 to {MAX_TURN_ATTACHMENTS} files", session_id=sid
+            )
+        refs = [self._staged_file_ref(item, sid) for item in raw]
+        if len({ref.filename.casefold() for ref in refs}) != len(refs):
+            raise MalformedTurnError("staged_files contains duplicate file names", session_id=sid)
+        return refs
 
     async def _deliver_staged_file_control(self, task: Task, sid: str, ref: "StagedFileRef") -> str:
         """[A82 pre-cutover P2] File-only delivery into an ENROLLED session: ONE
