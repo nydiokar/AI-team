@@ -1,12 +1,12 @@
 ```yaml
 job_id: A115_AGENT_DISCOVERY_FOR_DELEGATION
 created_at: "2026-11-15T12:38:20.483147+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: ready              # ready | active | blocked | done | dead
+status: active              # ready | active | blocked | done | dead
 owner: ""
 depends_on: []
 results_ref: DISPATCH_LOG.md#A115             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-11-15T12:39:34.390315+00:00"
+updated_at: "2026-12-27T14:20:03.808967+00:00"
 ```
 
 # A115 · Mesh discovery and collaboration
@@ -113,3 +113,34 @@ code with model execution simulated.
 
 - [#383](https://github.com/nydiokar/AI-team/issues/383) tracks governed capacity requests.
 - [#384](https://github.com/nydiokar/AI-team/issues/384) tracks OpenCode caller isolation.
+
+### Evidence as of 2026-12-27
+
+Merged: PR #392 (`5c9e830`, gateway, migration 58), PR #393 (`f636f67`, worker) and
+PR #395 (`664c972`, gateway). The gateway and task-server run `664c972b`.
+
+The live runs used gateway `5c9e830`, a temporary Linux carrier
+(`kanebra-accept-a115`, since removed) and `opencode/mimo-v2.6-flash-free`. The
+operator credential decisions were made by the agent running the acceptance, under
+the label `a115-acceptance-run (agent)`.
+
+| Journey | Proof |
+|---|---|
+| Two standalone OpenCode sessions in one project, each sending as itself | Live: `task_fbd99106` → `task_2a525763` → wake. Reversed after a carrier restart: `task_84b49fad` → `task_cbbeb55b` → wake |
+| An OpenCode session cannot prompt, interrupt or create sessions natively | Live: `task_9ebf3b5b`, no injected message, no new session |
+| Standalone capacity request, approved | Live: `cap_25ffa97ce5d537be9aa1623f348fbec4` → session `d39e70c9e786` → one turn → wake |
+| Standalone capacity request, refused | Live: `cap_12882955dbea5661edd5d432129b472c`, no session created → wake |
+| Retry, second decision, worker credential deciding | Live: replayed receipt, 409, 403 |
+| Crash between session creation and turn admission | Integration test only (`test_crash_between_session_creation_and_admission_resumes_once`) |
+| Auto-approve policy | Integration test only. The flag is off in production |
+| Sender without a Case reaching a peer inside one | Integration test only (`test_mesh_discovery_and_send_without_case`) |
+| Sender in one Case reaching a peer in another | Not proven end to end |
+
+Outstanding before closure:
+
+1. The kanebra (`c44d6dc`) and Horse (`3600737`) workers predate this code, so no
+   production agent has the new tools. Their restart needs operator authorization.
+2. Kanebra OpenCode turns fail until then: its worker pins OpenCode 2.4.2 and the host
+   has 2.6.7. Horse cannot run this backend because it needs `fcntl`.
+3. Repeat discovery, sending and a capacity request from a production worker, including
+   a sender in one Case and a peer in another.
