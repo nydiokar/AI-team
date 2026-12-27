@@ -2315,21 +2315,25 @@ class MeshDB:
             )
             return 0
 
-    def count_lost_sessions_for_node(self, node_id: str) -> int:
-        """[A98 O5] How many sessions on ``node_id`` currently carry
-        driver_status='lost' — used to describe a detected restart to the operator.
-        Read-only; never raises."""
+    def count_sessions_lost_since(self, node_id: str, since: str) -> int:
+        """[A98 O5] How many open idle sessions on ``node_id`` were marked lost at
+        or after ``since`` — used to describe a detected restart to the operator.
+        ``lost`` clears only on a session's next turn and survives close, so an
+        unbounded count would accumulate every earlier restart. Same status filter
+        as ``mark_driver_sessions_lost_for_node``. Read-only; never raises."""
         try:
             row = (
                 self._conn()
                 .execute(
-                    "SELECT COUNT(*) FROM sessions WHERE machine_id = ? AND driver_status = 'lost'",
-                    (node_id,),
+                    "SELECT COUNT(*) FROM sessions WHERE machine_id = ? "
+                    "AND driver_status = 'lost' AND status IN ('idle', 'awaiting_input') "
+                    "AND updated_at >= ?",
+                    (node_id, since),
                 )
                 .fetchone()
             )
             return int(row[0]) if row else 0
-        except Exception:
+        except sqlite3.Error:
             return 0
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:

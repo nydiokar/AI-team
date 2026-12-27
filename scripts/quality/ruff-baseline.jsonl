@@ -398,7 +398,6 @@
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "990fb2f9156c88aa97a05e222224b15c163b825fe4fb61766a1f2e9893684c53"]
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "997c244855ac8380a91a85a11a467e0ad9ee2249248b70fe7e2a02e3235e8822"]
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "9ac379076840f9e7819393691576cd9c6fd1a966a907aae84cf274287149f2e2"]
-["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "9bf51d51aed4125902a1a27f89ee9366e5390ac27efeac346793d4ab4d3f8818"]
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "a0c5b5573247721edfd583ce0d0c5661212c92a1e9bb2fa16c3ca1dc6d0a52dc"]
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "a15a9998bea13c84abbc680e6c40c85928a201ef623a6919c4feb233987bcee2"]
 ["src/control/db.py", "BLE001", "Do not catch blind exception: `Exception`", "a781884fe703b96a2fa2ec4043e86d13f0b5da5f853cb5b516ba41a3cacf4d2b"]
