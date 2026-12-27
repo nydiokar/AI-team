@@ -12,7 +12,9 @@ from src.control.turn_queue import RecoveryRequiredError
 OWNER_KEY = "ai-team.turn.v1"
 HISTORY_LIMIT = 200
 RECOVERY_PARTIAL_LIMIT = 4096
-V2_VERSION = "2.4.2"
+# Releases this adapter's native contract was verified against. Mesh tools additionally
+# need the session stamp on MCP calls (seen on 2.6.7); without it they refuse.
+V2_VERSIONS = ("2.4.2", "2.6.7")
 
 
 class InvalidTranscript(ValueError):

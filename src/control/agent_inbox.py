@@ -46,6 +46,7 @@ PENDING_LIMIT: int = 256
 FILTER_MEMBER_LIMIT: int = 64
 KIND_COMPLETION: str = "completion"
 KIND_WATCHED_JOB: str = "watched_job"
+KIND_CAPACITY: str = "capacity"  # a capacity request that ended without a new agent
 CASE_JOB_WATCH_LIMIT: int = 32
 OUTSTANDING_STATUSES: tuple[str, ...] = (
     "queued",
@@ -201,6 +202,17 @@ def record_completion(conn: sqlite3.Connection, task_id: str, status: str, now: 
         ),
     )
     return cur.rowcount > 0
+
+
+def record_notice(
+    conn: sqlite3.Connection, message_id: str, recipient: str, kind: str, outcome: str, now: str
+) -> None:
+    """Address a standalone decision, one that has no task behind it, to its requester."""
+    conn.execute(
+        "INSERT OR IGNORE INTO agent_inbox (message_id, recipient_session_id, kind, outcome, "
+        "state, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)",
+        (message_id, recipient, kind, outcome, now, now),
+    )
 
 
 def watch_job(

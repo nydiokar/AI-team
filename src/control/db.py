@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -54,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 # A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
 # agent_inbox imports only pydantic/stdlib).
+from . import agent_capacity as _agent_capacity
 from . import agent_inbox as _agent_inbox
 from . import delegated_assignment as _assignment
 
@@ -371,6 +373,12 @@ RUNTIME_FLAG_DEFINITIONS: dict[str, dict[str, str]] = {
         "effect_scope": "live",
         "registry_writable": "1",
         "description": "On quota restore, resume the paused Case immediately instead of asking the operator. Default OFF: the operator approves the resume via the session UI. When ON, the env knob CASE_QUOTA_RESUME_AUTO_MAX_USD (0 = no ceiling) still holds back any resume whose estimated cost exceeds it.",
+    },
+    "AGENT_CAPACITY_AUTO_APPROVE": {
+        "default": "0",
+        "effect_scope": "live",
+        "registry_writable": "1",
+        "description": "Approve an agent's request for a new session without asking the operator, only for models in AGENT_CAPACITY_AUTO_MODELS and only while the last 24 hours of agent-requested spend is known and below AGENT_CAPACITY_AUTO_MAX_USD. Default OFF: every request waits for the operator.",
     },
     "DELEGATED_ASSIGNMENTS_ENABLED": {
         "default": "1",
@@ -3557,21 +3565,8 @@ class MeshDB:
                                 session_id=sid,
                             )
                     if turn_source == "agent" or sender_session_id is not None:
-                        active = conn.execute(
-                            "SELECT mesh_depth FROM mesh_tasks "
-                            "INDEXED BY idx_mesh_turns_one_active_session "
-                            "WHERE session_id = ? AND queue_protocol = 1 "
-                            "AND status IN ('pending', 'claimed', 'running', 'recovery_required') "
-                            "AND status IN ('claimed', 'running') "
-                            "AND claimed_by = ? AND claim_incarnation = ?",
-                            (sender_session_id, sender["node_id"], sender["incarnation_id"]),
-                        ).fetchone()
-                        if active is None:
-                            raise ScopeForbiddenError(
-                                "agent instructions require an active managed turn"
-                            )
-                        mesh_depth = int(active["mesh_depth"]) + 1
-                        if mesh_depth > 4:
+                        mesh_depth = _next_mesh_depth(conn, sender)
+                        if mesh_depth > _agent_capacity.MAX_MESH_DEPTH:
                             raise ScopeForbiddenError("mesh delegation depth exhausted")
                         recent = conn.execute(
                             "SELECT COUNT(*) FROM mesh_tasks "
@@ -3642,8 +3637,17 @@ class MeshDB:
                         assignment_id = inherited["assignment_id"]
                         sender_session_id = inherited["requester_session_id"]
                         flow_run_id = inherited["case_id"]
-                    if inbox_message_ids:
-                        mesh_depth = _agent_inbox.mesh_wake_depth(conn, sid, inbox_message_ids)
+                    if turn_kind == _agent_capacity.TURN_KIND:
+                        # Commits with the turn: a crash before this leaves the
+                        # approved request resumable, after it nothing to redo.
+                        mesh_depth = _agent_capacity.consume_for_turn(
+                            conn, idempotency_key, sid, sender_session_id
+                        )
+                    elif inbox_message_ids:
+                        mesh_depth = max(
+                            _agent_inbox.mesh_wake_depth(conn, sid, inbox_message_ids),
+                            _agent_capacity.notice_depth(conn, inbox_message_ids),
+                        )
                     elif turn_kind == "retry" and parent_task_id:
                         parent = conn.execute(
                             "SELECT mesh_depth FROM mesh_tasks WHERE id = ?", (parent_task_id,)
@@ -5250,7 +5254,8 @@ class MeshDB:
                     f"""
                     WITH peers AS (
                         SELECT session_id, backend, model, COALESCE(role_boot, case_role) AS role,
-                               status AS session_status, updated_at, turn_queue_hold IS NOT NULL AS held
+                               status AS session_status, updated_at, turn_queue_hold IS NOT NULL AS held,
+                               created_at, repo_path, machine_id
                         FROM sessions WHERE owner_user_id IS ? AND session_id > ? AND session_id != ?
                           AND turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled')
                         ORDER BY session_id LIMIT ?
@@ -5258,19 +5263,139 @@ class MeshDB:
                     SELECT peers.*, (
                         SELECT COUNT(*) FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
                         WHERE session_id = peers.session_id AND {_MANAGED_OPEN_PREDICATE}
-                    ) AS open_turns
+                    ) AS open_turns, (
+                        SELECT substr(COALESCE(m.manual_title, m.generated_title), 1, 200)
+                        FROM session_metadata m WHERE m.session_id = peers.session_id
+                          AND m.session_created = peers.created_at
+                    ) AS title
                     FROM peers ORDER BY session_id
                     """,
                     (sender["owner_user_id"], after, sender["sender_session_id"], limit + 1),
                 ).fetchall()
+            peers = [dict(row) for row in rows[:limit]]
+            for peer in peers:
+                peer["project"] = re.split(r"[\\/]", peer["repo_path"].rstrip("\\/"))[-1]
             return {
-                "peers": [dict(row) for row in rows[:limit]],
+                "peers": peers,
                 "next_cursor": rows[limit - 1]["session_id"] if len(rows) > limit else None,
             }
         except TurnQueueError:
             raise
         except sqlite3.Error as exc:
             raise _turn_backing_error("mesh_peers", err=exc)
+
+    def capacity_requester(self, raw: str) -> str:
+        """Session id behind a live mesh credential."""
+        try:
+            return str(
+                _mesh_sender_principal(self._conn(), _sender_cap_hash(raw))["sender_session_id"]
+            )
+        except TurnQueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise _turn_backing_error("capacity_requester", err=exc)
+
+    def find_capacity(
+        self, source_session_id: str, body: "_agent_capacity.CapacityRequestBody"
+    ) -> dict[str, Any] | None:
+        try:
+            return _agent_capacity.find(self._conn(), source_session_id, body)
+        except TurnQueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise _turn_backing_error("find_capacity", err=exc)
+
+    def capacity_status(self, raw: str, operation_id: str) -> dict[str, Any]:
+        """The caller's own request; another session's is indistinguishable from none."""
+        try:
+            conn = self._conn()
+            sender = _mesh_sender_principal(conn, _sender_cap_hash(raw))
+            return _agent_capacity.status(conn, sender["sender_session_id"], operation_id)
+        except TurnQueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise _turn_backing_error("capacity_status", err=exc)
+
+    def request_capacity(
+        self,
+        raw: str,
+        body: "_agent_capacity.CapacityRequestBody",
+        placement: "_agent_capacity.CapacityPlacement",
+        policy: "_agent_capacity.CapacityPolicy",
+        *,
+        auto_approved: bool,
+    ) -> dict[str, Any]:
+        """Durably record a capacity request; the sender is revalidated in the txn."""
+        try:
+            with self._managed_write("request_capacity") as conn:
+                sender = _mesh_sender_principal(conn, _sender_cap_hash(raw))
+                return _agent_capacity.submit(
+                    conn,
+                    source_session_id=sender["sender_session_id"],
+                    mesh_depth=_next_mesh_depth(conn, sender),
+                    body=body,
+                    placement=placement,
+                    policy=policy,
+                    auto_approved=auto_approved,
+                    now=_now(),
+                )
+        except TurnQueueError:
+            raise
+        except Exception as exc:
+            raise _turn_backing_error("request_capacity", err=exc) from exc
+
+    def capacity_effects(self) -> list[dict[str, Any]]:
+        """Expire overdue requests, then list decisions still to be carried out."""
+        conn = self._conn()
+        if not conn.execute(
+            "SELECT 1 FROM approvals WHERE effect_state = 'pending' LIMIT 1"
+        ).fetchone():
+            return []
+        with self._managed_write("capacity_effects") as write:
+            _agent_capacity.expire(write, _now())
+        return _agent_capacity.undelivered(conn)
+
+    def finish_capacity(self, capacity_id: str, reason: str, *, failed: bool) -> bool:
+        with self._managed_write("finish_capacity") as conn:
+            ended = _agent_capacity.finish_without_work(conn, capacity_id, reason, failed=failed)
+            if ended is None:
+                return False
+            _agent_inbox.record_notice(
+                conn,
+                _agent_capacity.notice_id(capacity_id),
+                ended[0],
+                _agent_inbox.KIND_CAPACITY,
+                ended[1],
+                _now(),
+            )
+            return True
+
+    def capacity_attempt_failed(self, capacity_id: str, error: str) -> int:
+        with self._managed_write("capacity_attempt_failed") as conn:
+            return _agent_capacity.record_attempt(conn, capacity_id, error)
+
+    def capacity_notices(self, message_ids: list[str]) -> list[str]:
+        return _agent_capacity.notices(self._conn(), message_ids)
+
+    def capacity_token_usage(self, from_ts: str) -> list[dict[str, Any]]:
+        """Per-model tokens spent since ``from_ts`` by sessions agents brought in."""
+        rows = self._conn().execute(
+            f"""
+            SELECT COALESCE(NULLIF(r.model, ''), '') AS model,
+                   SUM({_COST_INPUT_EXPR}) AS input,
+                   SUM(COALESCE(r.output_tokens, 0)) AS output,
+                   SUM(COALESCE(r.cache_read_tokens, 0)) AS cache_read,
+                   SUM(COALESCE(r.cache_creation_tokens, 0)) AS cache_creation
+            FROM approvals a
+            JOIN llm_turns t ON t.session_id = json_extract(a.payload, '$.session_id')
+            JOIN llm_model_requests r ON r.turn_id = t.turn_id
+            WHERE a.action = 'agent_capacity' AND r.is_duplicate = 0
+              AND COALESCE(r.started_at, t.started_at, t.created_at) >= ?
+            GROUP BY r.model
+            """,
+            (from_ts,),
+        )
+        return [dict(r) for r in rows]
 
     def revoke_sender_capabilities(self, session_id: str) -> int:
         """[A82 Stage 5] Explicitly revoke every live sender capability of a
@@ -5297,6 +5422,15 @@ class MeshDB:
         except (TypeError, ValueError):
             return False
         return isinstance(state, dict) and state.get("staged_files") is True
+
+    def live_managed_backends(self) -> dict[str, list[str]]:
+        """Every live carrier's managed backends (``node_managed_backends`` in one read)."""
+        rows = self._conn().execute(
+            "SELECT node_id, managed_backends FROM nodes "
+            "WHERE status = 'online' AND last_heartbeat >= ?",
+            (_carrier_fresh_cutoff(),),
+        )
+        return {str(r["node_id"]): json.loads(r["managed_backends"] or "[]") for r in rows}
 
     def node_managed_backends(self, node_id: str, *, live: bool = True) -> list[str]:
         """[A82 Stage 4a rework] Backends the node REGISTERED as managed-capable
@@ -11488,7 +11622,8 @@ class MeshDB:
                 .execute(
                     "SELECT id, status, "
                     "substr(COALESCE(result ->> '$.output', error, ''), 1, 768) AS preview "
-                    "FROM mesh_tasks WHERE sender_session_id = ? AND turn_source = 'agent' "
+                    "FROM mesh_tasks WHERE sender_session_id = ? "
+                    "AND (turn_source = 'agent' OR turn_kind = 'capacity') "
                     "AND flow_run_id IS NULL "
                     f"AND id IN ({','.join('?' for _ in ids)}) ORDER BY completed_at, id",
                     (requester, *ids),
@@ -16623,6 +16758,18 @@ def _get_migrations() -> list[tuple]:
                 WHERE turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled');
         """,
         ),
+        (
+            58,
+            """
+            ALTER TABLE approvals ADD COLUMN effect_state TEXT;
+            ALTER TABLE approvals ADD COLUMN effect_error TEXT;
+            ALTER TABLE approvals ADD COLUMN effect_attempts INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX idx_approvals_effect ON approvals(resolved_at)
+                WHERE effect_state = 'pending';
+            CREATE INDEX idx_approvals_capacity ON approvals(session_id, created_at)
+                WHERE action = 'agent_capacity';
+        """,
+        ),
     ]
 
 
@@ -16885,6 +17032,23 @@ def _mesh_sender_principal(conn: sqlite3.Connection, capability_hash: str) -> sq
     if sender is None:
         raise InvalidCredentialError("sender capability revoked or unknown")
     return sender
+
+
+def _next_mesh_depth(conn: sqlite3.Connection, sender: sqlite3.Row) -> int:
+    """Depth of work the sender starts now. Only a session executing a managed turn
+    on the carrier that holds its credential may start any."""
+    active = conn.execute(
+        "SELECT mesh_depth FROM mesh_tasks "
+        "INDEXED BY idx_mesh_turns_one_active_session "
+        "WHERE session_id = ? AND queue_protocol = 1 "
+        "AND status IN ('pending', 'claimed', 'running', 'recovery_required') "
+        "AND status IN ('claimed', 'running') "
+        "AND claimed_by = ? AND claim_incarnation = ?",
+        (sender["sender_session_id"], sender["node_id"], sender["incarnation_id"]),
+    ).fetchone()
+    if active is None:
+        raise ScopeForbiddenError("agent instructions require an active managed turn")
+    return int(active["mesh_depth"]) + 1
 
 
 def _require_mesh_peer(

@@ -106,6 +106,7 @@ export const timelineFixture: TimelineItem[] = [
       stale: false,
       expiresAt: "2026-06-22T11:00:00Z",
       createdAt: "2026-06-22T10:43:00Z",
+      capacity: null,
     },
   },
 ];

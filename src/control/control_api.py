@@ -361,6 +361,12 @@ def _is_json_content_type(value: str | None) -> bool:
 
 
 def _parse_turn_request_body(raw: bytes, content_type: str | None = None) -> TurnRequestCreateBody:
+    return _parse_json_model(TurnRequestCreateBody, raw, content_type)
+
+
+def _parse_json_model[Model: BaseModel](
+    model: type[Model], raw: bytes, content_type: str | None
+) -> Model:
     """[A82 Stage 5 rework] Validate the create-route body AFTER the auth
     dependency ran (FastAPI decodes a declared body before dependencies, so
     unauthenticated garbage would be 422 instead of 401). Same 422 shape —
@@ -378,7 +384,7 @@ def _parse_turn_request_body(raw: bytes, content_type: str | None = None) -> Tur
             ]
         )
     try:
-        return TurnRequestCreateBody.model_validate_json(raw)
+        return model.model_validate_json(raw)
     except ValidationError as e:
         raise RequestValidationError(
             [{**err, "loc": ("body", *err.get("loc", ()))} for err in e.errors(include_url=False)]
@@ -414,6 +420,7 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4),
             (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
+            (r"/api/agent/capacity-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4),
         ],

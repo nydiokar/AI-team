@@ -142,6 +142,19 @@ describe("approvalAdapter — RawApproval → ApprovalRequest (Move H)", () => {
     expect(toApproval({ ...raw, risk: "weird" } as never).risk).toBe("medium");
   });
 
+  it("shows what an agent capacity request commits to", () => {
+    const payload = JSON.stringify({
+      objective: "Review the parser", backend: "codex", model: "gpt-5.6-luna", effort: "low",
+      node_id: "kanebra", repo_path: "/srv/app", request_hash: "x",
+    });
+    expect(toApproval({ ...raw, action: "agent_capacity", payload } as never).capacity).toEqual({
+      objective: "Review the parser", backend: "codex", model: "gpt-5.6-luna", effort: "low",
+      nodeId: "kanebra", repoPath: "/srv/app",
+    });
+    expect(toApproval({ ...raw, payload } as never).capacity).toBeNull();
+    expect(toApproval({ ...raw, action: "agent_capacity", payload: "{" } as never).capacity).toBeNull();
+  });
+
   it("treats reversible=1 as true", () => {
     expect(toApproval({ ...raw, reversible: 1 } as never).reversible).toBe(true);
   });

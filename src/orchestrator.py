@@ -1563,6 +1563,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                 await self._reconcile_managed_recovery(db)
             except Exception as e:
                 logger.warning("event=managed_recovery_reconcile_failed err=%s", e)
+            # [A115] Decided agent capacity requests: allocate or tell the requester.
+            try:
+                from src.services.capacity_allocation import carry_out_decisions
+
+                delivered += await carry_out_decisions(self, db)
+            except Exception as e:
+                logger.warning("event=capacity_sweep_failed err=%s", e, exc_info=True)
             # [A104 I4/I5] Crash backstop for wake settlement (normally done in
             # the wake's own terminal/withdraw txn) + one alert per dead message.
             try:
@@ -2309,6 +2316,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 f"{job_outcomes}. Inspect System > Jobs and the run's artifacts "
                 "to verify the outcome before deciding how to continue the Case."
             )
+        refused = [m.message_id for m in batch if m.kind == ib.KIND_CAPACITY]
+        if refused:
+            sections.extend(await asyncio.to_thread(db.capacity_notices, refused))
         turn_id = ib.wake_turn_id(recipient, batch)
         task = self._make_task(
             description="\n\n".join(sections),
@@ -6992,7 +7002,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.warning("event=flow_run_start_failed task_id=%s err=%s", task.id, e)
             return None
 
-    def _stash_task_meta(self, task: "Task", key: str, value: str) -> None:
+    def _stash_task_meta(self, task: "Task", key: str, value: object) -> None:
         """Best-effort stash of a value on ``task.metadata[key]``. Never raises."""
         try:
             if getattr(task, "metadata", None) is None:
@@ -10655,6 +10665,8 @@ Generated from user description: {description}
         "manager_transient_resume": "retry",
         "manager_quota_resume": "retry",
         "manager_respawn": "respawn",
+        # [A115] First turn of an approved agent capacity request.
+        "agent_capacity": "capacity",
     }
     _MANAGED_SOURCE_PRINCIPAL = {
         "web_session": "operator",
@@ -11023,6 +11035,39 @@ Generated from user description: {description}
         )
         return task.id
 
+    async def admit_capacity_turn(
+        self,
+        *,
+        capacity_id: str,
+        requester_session_id: str,
+        session_id: str,
+        turn_id: str,
+        cwd: str,
+        objective: str,
+    ) -> str:
+        """[A115] Admit an approved capacity request as its one managed turn."""
+        task = self._make_task(
+            description=(
+                f"[Requested by agent session {requester_session_id}. Your final reply is "
+                f"returned to it.]\n\n{objective}"
+            ),
+            session_id=session_id,
+            cwd=cwd,
+            source="agent_capacity",
+        )
+        self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, True)
+        self._stash_task_meta(
+            task,
+            self._TURN_PRODUCER_META_KEY,
+            {
+                "turn_kind": "capacity",
+                "turn_id": turn_id,
+                "trigger": capacity_id,
+                "requester_session_id": requester_session_id,
+            },
+        )
+        return await self._enqueue_task(task)
+
     async def _admit_managed_producer_turn(
         self,
         task: Task,
@@ -11047,7 +11092,7 @@ Generated from user description: {description}
         task.id = str(producer["turn_id"])
         backend = self._resolve_task_backend(task)
         carrier, offline = self._managed_admission_carrier(self.session_store.get(sid), backend)
-        lineage_token = uuid.uuid4().hex
+        lineage_token: str | None = uuid.uuid4().hex
         inbox_ids = [str(m) for m in (producer.get("inbox_message_ids") or [])]
         if inbox_ids:
             # [A104] An inbox wake: its trigger identity is the deterministic
@@ -11064,6 +11109,17 @@ Generated from user description: {description}
                 "coalesce_key": None,
                 "inbox_message_ids": inbox_ids,
                 "flow_run_id": producer.get("case_id") or None,
+            }
+        elif kind == "capacity":
+            # [A115] The approved request is the trigger; it is consumed in the
+            # admission txn. Standalone work: no Case lineage is written.
+            lineage_token = None
+            trigger = {
+                "operation_id": str(producer["trigger"]),
+                "admission_hash": _canonical_admission_hash(
+                    {"session_id": sid, "capacity": str(producer["trigger"])}
+                ),
+                "requester_session_id": str(producer["requester_session_id"]),
             }
         elif kind == "continuation":
             token_id = str(producer["token_id"])
@@ -11137,8 +11193,10 @@ Generated from user description: {description}
             )
             notify_turn_queue_changed()
             return admission
-        outcome, flow_run_id = await self._write_managed_lineage(
-            task, str(admission), lineage_token
+        outcome, flow_run_id = (
+            await self._write_managed_lineage(task, str(admission), lineage_token)
+            if lineage_token
+            else ("done", None)
         )
         if outcome == "withdrawn":
             return TurnAdmission(

@@ -164,7 +164,7 @@ def _check_tools(backends: list[str]) -> None:
         if executable is None:
             problems.append("opencode requested but opencode executable is not on PATH")
         else:
-            from src.backends.opencode_v2 import V2_VERSION
+            from src.backends.opencode_v2 import V2_VERSIONS
 
             try:
                 checked = subprocess.run(
@@ -173,9 +173,9 @@ def _check_tools(backends: list[str]) -> None:
                 version = checked.stdout.strip().removeprefix("opencode ").removeprefix("v")
             except (OSError, subprocess.SubprocessError):
                 version = ""
-            if version != V2_VERSION:
+            if version not in V2_VERSIONS:
                 problems.append(
-                    f"OpenCode V2 requires version {V2_VERSION} first on the native worker PATH"
+                    f"OpenCode V2 requires version {' or '.join(V2_VERSIONS)} first on the native worker PATH"
                 )
     if problems:
         raise RuntimeError("; ".join(problems))
