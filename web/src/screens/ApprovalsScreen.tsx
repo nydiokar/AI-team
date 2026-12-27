@@ -11,13 +11,37 @@ import { Button } from "../components/ui/Button";
 import { useApprovals } from "../hooks/useLiveData";
 import { useResolveApproval } from "../hooks/useSessionActions";
 import { cn } from "../lib/cn";
-import type { ApprovalRequest } from "../domain/models";
+import type { ApprovalRequest, CapacityAsk } from "../domain/models";
 
 const RISK_TINT: Record<ApprovalRequest["risk"], string> = {
   high: "text-bad",
   medium: "text-warn",
   low: "text-ink-soft",
 };
+
+/** Everything the decision commits to: what runs, on which model, and where. */
+function CapacityDetails({ ask }: { ask: CapacityAsk }) {
+  const facts = [
+    ["Model", [ask.backend, ask.model, ask.effort].filter(Boolean).join(" · ")],
+    ["Runs on", ask.nodeId],
+    ["Repository", ask.repoPath],
+  ];
+  return (
+    <div className="mt-2 space-y-2">
+      <dl className="space-y-0.5 text-[12px]">
+        {facts.map(([label, value]) => (
+          <div key={label} className="flex gap-2">
+            <dt className="w-20 shrink-0 text-ink-muted">{label}</dt>
+            <dd className="min-w-0 break-all text-ink-soft">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-surface-2 p-2 text-[12px] text-ink">
+        {ask.objective}
+      </p>
+    </div>
+  );
+}
 
 function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
   const resolve = useResolveApproval();
@@ -37,7 +61,11 @@ function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
         {approval.stale ? <span className="ml-auto text-[11px] text-warn">stale</span> : null}
       </div>
 
-      <p className="mt-2 text-sm text-ink">{approval.action}</p>
+      <p className="mt-2 text-sm text-ink">
+        {approval.capacity ? "An agent is asking for a new agent" : approval.action}
+      </p>
+
+      {approval.capacity ? <CapacityDetails ask={approval.capacity} /> : null}
 
       {approval.affectedFiles.length > 0 ? (
         <ul className="mt-2 space-y-0.5">

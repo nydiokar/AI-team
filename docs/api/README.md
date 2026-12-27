@@ -27,7 +27,8 @@ group it belongs to, and the uniform error responses it can return. Reading
 
 Control endpoints use the gateway's `DASHBOARD_TOKEN`. Mesh discovery
 (`GET /api/agent/peers`) uses the carrier-issued `AITeamSender` session credential.
-The same credential authorizes peer instructions on the managed turn endpoint.
+The same credential authorizes peer instructions on the managed turn endpoint and
+requests for a new agent (`/api/agent/capacity-requests`).
 `GET /health` needs none — start there:
 
 ```bash

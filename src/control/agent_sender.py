@@ -30,17 +30,17 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from src.control.agent_capacity import CapacityRequestBody
+
 SENDER_SERVER_NAME = "ai_team_sender"
 SEND_TOOL_NAME = "send_instruction"
-SENDER_TOOL_FQN = f"mcp__{SENDER_SERVER_NAME}__{SEND_TOOL_NAME}"
 DISCOVER_TOOL_NAME = "discover_peers"
-DISCOVER_TOOL_FQN = f"mcp__{SENDER_SERVER_NAME}__{DISCOVER_TOOL_NAME}"
 # Authorization scheme of the scoped credential. Distinct from ``Bearer`` so a
 # shared admin/worker bearer can never be mistaken for an agent identity and a
 # capability can never authenticate an operator route.
@@ -86,14 +86,42 @@ TOOL_INPUT_SCHEMA: dict[str, Any] = {
 }
 DISCOVER_DESCRIPTION = (
     "Find managed peers across the mesh, including agents without a Case. "
-    "Session status and update time describe the saved session. Carrier readiness is checked "
-    "when sending an instruction. Pass next_cursor as after to continue."
+    "title and project say what each session is working on. backend, model and role are its "
+    "recorded configuration. carrier_ready means its worker is live and can run that backend "
+    "now. open_turns is work already waiting. Everything is checked again when you send. "
+    "Pass next_cursor as after to continue."
 )
 DISCOVER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {"after": {"type": "string", "maxLength": 256}},
     "additionalProperties": False,
 }
+
+
+CAPACITY_TOOL_NAME = "request_capacity"
+CAPACITY_STATUS_TOOL_NAME = "capacity_status"
+CAPACITY_DESCRIPTION = (
+    "Ask the gateway for a NEW agent when discover_peers shows nobody suitable. The operator "
+    "(or a policy the operator enabled) decides; you do not create the session yourself. If it "
+    "is approved the new agent runs your objective and its final reply arrives in your inbox; a "
+    "refusal arrives there too, so end your turn instead of polling. The new agent sees only the "
+    "objective text, so make it self-contained. Name an explicit, sufficient model. Reuse the "
+    "SAME operation_id when retrying."
+)
+CAPACITY_STATUS_DESCRIPTION = "Read the decision and progress of your own capacity request."
+CAPACITY_SCHEMA: dict[str, Any] = CapacityRequestBody.model_json_schema()
+CAPACITY_STATUS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"operation_id": {"type": "string", "minLength": 1, "maxLength": 256}},
+    "required": ["operation_id"],
+    "additionalProperties": False,
+}
+
+
+class CapacityStatusArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    operation_id: str = Field(min_length=1, max_length=256)
 
 
 class DiscoverPeersArgs(BaseModel):
@@ -212,6 +240,59 @@ def discover_peers(
     return False, "discover_peers failed: invalid gateway response"
 
 
+def _capacity_call(
+    capability: str | None, req: urllib.request.Request, expected: int, tool: str
+) -> tuple[bool, str]:
+    if not capability or len(capability) > MAX_CAPABILITY_CHARS:
+        return False, f"{tool} refused: session credential unavailable"
+    req.add_header("Authorization", f"{SENDER_AUTH_SCHEME} {capability}")
+    try:
+        status, raw = _http_response(req, HTTP_TIMEOUT_SEC)
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return False, f"{tool} failed: gateway transport or response error"
+    if status == expected and isinstance(data, dict):
+        return True, json.dumps(data, ensure_ascii=False)
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(detail, dict):
+        detail = f"{detail.get('reason')}: {detail.get('message')}"
+    return False, f"{tool} refused (HTTP {status}): {str(detail)[:600]}"
+
+
+def _invalid_arguments(tool: str, err: ValidationError) -> tuple[bool, str]:
+    first = err.errors()[0]
+    where = ".".join(str(part) for part in first["loc"])
+    return False, f"{tool} refused: {where}: {first['msg']}"[:300]
+
+
+def request_capacity(
+    capability: str | None, base_url: str, raw_args: Mapping[str, Any]
+) -> tuple[bool, str]:
+    try:
+        body = CapacityRequestBody.model_validate(dict(raw_args))
+    except ValidationError as err:
+        return _invalid_arguments(CAPACITY_TOOL_NAME, err)
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/agent/capacity-requests",
+        data=body.model_dump_json().encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    return _capacity_call(capability, req, 202, CAPACITY_TOOL_NAME)
+
+
+def capacity_status(
+    capability: str | None, base_url: str, raw_args: Mapping[str, Any]
+) -> tuple[bool, str]:
+    try:
+        args = CapacityStatusArgs.model_validate(dict(raw_args))
+    except ValidationError as err:
+        return _invalid_arguments(CAPACITY_STATUS_TOOL_NAME, err)
+    query = urllib.parse.urlencode({"operation_id": args.operation_id})
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/api/agent/capacity-requests?{query}")
+    return _capacity_call(capability, req, 200, CAPACITY_STATUS_TOOL_NAME)
+
+
 def send_instruction(
     capability: str | None, base_url: str, raw_args: Mapping[str, Any]
 ) -> SendInstructionOutcome:
@@ -304,28 +385,102 @@ def render_outcome(outcome: SendInstructionOutcome, target_session_id: str = "")
     )
 
 
+def _send_tool(capability: str | None, base_url: str, args: Mapping[str, Any]) -> tuple[bool, str]:
+    outcome = send_instruction(capability, base_url, args)
+    return outcome.ok, render_outcome(outcome, str(args.get("target_session_id") or ""))
+
+
+class SenderTool(NamedTuple):
+    name: str
+    description: str
+    schema: dict[str, Any]
+
+
+# The one tool list every backend transport exposes.
+TOOLS: tuple[SenderTool, ...] = (
+    SenderTool(SEND_TOOL_NAME, TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA),
+    SenderTool(DISCOVER_TOOL_NAME, DISCOVER_DESCRIPTION, DISCOVER_SCHEMA),
+    SenderTool(CAPACITY_TOOL_NAME, CAPACITY_DESCRIPTION, CAPACITY_SCHEMA),
+    SenderTool(CAPACITY_STATUS_TOOL_NAME, CAPACITY_STATUS_DESCRIPTION, CAPACITY_STATUS_SCHEMA),
+)
+TOOL_FQNS: tuple[str, ...] = tuple(f"mcp__{SENDER_SERVER_NAME}__{t.name}" for t in TOOLS)
+
+
+def call_tool(
+    name: str, capability: str | None, base_url: str, args: Mapping[str, Any]
+) -> tuple[bool, str]:
+    """(ok, agent-facing text) of one tool call under ``capability``."""
+    if name == SEND_TOOL_NAME:
+        return _send_tool(capability, base_url, args)
+    if name == DISCOVER_TOOL_NAME:
+        return discover_peers(capability, base_url, args)
+    if name == CAPACITY_TOOL_NAME:
+        return request_capacity(capability, base_url, args)
+    if name == CAPACITY_STATUS_TOOL_NAME:
+        return capacity_status(capability, base_url, args)
+    return False, f"unknown tool: {name}"
+
+
+def rpc_reply(
+    request: Mapping[str, Any],
+    call: Callable[[str, dict[str, Any], Any], tuple[bool, str]],
+    protocol_version: str,
+) -> dict[str, Any] | None:
+    """Answer one MCP JSON-RPC message (None for a notification). ``call`` runs a tool
+    with (name, arguments, request metadata)."""
+    if "id" not in request:
+        return None
+    reply: dict[str, Any] = {"jsonrpc": "2.0", "id": request["id"]}
+    method = request.get("method")
+    if method == "initialize":
+        info = {"name": SENDER_SERVER_NAME, "version": "1.0.0"}
+        reply["result"] = {
+            "protocolVersion": protocol_version,
+            "capabilities": {"tools": {}},
+            "serverInfo": info,
+        }
+    elif method == "tools/list":
+        reply["result"] = {
+            "tools": [
+                {"name": t.name, "description": t.description, "inputSchema": t.schema}
+                for t in TOOLS
+            ]
+        }
+    elif method == "tools/call":
+        params = request.get("params") or {}
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            reply["error"] = {"code": -32602, "message": "Invalid tool arguments"}
+        elif params.get("name") not in {t.name for t in TOOLS}:
+            reply["error"] = {"code": -32601, "message": f"Unknown tool: {params.get('name')!r}"}
+        else:
+            ok, text = call(params["name"], arguments, params.get("_meta"))
+            reply["result"] = {"content": [{"type": "text", "text": text}], "isError": not ok}
+    else:
+        reply["error"] = {"code": -32601, "message": f"Unknown method: {method!r}"}
+    return reply
+
+
 def build_claude_sender_server(slot: SenderSlot) -> dict[str, Any]:
     """In-process SDK MCP server (``ClaudeAgentOptions.mcp_servers`` value)
     reading the slot's CURRENT capability
     at call time. The HTTP call runs off the SDK loop."""
-    from claude_agent_sdk import create_sdk_mcp_server, tool
+    from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
 
-    @tool(SEND_TOOL_NAME, TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA)
-    async def _send(args: dict[str, Any]) -> dict[str, Any]:
-        if slot.token:
-            outcome = await asyncio.to_thread(send_instruction, slot.token, slot.base_url, args)
-        else:
-            outcome = send_instruction(None, slot.base_url, args)
-        text = render_outcome(outcome, str(args.get("target_session_id") or ""))
-        return {"content": [{"type": "text", "text": text}], "is_error": not outcome.ok}
+    def bind(spec: SenderTool) -> SdkMcpTool[Any]:
+        @tool(spec.name, spec.description, spec.schema)
+        async def _call(args: dict[str, Any]) -> dict[str, Any]:
+            ok, text = await asyncio.to_thread(
+                call_tool, spec.name, slot.token, slot.base_url, args
+            )
+            return {"content": [{"type": "text", "text": text}], "is_error": not ok}
 
-    @tool(DISCOVER_TOOL_NAME, DISCOVER_DESCRIPTION, DISCOVER_SCHEMA)
-    async def _discover(args: dict[str, Any]) -> dict[str, Any]:
-        ok, text = await asyncio.to_thread(discover_peers, slot.token, slot.base_url, args)
-        return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+        return _call
 
     return dict(
-        create_sdk_mcp_server(name=SENDER_SERVER_NAME, version="1.0.0", tools=[_send, _discover])
+        create_sdk_mcp_server(
+            name=SENDER_SERVER_NAME, version="1.0.0", tools=[bind(spec) for spec in TOOLS]
+        )
     )
 
 

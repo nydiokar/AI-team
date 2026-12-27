@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from src.control import agent_capacity
 from src.control import control_api as core
 from src.control.control_api import (
     _REASON_STATUS,
@@ -62,6 +63,9 @@ class ApprovalOut(BaseModel):
     resolved_at: str | None
     expires_at: str | None
     flow_run_id: str | None = None
+    effect_state: str | None = None
+    effect_error: str | None = None
+    effect_attempts: int = 0
 
 
 class FlagsOut(CommandResult):
@@ -367,18 +371,32 @@ def build_router(
         "/api/approvals/{approval_id}/resolve",
         responses={200: {"model": ApprovalResolveOut, "description": "Resolved approval request."}},
     )
-    async def api_resolve_approval(approval_id: str, body: ApprovalResolveBody) -> JSONResponse:
+    async def api_resolve_approval(
+        approval_id: str, body: ApprovalResolveBody, request: Request
+    ) -> JSONResponse:
         """Approve or reject a pending approval. The guarded transition makes a
         double-resolve return 409 (already_resolved), not a second dispatch."""
         svc = _approval_service()
         if svc is None:
             raise HTTPException(status_code=503, detail="approvals_unavailable")
+        capacity = (svc.get(approval_id) or {}).get("action") == agent_capacity.ACTION
+        if capacity:
+            # Agents run beside the shared worker token, so it cannot approve
+            # their own request: only the operator's dashboard credential can.
+            if not core._is_explicit_dashboard_credential(request.headers.get("authorization")):
+                raise HTTPException(
+                    status_code=403, detail={"ok": False, "reason": "operator_credential_required"}
+                )
         result = await svc.resolve(approval_id, body.decision, resolved_by=body.resolved_by)
         if not result.ok:
             raise HTTPException(
                 status_code=_REASON_STATUS.get(result.reason, 400),
                 detail={"ok": False, "reason": result.reason},
             )
+        if capacity:
+            from src.control.turn_scheduler import notify_turn_queue_changed
+
+            notify_turn_queue_changed()  # carry the decision out now, not next tick
         return JSONResponse({"ok": True, "reason": "", "approval": svc.get(approval_id)})
 
     # --- web push (#21) ---

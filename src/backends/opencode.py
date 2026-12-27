@@ -30,10 +30,11 @@ from pydantic import BaseModel, ConfigDict
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
+from src.backends.opencode_mesh import MeshToolBroker, server_config
 from src.backends.opencode_v2 import (
     HISTORY_LIMIT,
     OWNER_KEY,
-    V2_VERSION,
+    V2_VERSIONS,
     InvalidTranscript,
     NativeOutcome,
     RecoveryObservationError,
@@ -41,6 +42,7 @@ from src.backends.opencode_v2 import (
     native_outcome,
     validate_history_page,
 )
+from src.control.agent_sender import sender_base_url
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
     ensure_node_on_path,
@@ -395,6 +397,10 @@ class OpenCodeServerBackend(CodingBackend):
         # [A82 Step 4b] managed-turn bookkeeping (memory only).
         self._managed: dict[str, _ManagedTurn] = {}  # turn_uuid -> attempt
         self._armed_cancels: set[str] = set()  # cancels for not-yet-seen turns
+        self._sender_tokens: dict[str, str] = {}  # gateway sid -> mesh credential
+        self._mesh_tools = MeshToolBroker(
+            self._mesh_credential, self._server_pids, lambda: sender_base_url(os.environ)
+        )
         self._native: dict[str, tuple[str, str]] = {}  # gateway sid -> (server key, native id)
         self._refused_since: dict[str, float] = {}  # [m6] server key -> first refusal (monotonic)
         self._refused_last: dict[str, float] = {}  # [m6] server key -> latest refusal (monotonic)
@@ -514,6 +520,7 @@ class OpenCodeServerBackend(CodingBackend):
         # attempts' late watchers (their entries stay, so quiescence still
         # follows native truth until resolved / forgotten).
         with self._lock:
+            self._sender_tokens.pop(session.session_id or "", None)
             for entry in self._managed.values():
                 if entry.phase == "held" and entry.session_id == (session.session_id or ""):
                     entry.forgotten = True
@@ -545,6 +552,7 @@ class OpenCodeServerBackend(CodingBackend):
                 terminate_many_popen(procs)
             for _ in range(slot_count):
                 self._server_slots.release()
+        self._mesh_tools.stop()
 
     # ------------------------------------------------------------------
     # [A82 Step 4b] Managed (protocol-1) turn contract — OpenCode native.
@@ -559,15 +567,27 @@ class OpenCodeServerBackend(CodingBackend):
     _UNREACHABLE_TERMINATE_SEC: float = 60.0  # [m6] a LIVE serve refusing connections this long
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
-        """Fail closed. OpenCode's only MCP seams are per server PROCESS
-        (``opencode.json`` / ``OPENCODE_CONFIG_CONTENT`` at launch) or per
-        directory INSTANCE (``POST /mcp``, "add MCP server to the system"); there
-        is no per-session MCP config. One ``opencode serve`` is shared by every
-        session in the repo, so provisioning one session's scoped sender token
-        would hand it to its neighbours (and a launch-time config would put the
-        raw token in the child env / on disk). Agent send is therefore not
-        available on OpenCode."""
-        return False
+        """Keep one session's mesh credential in worker memory. It never enters the
+        shared server's configuration, environment or store (``opencode_mesh``)."""
+        with self._lock:
+            if token:
+                self._sender_tokens[session_id] = token
+            else:
+                self._sender_tokens.pop(session_id, None)
+        return True
+
+    def _mesh_credential(self, native_id: str) -> str | None:
+        """Credential of the gateway session whose managed turn is running natively as
+        ``native_id``. Idle, held, finished and child sessions have none."""
+        with self._lock:
+            for entry in self._managed.values():
+                if entry.oc_session_id == native_id and entry.phase == "submitted":
+                    return self._sender_tokens.get(entry.session_id)
+        return None
+
+    def _server_pids(self) -> set[int]:
+        with self._lock:
+            return {proc.pid for proc in self._procs.values() if proc.poll() is None}
 
     def _managed_reserve(self, entry: _ManagedTurn) -> None:
         """Register ``entry`` as THE active attempt of its session, or raise a
@@ -1953,7 +1973,13 @@ class OpenCodeServerBackend(CodingBackend):
             self._authorization = "Basic " + base64.b64encode(
                 f"opencode:{password}".encode()
             ).decode("ascii")
-            env.update(XDG_DATA_HOME=str(data), OPENCODE_PASSWORD=password)
+            env.update(
+                XDG_DATA_HOME=str(data),
+                OPENCODE_PASSWORD=password,
+                OPENCODE_CONFIG_CONTENT=server_config(
+                    env.get("OPENCODE_CONFIG_CONTENT"), self._mesh_tools.start()
+                ),
+            )
             yield {"pass_fds": (fd,), "start_new_session": True}
         finally:
             os.close(fd)
@@ -2023,9 +2049,12 @@ class OpenCodeServerBackend(CodingBackend):
                         check=True,
                     )
                     version = check.stdout.strip().removeprefix("opencode ").removeprefix("v")
-                    if version != V2_VERSION:
+                    if version not in V2_VERSIONS:
                         self._release_server_slot_locked(key)
-                        return f"OpenCode {V2_VERSION} is required on the worker PATH."
+                        return (
+                            f"OpenCode {' or '.join(V2_VERSIONS)} is required on the worker "
+                            f"PATH; found {version[:40] or 'an unreadable version'}."
+                        )
                     proc = subprocess.Popen(
                         cmd,
                         cwd=repo_path,
@@ -2068,7 +2097,7 @@ class OpenCodeServerBackend(CodingBackend):
                     ready = (
                         isinstance(health, dict)
                         and health.get("pid") == proc.pid
-                        and health.get("version") == V2_VERSION
+                        and health.get("version") == version
                     )
                     if not ready:
                         raise RuntimeError("OpenCode health endpoint returned an invalid response")

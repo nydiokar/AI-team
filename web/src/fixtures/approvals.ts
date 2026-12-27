@@ -21,6 +21,7 @@ export const approvalFixtures: ApprovalRequest[] = [
     stale: false,
     expiresAt: "2026-06-22T11:00:00Z",
     createdAt: "2026-06-22T10:43:00Z",
+    capacity: null,
   },
   {
     id: "appr_2",
@@ -34,5 +35,6 @@ export const approvalFixtures: ApprovalRequest[] = [
     stale: true, // last-known state may be stale (spec §7.7)
     expiresAt: null,
     createdAt: "2026-06-22T09:56:00Z",
+    capacity: null,
   },
 ];

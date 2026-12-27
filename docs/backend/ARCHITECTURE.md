@@ -242,7 +242,7 @@ are retired. The carrier supplies the backend's `TurnControl` for each claimed t
 |---|---|---|
 | GET | `/api/approvals` | pending approvals queue |
 | POST | `/api/approvals` | record a pending approval (503 if the service is unavailable) |
-| POST | `/api/approvals/{id}/resolve` | approve / reject (double-resolve → 409) |
+| POST | `/api/approvals/{id}/resolve` | approve / reject (double-resolve → 409); an `agent_capacity` request accepts only the dashboard credential |
 | GET | `/api/push/status` | whether browser push is available (VAPID configured) + public key |
 | POST | `/api/push/subscribe`, `/api/push/unsubscribe` | register / disable a browser push subscription |
 | GET | `/api/flags` | effective runtime flags (registry → env → default) |
