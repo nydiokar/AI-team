@@ -6917,10 +6917,30 @@ class MeshDB:
 
     def request_native_resolution(
         self, task_id: str, revision: int, decision: str, note: str
-    ) -> str:
+    ) -> tuple[str, str]:
+        """Record the operator's decision; returns (session, turn status). A native
+        session is checked once more first. Without one there is nothing a carrier
+        could ever verify, so the decision takes effect here."""
         if decision not in ("failed", "cancelled"):
             raise MalformedTurnError("invalid native recovery decision", task_id=task_id)
         with self._managed_write("request_native_resolution") as conn:
+            blank = conn.execute(
+                f"""SELECT t.session_id, t.claim_token FROM native_turn_recoveries r
+                    JOIN mesh_tasks t ON t.id=r.task_id
+                    WHERE r.task_id=? AND r.revision=? AND t.status='recovery_required'
+                      AND {_NO_NATIVE_SESSION}""",
+                (task_id, revision),
+            ).fetchone()
+            if blank is not None:
+                conn.execute(
+                    """UPDATE native_turn_recoveries SET requested_decision=?, requested_note=?
+                       WHERE task_id=?""",
+                    (decision, note, task_id),
+                )
+                result = self._resolve_recovery_locked(
+                    conn, task_id, blank["claim_token"], None, decision, native_revision=revision
+                )
+                return str(blank["session_id"]), result.resolved_status
             row = conn.execute(
                 """UPDATE native_turn_recoveries SET state='waiting', mode='observe', attempts=0,
                       next_at=0, revision=revision+1, native_state='unknown', requested_decision=?, requested_note=?
@@ -6931,15 +6951,16 @@ class MeshDB:
             ).fetchone()
             if row is None:
                 raise OwnershipConflictError("native recovery resolution is stale", task_id=task_id)
-            return str(row[0])
+            return str(row[0]), "recovery_required"
 
     def list_native_recoveries(self, after: str, limit: int) -> list[dict]:
         with self.read_snapshot(budget_sec=5):
             return [
                 dict(row)
                 for row in self._conn().execute(
-                    """SELECT t.id AS task_id, t.session_id, t.backend, t.status,
+                    f"""SELECT t.id AS task_id, t.session_id, t.backend, t.status,
                           coalesce(t.started_at,t.created_at) AS started_at,
+                          coalesce({_NO_NATIVE_SESSION}, 0) AS no_native_session,
                           coalesce(r.state,'waiting') AS state,
                           coalesce(r.native_state,'unknown') AS native_state,
                           coalesce(r.reason,t.blocked_reason,'Awaiting carrier observation') AS reason,
@@ -7045,9 +7066,11 @@ class MeshDB:
             resolved_status = "cancelled"
         if row["backend"] == "opencode-server":
             observed = conn.execute(
-                """SELECT native_id, reason, requested_note FROM native_turn_recoveries
-                   WHERE task_id=? AND revision=? AND state='attention' AND native_state='quiescent'
-                   AND requested_decision IS NOT NULL""",
+                f"""SELECT r.native_id, r.reason, r.requested_note FROM native_turn_recoveries r
+                    JOIN mesh_tasks t ON t.id=r.task_id
+                    WHERE r.task_id=? AND r.revision=? AND r.state='attention'
+                      AND (r.native_state='quiescent' OR {_NO_NATIVE_SESSION})
+                      AND r.requested_decision IS NOT NULL""",
                 (task_id, native_revision),
             ).fetchone()
             if observed is None or resolved_status not in ("failed", "cancelled"):
@@ -17049,6 +17072,14 @@ def _mesh_sender_principal(conn: sqlite3.Connection, capability_hash: str) -> sq
     if sender is None:
         raise InvalidCredentialError("sender capability revoked or unknown")
     return sender
+
+
+# A held OpenCode attempt that never recorded a native session, looked at since by a
+# later worker process than the one that ran it. No observation can say more.
+_NO_NATIVE_SESSION = (
+    "(r.native_id='' AND r.state='attention' AND r.native_state='unknown' "
+    "AND r.observer_incarnation != t.claim_incarnation)"
+)
 
 
 def _next_mesh_depth(conn: sqlite3.Connection, sender: sqlite3.Row) -> int:

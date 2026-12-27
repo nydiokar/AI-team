@@ -13363,6 +13363,11 @@
               }
             ],
             "title": "Requested Decision"
+          },
+          "no_native_session": {
+            "type": "boolean",
+            "title": "No Native Session",
+            "description": "Nothing can be verified: a decision resolves the attempt at once."
           }
         },
         "type": "object",
@@ -13379,7 +13384,8 @@
           "observed_at",
           "approved_at",
           "revision",
-          "requested_decision"
+          "requested_decision",
+          "no_native_session"
         ],
         "title": "RecoveryAttentionItem"
       },
