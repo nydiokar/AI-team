@@ -1,0 +1,8 @@
+source d183e1f3e638b1efd3d2b5c48742013840b926c5
+frozen_skill_tree 904d165c8e0988f3170a596ff7522493d680bef7
+runtime sha256:f57c24f48064db4712d2733db4745a53ae8ea0d4ca27f409813bf36406bdadb0
+codex 0.180.0
+model gpt-6-luna medium
+lean 4.37.1 6be762c4573d467cf3159beda61a8e74cc269a36
+python 3.12.16
+pnpm 12.31.0
