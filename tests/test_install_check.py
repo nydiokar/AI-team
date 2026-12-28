@@ -176,7 +176,9 @@ def test_checks_behind_a_failure_are_skipped_not_blamed() -> None:
 
 
 def test_wrong_worker_token_and_heartbeat_age_are_shown() -> None:
-    assert checks_against([node()], worker_token_status=401)["task_server.auth"].status == "fail"
+    refused = checks_against([node()], worker_token_status=401)["task_server.auth"]
+    assert refused.status == "fail"
+    assert "restart every worker" in refused.fix
     assert (
         "last heard 41 s ago"
         in checks_against([node(heartbeat_age_sec=41.2)])["worker.online"].message

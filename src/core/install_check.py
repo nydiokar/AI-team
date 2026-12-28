@@ -349,7 +349,8 @@ def _probe_worker_token(client: httpx.Client, server: str, env: Env) -> Check:
     return _fail(
         "task_server.auth",
         "The task server does not accept this WORKER_TOKEN.",
-        f"Use the same WORKER_TOKEN on the controller and every worker. On the controller: {_RELOAD}",
+        f"Use the same WORKER_TOKEN on the controller and every worker. On the controller: {_RELOAD} "
+        "Then restart every worker, because a running one keeps its old token.",
     )
 
 

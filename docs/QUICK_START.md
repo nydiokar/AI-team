@@ -127,6 +127,37 @@ Then:
 
 An idle worker can take up to 30 seconds to pick up a message.
 
+## Install from a release instead
+
+A [release](https://github.com/nydiokar/AI-team/releases) needs no clone and no image build. It
+supports x86_64 only. Follow the steps above with three changes.
+
+Instead of step 1, download the release, check it and unpack it. Set `VERSION` to the release you want:
+
+```bash
+VERSION=1.0.0-rc.1
+URL=https://github.com/nydiokar/AI-team/releases/download/v$VERSION
+curl -fL --remote-name-all "$URL/ai-team-$VERSION.tar.gz" "$URL/manifest.json" "$URL/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf "ai-team-$VERSION.tar.gz"
+cd "ai-team-$VERSION"
+uv sync --locked --no-default-groups
+```
+
+After step 4, add the published image to the configuration:
+
+```bash
+echo "AI_TEAM_IMAGE=$(sed -n 's/^ *"image": "\(.*\)",$/\1/p' ../manifest.json)" >> .env
+```
+
+Instead of step 5, start without building:
+
+```bash
+docker compose up -d --no-build --wait
+curl http://127.0.0.1:9003/health
+curl http://127.0.0.1:9002/health
+```
+
 ## If something looks wrong
 
 Run the checks first. They cover the settings, both services, the worker and the agent login, and

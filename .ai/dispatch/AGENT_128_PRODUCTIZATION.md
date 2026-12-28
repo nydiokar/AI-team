@@ -84,11 +84,13 @@ Filled in as each item is accepted.
   healthy after 2 min 18 s and the first reply came after 2 min 55 s. Inference was a stub, so this is not Gate A.
   Defects: the web UI offered a machine that cannot work (fixed in `b261a4b2`), context is lost when a message arrives
   before a crashed worker re-registers ([#413](https://github.com/nydiokar/AI-team/issues/413), older than this job), and node
-  `status` can stay `online` without a worker (the guide now checks `live`). Retest at `b261a4b2` requested.
+  `status` can stay `online` without a worker (the guide now checks `live`).
+  **Retest at `b261a4b2`: PASS**, including the browser flow, two workers and a reboot.
 
 - **WP1 doctor, `688b2d54`, 2026-12-28:** found every one of six deliberate breaks, leaked no token in 45 output files and
   answered within 2.4 s. The validator reported six wording and accuracy findings, including a fix text that did not
-  work and a line that suggested agents ask for permission. All six are changed on the combined branch and need a retest.
+  work and a line that suggested agents ask for permission. All six were changed.
+  **Retest at `d6399184`: PASS**, from a fresh install. One advice text was incomplete and is corrected in #414.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.
@@ -96,9 +98,9 @@ Filled in as each item is accepted.
 ---
 ## Milestone (burndown)
 
-- [ ] WP0 public corrections merged and proven from a fresh clone
+- [x] WP0 public corrections merged and proven from a fresh clone (stub inference)
 - [x] VM environment ready
-- [ ] WP1 presets and doctor
+- [x] WP1 presets and doctor
 - [ ] WP2 packaged pre-release
 - [ ] WP3 and Gate A
 - [ ] WP4 and Gate B
