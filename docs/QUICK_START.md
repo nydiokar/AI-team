@@ -29,10 +29,11 @@ docker compose ls --all --quiet | grep -x ai-team
 
 ## Install with the setup command
 
-On x86_64 with Node.js 22.18 or newer, one command does all the steps below:
+On x86_64 with Node.js 22.18 or newer, one command does all the steps below. Download it and run it:
 
 ```bash
-npx --yes https://github.com/nydiokar/AI-team/releases/download/v1.0.0-rc.3/ai-team-cli-1.0.0-rc.3.tgz setup
+curl -fLO https://github.com/nydiokar/AI-team/releases/download/v1.0.0-rc.3/ai-team-cli-1.0.0-rc.3.tgz
+npx --yes ./ai-team-cli-1.0.0-rc.3.tgz setup
 ```
 
 It checks this machine first and lists anything that is missing. It then asks for your projects
@@ -198,6 +199,9 @@ Then:
 4. Send a second message. The conversation continues in the same session.
 
 An idle worker can take up to 30 seconds to pick up a message.
+
+After the worker restarts, for example after a reboot, a Claude session continues with a short summary
+of its last turns, not with the whole conversation. Repeat important details in your next message.
 
 ## Optional: long background jobs
 
