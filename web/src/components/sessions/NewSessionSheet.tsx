@@ -123,12 +123,13 @@ export function NewSessionSheet({
   const [manualMode, setManualMode] = useState(false);
   const manualRef = useRef<HTMLInputElement>(null);
 
-  const { data: targets } = useTargets();
+  const { data: targets, isError: targetsFailed } = useTargets();
   // Every session runs on a connected worker, including one on this server.
   const liveNodes = (targets ?? []).filter(
     (t) => t.id !== "__local__" && t.live,
   );
   const asksForNode = liveNodes.length > 1;
+  const onlyNodeId = liveNodes.length === 1 ? liveNodes[0].id : undefined;
 
   const { data: projects, isLoading: projectsLoading } = useProjects(nodeId);
   const { data: modelOptions, isLoading: modelsLoading } = useModels(backend, nodeId);
@@ -158,18 +159,21 @@ export function NewSessionSheet({
 
   const chooseBackend = (b: string) => {
     setBackend(b);
-    if (asksForNode) {
-      setStep("node");
-    } else {
-      setNodeId(liveNodes[0]?.id ?? "__local__");
-      setStep("repo");
-    }
+    // The node step also covers a list that is still loading or empty.
+    setStep("node");
   };
 
   const chooseNode = (nid: string) => {
     setNodeId(nid);
     setStep("repo");
   };
+
+  // One connected worker leaves nothing to choose.
+  useLayoutEffect(() => {
+    if (step !== "node" || !onlyNodeId) return;
+    setNodeId(onlyNodeId);
+    setStep("repo");
+  }, [step, onlyNodeId]);
 
   const chooseRepo = (path: string) => {
     setRepoPath(path);
@@ -353,11 +357,17 @@ export function NewSessionSheet({
           </>
         )}
 
-        {/* Step 2: Node (only when there is a choice) */}
+        {/* Step 2: Node (skipped when exactly one worker is connected) */}
         {step === "node" && (
           <>
             <p className="mt-1 mb-3 text-xs text-ink-muted">
-              Which machine should run this session?
+              {asksForNode
+                ? "Which machine should run this session?"
+                : targets
+                  ? "No worker is connected, so no session can run. Start the worker and this screen continues by itself. On the server, main.py doctor shows what is wrong."
+                  : targetsFailed
+                    ? "Couldn't load the workers. Check the connection to the server."
+                    : "Looking for connected workers…"}
             </p>
             <div className="flex flex-col gap-2">
               {liveNodes.map((t) => (
