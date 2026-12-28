@@ -33,13 +33,13 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 **Read [#419](https://github.com/nydiokar/AI-team/issues/419) before doing anything here.** A ticked box is accepted by a person and is not
 repeated. A comment about a failure is the next work. Without either, it is not tested.
 
-**Next for an agent, in this order:** act on the validator's `rc.3` report and on failures in #419; build `rc.4` with the summary
-work below; have `update` and its rollback tested from `rc.3` to `rc.4`; then WP6 for one machine.
+**Next for an agent, in this order:** act on the validator's `rc.3` report and on failures in #419; publish `rc.4`, which also
+carries the summary work below; have `update` and its rollback tested from `rc.3` to `rc.4`; then WP6 for one machine.
 
 **Operator decision, 2026-12-28 (closes the A98 question for this release):** after a worker restart an agent gets a
-**summary**, not a full resume of its conversation. Better compaction is out of scope. What follows for `rc.4`: the
-summary must not be empty when the last turn is older than 24 hours, and must also be there when a message arrives
-before a crashed worker is back ([#413](https://github.com/nydiokar/AI-team/issues/413)).
+**summary**, not a full resume of its conversation. Better compaction is out of scope. Built for `rc.4`: the summary is no
+longer empty after 24 hours, and is also there when a message arrives before a crashed worker is back
+([#413](https://github.com/nydiokar/AI-team/issues/413)). That case still has to be repeated with a real SIGKILL in the VM.
 
 ## Ownership
 

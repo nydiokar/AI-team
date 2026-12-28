@@ -13,8 +13,8 @@ test. All agent replies in every test so far were stand-ins.
 **What's hot.** The setup command has not run on a real machine yet. The validator (`bcf2220acdba` on Horse) has the request, and
 the operator or a tester may run [#419](https://github.com/nydiokar/AI-team/issues/419) at any time.
 
-**Exact next task.** Read #419 and the validator's `rc.3` report. Fix failures first. Then build `rc.4` with the summary work
-described in the A128 packet under "State", and have `update` tested from `rc.3` to `rc.4`.
+**Exact next task.** Read #419 and the validator's `rc.3` report. Fix failures first. Then publish `rc.4`. The summary
+work described in the A128 packet under "State" is already on `main`. Have `update` tested from `rc.3` to `rc.4`.
 
 **Watch out for.** An unticked box without a comment means not tested. The operator chose a summary after a restart, so do
 not build a full resume. Do not deploy the live gateway before `SESSION_METADATA_BASE_URL` is confirmed, see the packet.
