@@ -22,9 +22,10 @@ and stay out of scope. This is the schema + transaction contract layer only.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 # --------------------------------------------------------------------------- #
 # Managed protocol-1 turn states (design §3 state machine)
@@ -330,6 +331,21 @@ class StagedFileRef(BaseModel):
         if "/" in v or "\\" in v or "\x00" in v or not v.strip(". "):
             raise ValueError("filename must be a plain file name")
         return v
+
+
+def staged_file_refs(raw: str | None) -> list[dict[str, str]]:
+    """The files of a stored turn: ``metadata.staged_file`` (one object) or
+    ``metadata.staged_files`` (a list), as read back from the ledger."""
+    if not raw:
+        return []
+    stored = json.loads(raw)
+    refs: list[dict[str, str]] = []
+    for item in stored if isinstance(stored, list) else [stored]:
+        try:
+            refs.append(StagedFileRef.model_validate(item).model_dump())
+        except ValidationError:  # a row older than admission-time validation
+            continue
+    return refs
 
 
 class SenderIdentity(BaseModel):

@@ -435,7 +435,7 @@ def test_file_only_delivery_during_a_running_managed_turn_leaves_the_turn_and_se
         await w._handle_task(rows[0])
         assert mdb.get_task(fid)["status"] == "completed"
         assert (repo / "uploads" / STAGED["filename"]).read_bytes() == b"# spec"
-        assert not stage.exists(), "file-only delivery spends the staged copy"
+        assert stage.exists(), "the chat still shows the delivered file"
         # The managed turn is undisturbed and the carrier still knows the session is busy.
         assert mdb.get_task("t-1")["status"] == "running"
         assert "sess-1" in w._inflight_sessions, (

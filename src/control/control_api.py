@@ -57,7 +57,7 @@ from pydantic import (
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
 from src.control.app_metrics import RequestTimingMiddleware
-from src.control.turn_queue import MAX_TURN_ATTACHMENTS
+from src.control.turn_queue import MAX_TURN_ATTACHMENTS, StagedFileRef, staged_file_refs
 from src.core import observability
 
 
@@ -100,6 +100,7 @@ _REASON_STATUS = {
     # Upload
     "no_repo_path": 400,
     "dangerous_extension": 400,
+    "upload_not_found": 404,
     "file_too_large": 413,
 }
 
@@ -571,6 +572,8 @@ class TurnRequestDetailOut(TurnRequestSummaryOut):
     """[A82 Stage 6] The one-item read: the full editable intent (body)."""
 
     body: str = ""
+    # The files named in ``body`` that the gateway stored (``GET /api/uploads/{file_id}``).
+    attachments: list[StagedFileRef] = Field(default_factory=list)
     completed_at: str | None = None
     flow_run_id: str | None = None
     # [A82 Stage 8a] A84 post-commit effects outcome of a finished turn
@@ -582,7 +585,14 @@ class TurnRequestDetailOut(TurnRequestSummaryOut):
     def from_row(cls, row: dict[str, Any]) -> TurnRequestDetailOut:
         body: str = str(row.get("body") or "")
         preview: str = body.encode("utf-8")[:2048].decode("utf-8", errors="ignore")
-        return cls.model_validate({**row, "turn_id": row["id"], "preview": preview})
+        return cls.model_validate(
+            {
+                **row,
+                "turn_id": row["id"],
+                "preview": preview,
+                "attachments": staged_file_refs(row.get("staged_files")),
+            }
+        )
 
 
 class TurnRequestReceiptOut(BaseModel):

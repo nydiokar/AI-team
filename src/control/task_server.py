@@ -58,6 +58,7 @@ from src.control.delegated_assignment import Disposition, Identifier
 from src.control.job_completion import JobCompletionPage
 from src.control.mesh_health import get_mesh_health
 from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
+from src.control.staged_uploads import prune, staged_file
 from src.control.telemetry_store import TelemetryStore
 from src.core.build_info import build_info, node_build_skew
 from src.core.telemetry import TelemetryEvent
@@ -2421,7 +2422,7 @@ async def _stale_claim_reaper_loop(interval_sec: int = 30) -> None:
 
 
 # ---------------------------------------------------------------------------
-# File staging endpoints — server holds files briefly so remote workers can pull
+# File staging endpoints — server holds files so remote workers can pull them
 # ---------------------------------------------------------------------------
 
 
@@ -2430,7 +2431,7 @@ async def stage_file(file: UploadFile = File(...)) -> dict[str, str]:
     """Accept a file upload and park it in a staging slot.
 
     Returns {file_id, filename}. The remote worker fetches it via GET /files/{file_id}
-    and deletes it via DELETE /files/{file_id} once saved locally.
+    and releases it via DELETE /files/{file_id} once saved locally.
     """
     import re as _re
 
@@ -2459,23 +2460,22 @@ async def stage_file(file: UploadFile = File(...)) -> dict[str, str]:
 
 @app.get("/files/{file_id}", dependencies=[Depends(_require_auth)])
 def get_staged_file(file_id: str) -> FileResponse:
-    staging = _STAGING_ROOT / file_id
-    if not staging.exists():
+    f = staged_file(_STAGING_ROOT, file_id)
+    if f is None:
         raise HTTPException(status_code=404, detail="Staged file not found")
-    files = [f for f in staging.iterdir() if f.is_file()]
-    if not files:
-        raise HTTPException(status_code=404, detail="Staged file not found")
-    f = files[0]
     return FileResponse(str(f), filename=f.name, media_type="application/octet-stream")
 
 
 @app.delete("/files/{file_id}", dependencies=[Depends(_require_auth)])
-def delete_staged_file(file_id: str) -> dict[str, str]:
-    staging = _STAGING_ROOT / file_id
-    if staging.exists():
-        shutil.rmtree(staging)
-        logger.info("event=staged_file_deleted file_id=%s", file_id)
-    return {"status": "deleted", "file_id": file_id}
+def release_staged_file(file_id: str) -> dict[str, str]:
+    """The worker has its copy. The chat still shows this one, so it is only
+    removed once it expires; each release sweeps the files that have."""
+    db = get_db()
+    if db is not None:
+        removed: int = prune(_STAGING_ROOT, db.open_staged_file_ids())
+        if removed:
+            logger.info("event=staged_files_pruned count=%d", removed)
+    return {"status": "released", "file_id": file_id}
 
 
 # ---------------------------------------------------------------------------

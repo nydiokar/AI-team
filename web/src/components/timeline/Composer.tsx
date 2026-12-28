@@ -1,13 +1,18 @@
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
-import { ArrowUp, Square, Paperclip } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowUp, Plus, Square } from "lucide-react";
 import { Button } from "../ui/Button";
 import { ApiError, newIdempotencyKey } from "../../transport/apiClient";
-import { MAX_ATTACHMENTS, useAttachments } from "../../hooks/useAttachments";
+import { useFileDrop } from "../../hooks/useFileDrop";
 import { useSubmitInstruction, useStopSession } from "../../hooks/useSessionActions";
+import { sentFiles, withAttachments } from "../../lib/attachments";
+import { MAX_ATTACHMENTS, useAttachmentStore, type Attachment } from "../../stores/attachmentStore";
 import { useSentStore } from "../../stores/sentStore";
 import { useDraftStore } from "../../stores/draftStore";
 import { useForkStore } from "../../stores/forkStore";
 import { AttachmentList } from "./AttachmentList";
+
+const NO_ATTACHMENTS: Attachment[] = [];
 
 export function Composer({
   sessionId,
@@ -27,7 +32,9 @@ export function Composer({
   const [text, setText] = useState(
     () => useDraftStore.getState().bySession[sessionId] ?? "",
   );
-  const { attachments, add, retry, remove, take, restore } = useAttachments(sessionId);
+  // The files are a draft too: they live in a store and survive the same things.
+  const attachments = useAttachmentStore((s) => s.bySession[sessionId]) ?? NO_ATTACHMENTS;
+  const { add, retry, remove, take, restore } = useAttachmentStore.getState();
   const [overLimit, setOverLimit] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -74,16 +81,14 @@ export function Composer({
   const clearCarry = useForkStore((s) => s.clearCarry);
 
   const uploading = attachments.filter((a) => a.status === "uploading").length;
-  const failed = attachments.filter((a) => a.status === "failed").length;
-  const canSend = !!text.trim() && !submit.isPending && !uploading && !failed;
+  const failed = attachments.find((a) => a.status === "failed");
+  const canSend = !!(text.trim() || attachments.length) && !submit.isPending && !uploading && !failed;
 
   const send = () => {
     if (!canSend) return;
     const instruction = text.trim();
-    const files = take();
-    const body = files.length
-      ? `${instruction}\n\n${files.map((f) => `📎 File: \`${f.path}\``).join("\n")}`
-      : instruction;
+    const files = take(sessionId);
+    const body = withAttachments(instruction, files.map((f) => f.path!));
     setOverLimit(0);
     const id = newIdempotencyKey();
     const carry = useForkStore.getState().bySession[sessionId];
@@ -91,6 +96,7 @@ export function Composer({
       id,
       sessionId,
       text: body,
+      attachments: sentFiles(body, files.flatMap((f) => f.stagedFile ?? [])),
       createdAt: new Date().toISOString(),
       delivery: "sending",
       taskId: null,
@@ -122,10 +128,23 @@ export function Composer({
         onError: () => {
           updateSent(id, { delivery: "rejected" });
           updateText(instruction);
-          restore(files);
+          restore(sessionId, files);
         },
       },
     );
+  };
+
+  const attach = (files: File[]) => {
+    if (files.length) setOverLimit(add(sessionId, files));
+  };
+  const dragging = useFileDrop(attach);
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    // Office apps put a picture of the text next to the text: keep the text.
+    if (e.clipboardData.types.includes("text/plain")) return;
+    const files = Array.from(e.clipboardData.files);
+    if (files.length) e.preventDefault();
+    attach(files);
   };
 
   const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -133,16 +152,12 @@ export function Composer({
     // also empties its live FileList.
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
-    if (files.length) setOverLimit(add(files));
+    attach(files);
   };
 
   const attachmentHint = failed
-    ? "Retry or remove the failed file to send."
-    : uploading
-      ? `Uploading ${uploading} ${uploading === 1 ? "file" : "files"}…`
-      : attachments.length && !text.trim()
-        ? "Type an instruction to send with the attached files."
-        : null;
+    ? `Could not attach ${failed.name}: ${failed.error}. Retry it, or remove it to send.`
+    : null;
 
   const rejected = submit.isError;
   // A 409 from the Level-3 admission gate is terminal for this send — retrying
@@ -165,9 +180,16 @@ export function Composer({
       className="border-t border-hairline bg-surface-1/95 px-3 py-2.5 backdrop-blur-xl"
       style={{ paddingBottom: "max(0.625rem, env(safe-area-inset-bottom))" }}
     >
-      <AttachmentList attachments={attachments} onRetry={retry} onRemove={remove} />
+      {dragging && createPortal(
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-base/80 backdrop-blur-sm">
+          <p className="rounded-3xl border-2 border-dashed border-accent/60 px-10 py-8 text-[15px] font-medium text-ink">
+            Drop files to attach them
+          </p>
+        </div>,
+        document.body,
+      )}
       {attachmentHint && (
-        <p aria-live="polite" className="mb-1.5 px-1 text-[11px] text-ink-soft">{attachmentHint}</p>
+        <p aria-live="polite" className="mb-1.5 px-1 text-[11px] text-bad">{attachmentHint}</p>
       )}
       {overLimit > 0 && (
         <p role="alert" className="mb-1.5 px-1 text-[11px] text-warn">
@@ -192,53 +214,61 @@ export function Composer({
           {blockedMessage ?? "Send failed — tap send to retry."}
         </p>
       )}
-      <div className="flex items-end gap-2">
-        {/* The attach button never moves or disappears: a turn starting must not
-            put Stop under a finger that was reaching for it. */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={handleFiles}
-          aria-hidden
+      <div className="rounded-3xl bg-surface-2 ring-1 ring-inset ring-hairline transition-shadow focus-within:ring-accent/50">
+        <AttachmentList
+          attachments={attachments}
+          onRetry={(id) => retry(sessionId, id)}
+          onRemove={(id) => remove(sessionId, id)}
         />
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={attachments.length >= MAX_ATTACHMENTS}
-          className="flex size-11 shrink-0 items-center justify-center rounded-full border border-hairline text-ink-muted hover:bg-surface-2 disabled:opacity-50"
-          aria-label="Attach files"
-        >
-          <Paperclip className="size-5" />
-        </button>
-        {running && (
+        <div className="flex items-end gap-1 p-1">
+          {/* The attach button never moves or disappears: a turn starting must not
+              put Stop under a finger that was reaching for it. */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={handleFiles}
+            aria-hidden
+          />
           <button
-            onClick={() => stop.mutate(sessionId)}
-            disabled={stopPending}
-            className="flex size-11 shrink-0 items-center justify-center rounded-full border border-bad/50 text-bad hover:bg-bad/10 disabled:opacity-50"
-            aria-label={stopRequested ? "Retry stop request" : "Stop running task"}
+            onClick={() => fileInputRef.current?.click()}
+            disabled={attachments.length >= MAX_ATTACHMENTS}
+            className="flex size-11 shrink-0 items-center justify-center rounded-full text-ink-soft hover:bg-surface-3 hover:text-ink disabled:opacity-50"
+            aria-label="Attach files"
           >
-            <Square className="size-4" fill="currentColor" />
+            <Plus className="size-6" />
           </button>
-        )}
-        <textarea
-          ref={textareaRef}
-          value={text}
-          aria-label="Instruction text"
-          onChange={(e) => updateText(e.target.value)}
-          onKeyDown={sendOnEnter}
-          placeholder={stopRequested ? "Waiting for stop confirmation…" : running ? "Task running…" : "Send an instruction…"}
-          rows={1}
-          className="min-h-[44px] max-h-[160px] flex-1 resize-none overflow-y-auto rounded-2xl bg-surface-2 px-4 py-3 text-[15px] text-ink outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-ink-muted focus:ring-accent/50"
-        />
-        <Button
-          size="icon"
-          aria-label="Send"
-          disabled={!canSend}
-          onClick={send}
-        >
-          <ArrowUp className="size-5" />
-        </Button>
+          {running && (
+            <button
+              onClick={() => stop.mutate(sessionId)}
+              disabled={stopPending}
+              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-bad/50 text-bad hover:bg-bad/10 disabled:opacity-50"
+              aria-label={stopRequested ? "Retry stop request" : "Stop running task"}
+            >
+              <Square className="size-4" fill="currentColor" />
+            </button>
+          )}
+          <textarea
+            ref={textareaRef}
+            value={text}
+            aria-label="Instruction text"
+            onChange={(e) => updateText(e.target.value)}
+            onKeyDown={sendOnEnter}
+            onPaste={handlePaste}
+            placeholder={stopRequested ? "Waiting for stop confirmation…" : running ? "Task running…" : "Send an instruction…"}
+            rows={1}
+            className="min-h-[44px] max-h-[160px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-[11px] text-[15px] text-ink outline-none placeholder:text-ink-muted"
+          />
+          <Button
+            size="icon"
+            aria-label="Send"
+            disabled={!canSend}
+            onClick={send}
+          >
+            <ArrowUp className="size-5" />
+          </Button>
+        </div>
       </div>
     </div>
   );

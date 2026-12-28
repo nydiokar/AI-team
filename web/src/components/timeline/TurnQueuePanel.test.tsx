@@ -195,6 +195,27 @@ describe("TurnQueuePanel — read, edit (D7), withdraw (D8)", () => {
     expect(container.querySelector("textarea")).toBeNull();
   });
 
+  it("shows a waiting message's files as files, and an edit keeps them", async () => {
+    const body = "read it\n\n📎 File: `uploads/spec.md`";
+    apiMock.turnRequest.mockResolvedValueOnce(
+      detail("c", { body, attachments: [{ file_id: "f1", filename: "spec.md" }] }),
+    );
+    apiMock.editTurnRequest.mockResolvedValueOnce(detail("c", { revision: 2 }));
+    render(<TurnQueuePanel sessionId="s1" page={page([summary("c", { preview: body })])} ownedIds={owned("c")} />);
+    await expand();
+    await click(button("Open request #1 from You"));
+    expect(container.textContent).not.toContain("📎 File:");
+    expect(button("Download spec.md")).toBeTruthy();
+    await click(button("Edit request #1"));
+    const area = container.querySelector("textarea") as HTMLTextAreaElement;
+    expect(area.value).toBe("read it");
+    typeInto(area, "read it twice");
+    await click(button("Save"));
+    expect(apiMock.editTurnRequest).toHaveBeenLastCalledWith(
+      expect.anything(), "c", 1, "read it twice\n\n📎 File: `uploads/spec.md`",
+    );
+  });
+
   it("409 because the request already started: never re-sent over the running prompt", async () => {
     apiMock.turnRequest.mockResolvedValueOnce(detail("c"));
     apiMock.editTurnRequest.mockRejectedValueOnce(new ApiError(409, "consumed"));

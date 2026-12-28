@@ -5,10 +5,13 @@ filename is a path segment and a `../../` name previously escaped `_STAGING_ROOT
 (arbitrary file write on the gateway host). No network, no paid backend.
 """
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 import src.control.task_server as ts
+from src.control import staged_uploads
 
 TOKEN = "test-stage-token"
 
@@ -91,3 +94,33 @@ def test_stage_file_then_fetch(staging):
     got = client.get(f"/files/{file_id}", headers=_auth())
     assert got.status_code == 200
     assert got.content == b"\x00\x01\x02"
+
+
+def test_file_id_cannot_leave_the_staging_root(staging):
+    root = staging / "uploads"
+    root.mkdir()
+    (staging / "mesh.db").write_bytes(b"secret")
+    assert staged_uploads.staged_file(root, "..") is None
+    assert staged_uploads.staged_file(root, ".") is None
+
+
+def test_prune_drops_expired_and_oversized_but_never_a_file_still_needed(staging, monkeypatch):
+    now = 10_000_000.0
+
+    def store(file_id: str, age: float) -> None:
+        folder = staging / file_id
+        folder.mkdir()
+        (folder / "f.bin").write_bytes(b"x" * 10)
+        os.utime(folder / "f.bin", (now - age, now - age))
+
+    store("fresh", 1)
+    store("older", 100)
+    store("expired", staged_uploads.RETENTION_SEC + 1)
+    store("expired-but-queued", staged_uploads.RETENTION_SEC + 1)
+    keep = {"expired-but-queued"}
+
+    assert staged_uploads.prune(staging, keep, now) == 1
+    assert {p.name for p in staging.iterdir()} == {"fresh", "older", "expired-but-queued"}
+    monkeypatch.setattr(staged_uploads, "MAX_TOTAL_BYTES", 10)
+    assert staged_uploads.prune(staging, keep, now) == 1
+    assert {p.name for p in staging.iterdir()} == {"fresh", "expired-but-queued"}

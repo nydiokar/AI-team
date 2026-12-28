@@ -21,6 +21,7 @@ import { useMemo } from "react";
 import type { TimelineItem } from "../fixtures/timeline";
 import type { Session, ApprovalRequest } from "../domain/models";
 import type { RawTranscriptTurn } from "../transport/rawApi";
+import { sentFiles } from "../lib/attachments";
 import { useSentStore } from "../stores/sentStore";
 import { useManagerBootStore } from "../stores/managerBootStore";
 
@@ -103,6 +104,7 @@ export function useSessionTimeline(
             sessionId,
             role: "user",
             text: t.instruction,
+            attachments: sentFiles(t.instruction, t.attachments),
             createdAt: startedAt,
           },
         });
@@ -140,9 +142,9 @@ export function useSessionTimeline(
       }
     }
 
-    // 2 — optimistic user messages not yet reflected in the transcript. Dedupe
-    //     against transcript instructions so a sent message doesn't double once
-    //     its turn completes and the poll picks it up. Match is truncation-tolerant
+    // 2 — optimistic user messages not yet reflected in the transcript. Once
+    //     acknowledged, a message is matched to its turn by task id. Before that
+    //     only its text can be compared. That match is truncation-tolerant
     //     in BOTH directions: an artifact's instruction can be a truncated prefix
     //     of the full optimistic text (task.title cap), or — with the summary
     //     overlay — an exact match. So treat them as the same turn if either is a
@@ -153,11 +155,12 @@ export function useSessionTimeline(
       const t = norm(text);
       return seen.some((s) => s.startsWith(t) || t.startsWith(s));
     };
+    const turnIds = new Set(turns.map((t) => t.task_id));
     for (const m of sent ?? []) {
       // [A82 Stage 6] An acknowledged managed send is reconciled by durable id
       // into its queue card ("Next up") — never a second optimistic bubble.
       if (m.taskId && queueIds.has(m.taskId)) continue;
-      if (isDup(m.text)) continue;
+      if (m.taskId ? turnIds.has(m.taskId) : isDup(m.text)) continue;
       items.push({
         kind: "message",
         at: m.createdAt,
@@ -166,6 +169,7 @@ export function useSessionTimeline(
           sessionId,
           role: "user",
           text: m.text,
+          attachments: m.attachments,
           createdAt: m.createdAt,
         },
         // Carry the optimistic delivery state so the bubble can tell the operator

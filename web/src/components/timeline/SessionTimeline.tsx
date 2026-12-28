@@ -13,11 +13,13 @@ import {
   Check,
 } from "lucide-react";
 import type { TimelineItem, TokenUsage, MessageDelivery } from "../../fixtures/timeline";
-import type { ApprovalRequest } from "../../domain/models";
+import type { ApprovalRequest, SentFile } from "../../domain/models";
+import { splitAttachments } from "../../lib/attachments";
 import { TaskStatusChip } from "../ui/StatusChip";
 import { Button } from "../ui/Button";
 import { cn } from "../../lib/cn";
 import { useResolveApproval } from "../../hooks/useSessionActions";
+import { MessageAttachments } from "./MessageAttachments";
 import { RichText } from "./RichText";
 import { copyTextToClipboard } from "../../lib/clipboard";
 
@@ -234,7 +236,8 @@ function MessageBubble({
   id,
   messageId,
   role,
-  text,
+  text: message,
+  files = [],
   at,
   isFirst,
   isLast,
@@ -246,6 +249,7 @@ function MessageBubble({
   messageId: string;
   role: "user" | "assistant";
   text: string;
+  files?: SentFile[];
   at: string;
   isFirst: boolean;
   isLast: boolean;
@@ -254,11 +258,13 @@ function MessageBubble({
   selection?: MessageSelection;
 }) {
   const mine = role === "user";
+  // The agent reads its files as lines of the prompt; people see them as files.
+  const text = files.length ? splitAttachments(message).text : message;
   const [copied, setCopied] = useState(false);
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void copyTextToClipboard(text);
+    void copyTextToClipboard(text || files.map((f) => f.name).join("\n"));
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -307,7 +313,7 @@ function MessageBubble({
         role={selectMode ? "checkbox" : undefined}
         tabIndex={selectMode ? 0 : undefined}
         aria-checked={selectMode ? isSelected : undefined}
-        aria-label={selectMode ? `Select ${mine ? "your" : "agent"} message: ${text.slice(0, 120)}` : undefined}
+        aria-label={selectMode ? `Select ${mine ? "your" : "agent"} message: ${(text || files.map((f) => f.name).join(", ")).slice(0, 120)}` : undefined}
         onClick={onBubbleClick}
         onKeyDown={(event) => {
           if (selectMode && (event.key === " " || event.key === "Enter")) {
@@ -325,32 +331,42 @@ function MessageBubble({
             )}
           </span>
         )}
-        <div
-          className={cn(
-            // min-w-0 lets this flex child shrink below its intrinsic content width
-            // so long unbreakable runs (URLs, file paths, code lines) WRAP inside the
-            // bubble instead of forcing it past max-w-[90%] and off-screen; overflow
-            // clips any residual so a bubble can never exceed the viewport.
-            "min-w-0 overflow-hidden px-4 py-3 text-[15px] leading-relaxed",
-            selectMode ? "select-none" : "select-text",
-            isSelected && "ring-2 ring-accent/60",
-            mine
-              ? cn(
-                  "bg-user-bubble text-user-text border-r-[3px] border-r-user-border",
-                  isFirst ? "rounded-2xl rounded-tr-md" : "rounded-2xl",
-                )
-              : cn(
-                  "bg-surface-2 text-ink border-l-[3px] border-l-accent/50",
-                  isFirst ? "rounded-2xl rounded-tl-md" : "rounded-2xl",
-                ),
+        <div className={cn("flex min-w-0 flex-col gap-1.5", mine ? "items-end" : "items-start")}>
+          {files.length > 0 && (
+            // In select mode a tap picks the message instead of opening its file.
+            <div className={cn("max-w-full", selectMode && "pointer-events-none", isSelected && "rounded-2xl ring-2 ring-accent/60")}>
+              <MessageAttachments files={files} />
+            </div>
           )}
-        >
-          {/* Agent output gets rich formatting; user message echoed verbatim.
-              Long agent replies collapse to a preview with an inline toggle. */}
-          {mine ? (
-            <p className="whitespace-pre-wrap break-words">{text}</p>
-          ) : (
-            <ExpandableRichText text={text} />
+          {(text || files.length === 0) && (
+            <div
+              className={cn(
+                // min-w-0 lets this flex child shrink below its intrinsic content width
+                // so long unbreakable runs (URLs, file paths, code lines) WRAP inside the
+                // bubble instead of forcing it past max-w-[90%] and off-screen; overflow
+                // clips any residual so a bubble can never exceed the viewport.
+                "min-w-0 max-w-full overflow-hidden px-4 py-3 text-[15px] leading-relaxed",
+                selectMode ? "select-none" : "select-text",
+                isSelected && "ring-2 ring-accent/60",
+                mine
+                  ? cn(
+                      "bg-user-bubble text-user-text border-r-[3px] border-r-user-border",
+                      isFirst ? "rounded-2xl rounded-tr-md" : "rounded-2xl",
+                    )
+                  : cn(
+                      "bg-surface-2 text-ink border-l-[3px] border-l-accent/50",
+                      isFirst ? "rounded-2xl rounded-tl-md" : "rounded-2xl",
+                    ),
+              )}
+            >
+              {/* Agent output gets rich formatting; user message echoed verbatim.
+                  Long agent replies collapse to a preview with an inline toggle. */}
+              {mine ? (
+                <p className="whitespace-pre-wrap break-words">{text}</p>
+              ) : (
+                <ExpandableRichText text={text} />
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -470,6 +486,7 @@ export function SessionTimeline({
               messageId={item.message.id}
               role={item.message.role}
               text={item.message.text}
+              files={item.message.attachments}
               at={item.at}
               isFirst={!sameGroup(prev)}
               isLast={!sameGroup(next)}

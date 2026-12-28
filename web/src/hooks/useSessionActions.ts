@@ -274,16 +274,6 @@ export function useKeepSession() {
   });
 }
 
-/** Upload a file to the session's uploads/ directory. */
-export function useUploadFile() {
-  const token = useAuthStore((s) => s.token);
-  return useMutation({
-    mutationFn: (vars: { sessionId: string; file: File }) =>
-      api.uploadFile(token, vars.sessionId, vars.file),
-    retry: false,
-  });
-}
-
 /** Compact the session's Claude context window (POST /api/sessions/{id}/compact). */
 export function useCompactSession() {
   const token = useAuthStore((s) => s.token);
