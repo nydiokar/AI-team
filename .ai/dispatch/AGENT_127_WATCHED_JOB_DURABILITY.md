@@ -234,6 +234,10 @@ Anything else that is reversible: decide, note it in the PR, continue.
   2026-12-28): median 0.42 s, p95 0.70 s. Before: median 16 s, p90 27 s in production, plus up to 10 s to
   notice the exit.
 
+- Windows and Linux CI for PR #403 (`worker-update`, 2026-12-28): same process and real exit code after a tree
+  kill; true result after an outage; one run with the worker killed at 10 points around the start; cancel and
+  time limit leave no descendant.
+- Cancel clicked through in Chromium against the real control API with a scratch database (2026-12-28).
 - Comparison that led here: operator conversation of 2026-12-27, after PR #387.
 - Prior contracts: `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md`, `AGENT_109_WATCHED_JOB_CONSUMPTION.md`.
 
@@ -243,7 +247,7 @@ Anything else that is reversible: decide, note it in the PR, continue.
 - [ ] Slice 1 merged (PR #400) and deployed; before/after wake latency recorded
 - [x] F1 to F4 reproduced (2026-12-28), now covered by `tests/fixtures/watched_job_smoke.py`
 - [x] Slice 2 merged (PR #401); restart, outage and one-run proofs green on Linux and Windows CI
-- [ ] Slice 3 merged and deployed; old workers refuse the new features readably
+- [ ] Slice 3 merged (PR #403) and deployed; old workers refuse the new features readably
 - [ ] Slice 4 merged; rule in `AGENTS.md`, both skills aligned
 - [ ] Workers restarted with operator approval; new build and incarnation verified
 - [ ] Production check done, #389 closed, #362 updated with what remains
