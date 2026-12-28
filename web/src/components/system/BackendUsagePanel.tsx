@@ -48,7 +48,7 @@ function coverageLabel(row: BackendUsageRow): string {
   }
 }
 
-function Row({ row }: { row: BackendUsageRow }) {
+export function BackendUsageCard({ row }: { row: BackendUsageRow }) {
   const modelRows = row.model_usage ?? [];
   return (
     <div className="card-elev rounded-xl px-4 py-3">
@@ -121,7 +121,7 @@ export function BackendUsagePanel() {
             Loading…
           </div>
         ) : (
-          rows.map((r) => <Row key={r.backend} row={r} />)
+          rows.map((r) => <BackendUsageCard key={r.backend} row={r} />)
         )}
         <p className="px-1 text-[11px] leading-relaxed text-ink-muted">
           Token counts are observed usage, not quota. Provider quota windows are

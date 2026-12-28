@@ -578,6 +578,40 @@ export interface RawQuotaWindowsResponse {
   window_states?: RawQuotaWindowState[];
 }
 
+// GET /api/quota-config. The policy carries more fields than listed here; they
+// round-trip untouched because the PUT spreads the object that was read.
+export interface RawQuotaPolicy {
+  observation_enabled: boolean;
+  prewarm_enabled: boolean;
+  node_id: string;
+  principal_hash: string;
+  max_per_day: number;
+  min_interval_sec: number;
+  delay_after_reset_sec: number;
+  model: string;
+}
+
+export interface RawQuotaProviderStatus {
+  revision: number;
+  policy: RawQuotaPolicy;
+  capabilities: { prewarm: boolean };
+  reason: string;
+  next_prewarm: number;
+  state: {
+    window_open: boolean;
+    reset_at: string;
+    activations_today: number;
+    circuit_open: boolean;
+    circuit_reason: string;
+    history: Array<{ at: string; outcome: string }>;
+  };
+  available_runtimes: Array<{ node_id: string; principal_hash: string }>;
+}
+
+export interface RawQuotaConfig {
+  providers: Record<string, RawQuotaProviderStatus>;
+}
+
 // GET /api/approvals → { approvals: RawApproval[] } (Move H).
 // Row from the `approvals` table (control_api). `reversible` is stored 0|1.
 export interface RawApproval {

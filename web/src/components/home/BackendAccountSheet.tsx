@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, Copy, ExternalLink, LoaderCircle } from "lucide-react";
 import { api } from "../../transport/apiClient";
@@ -6,6 +6,13 @@ import { useAuthStore } from "../../stores/authStore";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { useBackendAccountStatus } from "../../hooks/useBackendAccountStatus";
 import type { Target } from "../../domain/models";
+import { useQuery } from "@tanstack/react-query";
+import { useQuotaWindows } from "../../hooks/useLiveData";
+import { summarizeProviderUsage } from "../../lib/homeUsage";
+import { BackendUsageCard } from "../system/BackendUsagePanel";
+import { BackendLogo } from "./BackendLogo";
+import { PrewarmSection } from "./PrewarmSection";
+import { UsageMeter } from "./UsageMeter";
 
 export type AccountBackend = "claude" | "codex";
 
@@ -199,17 +206,21 @@ function NodeAccount({ node, backend }: { node: Target; backend: AccountBackend 
     } catch { if (mounted.current) setCopyError("Could not copy the link. Use Open link to continue."); }
   };
 
-  return <section aria-label={`${node.id} account`} className="space-y-2 border-t border-hairline py-4">
+  const label = running ? submitted ? "Code sent. Waiting for the node to verify your account…" : "Waiting for you to finish signing in…" : state === "signed_in" ? "Signed in" : state === "signed_out" ? "Signed out" : state === "loading" ? "Checking account…" : "Account status unavailable";
+  const signedIn = state === "signed_in";
+
+  return <section aria-label={`${node.id} account`} className="space-y-1 rounded-xl border border-hairline p-3">
     <div className="flex items-center justify-between gap-3">
-      <h3 className="font-semibold text-ink">{node.id}</h3>
+      <h4 className="truncate text-sm font-semibold text-ink">{node.id}</h4>
+      <p role="status" className={`text-right text-xs ${signedIn && !running ? "text-ok" : "text-ink-soft"}`}>{label}</p>
+    </div>
+    {account.data?.checked_at && <p className="text-[11px] text-ink-muted">Status checked <time dateTime={account.data.checked_at}>{new Date(account.data.checked_at).toLocaleString()}</time></p>}
+    {account.data?.login_verified_at && <p className="text-[11px] text-ink-muted">Login verified on {node.id} · <time dateTime={account.data.login_verified_at}>{new Date(account.data.login_verified_at).toLocaleString()}</time></p>}
+    <div className="flex gap-2 pt-1">
+      {activeLogin.current ? <button disabled={busy} onClick={() => void cancel()} className="min-h-11 rounded-lg border border-hairline px-3 text-xs disabled:opacity-50">Cancel login</button>
+        : <button disabled={busy || state === "loading"} onClick={() => void start()} className={`min-h-11 rounded-lg px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 ${signedIn ? "border border-hairline text-ink" : "bg-accent text-[var(--color-base)]"}`}>{busy ? "Starting…" : signedIn ? "Sign in again" : "Log in"}</button>}
       <button disabled={account.isFetching || busy || running} onClick={() => void account.refresh()} className="min-h-11 rounded-lg px-3 text-xs text-ink-muted disabled:opacity-50">{account.isFetching ? "Checking…" : "Refresh status"}</button>
     </div>
-    <p className="text-xs text-ink-muted">Credentials are stored on {node.id}.</p>
-    <p role="status" className="text-sm text-ink-soft">{running ? submitted ? "Code sent. Waiting for the node to verify your account…" : "Waiting for you to finish signing in…" : state === "signed_in" ? "Signed in" : state === "signed_out" ? "Signed out" : state === "loading" ? "Checking account…" : "Account status unavailable"}</p>
-    {account.data?.checked_at && <p className="text-xs text-ink-muted">Status checked <time dateTime={account.data.checked_at}>{new Date(account.data.checked_at).toLocaleString()}</time></p>}
-    {account.data?.login_verified_at && <p className="text-xs text-ink-muted">Login verified on {node.id} · <time dateTime={account.data.login_verified_at}>{new Date(account.data.login_verified_at).toLocaleString()}</time></p>}
-    {activeLogin.current ? <button disabled={busy} onClick={() => void cancel()} className="rounded-lg border border-hairline px-3 py-2 disabled:opacity-50">Cancel login</button>
-      : <button disabled={busy || state === "loading"} onClick={() => void start()} className="min-h-11 rounded-lg bg-accent px-3 py-2 font-medium text-[var(--color-base)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">{busy ? "Starting…" : state === "signed_in" ? "Sign in again" : "Log in"}</button>}
     {loginId && <div className="space-y-4 pt-2">
       {running && <>
         <div className="space-y-3 rounded-xl border border-hairline p-4">
@@ -252,18 +263,48 @@ function NodeAccount({ node, backend }: { node: Target; backend: AccountBackend 
   </section>;
 }
 
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <section aria-label={title} className="space-y-2 border-t border-hairline py-4">
+    <h3 className="text-[13px] font-semibold text-ink-soft">{title}</h3>
+    {children}
+  </section>;
+}
+
+function PlanLimits({ backend }: { backend: AccountBackend }) {
+  const quota = useQuotaWindows();
+  const windows = summarizeProviderUsage(quota.data).find((p) => p.provider === backend)?.windows;
+  return <div className="grid grid-cols-2 gap-3">
+    <UsageMeter label="5 hours" window={windows?.find((w) => w.label === "5h")} />
+    <UsageMeter label="7 days" window={windows?.find((w) => w.label === "7d")} />
+  </div>;
+}
+
+function RecentUsage({ backend }: { backend: AccountBackend }) {
+  const token = useAuthStore((s) => s.token);
+  const usage = useQuery({ queryKey: ["backends-usage"], queryFn: () => api.backendsUsage(token), enabled: Boolean(token), staleTime: 60_000 });
+  const row = usage.data?.backends.find((r) => r.backend === backend);
+  if (!row) return null;
+  return <Section title="Recent token usage"><BackendUsageCard row={row} /></Section>;
+}
+
 export function BackendAccountSheet({ backend, nodes, onClose }: { backend: AccountBackend; nodes: Target[]; onClose: () => void }) {
   const eligible = nodes.filter((n) => n.live && n.backends.includes(backend));
   return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
       <Dialog.Content className="card-elev fixed bottom-0 left-1/2 z-50 max-h-[85vh] w-full max-w-[480px] -translate-x-1/2 overflow-y-auto rounded-t-2xl p-5 pb-8">
-        <div className="mb-3 flex items-center justify-between">
-          <Dialog.Title className="text-base font-semibold capitalize text-ink">{backend} accounts</Dialog.Title>
-          <Dialog.Close aria-label="Close accounts" className="rounded-lg border border-hairline px-3 py-2">Close</Dialog.Close>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-ink"><BackendLogo backend={backend} size={7} />{backend === "claude" ? "Claude Code" : "Codex"}</Dialog.Title>
+          <Dialog.Close aria-label="Close accounts" className="min-h-11 rounded-lg border border-hairline px-3">Close</Dialog.Close>
         </div>
-        <Dialog.Description className="mb-3 text-sm text-ink-muted">Sign in on each node where you run {backend}. Status is cached for up to five minutes; refresh to check now.</Dialog.Description>
-        {eligible.length ? eligible.map((node) => <NodeAccount key={`${backend}:${node.id}`} node={node} backend={backend} />) : <p>No supporting nodes online.</p>}
+        <Dialog.Description className="sr-only">Plan limits, window pre-warming, accounts and recent usage for this backend.</Dialog.Description>
+        <Section title="Plan limits"><PlanLimits backend={backend} /></Section>
+        <Section title="Window pre-warming"><PrewarmSection backend={backend} /></Section>
+        <Section title="Accounts">
+          <p className="text-xs text-ink-muted">Credentials are stored on each node. Status is cached for up to five minutes.</p>
+          {eligible.length ? eligible.map((node) => <NodeAccount key={`${backend}:${node.id}`} node={node} backend={backend} />) : <p className="text-xs text-ink-muted">No supporting nodes online.</p>}
+        </Section>
+        <RecentUsage backend={backend} />
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
