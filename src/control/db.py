@@ -14481,7 +14481,7 @@ class MeshDB:
         return len(rows)
 
     def pending_job_completions(
-        self, *, include_remote: bool = False, limit: int = 25
+        self, *, include_remote: bool = False, unattempted_only: bool = False, limit: int = 25
     ) -> list[str]:
         from .job_completion import JOB_COMPLETION_BATCH
 
@@ -14495,11 +14495,17 @@ class MeshDB:
                 "LEFT JOIN flow_runs f ON f.flow_run_id=a.case_id "
                 "WHERE (e.notification_state='pending' OR e.action_state='pending') "
                 "AND (e.lease_until IS NULL OR e.lease_until <= ?) AND (e.source='local' OR ?) "
+                "AND (NOT ? OR (e.notification_attempts=0 AND e.action_attempts=0)) "
                 "AND (a.assignment_id IS NULL OR j.assignment_result_turn_id IS NOT NULL "
                 "OR f.status IN ('closed','cancelled') "
                 "OR (a.state='waiting' AND a.job_id=j.id AND t.status='completed')) "
                 "ORDER BY e.updated_at, e.job_id LIMIT ?",
-                (time.time(), int(include_remote), max(1, min(int(limit), JOB_COMPLETION_BATCH))),
+                (
+                    time.time(),
+                    int(include_remote),
+                    int(unattempted_only),
+                    max(1, min(int(limit), JOB_COMPLETION_BATCH)),
+                ),
             )
             .fetchall()
         )
