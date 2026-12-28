@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="Linux install scripts")
+# The service script refuses root, which is what the container test image runs as.
+pytestmark = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="Linux scripts for an ordinary user"
+)
 
 
 def run(script: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -22,7 +25,6 @@ def run(script: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str
     )
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs an ordinary user")
 def test_data_folders_need_no_root_for_the_same_user(tmp_path: Path) -> None:
     script = ROOT / "scripts" / "prepare_docker_data_dirs.sh"
     data = tmp_path / "data"

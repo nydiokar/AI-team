@@ -53,7 +53,7 @@ jobs:
           uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
           --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
 
-      - name: Run non-root permission regression
+      - name: Run tests that need a non-root user
         env:
           CLAUDE_SKIP_PERMISSIONS: "true"
           AI_TEAM_TEST_MODE: "1"
@@ -61,6 +61,7 @@ jobs:
         run: >-
           uv run --locked --extra telegram --group dev --group test pytest
           tests/test_codex_ownership.py::test_sweep_fails_closed_when_an_app_server_environ_is_unreadable
+          tests/test_install_scripts.py
           --tb=short -rs
 
       - name: Run architecture skill tests
