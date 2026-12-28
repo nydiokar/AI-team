@@ -38,7 +38,7 @@ worker:
 
 ```bash
 mkdir -p ~/projects/hello
-git -C ~/projects/hello init
+git -C ~/projects/hello init --quiet --initial-branch=main
 ```
 
 ## 3. Create the data directories
@@ -100,7 +100,7 @@ To keep it running after you log out or reboot, see
 [Native Worker](RUNBOOKS/OPERATIONS_PM2.md#native-worker-canonical-execution-node).
 
 Back in the first terminal, check that the worker is connected. The output should include
-`"node_id":"local"` and `"status":"online"`:
+`"node_id":"local"` and `"live":true`:
 
 ```bash
 curl -s -H "Authorization: Bearer $(sed -n 's/^DASHBOARD_TOKEN=//p' .env)" http://127.0.0.1:9003/api/nodes
@@ -119,7 +119,7 @@ computer, first run `ssh -L 9003:127.0.0.1:9003 <this-machine>` there.
 
 Then:
 
-1. Create a session with the Claude backend and the `hello` project.
+1. Create a session: choose Claude Code, then the `hello` project.
 2. Send `Create hello.txt containing one friendly sentence.`
 3. Check the result with `cat ~/projects/hello/hello.txt`.
 4. Send a second message. The conversation continues in the same session.
