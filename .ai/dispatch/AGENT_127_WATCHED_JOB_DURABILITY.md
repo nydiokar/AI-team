@@ -238,18 +238,38 @@ Anything else that is reversible: decide, note it in the PR, continue.
   kill; true result after an outage; one run with the worker killed at 10 points around the start; cancel and
   time limit leave no descendant.
 - Cancel clicked through in Chromium against the real control API with a scratch database (2026-12-28).
+- Gateway deploy 2026-12-28 04:06 UTC: `f1446856`, tags `prod-f1446856` and `deploy/20261228T0403Z-f1446856`,
+  schema 58 → 59 (rehearsed on a copy first), backup `~/ai-team-data/backups/mesh-pre-f1446856-20261228T0403Z.db`,
+  rollback image `ai-team:pre-f1446856`.
+- Live, old worker: `timeout_sec` and `cancel_job` are refused with 409 and stored nothing; `job_0221634c6eec`
+  returned its real exit code 3.
+- Live wake, `job_b25b57dfe021`, idle session: finish reported → wake admitted 0.014 s, claimed 0.13 s later. The
+  old worker needed 5.3 s to notice the exit; the new one replaces that poll.
 - Comparison that led here: operator conversation of 2026-12-27, after PR #387.
 - Prior contracts: `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md`, `AGENT_109_WATCHED_JOB_CONSUMPTION.md`.
 
 ---
 ## Milestone (burndown)
 
-- [ ] Slice 1 merged (PR #400) and deployed; before/after wake latency recorded
+- [x] Slice 1 merged (PR #400) and deployed; before/after wake latency recorded
 - [x] F1 to F4 reproduced (2026-12-28), now covered by `tests/fixtures/watched_job_smoke.py`
 - [x] Slice 2 merged (PR #401); restart, outage and one-run proofs green on Linux and Windows CI
-- [ ] Slice 3 merged (PR #403) and deployed; old workers refuse the new features readably
-- [ ] Slice 4 merged; rule in `AGENTS.md`, both skills aligned
+- [x] Slice 3 merged (PR #403) and deployed; old workers refuse the new features readably
+- [x] Slice 4 merged (PR #404); rule in `AGENTS.md`, both skills aligned
 - [ ] Workers restarted with operator approval; new build and incarnation verified
 - [ ] Production check done, #389 closed, #362 updated with what remains
+
+## What is not live, and what is left (2026-12-28)
+
+Both workers still run builds from before slice 2 (`kanebra` `fcaaa04`, `Horse` `3784fa6`). Until they restart, a
+watched job still dies with its worker, and cancel, time limit and live output are refused or empty.
+PR #387 is already on both workers.
+
+1. Get the operator's approval for each worker (R1). Rerun `scripts/worker_context.py` right before.
+2. `kanebra` executes `/home/cifran/dev/AI-team-worker-4f5741d`: move that checkout to `f1446856` or later, then use
+   the deploy skill's supervised hand-off if the executor runs on this worker.
+3. After the restart: check the new incarnation, build and `job_control`. Run one `notify_agent=false` job on each
+   node with a non-zero exit code, and one with `timeout_sec`.
+4. Close this job and #389, and update #362.
 
 ## Closure (fill on completion)
