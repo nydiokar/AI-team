@@ -92,6 +92,8 @@ jobs:
       - run: uv sync --frozen --no-default-groups
       - run: uv pip install claude-agent-sdk==0.2.180
       - run: uv run --no-sync python tests/fixtures/worker_update_smoke.py
+      # Kill the worker's process tree the way PM2 does, with real watched jobs running.
+      - run: uv run --no-sync python tests/fixtures/watched_job_smoke.py
 
   isolated-docker:
     runs-on: ubuntu-latest

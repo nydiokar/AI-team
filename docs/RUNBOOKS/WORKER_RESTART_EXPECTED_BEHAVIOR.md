@@ -36,6 +36,10 @@ A98 image; workers restarted onto A98 code (O7 is worker-side).
 | **6** | live Manager (or pending re-run) dispatches the worker's next turn | same O1 routing for the worker session | worker recovers via `create_session`; committed work NOT redone; wait resolved/re-armed | — | worker `action=create_session` success; `worker.wait_resolved` / `review.*` |
 | **7** | — | — | Case open & progressing; Manager live on same Case; worker live; operator paged once (+approval if gated) | — | **conformant final state** |
 
+**Watched jobs (A127):** a running job is not part of this chain. It runs outside the worker's process
+tree, and the restarted worker reports its real exit code. `lost` means its runner was killed or the host
+restarted; a job started by a worker build without the runner also ends as `lost`.
+
 **Note:** Step 4 is the common path (Manager was waiting). Step 5 is the safety net for when the
 Manager landed in ERROR (O1's fork failed, or it died at an idle point with no pending wait, or a
 terminal `session_lost` turn errored it first). Steps 4 and 5 are mutually exclusive per wake.

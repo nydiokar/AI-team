@@ -2536,7 +2536,15 @@ def register_job(payload: RegisterJobPayload) -> dict[str, Any]:
         )
     job = db.get_job(job_id)
     _hint_turn_scheduler()
+    _nudge_job_node(payload.node_id)
     return {"status": "registered", "job_id": job_id, "job": job}
+
+
+def _nudge_job_node(node_id: str) -> None:
+    """Tell the worker to look at its jobs now; its own poll covers a lost nudge."""
+    node = get_registry().get(node_id)
+    if node is not None:
+        _fire_nudge(node)
 
 
 async def _bounded_job_write(request: Request, model: type[BaseModel], run: Any) -> Any:
