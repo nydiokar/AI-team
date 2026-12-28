@@ -73,7 +73,7 @@ before(async () => {
 after(() => server.close())
 
 /** A release folder as the release workflow publishes it. */
-export function makeRelease(folder: string, version: string, schema: number): void {
+export function makeRelease(folder: string, version: string, schema: number, workerSays = ''): void {
   const name = `ai-team-${version}`
   const { port } = server.address() as AddressInfo
   mkdirSync(join(folder, 'build', name, 'scripts'), { recursive: true })
@@ -90,7 +90,8 @@ for a in "$@"; do case "$a" in [A-Z]*=*) echo "$a" ;; esac; done; } > "$out"`,
     join(folder, 'build', name, 'scripts/prepare_docker_data_dirs.sh'),
     'for d in state logs tasks results summaries; do mkdir -p "$1/workers/$2/$d"; done',
   )
-  script(join(folder, 'build', name, 'scripts/install_worker_service.sh'), `echo "worker $0" >> "${state.log}"`)
+  script(join(folder, 'build', name, 'scripts/install_worker_service.sh'), `echo "worker $0" >> "${state.log}"
+echo "${workerSays}"`)
   execFileSync('tar', ['-czf', join(folder, `${name}.tar.gz`), '-C', join(folder, 'build'), name])
   const digest = createHash('sha256').update(readFileSync(join(folder, `${name}.tar.gz`))).digest('hex')
   const manifest = { version, git_sha: `sha-${version}`, schema_version: schema, image: `example/image@sha256:${version}`, archive: `${name}.tar.gz`, archive_sha256: digest }

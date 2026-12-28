@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 import * as ui from '@clack/prompts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { firstTask, runningSessions, waitForWorker, type Gateway } from './gateway.ts'
-import { agentKeys, layout, readConfig, run, serviceEnv, SetupError, type Layout } from './host.ts'
+import { agentKeys, layout, readConfig, run, serviceEnv, SetupError, stopRunning, type Layout } from './host.ts'
 import * as install from './install.ts'
 import * as lifecycle from './lifecycle.ts'
 import { AGENTS, loggedIn, preflight, type Agent } from './preflight.ts'
@@ -18,6 +18,7 @@ Commands
   setup     Install AI-Team on this machine, start it and check that it works
   update    Update to the version of this command. Goes back by itself if the new version fails
   uninstall Remove the software. Settings, data and backups stay unless you use --purge
+  link      Print the link to the web UI. It gives full control
   verify    Run one small agent task and check its result (uses your agent account)
   doctor    Check the settings, the services, the worker and the agent login
 
@@ -61,10 +62,12 @@ type Flags = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositio
 
 const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
+const STOPPED = 'Stopped before the end. Run the same command again to continue.'
+
 /** A cancelled prompt ends the program. Nothing is half done at that point. */
 function answer<T>(value: T): Exclude<T, symbol> {
   if (ui.isCancel(value)) {
-    ui.cancel('Stopped. Run the same command to continue.')
+    ui.cancel(STOPPED)
     process.exit(130)
   }
   return value as Exclude<T, symbol>
@@ -75,6 +78,13 @@ async function step<T>(title: string, work: () => Promise<T>): Promise<T> {
     ui.log.step(title)
     return work()
   }
+  // On Ctrl+C the spinner ends the program itself, and with exit code 0.
+  const interrupted = (): void => {
+    stopRunning()
+    process.exitCode = 130
+    console.log(`\n${STOPPED}`)
+  }
+  process.once('exit', interrupted)
   const spinner = ui.spinner({ onCancel: () => process.exit(130) })
   spinner.start(title)
   try {
@@ -84,6 +94,8 @@ async function step<T>(title: string, work: () => Promise<T>): Promise<T> {
   } catch (error) {
     spinner.error(title)
     throw error
+  } finally {
+    process.removeListener('exit', interrupted)
   }
 }
 
@@ -136,7 +148,7 @@ async function chooseAgents(flag: string | undefined): Promise<Agent[]> {
 
 /** The worker does not see this shell. Returns the keys that it needs from it, if any. */
 async function keysForWorker(at: Layout, agents: Agent[], flags: Flags): Promise<Record<string, string>> {
-  const visible = await loggedIn(serviceEnv(readConfig(at.config)))
+  const visible = await loggedIn(await serviceEnv(readConfig(at.config)))
   const missing = agents.filter((agent) => !visible.includes(agent))
   if (missing.length === 0) return {}
   const keys = missing.includes('claude') ? agentKeys(process.env) : {}
@@ -205,7 +217,12 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
     const accepted =
       flags['accept-unprompted-agents'] ??
       (interactive && answer(await ui.confirm({ message: 'Allow agents to act without asking?', initialValue: false })))
-    if (!accepted) throw new SetupError('Nothing was changed. Setup needs this permission to continue.')
+    if (!accepted) {
+      throw new SetupError(
+        'Nothing was changed. Setup needs this permission to continue. Run the same command again to allow it' +
+          (interactive ? '.' : ', with --accept-unprompted-agents.'),
+      )
+    }
   }
 
   const keys = await keysForWorker(at, agents, flags)
@@ -222,13 +239,16 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
     if (kept) ui.log.warn('A worker that already runs sees the new key after: systemctl --user restart ai-team-worker')
   }
   const project = await install.createSampleProject(projects)
-  await step('Downloading the image', () => install.pullImage(manifest))
+  await step('Downloading the image. This can take several minutes', () => install.pullImage(manifest))
   await step('Starting the gateway and task server', () => install.startServices(at))
   const gateway = gatewayOf(at)
-  await step('Starting the worker', async () => {
-    await install.startWorker(at)
+  const started = await step('Starting the worker', async () => {
+    const output = await install.startWorker(at)
     await waitForWorker(gateway)
+    return output
   })
+  const notice = started.indexOf('Its service settings changed.')
+  if (notice >= 0) ui.log.warn(started.slice(notice).trim())
 
   const task =
     flags['first-task'] === 'yes' ||
@@ -245,11 +265,9 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
     }
   }
 
-  const link = `${gateway.url}/#token=${gateway.token}`
-  const remote = process.env['SSH_CONNECTION']
-    ? '\n\nFrom another computer, first run this there and keep it open:\nssh -L 9003:127.0.0.1:9003 <this machine>'
-    : ''
-  ui.log.success(`Open this link to use AI-Team. It gives full control, so treat it like a password.\n${link}${remote}`)
+  // Without a terminal the output often ends up in a log, where the token must not be.
+  if (interactive) printLink(gateway)
+  else ui.log.success('Print the link to the web UI with the command: link')
   if (failure) throw new SetupError(`AI-Team is installed and running, but the first task did not work.\n${failure}`)
   ui.outro('Setup is finished.')
 }
@@ -318,9 +336,18 @@ async function uninstall(flags: Flags): Promise<void> {
   ui.outro(flags.purge ? 'Everything was removed.' : 'Removed. Run setup again to continue with the same data.')
 }
 
+function printLink(gateway: Gateway): void {
+  const remote = process.env['SSH_CONNECTION']
+    ? '\n\nFrom another computer, first run this there and keep it open:\nssh -L 9003:127.0.0.1:9003 <this machine>'
+    : ''
+  ui.log.success(
+    `Open this link to use AI-Team. It gives full control, so treat it like a password.\n${gateway.url}/#token=${gateway.token}${remote}`,
+  )
+}
+
 async function doctor(): Promise<number> {
   const at = layout()
-  gatewayOf(at)
+  if (!install.installedVersion(at)) throw new SetupError(`AI-Team is not installed in ${at.home}. Run: ai-team setup`)
   const done = await run(join(at.current, '.venv/bin/python'), [join(at.current, 'main.py'), 'doctor'], at.current)
   process.stdout.write(done.stdout)
   if (done.code !== 0 && !done.stdout) process.stderr.write(done.stderr)
@@ -355,6 +382,7 @@ export async function main(args: string[], checks: Checks = {}): Promise<number>
     else if (command === 'update') await update(values)
     else if (command === 'uninstall') await uninstall(values)
     else if (command === 'verify') await verify()
+    else if (command === 'link') printLink(gatewayOf(layout()))
     else if (command === 'doctor') return await doctor()
     else throw new SetupError(`Unknown command: ${command}. Try: ai-team --help`)
     return 0

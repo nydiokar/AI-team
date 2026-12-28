@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,11 @@ def test_changed_settings_of_a_running_worker_are_announced(install: Path, tmp_p
     stub = tmp_path / "bin"
     stub.mkdir()
     # No test may reach the real service manager, or wait for it.
-    for name, body in {"systemctl": "exit 0", "loginctl": "echo yes", "sleep": "exit 0"}.items():
+    # When the worker started, as systemd reports it.
+    began = tmp_path / "began"
+    began.write_text(f"@{int(time.time()) + 60}")
+    systemctl = f'case "$*" in *ActiveEnterTimestamp*) cat "{began}" ;; esac'
+    for name, body in {"systemctl": systemctl, "loginctl": "echo yes", "sleep": "exit 0"}.items():
         (stub / name).write_text(f"#!/bin/sh\n{body}\n")
         (stub / name).chmod(0o755)
     config = str(tmp_path / "config")
@@ -119,5 +124,11 @@ def test_changed_settings_of_a_running_worker_are_announced(install: Path, tmp_p
     assert first.returncode == 0, first.stderr
     same = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/usr/bin:/bin")
     assert "settings changed" not in same.stdout
-    other = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/opt/new:/usr/bin:/bin")
-    assert "systemctl --user restart ai-team-worker" in other.stdout
+    began.write_text(f"@{int(time.time()) - 60}")
+    # Announced until the worker has restarted, not only by the run that made the change.
+    for _ in range(2):
+        other = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/opt/new:/usr/bin:/bin")
+        assert "systemctl --user restart ai-team-worker" in other.stdout
+    began.write_text(f"@{int(time.time()) + 60}")
+    restarted = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/opt/new:/usr/bin:/bin")
+    assert "settings changed" not in restarted.stdout

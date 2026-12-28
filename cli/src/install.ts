@@ -148,6 +148,6 @@ export async function pullImage(manifest: Manifest): Promise<void> {
   await must('Downloading the image', 'docker', ['pull', '--quiet', manifest.image])
 }
 
-export async function startWorker(at: Layout): Promise<void> {
-  await must('Starting the worker', join(at.current, 'scripts/install_worker_service.sh'), [])
+export async function startWorker(at: Layout): Promise<string> {
+  return must('Starting the worker', join(at.current, 'scripts/install_worker_service.sh'), [])
 }

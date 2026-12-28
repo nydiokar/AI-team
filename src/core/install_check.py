@@ -21,10 +21,11 @@ Role = Literal["standalone", "controller", "worker"]
 Status = Literal["ok", "warn", "fail", "skip"]
 Env = Mapping[str, str]
 
+# Not resolved: the setup command runs this through its `current` link.
+_ROOT = Path(__file__).absolute().parents[2]
 _TIMEOUT_SEC = 5
 _RELOAD = (
-    "Run `docker compose up -d` in the folder that holds .env. "
-    "`docker compose restart` keeps the old values."
+    f"Run `cd {_ROOT} && docker compose up -d`. `docker compose restart` keeps the old values."
 )
 _PLACEHOLDER = re.compile(r"replace|change|your|generate", re.IGNORECASE)
 _LOGIN_COMMANDS: dict[str, tuple[str, ...]] = {
@@ -410,12 +411,24 @@ def _check_workers(nodes: list[dict[str, object]], env: Env) -> Check:
 
 
 def _service_env() -> dict[str, str]:
-    """What a worker started by systemd sees: a basic login and .env, not this shell."""
+    """What a worker started by systemd sees: its variables and .env, not this shell."""
     configured = os.environ.get("AI_TEAM_ENV_FILE")
-    path = Path(configured) if configured else Path(__file__).resolve().parents[2] / ".env"
+    path = Path(configured) if configured else _ROOT / ".env"
     settings = {name: value for name, value in dotenv_values(path).items() if value}
+    try:
+        manager = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT_SEC,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        manager = ""
+    inherited = dict(line.split("=", 1) for line in manager.splitlines() if "=" in line)
     basic = ("HOME", "LANG", "LOGNAME", "PATH", "USER", "XDG_RUNTIME_DIR")
-    return {**{name: os.environ[name] for name in basic if name in os.environ}, **settings}
+    here = {name: os.environ[name] for name in basic if name in os.environ}
+    return {**inherited, **here, **settings}
 
 
 def _logged_in(command: list[str], env: dict[str, str] | None = None) -> bool:
@@ -525,13 +538,13 @@ def run_checks(
         nodes: list[dict[str, object]] = []
         gateway = f"http://127.0.0.1:{_get(env, 'DASHBOARD_PORT') or '9003'}"
         if role != "worker":
-            fix = "Start it with `docker compose up -d` and read `docker compose logs gateway`."
+            fix = f"Run `cd {_ROOT} && docker compose up -d`, then read `docker compose logs gateway`."
             health = _probe_health(http, "gateway.health", "gateway", gateway, fix)
             checks.append(health)
         fix = (
             "Check CONTROLLER_URL, and that this machine can reach it."
             if role == "worker"
-            else "Start it with `docker compose up -d`. Without Compose, run server_main.py."
+            else f"Run `cd {_ROOT} && docker compose up -d`. Without Compose, run server_main.py."
         )
         task_server = _probe_health(http, "task_server.health", "task server", server, fix)
         checks.append(task_server)
