@@ -5,11 +5,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ targets: [] as unknown[], projects: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  targets: [] as unknown[] | undefined,
+  failed: false,
+  projects: vi.fn(),
+}));
 const mutation = vi.hoisted(() => () => ({ mutate: () => {}, isPending: false, isError: false }));
 
 vi.mock("../../hooks/useLiveData", () => ({
-  useTargets: () => ({ data: mocks.targets }),
+  useTargets: () => ({ data: mocks.targets, isError: mocks.failed }),
   useProjects: (nodeId: string) => {
     mocks.projects(nodeId);
     return { data: [], isLoading: false };
@@ -36,16 +40,21 @@ function click(label: string) {
   act(() => button.click());
 }
 
-function chooseClaude(targets: unknown[]) {
+function show(targets: unknown[] | undefined) {
   mocks.targets = targets;
   act(() =>
     root.render(createElement(MemoryRouter, null, createElement(NewSessionSheet, { onClose: () => {} }))),
   );
+}
+
+function chooseClaude(targets: unknown[] | undefined) {
+  show(targets);
   click("Claude Code");
 }
 
 beforeEach(() => {
   mocks.projects.mockClear();
+  mocks.failed = false;
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -71,4 +80,29 @@ it("offers only connected workers when there are several", () => {
   expect(document.body.textContent).not.toContain("gone");
   click("two");
   expect(mocks.projects).toHaveBeenLastCalledWith("two");
+});
+
+it("waits for the worker list instead of assuming there is none", () => {
+  chooseClaude(undefined);
+  expect(document.body.textContent).toContain("Looking for connected workers");
+  expect(document.body.textContent).not.toContain("No repos found");
+
+  show([worker("local")]);
+  expect(mocks.projects).toHaveBeenLastCalledWith("local");
+  expect(document.body.textContent).toContain("Repos on local:");
+});
+
+it("says when no worker is connected, and continues once one is", () => {
+  chooseClaude([worker("gone", false)]);
+  expect(document.body.textContent).toContain("No worker is connected");
+  expect(document.body.textContent).not.toContain("No repos found");
+
+  show([worker("gone")]);
+  expect(mocks.projects).toHaveBeenLastCalledWith("gone");
+});
+
+it("says when the worker list cannot be loaded", () => {
+  mocks.failed = true;
+  chooseClaude(undefined);
+  expect(document.body.textContent).toContain("Couldn't load the workers");
 });

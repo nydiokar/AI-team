@@ -120,7 +120,8 @@ computer, first run `ssh -L 9003:127.0.0.1:9003 <this-machine>` there.
 Then:
 
 1. Create a session: choose Claude Code, then the `hello` project.
-2. Send `Create hello.txt containing one friendly sentence.`
+2. Send `Create hello.txt containing one friendly sentence.` Use the arrow button or Ctrl+Enter;
+   Enter alone starts a new line.
 3. Check the result with `cat ~/projects/hello/hello.txt`.
 4. Send a second message. The conversation continues in the same session.
 
