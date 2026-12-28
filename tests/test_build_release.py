@@ -65,6 +65,10 @@ def test_release_files_agree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         names = {name.removeprefix("ai-team-1.0.0-rc.1/") for name in tar.getnames()}
+        identity = tar.extractfile("ai-team-1.0.0-rc.1/release.json")
+        assert identity is not None
+        assert json.load(identity) == {"version": "1.0.0-rc.1", "git_sha": manifest["git_sha"]}
+    assert "scripts/install_worker_service.sh" in names
     assert {"worker_main.py", "uv.lock", "compose.yaml", "src/worker/agent.py"} <= names
     assert not [n for n in names if n.startswith((".ai", ".env", "tests", "state", "logs"))]
     assert "fastapi" in (out / "THIRD_PARTY_NOTICES.txt").read_text().lower()

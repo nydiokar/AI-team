@@ -1,7 +1,8 @@
 """Build identity of the running process: package version + git commit.
 
 The Docker image bakes ``AI_TEAM_GIT_SHA`` at build time (the image has no
-``.git``); a worker running from a checkout falls back to ``git rev-parse``.
+``.git``) and a release image also ``AI_TEAM_VERSION``. An unpacked release
+carries ``release.json``; a checkout falls back to ``git rev-parse``.
 Cached for the process lifetime: it describes the code that was loaded, not
 whatever the checkout was moved to afterwards.
 """
@@ -15,7 +16,7 @@ from functools import cache
 from importlib import metadata
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 _DIST_NAME: str = "ai-task-orchestrator"
 _REPO_ROOT: Path = Path(__file__).resolve().parents[2]
@@ -49,11 +50,21 @@ def _package_version() -> str:
         return UNKNOWN
 
 
+def _release() -> BuildInfo | None:
+    try:
+        return BuildInfo.model_validate_json((_REPO_ROOT / "release.json").read_bytes())
+    except (OSError, ValidationError):
+        return None
+
+
 @cache
 def build_info() -> BuildInfo:
+    if release := _release():
+        return release
     env_sha: str = os.environ.get("AI_TEAM_GIT_SHA", "").strip()
     sha: str = env_sha if env_sha and env_sha != UNKNOWN else (_git_head_sha() or UNKNOWN)
-    return BuildInfo(version=_package_version(), git_sha=sha)
+    version: str = os.environ.get("AI_TEAM_VERSION", "").strip() or _package_version()
+    return BuildInfo(version=version, git_sha=sha)
 
 
 def node_build_skew(nodes: Iterable[object], expected_sha: str) -> dict[str, int]:

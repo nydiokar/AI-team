@@ -39,6 +39,25 @@ def test_unknown_when_no_env_and_no_git(monkeypatch):
     assert bi.build_info().git_sha == "unknown"
 
 
+def test_an_unpacked_release_names_itself(monkeypatch, tmp_path):
+    # Unpacked inside another repository, git would name the wrong commit.
+    monkeypatch.delenv("AI_TEAM_GIT_SHA", raising=False)
+    monkeypatch.setattr(bi, "_git_head_sha", lambda: "fffffff")
+    monkeypatch.setattr(bi, "_REPO_ROOT", tmp_path)
+    release = tmp_path / "release.json"
+    release.write_text('{"version": "1.0.0-rc.2", "git_sha": "abc1234"}')
+    assert bi.build_info() == bi.BuildInfo(version="1.0.0-rc.2", git_sha="abc1234")
+
+    bi.build_info.cache_clear()
+    release.write_text("damaged")
+    assert bi.build_info().git_sha == "fffffff"
+
+
+def test_release_image_names_its_version(monkeypatch):
+    monkeypatch.setenv("AI_TEAM_VERSION", "1.0.0-rc.2")
+    assert bi.build_info().version == "1.0.0-rc.2"
+
+
 def test_version_comes_from_package_metadata():
     assert bi.build_info().version  # pyproject [project].version, installed metadata
 
