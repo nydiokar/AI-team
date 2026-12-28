@@ -5448,33 +5448,40 @@ class TaskOrchestrator(ITaskOrchestrator):
     #   (e.g. Web Push per-job, per-node polling policies, or a jobs feed API).
     # ===========================================================================
 
-    async def _job_completion_poller(self) -> None:
-        """Poll for terminal watched jobs and push Telegram notifications.
+    async def _job_completion_poller(self, interval_sec: float = 30) -> None:
+        """Deliver terminal watched jobs: on a turn change, else every ``interval_sec``.
 
-        Runs as a background task during the gateway's lifetime. Checks every
-        30s for eligible terminals and unfinished durable side effects.
+        [A127] A turn change only shortens the wait for a completion that was
+        never attempted. Retries and the remote scan keep their own deadline,
+        which frequent changes can neither postpone nor bring forward.
         """
-        while self.running:
-            try:
-                await self._poll_job_completions_once()
-                self._job_completion_poll_failed = False
-            except Exception as e:
-                if not getattr(self, "_job_completion_poll_failed", False):
-                    logger.warning(
-                        "event=job_completion_poll_unavailable error_class=%s", type(e).__name__
-                    )
-                self._job_completion_poll_failed = True
+        from src.control.turn_scheduler import subscribe_turn_changes
 
-            try:
-                await asyncio.wait_for(asyncio.sleep(30), timeout=30)
-            except TimeoutError:
-                pass
+        with subscribe_turn_changes() as changes:
+            next_full = 0.0
+            while self.running:
+                changes.clear()
+                full = time.monotonic() >= next_full
+                try:
+                    await self._poll_job_completions_once(signaled=not full)
+                    self._job_completion_poll_failed = False
+                except Exception as e:
+                    if not getattr(self, "_job_completion_poll_failed", False):
+                        logger.warning(
+                            "event=job_completion_poll_unavailable error_class=%s", type(e).__name__
+                        )
+                    self._job_completion_poll_failed = True
+                if full:
+                    next_full = time.monotonic() + interval_sec
+                await changes.wait(max(0.0, next_full - time.monotonic()))
 
-    async def _poll_job_completions_once(self) -> int:
+    async def _poll_job_completions_once(self, *, signaled: bool = False) -> int:
         """Durable discovery and independent effects; no wall-clock watermark.
 
         Federation scans at most four compact pages/pass and resumes its cursor
         next pass; EOF resets it so late terminal transitions are revisited.
+        A ``signaled`` pass reads local state only and skips attempted effects,
+        so a burst of turn changes cannot spend the bounded retry budget.
         """
         from src.control.db import get_db
         from src.control.job_completion import JOB_COMPLETION_PASS_BUDGET_SEC
@@ -5484,7 +5491,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             raise RuntimeError("job completion receipt database unavailable")
         await asyncio.to_thread(db.stage_local_job_completions)
         remote = config.mesh.jobs_read_mode == "federated"
-        if remote:
+        if remote and not signaled:
             try:
                 for _ in range(4):
                     cursor = getattr(self, "_remote_job_completion_cursor", "")
@@ -5500,7 +5507,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                         "event=job_completion_remote_unavailable error_class=%s", type(e).__name__
                     )
                 self._job_remote_protocol_failed = True
-        ids = await asyncio.to_thread(db.pending_job_completions, include_remote=remote)
+        ids = await asyncio.to_thread(
+            db.pending_job_completions, include_remote=remote, unattempted_only=signaled
+        )
         started, attempted = time.monotonic(), 0
         for job_id in ids:
             if attempted and time.monotonic() - started >= JOB_COMPLETION_PASS_BUDGET_SEC:
