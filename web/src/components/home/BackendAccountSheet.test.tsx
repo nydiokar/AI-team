@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({ status: vi.fn(), auth: vi.fn(), copy: vi.fn() 
 vi.mock("../../lib/clipboard", () => ({ copyTextToClipboard: mocks.copy }));
 vi.mock("../../transport/apiClient", () => ({ api: { backendAuthStatus: mocks.status, backendAuth: mocks.auth } }));
 vi.mock("../../stores/authStore", () => ({ useAuthStore: (select: (s: { token: string }) => string) => select({ token: "test" }) }));
+vi.mock("../../hooks/useLiveData", () => ({ useQuotaWindows: () => ({ data: undefined }) }));
+vi.mock("./PrewarmSection", () => ({ PrewarmSection: ({ backend }: { backend: string }) => `prewarm:${backend}` }));
 import { BackendAccountSheet, safeAuthUrl } from "./BackendAccountSheet";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -86,6 +88,11 @@ it("supports device auth without a code-paste input and cancels explicitly", asy
   await click("Cancel login"); await flush();
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
   expect(mocks.auth.mock.calls.filter((c) => c[3] === "poll")).toHaveLength(1);
+});
+it("shows limits, pre-warming and accounts for the opened backend", async () => {
+  render("codex"); await flush();
+  expect(Array.from(document.querySelectorAll("section h3")).map((h) => h.textContent)).toEqual(["Plan limits", "Window pre-warming", "Accounts"]);
+  expect(document.body.textContent).toContain("prewarm:codex");
 });
 it("allows only exact provider auth hosts", () => {
   expect(safeAuthUrl("https://claude.com/cai/oauth/authorize", "claude")).toBe(true);

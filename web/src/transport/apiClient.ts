@@ -30,6 +30,8 @@ import type {
   RawSessionUsage,
   RawMeshHealthResponse,
   RawQuotaWindowsResponse,
+  RawQuotaConfig,
+  RawQuotaPolicy,
   RawSessionTimelineResponse,
   RawWorkListResponse,
   RawCaseDetailResponse,
@@ -87,6 +89,7 @@ async function post<T>(
   body: unknown,
   idempotencyKey?: string,
   signal?: AbortSignal,
+  method: "POST" | "PUT" = "POST",
 ): Promise<T> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -95,7 +98,7 @@ async function post<T>(
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const res = await fetch(path, {
     signal,
-    method: "POST",
+    method,
     headers,
     body: JSON.stringify(body ?? {}),
   });
@@ -896,6 +899,16 @@ export const api = {
   /** GET /api/quota-windows — observe-only provider quota windows. */
   async quotaWindows(token: string): Promise<RawQuotaWindowsResponse> {
     return get<RawQuotaWindowsResponse>(`/api/quota-windows`, token, AbortSignal.timeout(15000));
+  },
+
+  /** GET /api/quota-config — per-provider quota policy and pre-warm state. */
+  async quotaConfig(token: string): Promise<RawQuotaConfig> {
+    return get<RawQuotaConfig>(`/api/quota-config`, token, AbortSignal.timeout(15000));
+  },
+
+  /** PUT /api/quota-config/{provider} — refused (409) if the revision moved. */
+  async setQuotaConfig(token: string, provider: string, body: { expected_revision: number; policy: RawQuotaPolicy }): Promise<unknown> {
+    return post(`/api/quota-config/${encodeURIComponent(provider)}`, token, body, undefined, AbortSignal.timeout(15000), "PUT");
   },
 
   // ── Work / Case read model (A27) — read-only ─────────────────────────────
