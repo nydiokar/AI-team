@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -330,3 +331,13 @@ def test_fixes_name_the_folder_that_survives_an_update(tmp_path: Path) -> None:
     finally:
         del sys.modules["installed_check"]
     assert f"cd {tmp_path / 'current'} && " in loaded._RELOAD
+
+
+def test_every_check_is_explained_in_the_troubleshooting_page() -> None:
+    root = Path(__file__).parents[1]
+    source = Path(install_check.__file__).read_text()
+    pattern = r'"((?:config|docker|gateway|task_server|api|worker|provider)\.[a-z_]+)"'
+    page = (root / "docs" / "TROUBLESHOOTING.md").read_text()
+    found = {*re.findall(pattern, source), "provider.claude", "provider.codex"}
+    assert len(found) > 15
+    assert [name for name in sorted(found) if f"`{name}`" not in page] == []

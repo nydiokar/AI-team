@@ -161,7 +161,7 @@ resolving `claude`, `codex`, `git`, `gh`, `docker`, `python`, `node`, `npm`, `pn
 and MCP servers from the normal host `PATH` and `~/.claude.json` / `~/.codex` — never
 synthetic container paths like `/app/.claude` or `/app/.codex`.
 
-New Linux installs use a systemd user service instead of PM2, see the [Quick Start](../QUICK_START.md#6-start-the-worker).
+New Linux installs use a systemd user service instead of PM2, see the [manual install](../MANUAL_INSTALL.md#6-start-the-worker).
 Never run both on one machine.
 
 ### Required env (in `.env`, loaded by `worker_main.py`)
