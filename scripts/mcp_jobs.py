@@ -2,7 +2,7 @@
 """
 MCP server — ai-team watched jobs.
 
-Exposes watch_job, job_result and whoami.
+Exposes watch_job, job_result, cancel_job, assignment_disposition and whoami.
 Claude Code (and OpenCode) load this as a subprocess via stdio transport.
 The agent calls it like any built-in tool — no bash scripts, no curl, no guessing.
 
@@ -61,6 +61,7 @@ _bootstrap()
 # ---------------------------------------------------------------------------
 # Tool catalogue
 # ---------------------------------------------------------------------------
+_MAX_TIMEOUT_SEC = 7 * 86400
 _TOOLS = [
     {
         "name": "watch_job",
@@ -132,6 +133,12 @@ _TOOLS = [
                     "minimum": 0,
                     "maximum": 86400,
                 },
+                "timeout_sec": {
+                    "type": "integer",
+                    "description": "Stop the command and everything it started after this many seconds, even while the worker is down. Omit for no limit.",
+                    "minimum": 1,
+                    "maximum": _MAX_TIMEOUT_SEC,
+                },
                 "cache_heartbeat": {
                     "type": "string",
                     "description": "Session cache heartbeat policy for this detached job: auto, on, or off. Defaults to auto.",
@@ -145,12 +152,37 @@ _TOOLS = [
     {
         "name": "job_result",
         "description": (
-            "Read one of your watched jobs. Running jobs return status without consuming "
-            "the future completion. A terminal result returns exit status and captured tail "
+            "Read one of your watched jobs. A running job returns its recent output without "
+            "consuming the future completion. A terminal result returns exit status and captured tail "
             "and acknowledges it, preventing another unstarted continuation for the same job. "
             "Use this when checking a job or after inspecting its private output artifacts. "
             "Completion is based on process exit; redirected stdout can leave the tail empty. "
             "If a continuation has already started, the request returns an explicit conflict."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                "turn_id": {
+                    "type": "string",
+                    "description": "For an assignment job, your current controller turn_id.",
+                },
+                "turn_proof": {
+                    "type": "string",
+                    "description": "Current controller assignment tool proof.",
+                },
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cancel_job",
+        "description": (
+            "Stop one of your running watched jobs and every process it started: a polite "
+            "request first, a kill after 5 seconds. The job then ends as `cancelled` and "
+            "reports back like any other completion. A job that has already ended keeps its "
+            "result."
         ),
         "inputSchema": {
             "type": "object",
@@ -341,6 +373,11 @@ def _watch_job(args: dict[str, Any]) -> str:
     expected_runtime_sec = None
     if expected_runtime_raw is not None:
         expected_runtime_sec = max(0, min(86400, int(expected_runtime_raw)))
+    timeout_sec = args.get("timeout_sec")
+    if timeout_sec is not None:
+        timeout_sec = int(timeout_sec)
+        if not 1 <= timeout_sec <= _MAX_TIMEOUT_SEC:
+            raise ValueError(f"timeout_sec must be between 1 and {_MAX_TIMEOUT_SEC}")
     cache_heartbeat = str(args.get("cache_heartbeat") or "auto").strip().lower()
     if cache_heartbeat not in {"auto", "on", "off"}:
         raise ValueError("cache_heartbeat must be auto, on, or off")
@@ -356,6 +393,7 @@ def _watch_job(args: dict[str, Any]) -> str:
             "notify_agent": notify_agent,
             "expected_runtime_sec": expected_runtime_sec,
             "cache_heartbeat": cache_heartbeat,
+            **({"timeout_sec": timeout_sec} if timeout_sec is not None else {}),
             **(
                 {
                     key: _bounded_text(args.get(key), key, 128)
@@ -384,6 +422,7 @@ def _watch_job(args: dict[str, Any]) -> str:
         f"Session: {session or '(none)'}\n"
         f"Agent follow-up: {'yes' if notify_agent else 'no'}\n"
         f"Cache heartbeat: {cache_heartbeat}\n"
+        f"Time limit: {f'{timeout_sec} s' if timeout_sec else 'none'}\n"
         f"\n"
         f"The worker will spawn it now and capture its output.\n"
         f"You can watch it in System > Jobs. When it finishes, the result is posted "
@@ -401,20 +440,34 @@ def _assignment_disposition(args: dict[str, Any]) -> str:
     )
 
 
-def _job_result(args: dict[str, Any]) -> str:
+def _own_job_request(args: dict[str, Any], action: str) -> dict[str, Any]:
+    """Post about one of the caller's own jobs, with the caller's identity from the env."""
     job_id = _bounded_text(args.get("job_id"), "job_id", 128) or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("invalid job_id")
     session = os.environ.get("AI_TEAM_SESSION_ID") or os.environ.get("SESSION_ID") or ""
     node = os.environ.get("WORKER_NODE_ID") or os.environ.get("NODE_ID") or socket.gethostname()
     if not session:
-        raise ValueError("your session identity is not present; cannot consume a job result")
+        raise ValueError("your session identity is not present; cannot act on a job")
     payload = {"session_id": session, "node_id": node}
     if args.get("turn_id"):
         payload["turn_id"] = _bounded_text(args["turn_id"], "turn_id", 128)
         payload["turn_proof"] = _bounded_text(args.get("turn_proof"), "turn_proof", 128)
-    result = _post_job(payload, f"/jobs/{job_id}/result")
-    return json.dumps(result, ensure_ascii=False)
+    return _post_job(payload, f"/jobs/{job_id}/{action}")
+
+
+def _job_result(args: dict[str, Any]) -> str:
+    return json.dumps(_own_job_request(args, "result"), ensure_ascii=False)
+
+
+def _cancel_job(args: dict[str, Any]) -> str:
+    result = _own_job_request(args, "cancel")
+    if result.get("cancel_requested"):
+        return (
+            f"Stopping {result.get('job_id')}. It ends as `cancelled` once its processes are "
+            "gone, and reports back. Call job_result to read and acknowledge that result."
+        )
+    return f"{result.get('job_id')} had already ended as `{result.get('status')}`."
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +515,7 @@ def _dispatch(req: dict[str, Any]) -> None:
         impl = {
             "watch_job": _watch_job,
             "job_result": _job_result,
+            "cancel_job": _cancel_job,
             "whoami": _whoami,
             "assignment_disposition": _assignment_disposition,
         }.get(name)

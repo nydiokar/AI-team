@@ -17,6 +17,7 @@ from config import config
 from src.control import db as db_module
 from src.control import task_server
 from src.control.db import MeshDB
+from src.control.job_completion import JOB_TERMINAL_SQL
 from src.control.task_server_client import TaskServerClient
 from tests.test_job_completion_reliability import _register
 from tests.test_turn_queue_4d import _env
@@ -257,7 +258,7 @@ def test_migration_47_skips_historical_terminals_enrolls_running_and_future(
         plan = [
             r[3]
             for r in upgraded._conn().execute(
-                "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') AND (notify=1 OR notify_agent=1) AND id > '' ORDER BY id LIMIT 25"
+                f"EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE completion_enrolled=1 AND {JOB_TERMINAL_SQL} AND (notify=1 OR notify_agent=1) AND id > '' ORDER BY id LIMIT 25"
             )
         ]
         assert any("idx_jobs_completions" in p for p in plan)

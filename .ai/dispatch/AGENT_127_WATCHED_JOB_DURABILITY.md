@@ -212,6 +212,16 @@ Anything else that is reversible: decide, note it in the PR, continue.
 - **One environment change.** Jobs no longer inherit `WORKER_INCARNATION_ID`. The boot reaper kills agent
   processes carrying an older stamp, so a job running `claude` would have died at the restart it survives.
 
+- **Cancel is a request.** The controller stores it and the worker's receipt settles the job, so a command
+  that ended first keeps its real result. It waits while the worker is down; a time limit does not.
+- **A job that ends on its own, or fails to stop, keeps its exit code.** `cancelled` and `timed_out` mean the
+  runner stopped it.
+- **Processes attached by pid cannot be cancelled.** The worker did not start them and has no runner there.
+- **Lean classification (slice 3): `transition` + `admission`.** Lean is not installed on kanebra, so there is
+  no model or proof. Instead `tests/test_watched_job_control.py` runs every ordered pair of the five endings
+  against the real database, plus the wrong-session, attached-process and old-worker refusals with no change
+  to the row. The smoke test covers cancel, time limit and cancel-before-start with real processes on both OSes.
+
 ## TRAIL / EVIDENCE (fill at close)
 
 - Offline exit → wake admitted, 20 jobs, real worker, routes and poller (`tests/test_watched_job_latency.py`,
@@ -224,9 +234,9 @@ Anything else that is reversible: decide, note it in the PR, continue.
 ---
 ## Milestone (burndown)
 
-- [ ] Slice 1 merged and deployed; before/after wake latency recorded
+- [ ] Slice 1 merged (PR #400) and deployed; before/after wake latency recorded
 - [x] F1 to F4 reproduced (2026-12-28), now covered by `tests/fixtures/watched_job_smoke.py`
-- [ ] Slice 2 merged; restart, outage and one-run proofs green on Linux and Windows CI
+- [x] Slice 2 merged (PR #401); restart, outage and one-run proofs green on Linux and Windows CI
 - [ ] Slice 3 merged and deployed; old workers refuse the new features readably
 - [ ] Slice 4 merged; rule in `AGENTS.md`, both skills aligned
 - [ ] Workers restarted with operator approval; new build and incarnation verified

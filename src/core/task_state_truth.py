@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -52,8 +52,11 @@ class DerivedExecutionState(BaseModel):
     raw_refs: dict[str, str] = Field(default_factory=dict)
 
 
+JobTruthState = Literal["running", "done", "failed", "lost", "cancelled", "timed_out"]
+
+
 class DerivedJobState(BaseModel):
-    state: Literal["running", "done", "failed", "lost"]
+    state: JobTruthState
     confidence: TruthConfidence
     reason: str
     authoritative_source: Literal["job_row"] = "job_row"
@@ -384,8 +387,8 @@ def derive_task_execution_state(
 
 def derive_job_execution_state(job_row: dict[str, object]) -> DerivedJobState:
     status: str = _text(job_row.get("status"))
-    state: Literal["running", "done", "failed", "lost"]
-    if status in {"done", "failed", "lost"}:
+    state: JobTruthState
+    if status in get_args(JobTruthState):
         state = status  # type: ignore[assignment]
     else:
         state = "running"

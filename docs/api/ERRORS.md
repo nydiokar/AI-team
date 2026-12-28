@@ -1,6 +1,6 @@
 # Control API — Error Catalog
 
-_Generated 2026-12-27 by `scripts/api_docs/generate_api_docs.py` from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._
+_Generated 2026-12-28 by `scripts/api_docs/generate_api_docs.py` from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._
 
 Failed requests return a stable envelope:
 
@@ -28,6 +28,7 @@ The server owns the `reason` code; the client owns how it is worded for users. M
 | 409 | `not_closed` | The operation requires a different session state (e.g. the session is not closed). |
 | 410 | `backend_retired` | The backend has been permanently removed (e.g. the OpenCode CLI). Use `opencode-server` instead. |
 | 413 | `file_too_large` | The uploaded file (or body) exceeds the configured size cap. |
+| 422 | `manager_backend_unsupported` | — |
 | 503 | `turn_queue_unavailable` | A managed close could not reach the turn ledger; the request fails closed rather than silently. |
 
 ## Transport / HTTP-layer errors

@@ -29,6 +29,7 @@ from typing import Any
 
 from pydantic import JsonValue
 
+from src.control.job_completion import JOB_TERMINAL_STATUSES
 from src.control.mesh_health import MeshHealth
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ class TaskServerClient:
                 not isinstance(row, dict)
                 or not isinstance(row.get("id"), str)
                 or not row["id"]
-                or row.get("status") not in ("running", "done", "failed", "lost")
+                or row.get("status") not in ("running", *JOB_TERMINAL_STATUSES)
                 for row in result
             )
         ):

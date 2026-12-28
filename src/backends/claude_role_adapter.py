@@ -44,6 +44,7 @@ _PROFILE_TOOLS: dict[str, list[str]] = {
         # Register a long-running detached shell job (read-only to the session).
         "mcp__jobs__watch_job",
         "mcp__jobs__job_result",
+        "mcp__jobs__cancel_job",
         "mcp__jobs__assignment_disposition",
     ],
     MANAGER_TOOL_PROFILE: [

@@ -20,6 +20,7 @@ import type { CaseRoster, RosterSession, RosterJob } from "../../domain/work";
 import { compactTokens } from "../timeline/SessionTurns";
 import { roleLabel, roleTone } from "../../lib/workPresentation";
 import { cn } from "../../lib/cn";
+import { jobStatusLabel } from "../../lib/jobStatus";
 
 function relativeTime(iso: string | null): string {
   if (!iso) return "";
@@ -125,8 +126,10 @@ function SessionCard({ s }: { s: RosterSession }) {
 function jobStatusChip(status: string): string {
   switch (status) {
     case "running": return "bg-emerald-500/15 text-emerald-300";
+    case "cancelled":
     case "done": return "bg-slate-600/40 text-ink-soft";
     case "failed":
+    case "timed_out":
     case "lost": return "bg-rose-500/15 text-rose-300";
     default: return "bg-surface-2 text-ink-muted";
   }
@@ -147,7 +150,7 @@ function JobCard({ j }: { j: RosterJob }) {
           {j.label || j.jobId}
         </span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium", jobStatusChip(j.status))}>
-          {j.status}
+          {jobStatusLabel(j.status)}
         </span>
       </div>
 
@@ -179,7 +182,7 @@ function JobCard({ j }: { j: RosterJob }) {
         </p>
       )}
 
-      {(j.status === "failed" || j.status === "lost") && j.tail && (
+      {["failed", "lost", "timed_out"].includes(j.status) && j.tail && (
         <p className="mt-1.5 line-clamp-2 font-mono text-[10.5px] leading-snug text-rose-300/70">
           {j.tail}
         </p>

@@ -3083,6 +3083,8 @@ class WorkerAgent:
             # This worker fetches metadata.staged_files; the gateway refuses
             # multi-file turns for a worker that does not say so.
             "staged_files": True,
+            # This worker cancels watched jobs and enforces their time limit.
+            "job_control": True,
             "python_version": sys.version.split()[0],
         }
         from config import config

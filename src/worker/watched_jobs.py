@@ -74,7 +74,7 @@ def _runner_python() -> str:
     return str(python)
 
 
-def _launch_runner(job_dir: Path, spec: dict[str, str | None]) -> None:
+def _launch_runner(job_dir: Path, spec: dict[str, str | int | None]) -> None:
     """Hand the command to a detached runner. Raises when that is not certain."""
     env = ensure_node_on_path()
     # The boot reaper kills agent processes stamped by an earlier worker incarnation.
@@ -111,6 +111,7 @@ class JobSupervisor:
         self._first_seen: dict[str, float] = {}
         self._start_posted: set[str] = set()
         self._probe_after: dict[str, float] = {}
+        self._tail_sent: dict[str, str] = {}
         self._retry: dict[str, tuple[float, float]] = {}  # job id -> (not before, delay)
         self._fetch_after = 0.0
 
@@ -183,6 +184,8 @@ class JobSupervisor:
             # still "running" lost its result on the controller side. Send it again.
             (claim / _REPORTED).unlink(missing_ok=True)
             self._unreported.add(job_id)
+            if job.get("cancel_requested_at"):
+                (claim / runner.CANCEL).touch(mode=0o600)
         elif job.get("pid") is not None:
             self._observe_attached(job_id, job)
         elif job.get("command"):
@@ -201,17 +204,28 @@ class JobSupervisor:
             logger.error("event=job_claim_failed job_id=%s err=%s", job_id, exc)
             return  # not claimed, so not started; the next pass tries again
         self._unreported.add(job_id)
+        if job.get("cancel_requested_at"):
+            self._give_up(claim, {"outcome": "cancelled", "exit_code": -1, "never_started": True})
+            return
         try:
             _launch_runner(
-                claim, {"command": job["command"], "cwd": str(cwd), "log_path": str(log_path)}
+                claim,
+                {
+                    "command": job["command"],
+                    "cwd": str(cwd),
+                    "log_path": str(log_path),
+                    "timeout_sec": job.get("timeout_sec"),
+                },
             )
             logger.info("event=job_launched job_id=%s label=%s", job_id, job.get("label"))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             logger.warning("event=job_launch_failed job_id=%s err=%s", job_id, exc)
-            if runner.create_once(claim / runner.RUNNER, {"abandoned": True}):
-                runner.write_atomic(
-                    claim / runner.RESULT, {"outcome": "not_started", "error": str(exc)[:1000]}
-                )
+            self._give_up(claim, {"outcome": "not_started", "error": str(exc)[:1000]})
+
+    def _give_up(self, claim: Path, result: dict[str, Any]) -> None:
+        """Settle a job nobody started, unless a runner turns out to own it already."""
+        if runner.create_once(claim / runner.RUNNER, {"abandoned": True}):
+            runner.write_atomic(claim / runner.RESULT, result)
 
     def _observe(self, job_id: str) -> None:
         """Report what the runner recorded about one claimed job."""
@@ -239,7 +253,10 @@ class JobSupervisor:
                 self._post(job_id, "done", **done)
             elif self._probe_after.get(job_id, 0.0) <= now:
                 self._probe_after[job_id] = now + FETCH_INTERVAL_SEC
-                self._post(job_id, "probe")
+                tail = read_log_tail((started or {}).get("log_path"))
+                changed = tail != self._tail_sent.get(job_id, "")
+                self._post(job_id, "probe", **({"tail": tail} if changed else {}))
+                self._tail_sent[job_id] = tail
                 return
             else:
                 return
@@ -268,6 +285,7 @@ class JobSupervisor:
     def _forget(self, job_id: str) -> None:
         self._unreported.discard(job_id)
         self._start_posted.discard(job_id)
+        self._tail_sent.pop(job_id, None)
         for memory in (self._first_seen, self._probe_after, self._retry):
             memory.pop(job_id, None)
 
@@ -300,9 +318,15 @@ class JobSupervisor:
                     f"{reason} before the command's exit code was recorded",
                     read_log_tail((started or {}).get("log_path")),
                 )
-        if result.get("outcome") == "exited":
+        outcome = result.get("outcome")
+        if outcome in ("exited", "cancelled", "timed_out"):
             tail = read_log_tail((started or {}).get("log_path"))
-            return {"exit_code": result["exit_code"], "tail": tail}
+            if result.get("never_started"):
+                tail = "Cancelled before the command started."
+            elif result.get("survivors"):
+                tail = f"{result['survivors']} process(es) could not be stopped.\n\n{tail}"
+            status = {} if outcome == "exited" else {"status": outcome}
+            return {"exit_code": result["exit_code"], "tail": tail, **status}
         return {"exit_code": -1, "tail": f"Spawn failed: {result.get('error', '')}"}
 
     def _observe_attached(self, job_id: str, job: dict[str, Any]) -> None:

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, JsonValue
 
+JobTerminalStatus = Literal["done", "failed", "lost", "cancelled", "timed_out"]
+JOB_TERMINAL_STATUSES: tuple[JobTerminalStatus, ...] = get_args(JobTerminalStatus)
+# Must stay textually equal to the predicate of idx_jobs_completions, or SQLite
+# stops using that partial index.
+JOB_TERMINAL_SQL = "status IN ('done','failed','lost','cancelled','timed_out')"
 JOB_COMPLETION_BATCH = 25
 JOB_EFFECT_ATTEMPTS = 5
 JOB_EFFECT_LEASE_SEC = 120
@@ -19,7 +24,7 @@ class JobCompletion(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     node_id: str = Field(default="", max_length=128)
     label: str = Field(default="", max_length=512)
-    status: Literal["done", "failed", "lost"]
+    status: JobTerminalStatus
     exit_code: int | None = None
     tail: str = Field(default="", max_length=1500)
     notify: bool = True

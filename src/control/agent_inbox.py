@@ -39,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import BaseModel, Field
 
 from . import delegated_assignment as assignment
+from .job_completion import JOB_TERMINAL_STATUSES
 
 MAX_ATTEMPTS: int = 5
 BACKOFF_BASE_SECONDS: int = 30
@@ -232,7 +233,7 @@ def watch_job(
     ).fetchone()
     if existing is not None:
         return {"ok": True, "state": existing["state"]}
-    if status not in ("running", "done", "failed", "lost"):
+    if status != "running" and status not in JOB_TERMINAL_STATUSES:
         return {"ok": False, "reason": "unsupported_job_status"}
     active = conn.execute(
         "SELECT COUNT(*) FROM agent_inbox WHERE case_id = ? AND kind = ? "

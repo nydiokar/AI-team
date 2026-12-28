@@ -20,6 +20,16 @@ import type { StagedFile } from "../transport/rawApi";
 /** What the UI shows about an in-flight command (spec §9.2). */
 export type DeliveryState = "idle" | "sending" | "acknowledged" | "rejected";
 
+/** Ask the worker to stop a watched job. The row changes once the job has really ended. */
+export function useCancelJob() {
+  const token = useAuthStore((s) => s.token);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => api.cancelJob(token, jobId),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["jobs"] }),
+  });
+}
+
 /**
  * Send an instruction to a session (or one-off). Returns a TanStack mutation; the
  * caller reads `.status`/`.error` to drive the composer ack chip. The idempotency

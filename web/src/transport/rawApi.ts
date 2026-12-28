@@ -401,7 +401,10 @@ export interface RawJob {
   session_id: string | null;
   node_id: string;
   label: string | null;
-  status: string; // running|done|failed|lost
+  status: string; // running | one of TERMINAL_JOB_STATUSES (lib/jobStatus)
+  /** Set once somebody asked to stop the job; it still runs until its worker reports. */
+  cancel_requested_at?: string | null;
+  timeout_sec?: number | null;
   pid: number | null;
   pgid?: number | null;
   command?: string | null;

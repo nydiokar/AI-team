@@ -63,10 +63,12 @@ from . import delegated_assignment as _assignment
 # cycle: turn_queue.py imports only pydantic/stdlib). The Pydantic result MODELS
 # are imported lazily inside the strict helpers to keep them out of the hot
 # legacy import path, but the exception TYPES are needed for `except` clauses.
+from .job_completion import JOB_TERMINAL_SQL, JOB_TERMINAL_STATUSES
 from .turn_queue import (
     BackingStoreError,
     ByteCapError,
     CapacityError,
+    CarrierUpgradeRequiredError,
     InvalidCredentialError,
     MalformedTurnError,
     OwnershipConflictError,
@@ -5414,8 +5416,11 @@ class MeshDB:
             raise _turn_backing_error("revoke_sender_capabilities", session_id=session_id, err=exc)
 
     def node_accepts_staged_files(self, node_id: str) -> bool:
-        """Whether the node's last heartbeat advertised multi-file turns. Offline
-        nodes keep their last answer, so a queued turn is judged the same way."""
+        """Whether the node's last heartbeat advertised multi-file turns."""
+        return self._node_advertises(node_id, "staged_files")
+
+    def _node_advertises(self, node_id: str, feature: str) -> bool:
+        """Offline nodes keep their last answer, so queued work is judged the same way."""
         row = (
             self._conn()
             .execute("SELECT live_state FROM nodes WHERE node_id = ?", (node_id,))
@@ -5425,7 +5430,7 @@ class MeshDB:
             state = json.loads((row[0] if row else None) or "{}")
         except (TypeError, ValueError):
             return False
-        return isinstance(state, dict) and state.get("staged_files") is True
+        return isinstance(state, dict) and state.get(feature) is True
 
     def live_managed_backends(self) -> dict[str, list[str]]:
         """Every live carrier's managed backends (``node_managed_backends`` in one read)."""
@@ -12896,7 +12901,7 @@ class MeshDB:
                 raise ValueError("job evidence is not linked to this case")
             for job_id in job_ids:
                 info = job_info[job_id]
-                if info["status"] not in ("done", "failed", "lost") or not info["finished_at"]:
+                if info["status"] not in JOB_TERMINAL_STATUSES or not info["finished_at"]:
                     raise ValueError("job evidence has no durable terminal result")
                 size = int(info["content_bytes"] or 0)
                 if size > _CASE_EVIDENCE_MAX_BYTES:
@@ -13485,9 +13490,12 @@ class MeshDB:
         turn_proof: str | None = None,
         operation_id: str | None = None,
         attach_pid: int | None = None,
+        timeout_sec: int | None = None,
         strict: bool = False,
     ) -> str | None:
         """Register the job and any assignment progress in one transaction."""
+        if timeout_sec is not None:
+            self._require_job_control(node_id, "enforce a time limit on a job")
         now = _now()
         try:
             with self._managed_write("register_job") as conn:
@@ -13515,6 +13523,8 @@ class MeshDB:
                             "label": label,
                             "cwd": cwd,
                             "log_path": log_path,
+                            # Absent when unset: retries of older requests keep their hash.
+                            **({"timeout_sec": timeout_sec} if timeout_sec is not None else {}),
                         }
                     )
                     prior = conn.execute(
@@ -13556,8 +13566,8 @@ class MeshDB:
                         (id, session_id, node_id, label, command, cwd, status,
                          started_at, started_epoch, log_path, notify, notify_agent,
                          created_at, updated_at, assignment_id, launch_turn_id,
-                         assignment_request_hash, pid, pgid)
-                    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         assignment_request_hash, pid, pgid, timeout_sec)
+                    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
@@ -13578,6 +13588,7 @@ class MeshDB:
                         request_hash,
                         attach_pid,
                         0 if attach_pid is not None else None,
+                        timeout_sec,
                     ),
                 )
                 if assignment is not None:
@@ -13679,8 +13690,9 @@ class MeshDB:
         observed_command: str | None = None,
         observed_started_epoch: float | None = None,
         probe_error: str = "",
+        tail: str | None = None,
     ) -> None:
-        """Persist the worker's latest process-identity probe for a running job."""
+        """Persist the worker's latest look at a running job, with its recent output."""
         now = checked_at or _now()
         try:
             with self._write() as conn:
@@ -13691,6 +13703,7 @@ class MeshDB:
                         last_probe_error = ?,
                         last_seen_command = COALESCE(?, last_seen_command),
                         last_seen_started_epoch = COALESCE(?, last_seen_started_epoch),
+                        tail = COALESCE(?, tail),
                         updated_at = ?
                     WHERE id = ? AND status = 'running'
                     """,
@@ -13699,6 +13712,7 @@ class MeshDB:
                         probe_error,
                         observed_command,
                         observed_started_epoch,
+                        tail,
                         now,
                         job_id,
                     ),
@@ -13733,7 +13747,7 @@ class MeshDB:
         *,
         exit_code: int | None = None,
     ) -> None:
-        """Mark a running job as failed or lost."""
+        """End a running job in any state other than ``done``."""
         now = _now()
         with self._managed_write("fail_job") as conn:
             conn.execute(
@@ -13744,6 +13758,73 @@ class MeshDB:
                 """,
                 (status, exit_code, error, now, now, job_id),
             )
+
+    def _require_job_control(self, node_id: str, purpose: str) -> None:
+        """An older worker ignores what it does not know: refuse instead of pretending."""
+        if not self._node_advertises(node_id, "job_control"):
+            raise CarrierUpgradeRequiredError(
+                f"Worker '{node_id}' needs an update and a restart before it can {purpose}.",
+                node_id=node_id,
+            )
+
+    def request_job_cancel(
+        self,
+        job_id: str,
+        *,
+        owner: tuple[str, str] | None,
+        turn_id: str | None = None,
+        turn_proof: str | None = None,
+    ) -> dict[str, JsonValue]:
+        """Ask the worker to stop a job; the worker reports how it really ended.
+
+        ``owner`` is the calling agent's (session, node), held to the rule of
+        ``consume_job_result``; None is the operator. A job that has already ended
+        keeps its result.
+        """
+        with self._managed_write("request_job_cancel") as conn:
+            row = conn.execute(
+                "SELECT id, session_id, node_id, label, status, command, assignment_id, "
+                "cancel_requested_at FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise TurnNotFoundError("job not found", job_id=job_id)
+            if owner is not None:
+                self._require_job_owner(conn, row, *owner, turn_id, turn_proof)
+            if row["status"] == "running" and row["cancel_requested_at"] is None:
+                if not (row["command"] or "").strip():
+                    raise OwnershipConflictError("this process was not started by the worker")
+                self._require_job_control(row["node_id"], "cancel a job")
+                now = _now()
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested_at=?, updated_at=? WHERE id=?",
+                    (now, now, job_id),
+                )
+            return {
+                "job_id": job_id,
+                "label": row["label"],
+                "node_id": row["node_id"],
+                "status": row["status"],
+                "cancel_requested": row["status"] == "running",
+            }
+
+    def _require_job_owner(
+        self,
+        conn: sqlite3.Connection,
+        job: sqlite3.Row,
+        session_id: str,
+        node_id: str,
+        turn_id: str | None,
+        turn_proof: str | None,
+    ) -> None:
+        if job["session_id"] != session_id or job["node_id"] != node_id:
+            raise PermissionError("job is not owned by this session and node")
+        if job["assignment_id"] is not None:
+            owner = _assignment.active_owner(
+                conn, session_id, node_id, turn_id or "", turn_proof or ""
+            )
+            if owner["assignment_id"] != job["assignment_id"]:
+                raise ScopeForbiddenError("job belongs to a different assignment")
 
     def job_node_matches(self, job_id: str, node_id: str) -> bool | None:
         row = (
@@ -14397,7 +14478,7 @@ class MeshDB:
         rows = (
             self._conn()
             .execute(
-                "SELECT * FROM jobs WHERE updated_at > ? AND status IN ('done', 'failed', 'lost')",
+                f"SELECT * FROM jobs WHERE updated_at > ? AND {JOB_TERMINAL_SQL}",
                 (since,),
             )
             .fetchall()
@@ -14420,7 +14501,7 @@ class MeshDB:
                 "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
                 "substr(label,1,512) AS label, status, exit_code, "
                 "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
-                "FROM jobs WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
+                f"FROM jobs WHERE completion_enrolled=1 AND {JOB_TERMINAL_SQL} "
                 "AND (notify=1 OR notify_agent=1) AND id > ? ORDER BY id LIMIT ?",
                 (after_id, limit),
             )
@@ -14467,7 +14548,7 @@ class MeshDB:
                 "SELECT id, session_id, substr(node_id,1,128) AS node_id, "
                 "substr(label,1,512) AS label, status, exit_code, "
                 "substr(COALESCE(tail,''),-1500) AS tail, notify, notify_agent "
-                "FROM jobs j WHERE completion_enrolled=1 AND status IN ('done','failed','lost') "
+                f"FROM jobs j WHERE completion_enrolled=1 AND {JOB_TERMINAL_SQL} "
                 "AND (notify=1 OR notify_agent=1) AND NOT EXISTS "
                 "(SELECT 1 FROM job_completion_effects e WHERE e.job_id=j.id) "
                 "ORDER BY id LIMIT ?",
@@ -14544,22 +14625,17 @@ class MeshDB:
             row = conn.execute(
                 "SELECT id, session_id, node_id, substr(label,1,512) AS label, "
                 "status, exit_code, substr(COALESCE(tail,''),-1500) AS tail, "
-                "substr(COALESCE(log_path,''),1,1000) AS log_path, notify, notify_agent, assignment_id "
+                "substr(COALESCE(log_path,''),1,1000) AS log_path, notify, notify_agent, "
+                "assignment_id, timeout_sec, cancel_requested_at, last_checked_at "
                 "FROM jobs WHERE id=?",
                 (job_id,),
             ).fetchone()
             if row is None:
                 raise TurnNotFoundError("job not found", job_id=job_id)
-            if row["session_id"] != session_id or row["node_id"] != node_id:
-                raise PermissionError("job is not owned by this session and node")
+            self._require_job_owner(conn, row, session_id, node_id, turn_id, turn_proof)
             result: dict[str, JsonValue] = dict(row)
             result["consumed"] = False
             if row["assignment_id"] is not None:
-                owner = _assignment.active_owner(
-                    conn, session_id, node_id, turn_id or "", turn_proof or ""
-                )
-                if owner["assignment_id"] != row["assignment_id"]:
-                    raise ScopeForbiddenError("job result belongs to a different assignment")
                 # Observing an assigned result cannot retire its continuation.
                 return result
             if row["status"] == "running":
@@ -16811,6 +16887,29 @@ def _get_migrations() -> list[tuple]:
                 WHERE action = 'agent_capacity';
         """,
         ),
+        (
+            59,
+            """
+            ALTER TABLE jobs ADD COLUMN timeout_sec INTEGER;
+            ALTER TABLE jobs ADD COLUMN cancel_requested_at TEXT;
+            DROP INDEX idx_jobs_completions;
+            CREATE INDEX idx_jobs_completions ON jobs(id)
+                WHERE completion_enrolled=1
+                  AND status IN ('done','failed','lost','cancelled','timed_out')
+                  AND (notify=1 OR notify_agent=1);
+            DROP TRIGGER promote_watched_job_inbox;
+            CREATE TRIGGER promote_watched_job_inbox
+            AFTER UPDATE OF status ON jobs
+            WHEN OLD.status = 'running'
+             AND NEW.status IN ('done', 'failed', 'lost', 'cancelled', 'timed_out')
+            BEGIN
+                UPDATE agent_inbox
+                   SET state = 'pending', outcome = NEW.status,
+                       created_at = NEW.updated_at, updated_at = NEW.updated_at
+                 WHERE message_id = 'watched_job:' || NEW.id AND state = 'watching';
+            END;
+        """,
+        ),  # A127: two more ways a watched job can end, for the same readers.
     ]
 
 

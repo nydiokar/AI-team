@@ -413,7 +413,8 @@ def _turns_from_db(
         )
 
     for notice in notices:
-        text = f"Watched job {notice['label'] or notice['id']} {notice['status']}."
+        ended = str(notice["status"]).replace("_", " ")
+        text = f"Watched job {notice['label'] or notice['id']} {ended}."
         if notice.get("exit_code") is not None:
             text += f" Exit code: {notice['exit_code']}."
         if notice.get("consumed_at"):
