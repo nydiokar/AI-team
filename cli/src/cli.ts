@@ -181,10 +181,10 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
   ui.intro(`AI-Team ${manifest.version} setup`)
 
   const installed = install.installedVersion(at)
+  if (lifecycle.interruptedUpdate(at)) throw new SetupError('An update was interrupted. Run "update" again first.')
   if (installed && installed !== manifest.version) {
     throw new SetupError(`Version ${installed} is installed in ${at.home}. Use "update" instead of "setup".`)
   }
-  if (lifecycle.interruptedUpdate(at)) throw new SetupError('An update was interrupted. Run "update" again first.')
   // Data that an uninstall left behind.
   const last = installed ? undefined : install.lastRelease(at)
   if (last && last.schema_version > manifest.schema_version) {

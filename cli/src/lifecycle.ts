@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, rename, rm, rmdir, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForBuild, waitForWorker, type Gateway } from './gateway.ts'
-import { compose, must, run, SetupError, workerUnit, type Layout } from './host.ts'
+import { compose, must, SetupError, workerUnit, type Layout } from './host.ts'
 import * as install from './install.ts'
 import type { Manifest } from './install.ts'
 
@@ -44,6 +44,9 @@ async function startAll(at: Layout, manifest: Manifest, gateway: Gateway): Promi
 
 /** A complete copy of the data. Everything that writes to it must be stopped. */
 export async function snapshot(at: Layout, from: Manifest): Promise<string> {
+  // Left by a backup that was cut off. Its space may be needed now.
+  const cutOff = existsSync(at.backups) ? readdirSync(at.backups).filter((name) => name.endsWith('.partial')) : []
+  for (const name of cutOff) await rm(join(at.backups, name), { recursive: true, maxRetries: 5 })
   const size = Number((await must('Measuring the data', 'du', ['-sb', at.data])).split('\t')[0])
   const disk = await statfs(at.home)
   if (disk.bavail * disk.bsize < size * 1.2) {
@@ -68,7 +71,7 @@ async function rollBack(at: Layout, journal: Journal, gateway: Gateway): Promise
     const failed = join(at.home, `data-failed-${stamp()}`)
     await rename(at.data, failed)
     await rename(restored, at.data)
-    kept = ` The data of the failed attempt is in ${failed}.`
+    kept = ` Anything written during the attempt, such as new messages, is only in ${failed}.`
   }
   await install.activate(at, journal.from)
   await startAll(at, journal.from, gateway)
@@ -125,7 +128,11 @@ export async function update(
   }
   await rm(at.journal)
   await removeOldReleases(at, [from.version, to.version])
-  return `Updated from ${from.version} to ${to.version}. A backup of the data is in ${journal.snapshot}.`
+  await install.removeImages(from, to.image)
+  return (
+    `Updated from ${from.version} to ${to.version}. A backup of the data is in ${journal.snapshot}.\n` +
+    'Backups are never deleted. Remove old ones yourself when you no longer need them.'
+  )
 }
 
 /** Keeps the previous release: jobs that an agent started may still use its files. */
@@ -156,9 +163,8 @@ export async function uninstall(at: Layout, step: Step, purge: boolean): Promise
     await step('Removing the containers', () => must('Removing the containers', 'docker', compose(at, 'down')))
   }
   await step('Removing the program files', async () => {
-    const image = install.lastRelease(at)?.image
-    // Another program may use the image. Leaving it behind does no harm.
-    if (image) await run('docker', ['image', 'rm', image])
+    const last = install.lastRelease(at)
+    if (last) await install.removeImages(last)
     await rm(at.current, { force: true })
     await rm(at.releases, { recursive: true, force: true })
   })

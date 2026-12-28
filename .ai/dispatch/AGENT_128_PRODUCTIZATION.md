@@ -136,7 +136,12 @@ Filled in as each item is accepted.
   the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`.
   Final verdict: all eight items pass. Smaller gaps, fixed in PR #421: Ctrl+C reported success and left the download running;
   the link with the token was printed without a terminal; several refusals and `doctor` fixes did not say what to do.
-- **`v1.0.0-rc.4`, `d6c25dda`, 2026-12-28:** published, checksums match. Not yet tested in the VM.
+- **`v1.0.0-rc.4`, `d6c25dda`, 2026-12-28:** published, checksums match.
+  **VM, items 1 to 4: PASS** (stub inference): update from `rc.3` in 32 s with the gateway down 5.3 s; waits for or refuses
+  working sessions; a failed update goes back by itself, with and without a data format change; an update killed at three
+  points is undone and then finishes. Snapshot `rc4-updated`. Gaps, fixed on `fix/rc4-findings`: old images stayed, also after an
+  uninstall; cut-off backups stayed; a corrected archive with the same version was ignored; raw recovery text as a result.
+  Items 5 to 8 (restart summary, shell key, `rc.3` gaps) are running.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
   failed start that restores the old version and its data. Later the same day setup and uninstall passed in the VM (`rc.3`); `update` had not run there yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.

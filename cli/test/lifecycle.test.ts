@@ -17,11 +17,18 @@ function docker(newVersionStarts: boolean): string {
   return `echo "docker $*" >> "${state.log}"
 case "$*" in
   version*) echo 29.1.0 ;; "compose version"*) echo 5.8.1 ;; "compose ls"*) echo '[]' ;;
+  "image ls"*) echo "example/image@sha256:1.0.0-rc.1"; echo "example/image@sha256:${NEXT}"; echo "other/image@sha256:1" ;;
   *" up "*)
     grep AI_TEAM_IMAGE= "${home('config/.env')}" > "${home('data/database')}"
     ${newVersionStarts ? '' : `grep -q "${NEXT}" "${home('config/.env')}" && { echo "unhealthy" >&2; exit 1; }`} ;;
 esac; exit 0`
 }
+
+const removedImages = () =>
+  [...readFileSync(state.log, 'utf8').matchAll(/^docker image rm (\S+)@sha256:(\S+)$/gm)].map(([, name, version]) => {
+    assert.equal(name, 'example/image', 'images of other programs stay')
+    return version
+  })
 
 beforeEach(async () => {
   mkdirSync(next())
@@ -42,6 +49,7 @@ test('updates, backs up the data and keeps settings', async () => {
   const [backup] = readdirSync(home('backups'))
   assert.match(read('backups', backup ?? '', 'database'), new RegExp(VERSION))
   assert.ok(!existsSync(home('update.json')))
+  assert.deepEqual(removedImages(), [VERSION, '1.0.0-rc.1'])
   assert.equal(await update(), 0)
   assert.match(state.output, /already installed/)
 })
@@ -58,6 +66,14 @@ test('a version that does not start is undone, with its data', async () => {
   const failed = readdirSync(home()).find((name) => name.startsWith('data-failed-'))
   assert.match(read(failed ?? '', 'database'), new RegExp(NEXT))
   assert.ok(!existsSync(home('update.json')))
+  assert.deepEqual(removedImages(), [])
+
+  // A corrected archive with the same version replaces the one that failed.
+  writeFileSync(join(next(), 'build', `ai-team-${NEXT}`, 'corrected'), '')
+  makeRelease(next(), NEXT, 60)
+  fakePrograms({ docker: docker(true) })
+  assert.equal(await update(), 0, state.output)
+  assert.ok(existsSync(home('current/corrected')))
 })
 
 test('without a format change, a failed update keeps the current data', async () => {
@@ -73,6 +89,7 @@ test('an interrupted update is undone first, then repeated', async () => {
   const from = JSON.parse(read('config/release.json'))
   const to = JSON.parse(readFileSync(join(next(), 'manifest.json'), 'utf8'))
   mkdirSync(home('backups/saved'), { recursive: true })
+  mkdirSync(home('backups/cut-off.partial'))
   writeFileSync(home('backups/saved/note'), 'saved')
   writeFileSync(home('data/note'), 'half migrated')
   writeFileSync(home('update.json'), JSON.stringify({ from, to, snapshot: home('backups/saved') }))
@@ -81,6 +98,7 @@ test('an interrupted update is undone first, then repeated', async () => {
   assert.equal(await update(), 0, state.output)
   assert.equal(installed(), NEXT)
   assert.equal(read('data/note'), 'saved')
+  assert.ok(!existsSync(home('backups/cut-off.partial')))
 })
 
 test('an update never interrupts working sessions by itself', async () => {
@@ -111,6 +129,7 @@ test('uninstall keeps personal files, and setup finds them again', async () => {
   assert.deepEqual(readdirSync(home()).sort(), ['config', 'data'])
   assert.ok(!existsSync(unit))
   assert.match(readFileSync(state.log, 'utf8'), / down\n/)
+  assert.deepEqual(removedImages(), [VERSION, '1.0.0-rc.1', NEXT])
 
   // The kept data came from the older version, so it is backed up before the new one opens it.
   assert.equal(await cli('setup', '--from', next()), 0, state.output)

@@ -7132,7 +7132,12 @@ class MeshDB:
             )
         # [A82 Stage 3 rework] Record the evidence/decision that
         # resolved the hold (bounded) on the row itself.
+        # People see this text as the turn's result, so a sentence comes first.
         evidence_note = (
+            ""
+            if resolved_status == "completed"
+            else "This turn was interrupted before it finished. What it did until then is not known.\n\n"
+        ) + (
             "recovery_resolved: "
             + json.dumps(
                 {

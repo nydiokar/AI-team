@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readlinkSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { compose, must, SetupError, type Layout } from './host.ts'
+import { compose, must, run, SetupError, type Layout } from './host.ts'
 import type { Agent } from './preflight.ts'
 
 export interface Manifest {
@@ -49,7 +49,15 @@ export async function writePrivate(path: string, content: string): Promise<void>
 
 export async function unpack(at: Layout, manifest: Manifest, folder?: string): Promise<void> {
   const target = join(at.releases, manifest.version)
-  if (existsSync(target)) return
+  const checksum = join(target, '.archive-sha256')
+  if (existsSync(target)) {
+    const saved = existsSync(checksum) ? readFileSync(checksum, 'utf8') : undefined
+    const inUse = installedVersion(at) === manifest.version
+    // Releases unpacked by rc.4 and older have no checksum.
+    if (saved === manifest.archive_sha256 || (inUse && !saved)) return
+    if (inUse) throw new SetupError(`Version ${manifest.version} is installed, but from a different archive.`)
+    await rm(target, { recursive: true })
+  }
   let archive: Buffer
   if (folder) {
     archive = await readFile(join(folder, manifest.archive))
@@ -66,8 +74,10 @@ export async function unpack(at: Layout, manifest: Manifest, folder?: string): P
   try {
     await writeFile(join(draft, manifest.archive), archive)
     await must('Unpacking', 'tar', ['-xzf', join(draft, manifest.archive), '-C', draft])
+    const unpacked = join(draft, manifest.archive.replace(/\.tar\.gz$/, ''))
+    await writeFile(join(unpacked, basename(checksum)), manifest.archive_sha256)
     // Renamed last, so a release folder is always complete.
-    await rename(join(draft, manifest.archive.replace(/\.tar\.gz$/, '')), target)
+    await rename(unpacked, target)
   } finally {
     await rm(draft, { recursive: true })
   }
@@ -101,6 +111,18 @@ export async function configure(
   }
   await must('Creating the data folders', join(release, 'scripts/prepare_docker_data_dirs.sh'), [at.data, NODE_ID])
   await activate(at, manifest)
+}
+
+/** Removes the images of AI-Team except `keep`. Docker refuses for one that a container uses. */
+export async function removeImages(release: Manifest, keep?: string): Promise<void> {
+  const repository = release.image.split('@')[0]
+  const format = '{{.Repository}}@{{.Digest}}'
+  const listed = await run('docker', ['image', 'ls', '--all', '--digests', '--format', format])
+  const ours = listed.stdout.split('\n').filter((image) => image.startsWith(`${repository}@sha256:`))
+  for (const image of new Set([release.image, ...ours])) {
+    // One that stays behind does no harm.
+    if (image !== keep) await run('docker', ['image', 'rm', image])
+  }
 }
 
 /** Makes one unpacked release the installed one. Services must be started again after it. */
