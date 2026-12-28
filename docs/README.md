@@ -39,46 +39,8 @@ full process and HTTP surface.
 
 ## Quick start (Linux)
 
-Prerequisites: Python 3.12+, uv 0.13.16 or newer, a supported local agent CLI, and pnpm for building
-the web UI. Telegram is optional.
-
-```bash
-uv sync --locked --extra telegram
-cp .env.example .env
-```
-
-Set the workspace boundary in `.env` before starting a gateway that can edit
-files:
-
-```env
-CLAUDE_BASE_CWD=/home/you/projects
-CLAUDE_ALLOWED_ROOT=/home/you/projects
-```
-
-Build the UI and check the local environment:
-
-```bash
-pnpm --dir web install
-pnpm --dir web build
-uv run --locked python main.py doctor
-```
-
-Start the gateway, then open `http://127.0.0.1:9003/`:
-
-```bash
-uv run --locked --no-sync python main.py
-```
-
-In a second terminal, use the health endpoint to confirm the running service:
-
-```bash
-curl http://127.0.0.1:9003/health
-```
-
-For the complete setup and first-session walkthrough, see
-[Quick Start](QUICK_START.md). For a production deployment, set an explicit
-`DASHBOARD_TOKEN` (or `WORKER_TOKEN`) and bind the Control API only to an
-appropriate private interface.
+Follow the [Quick Start](QUICK_START.md). One command installs AI-Team on one machine and runs a first
+task. [Install by hand](MANUAL_INSTALL.md) shows each step and also covers building from source.
 
 ## What this is not
 
