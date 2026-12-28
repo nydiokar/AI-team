@@ -25,16 +25,18 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 | Part | State |
 |---|---|
 | WP0, WP1, WP2 | Done and accepted in the VM, with stand-in AI replies |
-| WP3 setup command | `v1.0.0-rc.3` (`e1b75e5d`) passed all eight VM items, with stand-in AI replies. Its smaller gaps are fixed in `rc.4` |
-| WP4 update and uninstall | Uninstall, update, rollback and interrupted updates passed in the VM (`v1.0.0-rc.4`, `d6c25dda`). `rc.5` closes a full-disk failure and needs a short retest |
+| WP3 setup command | Passed in the VM with `v1.0.0-rc.5` (`0d5caf98`), with stand-in AI replies. Gate A waits for #419 |
+| WP4 update and uninstall | Passed in the VM with `rc.4` and `rc.5`, including a full disk. Gate B also asks for a **real** schema change, which no release has yet |
 | Real Claude and Codex | **Not tested by anyone.** The checklist and its result live in [#419](https://github.com/nydiokar/AI-team/issues/419) |
-| WP5 other machines, WP6 public docs | Not started |
+| WP6 public docs, one machine | Written: Quick Start, manual install, update and removal, troubleshooting, `SECURITY.md`, changelog. The recording and Gate D are open |
+| WP5 other machines | Not started |
 
 **Read [#419](https://github.com/nydiokar/AI-team/issues/419) before doing anything here.** A ticked box is accepted by a person and is not
 repeated. A comment about a failure is the next work. Without either, it is not tested.
 
-**Next for an agent, in this order:** act on failures in #419; publish `rc.5` and have session `bcf2220acdba` retest its
-fixes. If it passes, move `docs/QUICK_START.md` and #419 from `rc.3` to `rc.5`. Then WP6 for one machine.
+**Next for an agent, in this order:** act on failures in #419; test the first release that changes the schema with a
+real update before it is published; then WP5. **Waits for the operator:** the run with real accounts (#419), a person for
+Gate D, and whether to turn on private vulnerability reporting, which `SECURITY.md` points to.
 
 **Operator decision, 2026-12-28 (closes the A98 question for this release):** after a worker restart an agent gets a
 **summary**, not a full resume of its conversation. Better compaction is out of scope. Built for `rc.4`: the summary is no
@@ -147,6 +149,11 @@ Filled in as each item is accepted.
   could not be saved fails, so the worker repeats it; the real start error is shown instead of a timeout; `doctor` reports a
   damaged Claude package. A request that a crash cut off is now in the summary. Not tested by anyone: a real schema change, a
   failure while going back, power loss during an update.
+- **`v1.0.0-rc.5`, `0d5caf98`, 2026-12-28:** published, checksums match. **VM: PASS on all seven items** (stub inference):
+  update from `rc.3` and `rc.4` in about 30 s with the gateway down under 4 s; a full disk is refused before the download, and
+  a worker registers again by itself 26 s after space is free; a damaged package is named and its printed fix works; a request
+  that a crash cut off reaches the agent once; a failed release can be replaced; fresh setup with the first task in 56 s.
+  Snapshot `rc5-updated`. Open, low: after two crashes in a row only the last request that was cut off is in the summary.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
   failed start that restores the old version and its data. Later the same day setup and uninstall passed in the VM (`rc.3`); `update` had not run there yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.
