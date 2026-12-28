@@ -10,11 +10,11 @@ So-what: Read issue #419 first: its ticked boxes and comments say what a person 
 **What just happened.** `v1.0.0-rc.3` is public. It adds one setup command, `update` and `uninstall`. `rc.2` passed its VM
 test. All agent replies in every test so far were stand-ins.
 
-**What's hot.** The setup command has not run on a real machine yet. The validator (`bcf2220acdba` on Horse) has the request, and
+**What's hot.** Setup works in a clean VM, but `update` has not run there yet. The validator (`bcf2220acdba` on Horse) has that request, and
 the operator or a tester may run [#419](https://github.com/nydiokar/AI-team/issues/419) at any time.
 
-**Exact next task.** Read #419 and the validator's `rc.3` report. Fix failures first. Then publish `rc.4`. The summary
-work described in the A128 packet under "State" is already on `main`. Have `update` tested from `rc.3` to `rc.4`.
+**Exact next task.** Read #419 and the validator's `rc.4` report (update, rollback, restart summary). Fix failures first.
+`rc.3` passed all its VM items, and `rc.4` is published. If `rc.4` passes, move the guide and #419 to it.
 
 **Watch out for.** An unticked box without a comment means not tested. The operator chose a summary after a restart, so do
 not build a full resume. Do not deploy the live gateway before `SESSION_METADATA_BASE_URL` is confirmed, see the packet.
