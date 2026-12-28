@@ -29,15 +29,17 @@ docker compose ls --all --quiet | grep -x ai-team
 
 ## Install with the setup command
 
-On x86_64 with Node.js 22.18 or newer, one command does all the steps below:
+On x86_64 with Node.js 22.18 or newer, one command does all the steps below. Download it and run it:
 
 ```bash
-npx --yes https://github.com/nydiokar/AI-team/releases/download/v1.0.0-rc.3/ai-team-cli-1.0.0-rc.3.tgz setup
+curl -fLO https://github.com/nydiokar/AI-team/releases/download/v1.0.0-rc.3/ai-team-cli-1.0.0-rc.3.tgz
+npx --yes ./ai-team-cli-1.0.0-rc.3.tgz setup
 ```
 
 It checks this machine first and lists anything that is missing. It then asks for your projects
 folder and for permission to run agents without prompts, installs and starts everything, and prints
-the link to the web UI. At the end it offers to run one small task with your agent account.
+the link to the web UI. If Claude is signed in only through a key in your shell, it asks to save that
+key for the worker. At the end it offers to run one small task with your agent account.
 
 Everything is stored in `~/.ai-team`. Run the same command again to continue after an interruption.
 Replace `setup` with `doctor` to find the cause of a problem, or with `verify` to repeat the small task.
@@ -198,6 +200,9 @@ Then:
 4. Send a second message. The conversation continues in the same session.
 
 An idle worker can take up to 30 seconds to pick up a message.
+
+After the worker restarts, for example after a reboot, a Claude session continues with a short summary
+of its last turns, not with the whole conversation. Repeat important details in your next message.
 
 ## Optional: long background jobs
 

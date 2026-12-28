@@ -1036,7 +1036,12 @@ async def _execute_task(
                 args = (session,)
             else:
                 method = backend.resume_session
-                args = (session, prompt or session.last_user_message or "")
+                message = prompt or session.last_user_message or ""
+                summary = payload.get("restart_summary")
+                if summary and not backend.holds_conversation(session.session_id):
+                    message = f"{summary}\n\n{message}"
+                    logger.info("event=restart_summary_added session_id=%s", session.session_id)
+                args = (session, message)
             raw = await asyncio.to_thread(
                 call_backend,
                 functools.partial(method, turn=turn),

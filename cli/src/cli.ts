@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 import * as ui from '@clack/prompts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { firstTask, runningSessions, waitForWorker, type Gateway } from './gateway.ts'
-import { layout, readConfig, run, SetupError, type Layout } from './host.ts'
+import { agentKeys, layout, readConfig, run, serviceEnv, SetupError, type Layout } from './host.ts'
 import * as install from './install.ts'
 import * as lifecycle from './lifecycle.ts'
 import { AGENTS, loggedIn, preflight, type Agent } from './preflight.ts'
@@ -25,6 +25,7 @@ Options for setup
   --projects <folder>          Folder that holds your projects (default: ~/projects)
   --agents <list>              claude, codex or both (default: every one you are logged in to)
   --accept-unprompted-agents   Accept that agents act without asking first
+  --save-agent-keys            Save a Claude key from this shell in the settings, for the worker
   --first-task <yes|no>        Run one small agent task at the end
   --from <folder>              Use release files from a folder instead of downloading them
 
@@ -45,6 +46,7 @@ const OPTIONS = {
   agents: { type: 'string' },
   'accept-unprompted-agents': { type: 'boolean' },
   'first-task': { type: 'string' },
+  'save-agent-keys': { type: 'boolean' },
   from: { type: 'string' },
   now: { type: 'boolean' },
   yes: { type: 'boolean' },
@@ -132,6 +134,32 @@ async function chooseAgents(flag: string | undefined): Promise<Agent[]> {
   return usable
 }
 
+/** The worker does not see this shell. Returns the keys that it needs from it, if any. */
+async function keysForWorker(at: Layout, agents: Agent[], flags: Flags): Promise<Record<string, string>> {
+  const visible = await loggedIn(serviceEnv(readConfig(at.config)))
+  const missing = agents.filter((agent) => !visible.includes(agent))
+  if (missing.length === 0) return {}
+  const keys = missing.includes('claude') ? agentKeys(process.env) : {}
+  const names = Object.keys(keys).join(', ')
+  if (missing.includes('codex') || !names) {
+    throw new SetupError(`${missing.join(' and ')} is logged in only inside this shell. Log in with its own command.`)
+  }
+  const save =
+    flags['save-agent-keys'] ??
+    (interactive &&
+      answer(
+        await ui.confirm({
+          message: `Claude is logged in only through ${names} in this shell, which the worker cannot see.\nSave it in ${at.config}, readable only by you?`,
+        }),
+      ))
+  if (!save) {
+    throw new SetupError(
+      `The worker cannot use Claude yet. Run "claude auth login", or allow setup to save ${names} (--save-agent-keys).`,
+    )
+  }
+  return keys
+}
+
 async function setup(flags: Flags, checks: Checks): Promise<void> {
   if (flags['first-task'] && !['yes', 'no'].includes(flags['first-task'])) {
     throw new SetupError('--first-task must be yes or no.')
@@ -180,6 +208,8 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
     if (!accepted) throw new SetupError('Nothing was changed. Setup needs this permission to continue.')
   }
 
+  const keys = await keysForWorker(at, agents, flags)
+
   await step('Downloading the release', () => install.unpack(at, manifest, flags.from))
   await step('Installing the worker packages', () => install.syncPackages(at, manifest))
   if (last && last.schema_version < manifest.schema_version) {
@@ -187,6 +217,10 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
     ui.log.info(`The new version changes the format of your data. A backup is in ${backup}`)
   }
   await step('Writing the configuration', () => install.configure(at, manifest, { projects, agents }))
+  if (Object.keys(keys).length > 0) {
+    await install.saveKeys(at, keys)
+    if (kept) ui.log.warn('A worker that already runs sees the new key after: systemctl --user restart ai-team-worker')
+  }
   const project = await install.createSampleProject(projects)
   await step('Downloading the image', () => install.pullImage(manifest))
   await step('Starting the gateway and task server', () => install.startServices(at))

@@ -20,6 +20,27 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 > **Read this first.** The plan holds the findings, design, work packages and gates. This packet holds
 > only who owns what, the current state and the evidence. Do not copy the plan here.
 
+## State on 2026-12-28, and who acts next
+
+| Part | State |
+|---|---|
+| WP0, WP1, WP2 | Done and accepted in the VM, with stand-in AI replies |
+| WP3 setup command | Published in `v1.0.0-rc.3` (`e1b75e5d`). Setup and reboot pass in the VM, the rest of the test is running |
+| WP4 update and uninstall | Written, in `rc.3`. The update test needs `rc.4` as its target |
+| Real Claude and Codex | **Not tested by anyone.** The checklist and its result live in [#419](https://github.com/nydiokar/AI-team/issues/419) |
+| WP5 other machines, WP6 public docs | Not started |
+
+**Read [#419](https://github.com/nydiokar/AI-team/issues/419) before doing anything here.** A ticked box is accepted by a person and is not
+repeated. A comment about a failure is the next work. Without either, it is not tested.
+
+**Next for an agent, in this order:** act on the validator's `rc.3` report and on failures in #419; publish `rc.4`, which also
+carries the summary work below; have `update` and its rollback tested from `rc.3` to `rc.4`; then WP6 for one machine.
+
+**Operator decision, 2026-12-28 (closes the A98 question for this release):** after a worker restart an agent gets a
+**summary**, not a full resume of its conversation. Better compaction is out of scope. Built for `rc.4`: the summary is no
+longer empty after 24 hours, and is also there when a message arrives before a crashed worker is back
+([#413](https://github.com/nydiokar/AI-team/issues/413)). That case still has to be repeated with a real SIGKILL in the VM.
+
 ## Ownership
 
 | Role | Session | Owns | Does not touch |
@@ -60,7 +81,7 @@ not inspected, because reading it was denied. On 2026-12-28 a test run on kanebr
 
 ## Needs the operator
 
-- Provider login inside a VM, for the one real Claude turn at Gate A.
+- The hands-on test in [#419](https://github.com/nydiokar/AI-team/issues/419), by the operator or a tester. Sections 1 to 3 close Gate A.
 - npm name and account (deferred), and a Gate D tester.
 
 ## Validation environment
@@ -107,6 +128,11 @@ Filled in as each item is accepted.
   for the owner by A98 and is open, see #413. Fixed for `rc.3`: the recap dropped the newest turns first, the containers never
   stopped cleanly, the jobs tool was not found, a changed service was not announced, and doctor's order.
   Left open: an interrupted turn shows raw `recovery_resolved` text as its result (low).
+- **`v1.0.0-rc.3`, `e1b75e5d`, 2026-12-28:** published. Checksums match and the installer carries the release manifest. npm 12
+  refuses to run a package from a URL, so the guide now downloads it first; that form was run on kanebra up to its refusal of arm64.
+  **VM, first two items: PASS.** Interactive setup took 63 s including the image and a first task (stub inference), and sessions
+  answered after a reboot with nobody logged in. Snapshot `rc3-installed`. Found: a Claude key that exists only in the shell passes
+  the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`. The other items are still running.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
   failed start that restores the old version and its data. Nothing of it has run on a real machine yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.

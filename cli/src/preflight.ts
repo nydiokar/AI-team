@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { statfs } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
-import { run, workerUnit, type Layout } from './host.ts'
+import { readConfig, run, serviceEnv, workerUnit, type Layout } from './host.ts'
 
 export interface Problem {
   problem: string
@@ -29,8 +29,8 @@ function atLeast(text: string, minimum: number[]): boolean {
   return true
 }
 
-export async function loggedIn(): Promise<Agent[]> {
-  const results = await Promise.all(AGENTS.map((agent) => run(agent, LOGIN[agent].status)))
+export async function loggedIn(env?: NodeJS.ProcessEnv): Promise<Agent[]> {
+  const results = await Promise.all(AGENTS.map((agent) => run(agent, LOGIN[agent].status, undefined, env)))
   // The output can name the account, so only the exit code is used.
   return AGENTS.filter((_, i) => results[i]?.code === 0)
 }
@@ -133,7 +133,9 @@ export async function preflight(
       fix: 'Log in directly as this user, not through su or sudo.',
     })
   }
-  if ((await loggedIn()).length === 0) {
+  // A key saved by an earlier run counts, even when this shell does not have it.
+  const saved = serviceEnv(readConfig(at.config))
+  if ((await loggedIn()).length === 0 && (await loggedIn(saved)).length === 0) {
     problems.push({
       problem: 'No agent is installed and logged in.',
       fix: `Install Claude Code (https://code.claude.com/docs/en/setup) and run: ${LOGIN.claude.fix}`,

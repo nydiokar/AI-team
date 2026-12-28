@@ -94,7 +94,12 @@ export async function firstTask(
       throw new SetupError(`The agent answered but did not create ${file}. Open the web UI to read its answer.`)
     }
     if (FAILED.includes(status)) {
-      throw new SetupError(`The first task ended as "${status}". Open the web UI to read why.`)
+      const { messages } = await call<{ messages: { result?: string }[] }>(
+        gateway,
+        `/api/sessions/${session.session_id}/messages`,
+      )
+      const reason = messages.at(-1)?.result?.trim().slice(0, 500) || 'Open the web UI to read why.'
+      throw new SetupError(`The task ended as "${status}": ${reason}`)
     }
     await sleep(every)
   }

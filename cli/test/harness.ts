@@ -13,7 +13,7 @@ import { main } from '../src/cli.ts'
 
 const CHECKS = { arch: 'x64', ports: [] as number[] }
 export const VERSION = '1.0.0-rc.9'
-const DEFAULTS = { root: '', log: '', output: '', agentWrites: true, running: 0 }
+const DEFAULTS = { root: '', log: '', output: '', agentWrites: true, running: 0, turnStatus: 'completed' }
 /** Reset before every test. */
 export const state = { ...DEFAULTS }
 let server: Server
@@ -63,7 +63,8 @@ before(async () => {
         if (state.agentWrites) writeFileSync(join(state.root, 'projects/ai-team-hello', file), 'Have a good day!')
         return response.writeHead(202).end(JSON.stringify({ turn_id: 't1' }))
       }
-      if (request.url === '/api/turn-requests/t1') return send({ status: 'completed' })
+      if (request.url === '/api/turn-requests/t1') return send({ status: state.turnStatus })
+      if (request.url === '/api/sessions/s1/messages') return send({ messages: [{ result: 'Claude is signed out' }] })
       return response.writeHead(404).end()
     })
   })
@@ -104,6 +105,7 @@ beforeEach(() => {
   makeRelease(root, VERSION, 59)
   process.env['PATH'] = `${join(root, 'bin')}:/usr/bin:/bin`
   process.env['AI_TEAM_HOME'] = join(root, 'home')
+  delete process.env['ANTHROPIC_API_KEY']
   process.env['XDG_CONFIG_HOME'] = join(root, 'xdg')
 })
 

@@ -8441,7 +8441,6 @@ class TaskOrchestrator(ITaskOrchestrator):
     _RESTART_CTX_TURN_LIMIT: int = 3  # max turn pairs to include
     _RESTART_CTX_PER_TURN_CHARS: int = 1_500  # truncate each prompt and each reply here
     _RESTART_CTX_TOTAL_CHARS: int = 4_000  # hard cap on the entire block
-    _RESTART_CTX_MAX_AGE_HOURS: int = 24  # skip if most-recent turn is older
 
     @staticmethod
     def _is_restart_dead_session(session: Any) -> bool:
@@ -8461,7 +8460,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         No-op unless:
         - session.driver_status == 'lost' (set by node re-registration on incarnation change)
         - session.backend_session_id is non-empty (session was previously live)
-        - the session has ≥1 completed turn in mesh_tasks within the age window
+        - the session has ≥1 completed turn in mesh_tasks
 
         Idempotent — shares the _compact_injected_ids once-guard with
         _maybe_inject_compact_context so neither can double-inject the same task.
@@ -8483,71 +8482,16 @@ class TaskOrchestrator(ITaskOrchestrator):
             if task.id in self._compact_injected_ids:
                 return
 
-            turns = await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
-            if not turns:
+            ctx_block = await self._restart_summary(session_id)
+            if not ctx_block:
                 return
-
-            # Age gate — skip stale dormant sessions (e.g. a session from weeks
-            # ago that was left open and got a new task for an unrelated reason).
-            most_recent_ts = turns[-1].get("created_at", "")
-            if most_recent_ts:
-                try:
-                    import datetime as _dt
-
-                    from src.core.timeutil import parse_iso
-
-                    age_h = (
-                        _dt.datetime.now(_dt.UTC) - parse_iso(most_recent_ts)
-                    ).total_seconds() / 3600
-                    if age_h > self._RESTART_CTX_MAX_AGE_HOURS:
-                        logger.info(
-                            "event=restart_context_skipped reason=stale_session "
-                            "task_id=%s session_id=%s age_hours=%.1f",
-                            task.id,
-                            session_id,
-                            age_h,
-                        )
-                        return
-                except Exception:
-                    pass  # can't parse age → proceed anyway
-
-            lines: list[str] = [
-                '<prior_context source="restart-recovery">',
-                "Your Claude Code session was interrupted by a worker restart.",
-                "The following are the most recent completed turns for continuity.",
-                "Check git status and recent commits before continuing any task.",
-                "",
-            ]
-            total_chars = 0
-            blocks: list[str] = []
-            # Newest first, so the cap drops the oldest turns.
-            for turn in reversed(turns):
-                texts: list[str] = []
-                for text in (turn.get("prompt") or "", turn.get("reply_text") or ""):
-                    text = text.strip()
-                    if len(text) > self._RESTART_CTX_PER_TURN_CHARS:
-                        text = text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
-                    texts.append(self._defuse_fence(text))
-                block = f"User:\n{texts[0]}\n\nAssistant:\n{texts[1]}"
-                if total_chars + len(block) > self._RESTART_CTX_TOTAL_CHARS:
-                    lines.append("… [earlier turns omitted — total context cap reached]")
-                    break
-                blocks.append(block)
-                total_chars += len(block)
-            turns_included = len(blocks)
-            for block in reversed(blocks):
-                lines += [block, "---"]
-
-            lines.append("</prior_context>")
-            ctx_block = "\n".join(lines)
             task.prompt = ctx_block + "\n\n" + (task.prompt or "")
             self._compact_injected_ids.add(task.id)
             logger.info(
-                "event=restart_context_injected task_id=%s session_id=%s turns=%d chars=%d",
+                "event=restart_context_injected task_id=%s session_id=%s chars=%d",
                 task.id,
                 session_id,
-                turns_included,
-                total_chars,
+                len(ctx_block),
             )
         except Exception as e:
             logger.warning(
@@ -8555,6 +8499,40 @@ class TaskOrchestrator(ITaskOrchestrator):
                 getattr(task, "id", "?"),
                 e,
             )
+
+    async def _restart_summary(self, session_id: str) -> str:
+        """The bounded ``<prior_context>`` block for a session that starts a new
+        native conversation, or "" when it has no completed turn."""
+        turns = await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
+        if not turns:
+            return ""
+        lines: list[str] = [
+            '<prior_context source="restart-recovery">',
+            "Your Claude Code session was interrupted by a worker restart.",
+            "The following are the most recent completed turns for continuity.",
+            "Check git status and recent commits before continuing any task.",
+            "",
+        ]
+        total_chars = 0
+        blocks: list[str] = []
+        # Newest first, so the cap drops the oldest turns.
+        for turn in reversed(turns):
+            texts: list[str] = []
+            for text in (turn.get("prompt") or "", turn.get("reply_text") or ""):
+                text = text.strip()
+                if len(text) > self._RESTART_CTX_PER_TURN_CHARS:
+                    text = text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
+                texts.append(self._defuse_fence(text))
+            block = f"User:\n{texts[0]}\n\nAssistant:\n{texts[1]}"
+            if total_chars + len(block) > self._RESTART_CTX_TOTAL_CHARS:
+                lines.append("… [earlier turns omitted — total context cap reached]")
+                break
+            blocks.append(block)
+            total_chars += len(block)
+        for block in reversed(blocks):
+            lines += [block, "---"]
+        lines.append("</prior_context>")
+        return "\n".join(lines)
 
     def _db_get_session_turns_tail(self, session_id: str) -> list:
         """Sync wrapper — calls db.get_session_turns_tail off the event loop."""
@@ -11995,6 +11973,16 @@ Generated from user description: {description}
         if compaction:
             action = "compact_session"
             payload["action"] = action
+        # A crashed worker is noticed only when it registers again, so a turn prepared
+        # before that has no summary in its prompt. The worker adds this one if it
+        # holds no process for the session. Other backends resume natively.
+        elif (
+            action == "resume_session"
+            and session is not None
+            and session.backend == "claude"
+            and session.driver_status != "lost"
+        ):
+            payload["restart_summary"] = await self._restart_summary(sid)
         # Keep the task spec so a row returned to `queued` (dead carrier) can be
         # re-prepared from the same intent.
         spec = (

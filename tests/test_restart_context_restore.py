@@ -300,29 +300,26 @@ def test_the_newest_turns_survive_the_cap():
 
 
 # ---------------------------------------------------------------------------
-# Age gate
+# Age
 # ---------------------------------------------------------------------------
 
 
-def test_stale_session_not_injected():
-    """Most-recent turn older than MAX_AGE_HOURS → skip."""
+def test_an_old_session_still_gets_its_summary():
+    """A computer that was off for a week continues with a summary, not empty."""
     sess = _session(driver_status="lost", backend_session_id="bsid")
-    old_ts = _recent_ts(hours_ago=TaskOrchestrator._RESTART_CTX_MAX_AGE_HOURS + 1)
     turns = [
         {
             "task_id": "t1",
             "prompt": "old prompt",
             "reply_text": "old reply",
-            "created_at": old_ts,
+            "created_at": _recent_ts(hours_ago=24 * 7),
         }
     ]
-    orch = _orch(session=sess, turns=turns)
     task = _task()
-    original = task.prompt
 
-    _run(orch._maybe_inject_restart_recovery_context(task))
+    _run(_orch(session=sess, turns=turns)._maybe_inject_restart_recovery_context(task))
 
-    assert task.prompt == original
+    assert "old prompt" in task.prompt and "old reply" in task.prompt
 
 
 # ---------------------------------------------------------------------------

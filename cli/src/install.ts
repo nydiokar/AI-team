@@ -114,6 +114,16 @@ export async function activate(at: Layout, manifest: Manifest): Promise<void> {
   await link(release, at.current)
 }
 
+/** Adds agent keys to the settings, where the worker service can see them. */
+export async function saveKeys(at: Layout, keys: Record<string, string>): Promise<void> {
+  const unsafe = Object.keys(keys).filter((name) => !/^[\w.:/@+=,~-]+$/.test(keys[name] ?? ''))
+  if (unsafe.length > 0) throw new SetupError(`This value cannot be saved safely: ${unsafe.join(', ')}`)
+  const config = await readFile(at.config, 'utf8')
+  const kept = config.split('\n').filter((line) => line && !(line.slice(0, line.indexOf('=')) in keys))
+  const added = Object.entries(keys).map(([name, value]) => `${name}=${value}`)
+  await writePrivate(at.config, `${[...kept, ...added].join('\n')}\n`)
+}
+
 async function link(target: string, path: string): Promise<void> {
   const draft = `${path}.${process.pid}.new`
   await symlink(target, draft)

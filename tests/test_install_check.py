@@ -15,6 +15,7 @@ from src.core.install_check import (
     Check,
     Role,
     _check_docker,
+    _check_logins,
     infer_role,
     run_checks,
     validate_config,
@@ -208,6 +209,34 @@ def test_docker_problems_get_their_own_fix(
     found = _check_docker()
     assert len(found) == len(fixes)
     assert all(fix in check.fix for fix, check in zip(fixes, found, strict=True))
+
+
+def test_a_login_that_only_the_shell_has_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = tmp_path / "claude"
+    claude.write_text('#!/bin/sh\n[ -n "$ANTHROPIC_API_KEY" ]\n')
+    claude.chmod(0o755)
+    settings = tmp_path / ".env"
+    settings.write_text("WORKER_BACKENDS=claude\n")
+    monkeypatch.setattr("src.core.install_check.which", lambda name: str(claude))
+    monkeypatch.setenv("AI_TEAM_ENV_FILE", str(settings))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-from-the-shell")
+    env = {"WORKER_BACKENDS": "claude"}
+    # A worker in a terminal inherits the shell, so its key is enough there.
+    assert [check.status for check in _check_logins(env)] == ["ok"]
+
+    unit = tmp_path / "config" / "systemd" / "user" / "ai-team-worker.service"
+    unit.parent.mkdir(parents=True)
+    unit.touch()
+    (found,) = _check_logins(env)
+    assert found.status == "fail"
+    assert "restart ai-team-worker" in found.fix
+    assert "sk-from-the-shell" not in found.model_dump_json()
+
+    settings.write_text("ANTHROPIC_API_KEY=sk-from-the-file\n")
+    assert [check.status for check in _check_logins(env)] == ["ok"]
 
 
 def test_wrong_worker_token_and_heartbeat_age_are_shown() -> None:

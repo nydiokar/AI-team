@@ -87,6 +87,19 @@ def test_claimed_turn_uses_natural_operation_and_carrier_control(action, native,
     assert prompt == ("" if operation == "compact" else "prompt")
 
 
+@pytest.mark.parametrize(
+    ("holds", "expected"), [(True, "prompt"), (False, "<prior_context>s</prior_context>\n\nprompt")]
+)
+def test_the_restart_summary_is_used_only_without_a_live_conversation(holds, expected):
+    backend = _Backend()
+    backend.holds_conversation = lambda session_id: holds
+    row = _row("resume_session", "native")
+    row["payload"]["restart_summary"] = "<prior_context>s</prior_context>"
+    out = asyncio.run(_execute_task(row, {"claude": backend}, ownership=_ownership()))
+    assert out["success"]
+    assert backend.calls[0][2] == expected
+
+
 @pytest.mark.parametrize("action", ["create_session", "resume_session", "compact_session"])
 def test_session_turn_without_ownership_is_structurally_refused(action):
     backend = _Backend()

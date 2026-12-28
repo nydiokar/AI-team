@@ -15,7 +15,7 @@ for routing work to other machines.
 
 | Capability | What it means in practice |
 | --- | --- |
-| **One session, native resume** | Continue Claude Code, Codex, or OpenCode-backed sessions through their own native resume mechanisms. |
+| **One session, native resume** | Continue Claude Code, Codex, or OpenCode-backed sessions through their own native resume mechanisms. After a worker restart, a Claude session continues from a short summary of its last turns. |
 | **A real control surface** | Use the mobile-first web UI as the primary interface; Telegram is an optional secondary interface over the same gateway. |
 | **Inspectable state** | SQLite is the canonical read store; session JSON remains a durable file-backed fallback. Events, task history, and artifacts stay available for review. |
 | **Bounded execution** | Workspace roots, task timeouts, queue limits, and per-session audit data keep agent work explicit and reviewable. |

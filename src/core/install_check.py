@@ -5,13 +5,16 @@ Messages name variables and never include a token or a response body.
 """
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from shutil import which
 from typing import Literal
 
 import httpx
+from dotenv import dotenv_values
 from pydantic import BaseModel
 
 Role = Literal["standalone", "controller", "worker"]
@@ -406,6 +409,29 @@ def _check_workers(nodes: list[dict[str, object]], env: Env) -> Check:
     return Check(id="worker.online", status="ok", message=message)
 
 
+def _service_env() -> dict[str, str]:
+    """What a worker started by systemd sees: a basic login and .env, not this shell."""
+    configured = os.environ.get("AI_TEAM_ENV_FILE")
+    path = Path(configured) if configured else Path(__file__).resolve().parents[2] / ".env"
+    settings = {name: value for name, value in dotenv_values(path).items() if value}
+    basic = ("HOME", "LANG", "LOGNAME", "PATH", "USER", "XDG_RUNTIME_DIR")
+    return {**{name: os.environ[name] for name in basic if name in os.environ}, **settings}
+
+
+def _logged_in(command: list[str], env: dict[str, str] | None = None) -> bool:
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=20, check=False, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # Its output can name the account, so only the exit code is used.
+    return done.returncode == 0
+
+
+def _has_worker_service() -> bool:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return (config / "systemd" / "user" / "ai-team-worker.service").is_file()
+
+
 def _check_logins(env: Env) -> list[Check]:
     checks: list[Check] = []
     for backend in _get(env, "WORKER_BACKENDS").split(","):
@@ -418,14 +444,16 @@ def _check_logins(env: Env) -> list[Check]:
             fix = f"Install it, or remove {command[0]} from WORKER_BACKENDS."
             checks.append(_fail(check_id, f"The {command[0]} command was not found.", fix))
             continue
-        try:
-            done = subprocess.run(
-                [executable, *command[1:]], capture_output=True, timeout=20, check=False
+        full = [executable, *command[1:]]
+        logged_in = _logged_in(full)
+        if logged_in and _has_worker_service() and not _logged_in(full, _service_env()):
+            message = f"{command[0]} is logged in only inside this shell. The worker service cannot see it."
+            fix = (
+                f"Run `{_LOGIN_HELP[command[0]]}`, or add the key to .env. "
+                "Then run `systemctl --user restart ai-team-worker`."
             )
-            logged_in = done.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            logged_in = False
-        # Its output can name the account, so only the exit code is used.
+            checks.append(_fail(check_id, message, fix))
+            continue
         checks.append(
             Check(
                 id=check_id,
