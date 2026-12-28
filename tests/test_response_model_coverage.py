@@ -37,6 +37,7 @@ from src.control.control_api import build_control_api
 # ratchet: it may shrink, and anything added here is reviewed, never reflexive.
 STREAMING_EXCEPTIONS: dict[str, str] = {
     "/api/events/stream": "Server-Sent Events (text/event-stream), not a JSON body.",
+    "/api/uploads/{file_id}": "The uploaded file itself (application/octet-stream).",
 }
 
 SUCCESS_CODES = ("200", "201", "202")

@@ -29,7 +29,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -1168,6 +1168,32 @@ def build_router(
             await core._store_session_upload(
                 orchestrator, session, raw_name, content, instruction=instruction
             )
+        )
+
+    @router.get(
+        "/api/uploads/{file_id}",
+        response_class=FileResponse,
+        responses={
+            200: {"content": {"application/octet-stream": {}}, "description": "The uploaded file."},
+            404: {"description": "Unknown file, or past its retention."},
+        },
+    )
+    def api_get_upload(file_id: str) -> FileResponse:
+        """An uploaded file, so the chat can show what a message was sent with."""
+        from src.control.staged_uploads import staged_file
+
+        path = staged_file(core._upload_staging_root(), file_id)
+        if path is None:
+            raise core._upload_error(404, "upload_not_found")
+        # Uploads are untrusted and share the UI's origin: always a plain download.
+        return FileResponse(
+            path,
+            filename=path.name,
+            media_type="application/octet-stream",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, max-age=86400, immutable",
+            },
         )
 
     # --- inspect / jobs / git (U3.5 tier 2 — thin wraps over existing services) ---

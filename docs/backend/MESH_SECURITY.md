@@ -150,8 +150,9 @@ sequence below is the runbook:
   task payloads. Exceptions to watch: the SSE event stream accepts the token as a query
   parameter (a browser `EventSource` limitation) — it can land in access logs or browser
   history.
-- `state/uploads/` is the temporary staging root for `/files`; entries are cleaned up by
-  the worker after fetch.
+- `state/uploads/` is the staging root for `/files`. The chat reads uploads back from it
+  (`GET /api/uploads/{file_id}`, always served as a download), so files stay for up to
+  30 days or 2 GB in total (`src/control/staged_uploads.py`).
 
 ## Review & history
 

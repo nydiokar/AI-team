@@ -314,6 +314,8 @@ export interface RawTranscriptTurn {
    *  (`queued`) and `withdrawn` managed turns are never in the transcript. */
   status?: string;
   instruction: string;
+  /** Stored copies of the files named in `instruction`; absent when there are none. */
+  attachments?: StagedFile[];
   result: string;
   failure?: { message: string; has_reply: boolean };
   file_count: number;

@@ -84,8 +84,9 @@ components/
 | File | Role |
 |---|---|
 | `SessionTimeline.tsx` | renders the chat thread from `useSessionTimeline` (real transcript + optimistic sends + pending approvals + one live "running" indicator). |
-| `Composer.tsx` | input box — submit/stop mutation, draft persistence via `draftStore`. Attaching stays available while a turn runs; files upload on pick (`hooks/useAttachments.ts`) and go out with the next Send. |
-| `AttachmentList.tsx` | the files waiting for the next Send — progress, retry and remove per file. |
+| `Composer.tsx` | input box — submit/stop mutation, draft persistence via `draftStore`. Attaching stays available while a turn runs; files are picked, pasted or dropped, upload at once, and go out with the next Send, with or without text. They are part of the draft (`stores/attachmentStore.ts`) and survive leaving the screen and reloading. |
+| `AttachmentList.tsx` | the files waiting for the next Send, inside the input box — progress, retry and remove per file. |
+| `MessageAttachments.tsx` | the files of a sent or queued message: image grid with `ImageViewer.tsx`, and a `FileCard.tsx` per document. `lib/attachments.ts` owns the `📎 File:` lines the agent reads them from. |
 | `SessionTurns.tsx` | LLM turn/telemetry list (Feature #37) — token usage per turn. |
 | `RichText.tsx` | shared text-rendering helper (`lib/richText.ts`) for message bodies. |
 

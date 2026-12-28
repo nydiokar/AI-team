@@ -52,15 +52,21 @@ import {
   turnSourceLabel,
   type RecoveryOption,
 } from "../../lib/turnQueue";
+import type { SentFile } from "../../domain/models";
+import { sentFiles, splitAttachments, withAttachments } from "../../lib/attachments";
 import { cn } from "../../lib/cn";
+import { MessageAttachments } from "./MessageAttachments";
 
 /** The opened row's reader/editor view (lazily loads the full body). */
 interface RowView {
   turnId: string;
   loading: boolean;
   error: boolean;
-  /** Full editable intent (one-item read); empty until loaded. */
+  /** Full typed text (one-item read); empty until loaded. */
   body: string;
+  /** Its files. Edits never touch them, so they are kept out of the draft. */
+  paths: string[];
+  files: SentFile[];
   /** Revision the draft is based on (sent as If-Match). */
   revision: number;
   /** The request is no longer waiting: editing is closed, the draft is kept. */
@@ -167,6 +173,8 @@ export function TurnQueuePanel({
       loading: true,
       error: false,
       body: "",
+      paths: [],
+      files: [],
       revision: turn.revision,
       consumed: false,
       editing: false,
@@ -174,12 +182,15 @@ export function TurnQueuePanel({
     });
     try {
       const detail = await api.turnRequest(token, turn.id);
+      const { text, paths } = splitAttachments(detail.body);
       setView((v) =>
         v?.turnId === turn.id
           ? {
               ...v,
               loading: false,
-              body: detail.body,
+              body: text,
+              paths,
+              files: sentFiles(detail.body, detail.attachments),
               revision: detail.revision,
               consumed: detail.status !== "queued",
             }
@@ -204,7 +215,7 @@ export function TurnQueuePanel({
 
   const save = async (state: RowView) => {
     const ok = await run(
-      () => api.editTurnRequest(token, state.turnId, state.revision, state.draft),
+      () => api.editTurnRequest(token, state.turnId, state.revision, withAttachments(state.draft, state.paths)),
       async () => {
         // 409: refetch the ONE item. Keep the operator's draft; never re-send
         // over a request that has started.
@@ -422,6 +433,7 @@ export function TurnQueuePanel({
             const source = turnSourceLabel(turn);
             const reason = blockedReasonLabel(turn.blocked_reason);
             const open = view?.turnId === turn.id;
+            const preview = splitAttachments(turn.preview);
             const editing = open && view?.editing ? view : null;
             return (
               <li key={turn.id} data-turn-id={turn.id} className="bg-surface-1">
@@ -435,7 +447,10 @@ export function TurnQueuePanel({
                   <span className="w-5 shrink-0 text-[11px] tabular-nums text-ink-muted">#{position}</span>
                   <span className="shrink-0 truncate text-[12px] font-medium text-ink-soft">{source}</span>
                   <span className="flex-1 truncate text-[12px] text-ink-muted">
-                    {previewWords(turn.preview)}
+                    {previewWords(preview.text)}
+                    {preview.paths.length > 0 && (
+                      <span> 📎 {preview.paths.length}</span>
+                    )}
                   </span>
                   <ChevronDown
                     className={cn("size-3.5 shrink-0 text-ink-muted transition-transform", open && "rotate-180")}
@@ -473,7 +488,7 @@ export function TurnQueuePanel({
                         <div className="mt-2 flex flex-wrap gap-2">
                           <button
                             type="button"
-                            disabled={busy || editing.consumed || !editing.draft.trim()}
+                            disabled={busy || editing.consumed || !(editing.draft.trim() || editing.paths.length)}
                             onClick={() => void save(editing)}
                             className="h-8 rounded-full bg-accent-dim px-3 text-[12px] font-medium text-accent disabled:opacity-40"
                           >
@@ -495,9 +510,14 @@ export function TurnQueuePanel({
                         ) : view?.error ? (
                           <p className="text-[12px] text-warn">Could not load the request. Tap again to retry.</p>
                         ) : (
-                          <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink">
-                            {view?.body || turn.preview}
-                          </p>
+                          <div className="flex flex-col gap-2">
+                            <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink empty:hidden">
+                              {view?.body || preview.text}
+                            </p>
+                            {view && view.files.length > 0 && (
+                              <MessageAttachments files={view.files} align="start" />
+                            )}
+                          </div>
                         )}
 
                         {isEditableTurn(turn) && !view?.loading && (

@@ -7,7 +7,7 @@ import { Composer } from "./Composer";
 const mocks = vi.hoisted(() => ({ submit: vi.fn() }));
 vi.mock("../../hooks/useSessionActions", () => ({
   useSubmitInstruction: () => ({ mutate: mocks.submit, isPending: false }),
-  useStopSession: () => ({}), useUploadFile: () => ({}),
+  useStopSession: () => ({}),
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 it("submits session instructions without opening account management", () => {

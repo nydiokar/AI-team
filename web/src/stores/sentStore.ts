@@ -9,12 +9,14 @@
  */
 import { create } from "zustand";
 import type { DeliveryState } from "../hooks/useSessionActions";
+import type { SentFile } from "../domain/models";
 
 export interface SentMessage {
   /** Client id (also the idempotency key for the submit). */
   id: string;
   sessionId: string;
   text: string;
+  attachments?: SentFile[];
   createdAt: string;
   delivery: DeliveryState;
   taskId: string | null;

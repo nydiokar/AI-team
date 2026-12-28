@@ -4421,6 +4421,56 @@
         ]
       }
     },
+    "/api/uploads/{file_id}": {
+      "get": {
+        "summary": "Get Upload",
+        "description": "An uploaded file, so the chat can show what a message was sent with.",
+        "operationId": "api_get_upload_api_uploads__file_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The uploaded file.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "Unknown file, or past its retention."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
     "/api/sessions/{session_id}/inspect": {
       "post": {
         "summary": "Inspect",
@@ -14437,6 +14487,29 @@
         ],
         "title": "SetCaseStateOut"
       },
+      "StagedFileRef": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "File Id"
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "filename"
+        ],
+        "title": "StagedFileRef",
+        "description": "[A82 pre-cutover P2] A gateway-staged upload carried by a managed turn\n(or a file-only delivery). The carrier GETs ``/files/{file_id}`` and writes\n``<repo>/uploads/<filename>``, so both are validated as single plain path\nsegments at admission \u2014 a traversal is refused (422), never stored."
+      },
       "StopOut": {
         "properties": {
           "ok": {
@@ -15325,6 +15398,13 @@
             "type": "string",
             "title": "Body",
             "default": ""
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/StagedFileRef"
+            },
+            "type": "array",
+            "title": "Attachments"
           },
           "completed_at": {
             "anyOf": [

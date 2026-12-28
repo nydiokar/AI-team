@@ -224,6 +224,8 @@ export interface TurnRequestPage {
 export interface TurnRequestDetail extends TurnRequestSummary {
   /** Full editable intent (one-item read only). */
   body: string;
+  /** Stored copies of the files named in `body`. */
+  attachments?: StagedFile[];
   completed_at: string | null;
   flow_run_id: string | null;
   /** [A82 Stage 8a] A84 post-commit effects outcome (`failed` ⇒ reply may not have been delivered). */
@@ -766,10 +768,12 @@ export const api = {
     token: string,
     sessionId: string,
     file: File,
+    signal?: AbortSignal,
   ): Promise<RawUploadResult> {
     const fd = new FormData();
     fd.append("file", file);
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/upload`, {
+      signal,
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: fd,
@@ -786,6 +790,15 @@ export const api = {
       throw new ApiError(res.status, String(message ?? `${res.status} ${res.statusText}`));
     }
     return data as RawUploadResult;
+  },
+
+  /** GET /api/uploads/{file_id} — a file sent with a message, while the gateway keeps it. */
+  async upload(token: string, fileId: string): Promise<Blob> {
+    const res = await fetch(`/api/uploads/${encodeURIComponent(fileId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+    return res.blob();
   },
 
   /** POST /api/sessions/{id}/compact — collapse Claude context window. */

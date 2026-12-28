@@ -6,6 +6,7 @@ import type { SessionAffiliation } from "../../domain/work";
 import { SessionStatusChip } from "../ui/StatusChip";
 import { api } from "../../transport/apiClient";
 import { useAuthStore } from "../../stores/authStore";
+import { useAttachmentStore } from "../../stores/attachmentStore";
 import { useDraftStore } from "../../stores/draftStore";
 import { useKeepSession } from "../../hooks/useSessionActions";
 import { isClosedCaseStatus, roleLabel } from "../../lib/workPresentation";
@@ -59,7 +60,9 @@ export function SessionRow({
   // An unsent instruction still sitting in this session's composer. Surfaced in
   // the overview (Telegram-style) so you know there's text waiting before you
   // open it — the whole point of persisting the draft.
-  const draft = useDraftStore((s) => s.bySession[session.id]);
+  const draftText = useDraftStore((s) => s.bySession[session.id]);
+  const draftFiles = useAttachmentStore((s) => s.bySession[session.id]?.length ?? 0);
+  const draft = draftText || (draftFiles && `${draftFiles} attached ${draftFiles === 1 ? "file" : "files"}`);
 
   // Warm the conversation before navigation so the detail screen renders the
   // chat immediately instead of flashing a spinner. Fires on pointerdown (before

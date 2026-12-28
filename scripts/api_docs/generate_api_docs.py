@@ -272,6 +272,7 @@ REASON_DOC: dict[str, str] = {
     "invalid_decision": "The decision value is not one of the accepted verdicts.",
     "missing_action": "A required `action` field was absent from the request.",
     "no_repo_path": "The upload requires a repository path and none was provided.",
+    "upload_not_found": "No uploaded file has this id, or it is past its retention.",
     "dangerous_extension": "The upload was rejected because its file extension is disallowed.",
     "file_too_large": "The uploaded file (or body) exceeds the configured size cap.",
 }

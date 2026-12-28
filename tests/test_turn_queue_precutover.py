@@ -395,6 +395,43 @@ def _web_app(tmp_path, monkeypatch, *, machine="worker-a"):
     return db, o, repo, stage_root, _client(monkeypatch, o)
 
 
+def test_PC06b_sent_files_stay_visible_after_the_worker_took_them(tmp_path, monkeypatch):
+    """Queued card, chat and preview all resolve the file, and the worker's
+    release does not take it away from the chat."""
+    from fastapi.testclient import TestClient
+
+    from src.control import task_server as tsrv
+    from src.control import transcript
+
+    db, _o, _repo, stage_root, c = _web_app(tmp_path, monkeypatch)
+    auth = {"Authorization": "Bearer tok"}
+    sent = c.post(
+        "/api/sessions/sess-1/upload",
+        headers=auth,
+        files={"file": ("shot.png", b"png-bytes")},
+        data={"instruction": "read it"},
+    ).json()
+    ref = sent["staged_file"]
+    detail = c.get(f"/api/turn-requests/{sent['task_id']}", headers=auth).json()
+    assert detail["attachments"] == [ref]
+
+    monkeypatch.setattr(tsrv, "_STAGING_ROOT", stage_root)
+    monkeypatch.setattr(tsrv, "_worker_token", lambda: "tok")
+    monkeypatch.setattr(tsrv, "get_db", lambda: db)
+    assert TestClient(tsrv.app).delete(f"/files/{ref['file_id']}", headers=auth).status_code == 200
+
+    with db._write() as conn:
+        conn.execute("UPDATE mesh_tasks SET status='completed', reply_text='ok'")
+    turns = transcript.get_transcript(tmp_path, tmp_path, "sess-1")
+    assert [t["attachments"] for t in turns] == [[ref]]
+    got = c.get(f"/api/uploads/{ref['file_id']}", headers=auth)
+    assert got.content == b"png-bytes"
+    assert got.headers["content-type"] == "application/octet-stream"
+    assert got.headers["content-disposition"].startswith("attachment")
+    assert c.get(f"/api/uploads/{ref['file_id']}").status_code in (401, 403)
+    assert c.get("/api/uploads/unknown", headers=auth).status_code == 404
+
+
 @pytest.mark.parametrize("machine", ["worker-a", None], ids=["pinned", "unpinned-local"])
 def test_PC06_web_upload_with_instruction_is_managed_attached_turn(tmp_path, monkeypatch, machine):
     from config import config
@@ -879,4 +916,4 @@ def test_PC08c_fetch_failure_through_real_carrier_is_not_invoked_release(tmp_pat
     asyncio.run(again())
     assert b.seen == [b"# spec"]
     assert mdb.get_task("t-1")["status"] == "completed"
-    assert not stage.exists()  # removed after the turn ran
+    assert stage.exists()  # kept for the chat; only its retention removes it

@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../hooks/useSessionActions", () => ({
   useSubmitInstruction: () => ({}),
   useStopSession: () => mocks.stop,
-  useUploadFile: () => ({}),
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {

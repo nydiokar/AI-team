@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from src.backends.codex_failures import LEGACY_TURN_FAILURE, MISSING_TURN_REASON
+from src.control.turn_queue import staged_file_refs
 from src.core.failure_markers import user_failure_message
 
 logger = logging.getLogger(__name__)
@@ -384,6 +385,7 @@ def _turns_from_db(
             except Exception:
                 usage = None
 
+        attachments = staged_file_refs(r.get("staged_files"))
         created = r.get("created_at") or ""
         completed = r.get("completed_at") or ""
         # A proactive turn is an autonomous message the agent produced after a
@@ -405,6 +407,7 @@ def _turns_from_db(
                 # exchange from a finished one and dedupe it against queue cards.
                 "status": status,
                 "instruction": "" if r.get("turn_kind") == "watched_job" else instruction,
+                **({"attachments": attachments} if attachments else {}),
                 "result": result,
                 **({"failure": failure} if failure else {}),
                 "file_count": len(files) if isinstance(files, (list, tuple)) else 0,

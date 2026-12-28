@@ -177,6 +177,15 @@ export interface Message {
   /** Complete text — never a partial delta (streaming is post-v1). */
   text: string;
   createdAt: string;
+  /** The files `text` names at its end (see lib/attachments). */
+  attachments?: SentFile[];
+}
+
+/** One file of a sent message. */
+export interface SentFile {
+  name: string;
+  /** Id of the gateway's copy; absent when it never stored one. */
+  fileId?: string;
 }
 
 // ── Approval ─ 🟡 PARTIAL / ❌ MISSING object (gap-doc §5) ──────────────────

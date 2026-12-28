@@ -75,6 +75,7 @@ from .turn_queue import (
     ScopeForbiddenError,
     TurnNotFoundError,
     TurnQueueError,
+    staged_file_refs,
 )
 
 if False:  # typing-only forward refs for the strict helper signatures
@@ -1070,6 +1071,14 @@ _MANAGED_RETRY_GATE_SQL = f"""
     NOT {_RETRY_PAUSE_PENDING_SQL}
     AND NOT {_QUOTA_PAUSE_ACTIVE_SQL}
     AND NOT {_TRANSIENT_PAUSE_ACTIVE_SQL}
+"""
+
+# The uploads a turn carries, as stored in its payload (``staged_file_refs`` reads it).
+_STAGED_FILES_SQL = """
+    CASE WHEN json_valid(t.payload) THEN COALESCE(
+        json_extract(t.payload, '$.metadata.staged_files'),
+        json_extract(t.payload, '$.metadata.staged_file')
+    ) END
 """
 
 # A queued human instruction remains visible on its original Manager session
@@ -5419,6 +5428,14 @@ class MeshDB:
         """Whether the node's last heartbeat advertised multi-file turns."""
         return self._node_advertises(node_id, "staged_files")
 
+    def open_staged_file_ids(self) -> set[str]:
+        """Uploads that a turn or delivery which has not finished still needs."""
+        rows = self._conn().execute(
+            f"SELECT {_STAGED_FILES_SQL} FROM mesh_tasks t WHERE t.status IN "
+            "('queued', 'pending', 'claimed', 'running', 'recovery_required')"
+        )
+        return {ref["file_id"] for row in rows for ref in staged_file_refs(row[0])}
+
     def _node_advertises(self, node_id: str, feature: str) -> bool:
         """Offline nodes keep their last answer, so queued work is judged the same way."""
         row = (
@@ -5797,7 +5814,8 @@ class MeshDB:
                        t.turn_source, t.turn_kind, t.sender_session_id,
                        CASE WHEN {_MANAGED_CASE_BINDING_GATE_SQL}
                             THEN t.blocked_reason ELSE 'manager_rebound' END AS blocked_reason,
-                       t.prompt AS body, t.created_at, t.activated_at, t.started_at,
+                       t.prompt AS body, {_STAGED_FILES_SQL} AS staged_files,
+                       t.created_at, t.activated_at, t.started_at,
                        t.completed_at, t.flow_run_id, t.effects_state, t.effects_error,
                        CASE WHEN t.status IN ('queued', 'pending', 'claimed', 'running',
                                               'recovery_required')
@@ -7556,16 +7574,19 @@ class MeshDB:
         rows = (
             self._conn()
             .execute(
-                """
+                f"""
             WITH recent AS (
                 SELECT id, prompt, reply_text, files_modified_json, usage_json,
                        status, result, action, created_at, completed_at, turn_kind,
+                       -- Parsing every payload on each poll would be wasteful.
+                       CASE WHEN instr(prompt, '📎 File: ')
+                            THEN {_STAGED_FILES_SQL} END AS staged_files,
                        backend, error, error_class,
                        CASE WHEN status IN ('failed', 'failed_node_offline')
                                  AND length(CAST(result AS BLOB)) <= 9 * 1024 * 1024
                                  AND json_valid(result)
                             THEN result END AS failure_result
-                FROM mesh_tasks
+                FROM mesh_tasks t
                 WHERE session_id = ?
                   AND status NOT IN ('queued', 'withdrawn')
                   AND COALESCE(action, '') NOT IN (
@@ -7574,7 +7595,7 @@ class MeshDB:
                 ORDER BY created_at DESC
                 LIMIT ?
             )
-            SELECT id AS task_id, prompt, reply_text, files_modified_json, usage_json,
+            SELECT id AS task_id, prompt, staged_files, reply_text, files_modified_json, usage_json,
                    status, CASE WHEN NOT length(trim(COALESCE(reply_text, ''), char(9,10,13,32)))
                                 THEN result END AS result,
                    action, created_at, completed_at, turn_kind, backend, error_class,
