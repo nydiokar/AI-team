@@ -8510,7 +8510,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             if first_turn
             else await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
         )
-        interrupted = await asyncio.to_thread(self._db_get_interrupted_prompt, session_id)
+        interrupted = await asyncio.to_thread(self._db_get_interrupted_prompts, session_id)
         if not turns and not interrupted:
             return ""
         lines: list[str] = [
@@ -8539,12 +8539,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             total_chars += len(block)
         for block in reversed(blocks):
             lines += [block, "---"]
-        if interrupted:
-            if len(interrupted) > self._RESTART_CTX_PER_TURN_CHARS:
-                interrupted = interrupted[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
+        for text in interrupted:
+            if len(text) > self._RESTART_CTX_PER_TURN_CHARS:
+                text = text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
             lines += [
                 "This request was interrupted before it finished. Parts of it may be done already:",
-                self._defuse_fence(interrupted),
+                self._defuse_fence(text),
             ]
         lines.append("</prior_context>")
         return "\n".join(lines)
@@ -8562,15 +8562,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.warning("event=restart_context_db_error session_id=%s error=%s", session_id, e)
             return []
 
-    def _db_get_interrupted_prompt(self, session_id: str) -> str:
+    def _db_get_interrupted_prompts(self, session_id: str) -> list[str]:
         try:
             from src.control.db import get_db
 
             db = get_db()
-            return db.get_interrupted_prompt(session_id) if db is not None else ""
+            return db.get_interrupted_prompts(session_id) if db is not None else []
         except (sqlite3.Error, OSError) as e:
             logger.warning("event=restart_context_db_error session_id=%s error=%s", session_id, e)
-            return ""
+            return []
 
     async def _maybe_inject_compact_context(self, task: "Task") -> None:
         """Opt-in: prepend bounded prior context when a task declares `continues:`.

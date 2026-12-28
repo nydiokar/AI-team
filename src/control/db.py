@@ -7704,9 +7704,10 @@ class MeshDB:
         )
         return list(reversed([dict(r) for r in rows]))
 
-    def get_interrupted_prompt(self, session_id: str) -> str:
-        """The request of the session's last finished turn, if a worker that stopped cut it off."""
-        row = (
+    def get_interrupted_prompts(self, session_id: str, limit: int = 3) -> list[str]:
+        """The newest requests that a stopped worker cut off, oldest first. Ends at a turn
+        that finished in another way: "continue" may be cut off too, and names no task."""
+        rows = (
             self._conn()
             .execute(
                 """
@@ -7718,15 +7719,19 @@ class MeshDB:
                   'watched_job', 'cancel_managed', 'cancel_turn', 'cancel_codex', 'close_session'
               )
             ORDER BY created_at DESC
-            LIMIT 1
+            LIMIT ?
             """,
-                (session_id,),
+                (session_id, limit),
             )
-            .fetchone()
+            .fetchall()
         )
-        if row is None or row["status"] != "failed":
-            return ""
-        return (row["prompt"] or "") if "recovery_resolved: " in (row["error"] or "") else ""
+        prompts: list[str] = []
+        for row in rows:
+            if row["status"] != "failed" or "recovery_resolved: " not in (row["error"] or ""):
+                break
+            if row["prompt"]:
+                prompts.append(row["prompt"])
+        return prompts[::-1]
 
     def list_tasks(
         self,
