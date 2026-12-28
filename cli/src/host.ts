@@ -1,5 +1,5 @@
 // Everything that touches the machine: commands, folders and the settings file.
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -58,23 +58,36 @@ export function agentKeys(env: NodeJS.ProcessEnv): Record<string, string> {
   )
 }
 
-/** What the worker service will see: a basic login and the settings file, not this shell. */
-export function serviceEnv(config: Record<string, string>): NodeJS.ProcessEnv {
+/** What the worker service will see: systemd's variables and the settings file, not this shell. */
+export async function serviceEnv(config: Record<string, string>): Promise<NodeJS.ProcessEnv> {
   const basic = ['HOME', 'LANG', 'LOGNAME', 'PATH', 'USER', 'XDG_RUNTIME_DIR']
   const env = Object.fromEntries(Object.entries(childEnv()).filter(([name]) => basic.includes(name)))
-  return { ...env, ...agentKeys(config) }
+  const manager = (await run('systemctl', ['--user', 'show-environment'])).stdout
+  return { ...env, ...agentKeys(parseSettings(manager)), ...agentKeys(config) }
+}
+
+const running = new Set<ChildProcess>()
+
+/** Ctrl+C does not reach child programs while a spinner reads the keyboard. */
+export function stopRunning(): void {
+  for (const child of running) child.kill('SIGINT')
 }
 
 /** Runs a program without a shell. Never throws: a missing program is code 127. */
 export function run(command: string, args: string[], cwd?: string, env = childEnv()): Promise<Result> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    running.add(child)
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', (text: string) => (stdout += text))
     child.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text))
-    child.on('error', (error) => resolve({ code: 127, stdout, stderr: error.message }))
-    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+    const finish = (result: Result) => {
+      running.delete(child)
+      resolve(result)
+    }
+    child.on('error', (error) => finish({ code: 127, stdout, stderr: error.message }))
+    child.on('close', (code) => finish({ code: code ?? 1, stdout, stderr }))
   })
 }
 
@@ -91,9 +104,12 @@ export async function must(what: string, command: string, args: string[], cwd?: 
 }
 
 export function readConfig(path: string): Record<string, string> {
-  if (!existsSync(path)) return {}
+  return existsSync(path) ? parseSettings(readFileSync(path, 'utf8')) : {}
+}
+
+function parseSettings(text: string): Record<string, string> {
   const values: Record<string, string> = {}
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
+  for (const line of text.split('\n')) {
     const at = line.indexOf('=')
     if (at > 0 && !line.startsWith('#')) values[line.slice(0, at).trim()] = line.slice(at + 1).trim()
   }

@@ -66,7 +66,12 @@ function inside(folder: string, path: string): boolean {
 /** Another AI-Team on this machine. Setup would replace its containers or its worker. */
 async function otherInstall(at: Layout): Promise<{ problems: Problem[]; ours: boolean }> {
   const problems: Problem[] = []
-  const advice = 'Setup stops here to protect it. Use another machine, or remove that install first.'
+  const advice =
+    'Setup stops here to protect it. Use another machine. Only if you no longer need that install, stop it with:\n' +
+    'docker compose -p ai-team down\n' +
+    'systemctl --user disable --now ai-team-worker\n' +
+    `rm ${workerUnit().path}\n` +
+    'Its data folder stays, but setup does not take the data over.'
   const listed = await run('docker', ['compose', 'ls', '--all', '--format', 'json'])
   let projects: { Name: string; ConfigFiles: string }[] = []
   try {
@@ -134,7 +139,7 @@ export async function preflight(
     })
   }
   // A key saved by an earlier run counts, even when this shell does not have it.
-  const saved = serviceEnv(readConfig(at.config))
+  const saved = await serviceEnv(readConfig(at.config))
   if ((await loggedIn()).length === 0 && (await loggedIn(saved)).length === 0) {
     problems.push({
       problem: 'No agent is installed and logged in.',

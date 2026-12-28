@@ -219,6 +219,10 @@ def test_a_login_that_only_the_shell_has_is_reported(
     claude.chmod(0o755)
     settings = tmp_path / ".env"
     settings.write_text("WORKER_BACKENDS=claude\n")
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text("#!/bin/sh\n")
+    systemctl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     monkeypatch.setattr("src.core.install_check.which", lambda name: str(claude))
     monkeypatch.setenv("AI_TEAM_ENV_FILE", str(settings))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -236,6 +240,11 @@ def test_a_login_that_only_the_shell_has_is_reported(
     assert "sk-from-the-shell" not in found.model_dump_json()
 
     settings.write_text("ANTHROPIC_API_KEY=sk-from-the-file\n")
+    assert [check.status for check in _check_logins(env)] == ["ok"]
+
+    # For example from ~/.config/environment.d. The service inherits it.
+    settings.write_text("")
+    systemctl.write_text("#!/bin/sh\necho ANTHROPIC_API_KEY=sk-from-systemd\n")
     assert [check.status for check in _check_logins(env)] == ["ok"]
 
 

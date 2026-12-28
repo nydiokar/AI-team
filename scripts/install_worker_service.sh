@@ -62,12 +62,11 @@ if ! systemctl --user --quiet is-active "$name" &&
   stop "A worker is already running. Stop it first, for example with Ctrl+C in its terminal."
 fi
 
-changed=no
-if systemctl --user --quiet is-active "$name" && [ "$content" != "$(cat "$unit")" ]; then
-  changed=yes
+# Written only when it differs, so its date tells whether the running worker is older.
+if [ ! -f "$unit" ] || [ "$content" != "$(cat "$unit")" ]; then
+  mkdir -p "$(dirname "$unit")"
+  printf '%s\n' "$content" >"$unit"
 fi
-mkdir -p "$(dirname "$unit")"
-printf '%s\n' "$content" >"$unit"
 systemctl --user daemon-reload
 systemctl --user enable --now "$name"
 
@@ -84,7 +83,8 @@ if [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" !
 sudo loginctl enable-linger $(id -un)"
 fi
 echo "The worker is running, and starts again after a reboot."
-if [ "$changed" = yes ]; then
+started=$(systemctl --user show "$name" --timestamp=unix --property=ActiveEnterTimestamp --value | tr -d @)
+if [ -n "$started" ] && [ "$(stat -c %Y "$unit")" -gt "$started" ]; then
   echo "Its service settings changed. They apply after: systemctl --user restart ${name%.service}"
   echo "That interrupts working sessions."
 fi
