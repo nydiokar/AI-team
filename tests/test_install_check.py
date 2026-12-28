@@ -1,6 +1,8 @@
 """Install presets, conflict rules and the doctor's live checks."""
 
+import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -9,6 +11,7 @@ import yaml
 
 import main
 from config.settings import _MANAGED_ENV_KEYS
+from src.core import install_check
 from src.core.install_check import (
     COMPOSE_FIXED,
     PRESETS,
@@ -298,3 +301,32 @@ def test_credentials_in_a_url_are_not_printed() -> None:
     env = {**preset_env("worker"), "CONTROLLER_URL": "http://user:hunter2@100.64.0.1:9002"}
     found = run_checks(env, "worker", client=client, logins=lambda env: [])
     assert "hunter2" not in "".join(check.model_dump_json() for check in found)
+
+
+def test_a_claude_package_that_does_not_load_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(name: str) -> None:
+        raise EOFError("marshal data too short")
+
+    monkeypatch.setattr("src.core.install_check.import_module", broken)
+    monkeypatch.setattr("src.core.install_check.which", lambda name: None)
+    package, _login = _check_logins({"WORKER_BACKENDS": "claude"})
+    assert package.status == "fail"
+    assert "marshal data too short" in package.message
+    assert "compileall" in package.fix
+
+
+def test_fixes_name_the_folder_that_survives_an_update(tmp_path: Path) -> None:
+    release = tmp_path / "releases" / "1.0.0"
+    module = release / "src" / "core" / "install_check.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(Path(install_check.__file__).read_text())
+    (tmp_path / "current").symlink_to(release)
+    spec = importlib.util.spec_from_file_location("installed_check", module)
+    assert spec is not None and spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules["installed_check"] = loaded
+    try:
+        spec.loader.exec_module(loaded)
+    finally:
+        del sys.modules["installed_check"]
+    assert f"cd {tmp_path / 'current'} && " in loaded._RELOAD

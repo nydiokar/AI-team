@@ -6,7 +6,10 @@ NodeInfo.to_dict() and GET /nodes.
 """
 
 import json
+import sqlite3
 import uuid
+
+import pytest
 
 from src.control.db import MeshDB
 from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
@@ -270,3 +273,29 @@ def test_heartbeat_does_not_run_mesh_health_aggregation(tmp_path, monkeypatch):
             old.close()
         db_mod._db_instance = old
         reg_mod._registry = None
+
+
+def test_a_registration_that_was_not_saved_fails_and_is_repeated(tmp_path, monkeypatch):
+    """With a full disk only the memory was updated. The saved row kept the old worker
+    process, so every claim of the new one was refused until somebody restarted it."""
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
+    registry = NodeRegistry()
+    before = _make_info("node-a")
+    before.incarnation_id = "before"
+    registry.register(before)
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    after = _make_info("node-a")
+    after.incarnation_id = "after"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_write", full)
+        with pytest.raises(sqlite3.OperationalError):
+            registry.register(after)
+    # The heartbeat answers "unknown", which makes the worker register again.
+    assert registry.heartbeat("node-a") is False
+    registry.register(after)
+    assert db.get_node("node-a")["incarnation_id"] == "after"
+    assert registry.heartbeat("node-a") is True

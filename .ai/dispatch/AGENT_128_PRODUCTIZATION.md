@@ -26,16 +26,15 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 |---|---|
 | WP0, WP1, WP2 | Done and accepted in the VM, with stand-in AI replies |
 | WP3 setup command | `v1.0.0-rc.3` (`e1b75e5d`) passed all eight VM items, with stand-in AI replies. Its smaller gaps are fixed in `rc.4` |
-| WP4 update and uninstall | Uninstall passed with `rc.3`. `v1.0.0-rc.4` (`d6c25dda`) is published, and its update and rollback test was requested on 2026-12-28 |
+| WP4 update and uninstall | Uninstall, update, rollback and interrupted updates passed in the VM (`v1.0.0-rc.4`, `d6c25dda`). `rc.5` closes a full-disk failure and needs a short retest |
 | Real Claude and Codex | **Not tested by anyone.** The checklist and its result live in [#419](https://github.com/nydiokar/AI-team/issues/419) |
 | WP5 other machines, WP6 public docs | Not started |
 
 **Read [#419](https://github.com/nydiokar/AI-team/issues/419) before doing anything here.** A ticked box is accepted by a person and is not
 repeated. A comment about a failure is the next work. Without either, it is not tested.
 
-**Next for an agent, in this order:** act on failures in #419 and on the validator's `rc.4` report (task `task_faacdd2e`,
-session `bcf2220acdba`: update, rollback, restart summary, and the fixes for the `rc.3` gaps). If `rc.4` passes, move
-`docs/QUICK_START.md` and #419 from `rc.3` to `rc.4`. Then WP6 for one machine.
+**Next for an agent, in this order:** act on failures in #419; publish `rc.5` and have session `bcf2220acdba` retest its
+fixes. If it passes, move `docs/QUICK_START.md` and #419 from `rc.3` to `rc.5`. Then WP6 for one machine.
 
 **Operator decision, 2026-12-28 (closes the A98 question for this release):** after a worker restart an agent gets a
 **summary**, not a full resume of its conversation. Better compaction is out of scope. Built for `rc.4`: the summary is no
@@ -136,7 +135,18 @@ Filled in as each item is accepted.
   the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`.
   Final verdict: all eight items pass. Smaller gaps, fixed in PR #421: Ctrl+C reported success and left the download running;
   the link with the token was printed without a terminal; several refusals and `doctor` fixes did not say what to do.
-- **`v1.0.0-rc.4`, `d6c25dda`, 2026-12-28:** published, checksums match. Not yet tested in the VM.
+- **`v1.0.0-rc.4`, `d6c25dda`, 2026-12-28:** published, checksums match.
+  **VM, items 1 to 4: PASS** (stub inference): update from `rc.3` in 32 s with the gateway down 5.3 s; waits for or refuses
+  working sessions; a failed update goes back by itself, with and without a data format change; an update killed at three
+  points is undone and then finishes. Snapshot `rc4-updated`. Gaps, fixed on `fix/rc4-findings`: old images stayed, also after an
+  uninstall; cut-off backups stayed; a corrected archive with the same version was ignored; raw recovery text as a result.
+  **Items 5 to 8: PASS.** The summary reaches the agent after a real SIGKILL, also when the message arrives first and
+  after 24 hours (#413); a shell-only key is handled; the `rc.3` gaps are closed; npm 12 works.
+  **Serious gap found:** an update with 300 MB free filled the disk, reported success, and left an AI-Team that could not run
+  agents while `doctor` passed. Fixed on the same branch: `update` needs 3 GB before it downloads; a worker registration that
+  could not be saved fails, so the worker repeats it; the real start error is shown instead of a timeout; `doctor` reports a
+  damaged Claude package. A request that a crash cut off is now in the summary. Not tested by anyone: a real schema change, a
+  failure while going back, power loss during an update.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
   failed start that restores the old version and its data. Later the same day setup and uninstall passed in the VM (`rc.3`); `update` had not run there yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.

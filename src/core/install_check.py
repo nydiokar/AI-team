@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from importlib import import_module
 from pathlib import Path
 from shutil import which
 from typing import Literal
@@ -21,8 +22,11 @@ Role = Literal["standalone", "controller", "worker"]
 Status = Literal["ok", "warn", "fail", "skip"]
 Env = Mapping[str, str]
 
-# Not resolved: the setup command runs this through its `current` link.
-_ROOT = Path(__file__).absolute().parents[2]
+_ROOT = Path(__file__).resolve().parents[2]
+# The setup command links the installed release as `current`. That path survives an update.
+_CURRENT = _ROOT.parent.parent / "current"
+if _CURRENT.resolve() == _ROOT:
+    _ROOT = _CURRENT
 _TIMEOUT_SEC = 5
 _RELOAD = (
     f"Run `cd {_ROOT} && docker compose up -d`. `docker compose restart` keeps the old values."
@@ -445,12 +449,28 @@ def _has_worker_service() -> bool:
     return (config / "systemd" / "user" / "ai-team-worker.service").is_file()
 
 
+def _check_claude_package() -> list[Check]:
+    """A disk that was full during an install leaves modules that are cut off."""
+    try:
+        import_module("claude_agent_sdk")
+    except (ImportError, EOFError, ValueError, SyntaxError) as e:
+        message = f"The worker cannot load the Claude package: {type(e).__name__}: {e}"
+        fix = (
+            f"Run `{_ROOT}/.venv/bin/python -m compileall -q -f {_ROOT}/.venv/lib`, "
+            "then `systemctl --user restart ai-team-worker`."
+        )
+        return [_fail("provider.claude_package", message, fix)]
+    return []
+
+
 def _check_logins(env: Env) -> list[Check]:
     checks: list[Check] = []
     for backend in _get(env, "WORKER_BACKENDS").split(","):
         command = _LOGIN_COMMANDS.get(backend.strip())
         if command is None:
             continue
+        if command[0] == "claude":
+            checks += _check_claude_package()
         check_id = f"provider.{command[0]}"
         executable = which(command[0])
         if executable is None:
@@ -462,7 +482,7 @@ def _check_logins(env: Env) -> list[Check]:
         if logged_in and _has_worker_service() and not _logged_in(full, _service_env()):
             message = f"{command[0]} is logged in only inside this shell. The worker service cannot see it."
             fix = (
-                f"Run `{_LOGIN_HELP[command[0]]}`, or add the key to .env. "
+                f"Run `{_LOGIN_HELP[command[0]]}`, or add the key to {_ROOT / '.env'}. "
                 "Then run `systemctl --user restart ai-team-worker`."
             )
             checks.append(_fail(check_id, message, fix))

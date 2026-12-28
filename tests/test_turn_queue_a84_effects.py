@@ -551,6 +551,8 @@ def test_E08b_recovery_resolution_runs_effects_once(tg: _Env) -> None:
     tg.ts_db.resolve_recovery(
         tid, tok, {"quiescent": True, "terminal": True, "task_id": tid}, resolved_status="failed"
     )
+    # People see the error as the turn's result, so it starts with a sentence.
+    assert tg.row(tid)["error"].startswith("This turn was interrupted before it finished.")
     assert tg.row(tid)["effects_state"] == "pending"
     assert tg.drain() == 1 and tg.drain() == 0
     assert [(c["task_id"], c["success"]) for c in tg.notifier.calls] == [(tid, False)]

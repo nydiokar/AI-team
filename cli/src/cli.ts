@@ -62,7 +62,7 @@ type Flags = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositio
 
 const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
-const STOPPED = 'Stopped before the end. Run the same command again to continue.'
+const STOPPED = 'Stopped before the end. What has already started keeps running. Run the same command again to continue.'
 
 /** A cancelled prompt ends the program. Nothing is half done at that point. */
 function answer<T>(value: T): Exclude<T, symbol> {
@@ -103,7 +103,9 @@ function gatewayOf(at: Layout): Gateway {
   const config = readConfig(at.config)
   const token = config['DASHBOARD_TOKEN']
   const node = config['WORKER_NODE_ID']
-  if (!token || !node) throw new SetupError(`No finished install was found in ${at.home}. Run: ai-team setup`)
+  if (!install.installedVersion(at) || !token || !node) {
+    throw new SetupError(`AI-Team is not installed in ${at.home}. Run: ai-team setup`)
+  }
   return {
     url: `http://127.0.0.1:${config['DASHBOARD_PORT'] || 9003}`,
     taskServer: `http://127.0.0.1:${config['MESH_TASK_SERVER_PORT'] || 9002}`,
@@ -181,10 +183,10 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
   ui.intro(`AI-Team ${manifest.version} setup`)
 
   const installed = install.installedVersion(at)
+  if (lifecycle.interruptedUpdate(at)) throw new SetupError('An update was interrupted. Run "update" again first.')
   if (installed && installed !== manifest.version) {
     throw new SetupError(`Version ${installed} is installed in ${at.home}. Use "update" instead of "setup".`)
   }
-  if (lifecycle.interruptedUpdate(at)) throw new SetupError('An update was interrupted. Run "update" again first.')
   // Data that an uninstall left behind.
   const last = installed ? undefined : install.lastRelease(at)
   if (last && last.schema_version > manifest.schema_version) {
@@ -347,7 +349,7 @@ function printLink(gateway: Gateway): void {
 
 async function doctor(): Promise<number> {
   const at = layout()
-  if (!install.installedVersion(at)) throw new SetupError(`AI-Team is not installed in ${at.home}. Run: ai-team setup`)
+  gatewayOf(at)
   const done = await run(join(at.current, '.venv/bin/python'), [join(at.current, 'main.py'), 'doctor'], at.current)
   process.stdout.write(done.stdout)
   if (done.code !== 0 && !done.stdout) process.stderr.write(done.stderr)

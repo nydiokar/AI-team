@@ -158,9 +158,14 @@ export async function preflight(
       }
     }
   }
-  const disk = await statfs(homedir())
-  if (disk.bavail * disk.bsize < MIN_FREE_GB * 1e9) {
-    problems.push({ problem: `Less than ${MIN_FREE_GB} GB of disk space is free.`, fix: 'Free some space.' })
-  }
+  const disk = await lowDisk(homedir())
+  if (disk) problems.push(disk)
   return problems
+}
+
+/** A disk that fills up during an install leaves files that are cut off, without an error. */
+export async function lowDisk(folder: string): Promise<Problem | undefined> {
+  const disk = await statfs(folder)
+  if (disk.bavail * disk.bsize >= MIN_FREE_GB * 1e9) return undefined
+  return { problem: `Less than ${MIN_FREE_GB} GB of disk space is free.`, fix: 'Free some space.' }
 }
