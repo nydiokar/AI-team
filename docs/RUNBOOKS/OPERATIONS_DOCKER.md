@@ -25,31 +25,36 @@ data directory on a network share or synced folder.
 git clone <release-repository-url> ai-team
 cd ai-team
 sudo APP_UID=$(id -u) APP_GID=$(id -g) ./scripts/prepare_docker_data_dirs.sh /srv/ai-team
-install -m 600 deploy/controller.env.example /srv/ai-team/controller.env
+install -m 600 deploy/controller.env.example .env
 ```
 
-Edit `/srv/ai-team/controller.env`: generate distinct secrets with `openssl rand
--hex 32`, set any optional Telegram/VAPID settings, and retain
-`GATEWAY_LOCAL_EXECUTION_ENABLED=false` unless this host intentionally executes
-agent work.
+Compose reads `.env` in the repository root, both for its own settings and for the
+containers. Edit it: generate distinct `WORKER_TOKEN` and `DASHBOARD_TOKEN` values
+with `openssl rand -hex 32`, set any optional Telegram/VAPID settings, and set
+`MESH_LOCAL_CARRIER_NODE_ID` to the `WORKER_NODE_ID` of the worker that should take
+sessions not pinned to a machine. Agents always run on a worker: Compose fixes
+`GATEWAY_LOCAL_EXECUTION_ENABLED=false` for both services.
 
-Publish only trusted addresses. With Tailscale, use the controller's Tailscale IPv4
-for both addresses; use `127.0.0.1` for an SSH tunnel-only deployment.
+Set these in `.env`. Compose stops if either of the first two is missing. Variables
+exported in the shell override the file.
+
+| Variable | Value |
+|---|---|
+| `DOCKER_DATA_ROOT` | The data root created above, `/srv/ai-team` |
+| `MESH_TAILSCALE_IP` | Address where workers and remote browsers connect: the controller's Tailscale IPv4, or `127.0.0.1` for one machine or an SSH tunnel |
+| `DASHBOARD_PORT` | Gateway port, default 9003. Also published on `127.0.0.1` |
+| `MESH_TASK_SERVER_PORT` | Task server port, default 9002 |
 
 ```bash
-export DEPLOY_DATA_ROOT=/srv/ai-team
-export CONTROLLER_ENV_FILE=/srv/ai-team/controller.env
-export CONTROL_BIND_IP=<controller-tailscale-ip>
-export MESH_BIND_IP=<controller-tailscale-ip>
-export CONTROL_PUBLISHED_PORT=9003
-export MESH_PUBLISHED_PORT=9002
-docker compose up -d --build
+AI_TEAM_GIT_SHA=$(git rev-parse HEAD) docker compose up -d --build
 docker compose ps
-curl http://$CONTROL_BIND_IP:9003/health
-curl http://$MESH_BIND_IP:9002/health
+curl http://127.0.0.1:9003/health
+curl http://<MESH_TAILSCALE_IP>:9002/health
 ```
 
-Open `http://<controller-tailscale-ip>:9003/`. The Web UI is in the gateway
+Open `http://<controller-tailscale-ip>:9003/` from another device on the tailnet. A
+browser on the controller itself, or one using an SSH tunnel, must be paired once with
+`http://127.0.0.1:9003/#token=<DASHBOARD_TOKEN>`. The Web UI is in the gateway
 image—there is no separate frontend container or PM2 process.
 
 ### Home account management and native-worker connectivity

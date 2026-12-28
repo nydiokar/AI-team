@@ -1,5 +1,8 @@
 # Mesh per-node credentials — rollout playbook
 
+> **Not available yet.** This feature is not on `main` as of 2026-12-28. The flags below do nothing and
+> the script does not exist until PR #77 is merged. Today every node shares one `WORKER_TOKEN`.
+
 Operates **after PR #77 (`feat/security-per-node-credentials`, A71) is reviewed and merged**
 into `main`. This is the hands-on runbook: exact commands, verification at every step, and
 the rollback for each step. The design rationale lives in

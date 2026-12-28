@@ -54,23 +54,50 @@ steps. A verdict names the same SHA, the VM snapshot, the commands and their out
 
 WP0 removes the private default for `SESSION_METADATA_BASE_URL`. If the live controller has
 `SESSION_METADATA_ENABLED=1` and relies on that default, metadata generation stops after the deploy.
-Set the URL explicitly in the controller's `.env` first. The live value was not inspected, because
-reading live environment files was denied.
+**Do not deploy until the operator confirms the URL is set in the controller's `.env`.** The live file was
+not inspected, because reading it was denied. On 2026-12-28 a test run on kanebra inherited
+`SESSION_METADATA_ENABLED` as on, with the URL or key missing, so the controller probably uses the default.
 
 ## Needs the operator
 
 - Provider login inside a VM, for the one real Claude turn at Gate A.
 - npm name and account (deferred), and a Gate D tester.
 
+## Validation environment
+
+Reported ready by `bcf2220acdba` on 2026-12-28. KVM guests inside a dedicated WSL2 distro, `vmlab`, on Horse.
+Hyper-V needs admin rights that the session does not have. The guests run their own kernel and systemd.
+
+- **`ctl`:** Ubuntu 24.04.5 x86_64, 4 vCPU, 4 GB RAM, 24 GB disk. Used for Gates A and B.
+- **`worker`:** exists but is shut off, and will be rebuilt to match for Gate C.
+- **Snapshots:** `bare`, and `prereqs` with Docker 29.10.2, Compose 5.8.1, Node 22.24.0 and Claude Code 2.1.358, not
+  logged in. `wsl.exe -d vmlab -u root -- lab revert ctl <snapshot>` takes 11 s.
+- **Network:** internet and the other VM only. The LAN, the tailnet and the live gateway are blocked.
+- **Limits:** the user has passwordless sudo and Docker access, so other setups need their own test. The VMs do
+  not start by themselves after a Windows reboot. Timings are for nested virtualization.
+
 ## Evidence
 
 Filled in as each item is accepted.
+
+- **WP0 first run, `ba7608ae`, snapshot `prereqs`, 2026-12-28:** the Quick Start worked from a fresh clone. Both services were
+  healthy after 2 min 18 s and the first reply came after 2 min 55 s. Inference was a stub, so this is not Gate A.
+  Defects: the web UI offered a machine that cannot work (fixed in `b261a4b2`), context is lost when a message arrives
+  before a crashed worker re-registers ([#413](https://github.com/nydiokar/AI-team/issues/413), older than this job), and node
+  `status` can stay `online` without a worker (the guide now checks `live`). Retest at `b261a4b2` requested.
+
+- **WP1 doctor, `688b2d54`, 2026-12-28:** found every one of six deliberate breaks, leaked no token in 45 output files and
+  answered within 2.4 s. The validator reported six wording and accuracy findings, including a fix text that did not
+  work and a line that suggested agents ask for permission. All six are changed on the combined branch and need a retest.
+- **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
+  the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
+  fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.
 
 ---
 ## Milestone (burndown)
 
 - [ ] WP0 public corrections merged and proven from a fresh clone
-- [ ] VM environment ready
+- [x] VM environment ready
 - [ ] WP1 presets and doctor
 - [ ] WP2 packaged pre-release
 - [ ] WP3 and Gate A

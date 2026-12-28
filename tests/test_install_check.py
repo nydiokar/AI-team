@@ -1,0 +1,220 @@
+"""Install presets, conflict rules and the doctor's live checks."""
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+
+import main
+from config.settings import _MANAGED_ENV_KEYS
+from src.core.install_check import (
+    COMPOSE_FIXED,
+    PRESETS,
+    Check,
+    Role,
+    infer_role,
+    run_checks,
+    validate_config,
+)
+
+WORKER_SECRET = "a1" * 32
+DASHBOARD_SECRET = "b2" * 32
+ANSWERS = {
+    "DOCKER_DATA_ROOT": "/srv/ai-team",
+    "MESH_TAILSCALE_IP": "100.64.0.1",
+    "MESH_LOCAL_CARRIER_NODE_ID": "node-1",
+    "WORKER_NODE_ID": "node-1",
+    "WORKER_TOKEN": WORKER_SECRET,
+    "WORKER_TAILSCALE_IP": "100.64.0.2",
+    "CONTROLLER_URL": "http://100.64.0.1:9002",
+    "WORKER_PROJECTS_ROOT": "/home/u/projects",
+    "CLAUDE_BASE_CWD": "/home/u/projects",
+    "CLAUDE_ALLOWED_ROOT": "/home/u/projects",
+}
+ROLES: tuple[Role, ...] = ("standalone", "controller", "worker")
+
+
+def preset_env(role: Role) -> dict[str, str]:
+    preset = PRESETS[role]
+    secrets = {"WORKER_TOKEN": WORKER_SECRET, "DASHBOARD_TOKEN": DASHBOARD_SECRET}
+    return {
+        **{name: ANSWERS[name] for name in preset.required},
+        **{name: secrets[name] for name in preset.secrets},
+        **preset.fixed,
+    }
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_presets_pass_and_are_recognised(role: Role) -> None:
+    env = preset_env(role)
+    assert [check.status for check in validate_config(env, role)] == ["ok"]
+    assert infer_role(env) == role
+
+
+@pytest.mark.parametrize(
+    ("role", "changes", "check_id", "status"),
+    [
+        ("standalone", {"MESH_ENABLED": "false"}, "config.mesh_disabled", "fail"),
+        (
+            "standalone",
+            {"MESH_EMBEDDED_SERVER": "true", "GATEWAY_TURN_SIGNAL_URL": "http://127.0.0.1:9003/x"},
+            "config.two_task_servers",
+            "fail",
+        ),
+        ("standalone", {"MESH_LOCAL_CARRIER_NODE_ID": ""}, "config.local_carrier", "fail"),
+        ("standalone", {"MESH_LOCAL_CARRIER_NODE_ID": "other"}, "config.local_carrier", "fail"),
+        ("controller", {"MESH_LOCAL_CARRIER_NODE_ID": ""}, "config.local_carrier", "warn"),
+        ("standalone", {"WORKER_CANARY": "true"}, "config.worker_canary", "fail"),
+        ("worker", {"WORKER_CANARY": "true"}, "config.worker_canary", "warn"),
+        (
+            "standalone",
+            {"JOBS_READ_MODE": "federated", "CONTROLLER_URL": ""},
+            "config.jobs_read_mode",
+            "fail",
+        ),
+        ("standalone", {"SESSION_METADATA_ENABLED": "1"}, "config.session_metadata", "fail"),
+        ("standalone", {"CLAUDE_SKIP_PERMISSIONS": "false"}, "config.skip_permissions", "warn"),
+        ("standalone", {"WORKER_TOKEN": ""}, "config.worker_token", "fail"),
+        ("worker", {"WORKER_TOKEN": "replace-with-a-token"}, "config.worker_token", "fail"),
+        ("standalone", {"DASHBOARD_TOKEN": WORKER_SECRET}, "config.dashboard_token", "warn"),
+        ("worker", {"CONTROLLER_URL": ""}, "config.worker_required", "fail"),
+        ("worker", {"WORKER_PROJECTS_ROOT": ""}, "config.projects_root", "warn"),
+    ],
+)
+def test_each_conflict_is_reported_with_a_fix(
+    role: Role, changes: dict[str, str], check_id: str, status: str
+) -> None:
+    # No Compose: its fixed values would hide the controller conflicts.
+    env = {**preset_env(role), "DOCKER_DATA_ROOT": "", **changes}
+    found = {check.id: check for check in validate_config(env, role)}
+    assert found[check_id].status == status
+    assert found[check_id].fix
+
+
+def test_compose_values_match_the_compose_file() -> None:
+    root = Path(__file__).parent.parent
+    services = yaml.safe_load((root / "compose.yaml").read_text())["services"]
+    environment = services["gateway"]["environment"]
+    assert {name: environment[name] for name in COMPOSE_FIXED} == COMPOSE_FIXED
+    env = {**preset_env("standalone"), "MESH_ENABLED": "false"}
+    assert [check.status for check in validate_config(env, "standalone")] == ["ok"]
+
+
+def node(name: str = "local", **changes: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "node_id": name,
+        "live": True,
+        "managed_backends": ["claude"],
+        "tailscale_ip": "127.0.0.1",
+    }
+    return {**base, **changes}
+
+
+def checks_against(
+    nodes: list[dict[str, object]],
+    *,
+    down: tuple[int, ...] = (),
+    nodes_status: int = 200,
+    return_status: int = 200,
+    worker_token_status: int = 200,
+    error: type[httpx.TransportError] = httpx.ConnectError,
+) -> dict[str, Check]:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.port in down:
+            raise error("no answer", request=request)
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.port == 9002:
+            assert request.headers["Authorization"] == f"Bearer {WORKER_SECRET}"
+            return httpx.Response(worker_token_status, json=[])
+        assert request.headers["Authorization"] == f"Bearer {DASHBOARD_SECRET}"
+        if request.url.path == "/api/nodes":
+            return httpx.Response(nodes_status, json={"nodes": nodes})
+        return httpx.Response(return_status, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    found = run_checks(preset_env("standalone"), "standalone", client=client, logins=lambda env: [])
+    return {check.id: check for check in found}
+
+
+def test_working_install_passes() -> None:
+    found = checks_against([node()])
+    assert {check.status for check in found.values()} == {"ok"}
+    assert list(found) == [
+        "config",
+        "gateway.health",
+        "task_server.health",
+        "task_server.auth",
+        "api.auth",
+        "worker.online",
+    ]
+
+
+def test_live_failures_are_separated() -> None:
+    assert checks_against([node()], down=(9003,))["gateway.health"].status == "fail"
+    assert checks_against([node()], down=(9002,))["task_server.health"].status == "fail"
+    assert checks_against([node()], nodes_status=401)["api.auth"].status == "fail"
+    assert checks_against([])["worker.online"].status == "fail"
+    assert checks_against([node(live=False)])["worker.online"].status == "fail"
+    assert checks_against([node(managed_backends="[]")])["worker.online"].status == "fail"
+    assert checks_against([node("other")])["worker.online"].status == "fail"
+
+
+def test_checks_behind_a_failure_are_skipped_not_blamed() -> None:
+    # A stopped task server makes every worker look stopped.
+    found = checks_against([], down=(9002,))
+    assert found["worker.online"].status == found["task_server.auth"].status == "skip"
+    found = checks_against([node()], down=(9003,), error=httpx.ReadTimeout)
+    assert found["gateway.health"].status == "fail"
+    assert found["api.auth"].status == found["worker.online"].status == "skip"
+    found = checks_against([node()], nodes_status=401)
+    assert found["worker.online"].status == "skip"
+    # `restart` does not reload .env, so the fix must name the command that does.
+    assert "docker compose up -d" in found["api.auth"].fix
+
+
+def test_wrong_worker_token_and_heartbeat_age_are_shown() -> None:
+    assert checks_against([node()], worker_token_status=401)["task_server.auth"].status == "fail"
+    assert (
+        "last heard 41 s ago"
+        in checks_against([node(heartbeat_age_sec=41.2)])["worker.online"].message
+    )
+
+
+def test_blocked_return_path_is_a_warning() -> None:
+    remote = node(tailscale_ip="100.64.0.2", managed_backends='["claude"]')
+    assert checks_against([remote])["worker.return_path"].status == "ok"
+    assert checks_against([remote], return_status=502)["worker.return_path"].status == "warn"
+
+
+def test_doctor_json_sets_the_exit_code_and_hides_secrets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in _MANAGED_ENV_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in preset_env("standalone").items():
+        monkeypatch.setenv(name, value)
+    # Nothing listens here, so the live checks fail quickly.
+    monkeypatch.setenv("DASHBOARD_PORT", "1")
+    monkeypatch.setenv("MESH_TASK_SERVER_PORT", "1")
+    monkeypatch.setattr("src.core.install_check.which", lambda name: None)
+    with pytest.raises(SystemExit) as exit_info:
+        main._doctor_command(["--json"])
+    assert exit_info.value.code == 1
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload["ok"] is False
+    assert payload["role"] == "standalone"
+    failed = {check["id"] for check in payload["checks"] if check["status"] == "fail"}
+    assert failed == {"gateway.health", "task_server.health", "provider.claude"}
+    assert WORKER_SECRET not in output
+    assert DASHBOARD_SECRET not in output
+
+
+def test_credentials_in_a_url_are_not_printed() -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    env = {**preset_env("worker"), "CONTROLLER_URL": "http://user:hunter2@100.64.0.1:9002"}
+    found = run_checks(env, "worker", client=client, logins=lambda env: [])
+    assert "hunter2" not in "".join(check.model_dump_json() for check in found)

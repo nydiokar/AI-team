@@ -124,10 +124,11 @@ export function NewSessionSheet({
   const manualRef = useRef<HTMLInputElement>(null);
 
   const { data: targets } = useTargets();
-  const liveRemoteNodes = (targets ?? []).filter(
+  // Every session runs on a connected worker, including one on this server.
+  const liveNodes = (targets ?? []).filter(
     (t) => t.id !== "__local__" && t.live,
   );
-  const hasRemoteNodes = liveRemoteNodes.length > 0;
+  const asksForNode = liveNodes.length > 1;
 
   const { data: projects, isLoading: projectsLoading } = useProjects(nodeId);
   const { data: modelOptions, isLoading: modelsLoading } = useModels(backend, nodeId);
@@ -157,10 +158,10 @@ export function NewSessionSheet({
 
   const chooseBackend = (b: string) => {
     setBackend(b);
-    if (hasRemoteNodes) {
+    if (asksForNode) {
       setStep("node");
     } else {
-      setNodeId("__local__");
+      setNodeId(liveNodes[0]?.id ?? "__local__");
       setStep("repo");
     }
   };
@@ -297,7 +298,7 @@ export function NewSessionSheet({
           <div className="flex items-center gap-2">
             {step !== "backend" && (
               <button
-                onClick={() => setStep(step === "repo" && hasRemoteNodes ? "node" : "backend")}
+                onClick={() => setStep(step === "repo" && asksForNode ? "node" : "backend")}
                 className="flex size-7 items-center justify-center rounded-full text-ink-soft hover:bg-surface-2"
                 aria-label="Back"
               >
@@ -352,22 +353,14 @@ export function NewSessionSheet({
           </>
         )}
 
-        {/* Step 2: Node (only when remote workers) */}
+        {/* Step 2: Node (only when there is a choice) */}
         {step === "node" && (
           <>
             <p className="mt-1 mb-3 text-xs text-ink-muted">
               Which machine should run this session?
             </p>
             <div className="flex flex-col gap-2">
-              <button
-                onClick={() => chooseNode("__local__")}
-                className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-1 px-4 py-3 text-[14px] text-ink hover:bg-surface-2"
-              >
-                <span className="text-lg">🖥</span>
-                <span className="font-medium">This server (local)</span>
-                <ChevronRight className="ml-auto size-4 text-ink-muted" />
-              </button>
-              {liveRemoteNodes.map((t) => (
+              {liveNodes.map((t) => (
                 <button
                   key={t.id}
                   onClick={() => chooseNode(t.id)}

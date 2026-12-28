@@ -1,0 +1,82 @@
+name: Release
+
+# Pushing a tag such as v1.2.3-rc.1 publishes the controller image and the release files.
+# A candidate becomes a public pre-release. Any other version stays a draft until a person
+# publishes it.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/nydiokar/ai-team-controller
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.14.0
+          python-version: '3.12'
+      - name: Install only the runtime packages
+        run: uv sync --locked --no-default-groups --extra telegram
+      - name: Check the tag, and that the commit is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          uv run --no-sync python -c '
+          import os, tomllib
+          from scripts.release.build_release import release_version
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          print("VERSION=" + release_version(os.environ["GITHUB_REF_NAME"], version))
+          ' >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the controller image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: release-controller
+          load: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: AI_TEAM_GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=MIT
+      - name: Verify it before publishing
+        run: python3 tests/fixtures/release_image_smoke.py "$IMAGE:$VERSION"
+      - name: Publish the verified image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          digest=$(docker image inspect "$IMAGE:$VERSION" --format '{{index .RepoDigests 0}}')
+          echo "PINNED_IMAGE=$digest" >> "$GITHUB_ENV"
+
+      - name: Collect the web licences
+        run: |
+          npm install --global "pnpm@$(node -p 'require("./deploy/agent-runtimes/package.json").dependencies.pnpm')"
+          pnpm --dir web install --prod --frozen-lockfile
+          pnpm --dir web licenses list --prod --json > "$RUNNER_TEMP/web-licenses.json"
+      - name: Build the release files
+        run: >-
+          uv run --no-sync python scripts/release/build_release.py
+          --tag "$GITHUB_REF_NAME" --image "$PINNED_IMAGE"
+          --web-licenses "$RUNNER_TEMP/web-licenses.json" --out dist
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-rc.*) kind=--prerelease ;; *) kind=--draft ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag "$kind" \
+            --title "AI-Team $VERSION" --generate-notes

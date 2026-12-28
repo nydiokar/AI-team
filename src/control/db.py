@@ -417,7 +417,7 @@ RUNTIME_FLAG_DEFINITIONS: dict[str, dict[str, str]] = {
         "default": "0",
         "effect_scope": "startup",
         "registry_writable": "0",
-        "description": "Claude CLI permission bypass mode from process environment.",
+        "description": "Permission bypass for the legacy Claude CLI command only. No effect under the SDK driver, which always bypasses permission prompts.",
     },
     "CONTROL_API_ENABLED": {
         "default": "1",

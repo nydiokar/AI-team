@@ -398,7 +398,7 @@ def main():
             _create_sample_artifact()
             return
         if command == "doctor":
-            _doctor()
+            _doctor_command(sys.argv[2:])
             return
         if command == "health":
             _health(sys.argv[2:])
@@ -462,7 +462,7 @@ Usage:
     python main.py clean artifacts --days N   Delete results/summaries older than N days
     python main.py validate-artifacts        Validate results/*.json against schema
     python main.py create-sample-artifact    Generate a sample artifact (new schema)
-    python main.py doctor                    Print effective config and CLI availability
+    python main.py doctor [--json]           Print effective config and check that a session can run
     python main.py health [--json]          Print machine-readable local health and exit non-zero on failure
     python main.py tail-events [--task TASK_ID] [--lines N]   Show recent NDJSON events
     python main.py telemetry-reconcile [--turn-id ID] [--since HOURS]
@@ -877,6 +877,28 @@ def _create_sample_artifact():
     print(f"Created sample artifact: {Path(config.system.results_dir) / (task_id + '.json')}")
 
 
+def _doctor_command(args):
+    """Print effective configuration, then check whether a session can run."""
+    from src.core.install_check import infer_role, run_checks
+
+    if "--json" not in args:
+        _doctor()
+    role = infer_role(os.environ)
+    checks = run_checks(os.environ, role)
+    ok = all(check.status != "fail" for check in checks)
+    if "--json" in args:
+        payload = {"ok": ok, "role": role, "checks": [check.model_dump() for check in checks]}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"\nInstall checks ({role}):")
+        for check in checks:
+            print(f"  {check.status.upper():4s} {check.id}: {check.message}")
+            if check.fix:
+                print(f"       Fix: {check.fix}")
+    if not ok:
+        sys.exit(1)
+
+
 def _doctor():
     """Print effective configuration and check CLI availability."""
     from pathlib import Path as _Path
@@ -893,7 +915,8 @@ def _doctor():
     print(f"  Log level        : {config.system.log_level}")
     print(f"  CLAUDE timeout (s): {config.claude.timeout}")
     print(f"  CLAUDE max_turns  : {config.claude.max_turns} (0=unlimited/CLI default)")
-    print(f"  Skip permissions  : {config.claude.skip_permissions}")
+    asks = config.claude.driver_type == "print_resume" and not config.claude.skip_permissions
+    print(f"  Permission prompts: {'on' if asks else 'off, agents act without asking'}")
     try:
         print(f"  Guarded write    : {getattr(config.system, 'guarded_write', False)}")
     except Exception:
@@ -956,7 +979,7 @@ def _doctor():
         print(f"  Version check failed: {e}")
     try:
         r2 = _run([exe, "auth", "status"], capture_output=True, text=True, timeout=5)
-        print(f"  auth status rc={r2.returncode} out={(r2.stdout or r2.stderr).strip()[:120]}")
+        print(f"  auth status rc={r2.returncode} (0 means logged in)")
     except Exception as e:
         print(f"  Auth check failed: {e}")
 
@@ -993,17 +1016,9 @@ def _health(args=None):
     checks["codex_cli"] = bool(_which("codex"))
     checks["backend_available"] = bool(checks["claude_cli"] or checks["codex_cli"])
 
+    required = {*dirs, "backend_available"}
     payload = {
-        "ok": all(
-            [
-                checks["tasks_dir"],
-                checks["results_dir"],
-                checks["summaries_dir"],
-                checks["logs_dir"],
-                checks["telegram_configured"],
-                checks["backend_available"],
-            ]
-        ),
+        "ok": all(checks[name] for name in required),
         "checks": checks,
         "errors": dir_errors,
     }
@@ -1013,7 +1028,8 @@ def _health(args=None):
     else:
         print(f"Health: {'OK' if payload['ok'] else 'FAIL'}")
         for key, value in checks.items():
-            print(f"  {key:20s}: {'OK' if value else 'FAIL'}")
+            missing = "FAIL" if key in required else "not set up (optional)"
+            print(f"  {key:20s}: {'OK' if value else missing}")
         for key, value in dir_errors.items():
             print(f"  {key:20s}: {value}")
 

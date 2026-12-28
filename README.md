@@ -41,7 +41,7 @@ so it mirrors the code rather than drifting from it.
 | What | How |
 |---|---|
 | **Native session resume** | The gateway resumes the backend's own session per turn — no transcript replay, no context loss. |
-| **Multi-machine mesh** | Enable `MESH_ENABLED` to route tasks to worker nodes on other machines. Pinned sessions stay on the machine that owns their native backend. |
+| **Multi-machine mesh** | Add worker nodes on other machines and route tasks to them. Pinned sessions stay on the machine that owns their native backend. |
 | **Manager / Case orchestration** | One manager, one durable Case in SQLite, N workers. The manager dispatches, waits, reviews git diffs, and closes — or escalates to you. |
 | **Durable waits** | Wait state is an append-only event on the Case, not in memory. A gateway restart or manager crash does not lose an in-flight job. |
 | **Cost visibility** | Per-turn token usage and cost tracked across backends. Daily, session, and per-Case budget alerts. |
@@ -49,38 +49,15 @@ so it mirrors the code rather than drifting from it.
 
 ## Getting started
 
-Prerequisites: Python 3.12+, uv 0.13.16 or newer, pnpm (for the web UI), and at least one supported agent CLI
-(Claude Code, Codex, or OpenCode).
+> **Agents run without permission prompts.** An agent can edit files and run commands as your user
+> without asking first. Use a machine and a projects folder where that is acceptable.
 
-```bash
-uv sync --locked --extra telegram
-cp .env.example .env
-```
+You need Linux, Docker with Compose v2, [uv](https://docs.astral.sh/uv/) 0.13.16 or newer, and Claude
+Code logged in. Docker runs the gateway and task server, and a worker process on the host runs the
+agents. A session needs both.
 
-Set the workspace boundary in `.env` before the gateway can touch files:
+Follow the [Quick Start](docs/QUICK_START.md) to install on one machine and run a first session.
 
-```env
-CLAUDE_BASE_CWD=/home/you/projects
-CLAUDE_ALLOWED_ROOT=/home/you/projects
-```
-
-Build the UI and run the pre-flight check:
-
-```bash
-pnpm --dir web install
-pnpm --dir web build
-uv run --locked python main.py doctor
-```
-
-Start the gateway, then open `http://127.0.0.1:9003/` in your browser:
-
-```bash
-uv run --locked --no-sync python main.py
-```
-
-Check liveness: `curl http://127.0.0.1:9003/health`
-
-For a full first-session walkthrough see [`docs/QUICK_START.md`](docs/QUICK_START.md).
 For the Docker Compose production deployment (gateway + included Web UI + standalone
 mesh task server), see [Docker Operations](docs/RUNBOOKS/OPERATIONS_DOCKER.md).
 The [PM2 runbook](docs/RUNBOOKS/OPERATIONS_PM2.md) remains for existing installations.
@@ -124,7 +101,7 @@ the Work substrate are now always on). The main live switches:
 
 | Flag | Effect |
 |---|---|
-| `MESH_ENABLED` | Route tasks to remote worker nodes |
+| `MESH_ENABLED` | Run sessions on worker nodes. **Required for sessions**, even on one machine |
 | `CACHE_HEARTBEAT_ACTIVE` | Paid session-cache heartbeat turns (observe-only when off) |
 | `QUOTA_PREWARM_ENABLED` | Spend one minimal turn to open a quota window — real spend; explicit operator decision |
 

@@ -139,7 +139,7 @@ def test_pyproject_and_lock_present() -> None:
     assert 'name = "claude-agent-sdk"' in UV_LOCK.read_text()
 
 
-def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) -> None:
+def test_push_is_in_the_runtime_and_the_parquet_view_is_development_only(dockerfile: str) -> None:
     pyproject = tomllib.loads(PYPROJECT.read_text())
     dependencies = pyproject["project"]["dependencies"]
     optional = pyproject["project"]["optional-dependencies"]
@@ -147,7 +147,10 @@ def test_push_and_dispatch_dependencies_are_in_default_runtime(dockerfile: str) 
     dependency_names = {
         str(requirement).split(">", 1)[0].split("[", 1)[0] for requirement in dependencies
     }
-    assert {"pywebpush", "pandas", "pyarrow"} <= dependency_names
+    assert "pywebpush" in dependency_names
+    assert not {"pandas", "pyarrow"} & dependency_names
+    development = " ".join(pyproject["dependency-groups"]["dev"])
+    assert "pandas" in development and "pyarrow" in development
     assert "push" not in optional and "dispatch" not in optional
     assert "ollama" not in dependency_names
     assert "FROM runtime AS worker-agents" in dockerfile

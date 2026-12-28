@@ -504,3 +504,16 @@ def test_repair_migration_requeues_only_transient_live_terminals(tmp_path: Path)
         "historical": ("timeout", 5, 10),
         "capacity": ("capacity", 5, 10),
     }
+
+
+def test_provider_has_no_default_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.services.session_metadata import provider_from_environment
+
+    monkeypatch.setenv("SESSION_METADATA_API_KEY", "configured-test-key")
+    monkeypatch.delenv("SESSION_METADATA_BASE_URL", raising=False)
+    with pytest.raises(MetadataFailure, match="invalid_configuration"):
+        provider_from_environment(LlamaMetadataProvider)
+
+    monkeypatch.setenv("SESSION_METADATA_BASE_URL", "http://127.0.0.1:8085/v1")
+    provider = provider_from_environment(LlamaMetadataProvider)
+    assert provider.base_url == "http://127.0.0.1:8085/v1"
