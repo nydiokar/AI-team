@@ -601,7 +601,8 @@ def test_E11_consumer_loop_discovers_cross_process_completion(
         tg.orch.running = True
         task = asyncio.create_task(tg.orch._managed_effects_loop(0.02))
         for _ in range(200):
-            if tg.notifier.calls:
+            # The notification goes out before the row is marked done.
+            if tg.row(tid)["effects_state"] == "done":
                 break
             await asyncio.sleep(0.01)
         tg.orch.running = False
