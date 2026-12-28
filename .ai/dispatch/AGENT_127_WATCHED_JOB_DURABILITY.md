@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_127_WATCHED_JOB_DURABILITY
 created_at: "2026-12-27T12:34:08.195071+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: ready              # ready | active | blocked | done | dead
-owner: ""
+status: active              # ready | active | blocked | done | dead
+owner: claude-e56c893b9e21
 depends_on: []
 results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-27T12:34:08.195091+00:00"
+updated_at: "2026-12-28T03:09:41.250402+00:00"
 ```
 
 # DISPATCH — 127 · Make `watch_job` what it was advertised as: durable, exactly-once, fast, controllable
