@@ -49,10 +49,26 @@ export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
   return { ...kept, PATH: path.join(':') }
 }
 
+const AGENT_KEY = /^(ANTHROPIC_|CLAUDE_CODE_(OAUTH_TOKEN|USE_))/
+
+/** Variables that sign an agent in or choose its provider. */
+export function agentKeys(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).filter((entry): entry is [string, string] => AGENT_KEY.test(entry[0]) && Boolean(entry[1])),
+  )
+}
+
+/** What the worker service will see: a basic login and the settings file, not this shell. */
+export function serviceEnv(config: Record<string, string>): NodeJS.ProcessEnv {
+  const basic = ['HOME', 'LANG', 'LOGNAME', 'PATH', 'USER', 'XDG_RUNTIME_DIR']
+  const env = Object.fromEntries(Object.entries(childEnv()).filter(([name]) => basic.includes(name)))
+  return { ...env, ...agentKeys(config) }
+}
+
 /** Runs a program without a shell. Never throws: a missing program is code 127. */
-export function run(command: string, args: string[], cwd?: string): Promise<Result> {
+export function run(command: string, args: string[], cwd?: string, env = childEnv()): Promise<Result> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', (text: string) => (stdout += text))

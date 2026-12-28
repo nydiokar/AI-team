@@ -38,7 +38,8 @@ npx --yes ./ai-team-cli-1.0.0-rc.3.tgz setup
 
 It checks this machine first and lists anything that is missing. It then asks for your projects
 folder and for permission to run agents without prompts, installs and starts everything, and prints
-the link to the web UI. At the end it offers to run one small task with your agent account.
+the link to the web UI. If Claude is signed in only through a key in your shell, it asks to save that
+key for the worker. At the end it offers to run one small task with your agent account.
 
 Everything is stored in `~/.ai-team`. Run the same command again to continue after an interruption.
 Replace `setup` with `doctor` to find the cause of a problem, or with `verify` to repeat the small task.

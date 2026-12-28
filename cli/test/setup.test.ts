@@ -1,6 +1,6 @@
 // Runs the real setup command against stand-ins.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { childEnv } from '../src/host.ts'
@@ -95,4 +95,27 @@ test('settings of another install and npx folders do not leak into child program
     PATH: '/x/_npx/1/node_modules/.bin:/usr/bin', WORKER_TOKEN: 'a', PYTHONPATH: '/b', HOME: '/h', ANTHROPIC_API_KEY: 'k',
   })
   assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/h', ANTHROPIC_API_KEY: 'k' })
+})
+
+test('a failed first task shows its cause', async () => {
+  state.turnStatus = 'failed'
+  assert.equal(await setup('--accept-unprompted-agents', '--first-task', 'yes'), 1)
+  assert.match(state.output, /ended as "failed": Claude is signed out/)
+})
+
+test('a key that only this shell has is never lost silently', async () => {
+  fakePrograms({ claude: '[ -n "$ANTHROPIC_API_KEY" ]' })
+  process.env['ANTHROPIC_API_KEY'] = 'sk-from-the-shell'
+  assert.equal(await setup('--accept-unprompted-agents'), 1)
+  assert.match(state.output, /claude auth login/)
+  assert.ok(!existsSync(join(state.root, 'home')), 'nothing was changed')
+
+  assert.equal(await setup('--accept-unprompted-agents', '--save-agent-keys'), 0, state.output)
+  const path = join(state.root, 'home/config/.env')
+  assert.match(readFileSync(path, 'utf8'), /^ANTHROPIC_API_KEY=sk-from-the-shell$/m)
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  assert.ok(!state.output.includes('sk-from-the-shell'))
+  // The saved key is enough from now on, without the shell.
+  delete process.env['ANTHROPIC_API_KEY']
+  assert.equal(await cli('setup', '--from', state.root), 0, state.output)
 })

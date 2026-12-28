@@ -25,7 +25,7 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 | Part | State |
 |---|---|
 | WP0, WP1, WP2 | Done and accepted in the VM, with stand-in AI replies |
-| WP3 setup command | Published in `v1.0.0-rc.3` (`e1b75e5d`). VM test requested from the validator |
+| WP3 setup command | Published in `v1.0.0-rc.3` (`e1b75e5d`). Setup and reboot pass in the VM, the rest of the test is running |
 | WP4 update and uninstall | Written, in `rc.3`. The update test needs `rc.4` as its target |
 | Real Claude and Codex | **Not tested by anyone.** The checklist and its result live in [#419](https://github.com/nydiokar/AI-team/issues/419) |
 | WP5 other machines, WP6 public docs | Not started |
@@ -130,6 +130,9 @@ Filled in as each item is accepted.
   Left open: an interrupted turn shows raw `recovery_resolved` text as its result (low).
 - **`v1.0.0-rc.3`, `e1b75e5d`, 2026-12-28:** published. Checksums match and the installer carries the release manifest. npm 12
   refuses to run a package from a URL, so the guide now downloads it first; that form was run on kanebra up to its refusal of arm64.
+  **VM, first two items: PASS.** Interactive setup took 63 s including the image and a first task (stub inference), and sessions
+  answered after a reboot with nobody logged in. Snapshot `rc3-installed`. Found: a Claude key that exists only in the shell passes
+  the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`. The other items are still running.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
   failed start that restores the old version and its data. Nothing of it has run on a real machine yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.
