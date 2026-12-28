@@ -35,6 +35,18 @@ export function installedVersion(at: Layout): string | undefined {
   return existsSync(at.current) ? basename(readlinkSync(at.current)) : undefined
 }
 
+/** The release that last used the data, also after an uninstall. */
+export function lastRelease(at: Layout): Manifest | undefined {
+  return existsSync(at.record) ? (JSON.parse(readFileSync(at.record, 'utf8')) as Manifest) : undefined
+}
+
+/** Replaced as a whole and readable only by the user, because .env holds the tokens. */
+export async function writePrivate(path: string, content: string): Promise<void> {
+  const draft = `${path}.${process.pid}.new`
+  await writeFile(draft, content, { mode: 0o600 })
+  await rename(draft, path)
+}
+
 export async function unpack(at: Layout, manifest: Manifest, folder?: string): Promise<void> {
   const target = join(at.releases, manifest.version)
   if (existsSync(target)) return
@@ -88,8 +100,17 @@ export async function configure(
     ])
   }
   await must('Creating the data folders', join(release, 'scripts/prepare_docker_data_dirs.sh'), [at.data, NODE_ID])
+  await activate(at, manifest)
+}
+
+/** Makes one unpacked release the installed one. Services must be started again after it. */
+export async function activate(at: Layout, manifest: Manifest): Promise<void> {
+  const release = join(at.releases, manifest.version)
+  const config = await readFile(at.config, 'utf8')
+  await writePrivate(at.config, config.replace(/^AI_TEAM_IMAGE=.*$/m, `AI_TEAM_IMAGE=${manifest.image}`))
   await link(at.config, join(release, '.env'))
   for (const name of WORKER_FOLDERS) await link(join(at.data, 'workers', NODE_ID, name), join(release, name))
+  await writePrivate(at.record, `${JSON.stringify(manifest, null, 2)}\n`)
   await link(release, at.current)
 }
 
@@ -113,8 +134,8 @@ export async function startServices(at: Layout): Promise<void> {
   await must('Starting the services', 'docker', compose(at, 'up', '-d', '--no-build', '--wait'))
 }
 
-export async function pullImage(at: Layout): Promise<void> {
-  await must('Downloading the image', 'docker', compose(at, 'pull', '--quiet'))
+export async function pullImage(manifest: Manifest): Promise<void> {
+  await must('Downloading the image', 'docker', ['pull', '--quiet', manifest.image])
 }
 
 export async function startWorker(at: Layout): Promise<void> {

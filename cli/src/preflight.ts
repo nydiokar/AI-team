@@ -1,10 +1,9 @@
 // Read-only checks before anything is downloaded or changed.
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { statfs } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { run, type Layout } from './host.ts'
+import { run, workerUnit, type Layout } from './host.ts'
 
 export interface Problem {
   problem: string
@@ -81,12 +80,8 @@ async function otherInstall(at: Layout): Promise<{ problems: Problem[]; ours: bo
     problems.push({ problem: `AI-Team already runs here, from ${running.ConfigFiles}.`, fix: advice })
   }
 
-  const unit = join(
-    process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config'),
-    'systemd/user/ai-team-worker.service',
-  )
-  const owner = existsSync(unit) ? /^WorkingDirectory=(.*)$/m.exec(readFileSync(unit, 'utf8'))?.[1] : undefined
-  if (existsSync(unit) && owner !== at.current.replaceAll('%', '%%')) {
+  const owner = workerUnit().folder
+  if (owner && owner !== at.current) {
     problems.push({ problem: `A worker service already exists, for ${owner}.`, fix: advice })
   } else if (!owner || (await run('systemctl', ['--user', '--quiet', 'is-active', 'ai-team-worker'])).code !== 0) {
     const worker = await run('pgrep', ['-f', 'python[0-9.]* ([^ ]*/)?worker_main\\.py'])

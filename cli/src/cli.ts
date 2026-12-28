@@ -5,15 +5,19 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import * as ui from '@clack/prompts'
-import { firstTask, waitForWorker, type Gateway } from './gateway.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { firstTask, runningSessions, waitForWorker, type Gateway } from './gateway.ts'
 import { layout, readConfig, run, SetupError, type Layout } from './host.ts'
 import * as install from './install.ts'
+import * as lifecycle from './lifecycle.ts'
 import { AGENTS, loggedIn, preflight, type Agent } from './preflight.ts'
 
 const HELP = `Usage: ai-team <command> [options]
 
 Commands
   setup     Install AI-Team on this machine, start it and check that it works
+  update    Update to the version of this command. Goes back by itself if the new version fails
+  uninstall Remove the software. Settings, data and backups stay unless you use --purge
   verify    Run one small agent task and check its result (uses your agent account)
   doctor    Check the settings, the services, the worker and the agent login
 
@@ -24,6 +28,15 @@ Options for setup
   --first-task <yes|no>        Run one small agent task at the end
   --from <folder>              Use release files from a folder instead of downloading them
 
+Options for update
+  --now                        Do not wait for working sessions. They are interrupted
+  --from <folder>              As above
+
+Options for uninstall
+  --yes                        Do not ask
+  --purge                      Also delete settings, data and backups
+  --confirm-purge <folder>     Without a terminal: the install folder, to confirm --purge
+
 Without a terminal, setup asks nothing: it needs --accept-unprompted-agents and runs no task
 unless --first-task yes is given.`
 
@@ -33,6 +46,10 @@ const OPTIONS = {
   'accept-unprompted-agents': { type: 'boolean' },
   'first-task': { type: 'string' },
   from: { type: 'string' },
+  now: { type: 'boolean' },
+  yes: { type: 'boolean' },
+  purge: { type: 'boolean' },
+  'confirm-purge': { type: 'string' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
 } as const
@@ -73,10 +90,15 @@ function gatewayOf(at: Layout): Gateway {
   const token = config['DASHBOARD_TOKEN']
   const node = config['WORKER_NODE_ID']
   if (!token || !node) throw new SetupError(`No finished install was found in ${at.home}. Run: ai-team setup`)
-  return { url: `http://127.0.0.1:${config['DASHBOARD_PORT'] || 9003}`, token, node }
+  return {
+    url: `http://127.0.0.1:${config['DASHBOARD_PORT'] || 9003}`,
+    taskServer: `http://127.0.0.1:${config['MESH_TASK_SERVER_PORT'] || 9002}`,
+    token,
+    node,
+  }
 }
 
-async function chooseProjects(flag: string | undefined): Promise<string> {
+async function chooseProjects(at: Layout, flag: string | undefined): Promise<string> {
   const standard = join(homedir(), 'projects')
   const given =
     flag ??
@@ -92,6 +114,9 @@ async function chooseProjects(flag: string | undefined): Promise<string> {
   const projects = isAbsolute(path) ? resolve(path) : resolve(process.cwd(), path)
   if (projects === homedir() || projects === '/') {
     throw new SetupError('Choose a folder for projects, not your whole home folder or the root folder.')
+  }
+  if (`${projects}/`.startsWith(`${at.home}/`)) {
+    throw new SetupError(`Choose a folder outside ${at.home}, so that uninstalling never touches your projects.`)
   }
   return projects
 }
@@ -117,7 +142,13 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
 
   const installed = install.installedVersion(at)
   if (installed && installed !== manifest.version) {
-    throw new SetupError(`Version ${installed} is installed in ${at.home}. Setup cannot update it.`)
+    throw new SetupError(`Version ${installed} is installed in ${at.home}. Use "update" instead of "setup".`)
+  }
+  if (lifecycle.interruptedUpdate(at)) throw new SetupError('An update was interrupted. Run "update" again first.')
+  // Data that an uninstall left behind.
+  const last = installed ? undefined : install.lastRelease(at)
+  if (last && last.schema_version > manifest.schema_version) {
+    throw new SetupError(`The data in ${at.home} was used by version ${last.version}. Install that version or a newer one.`)
   }
   const problems = await step('Checking this machine', () => preflight(at, checks))
   if (problems.length > 0) {
@@ -128,7 +159,7 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
   const existing = readConfig(at.config)
   const kept = Object.keys(existing).length > 0
   if (kept) ui.log.info(`Continuing with the settings in ${at.config}`)
-  const projects = existing['WORKER_PROJECTS_ROOT'] ?? (await chooseProjects(flags.projects))
+  const projects = existing['WORKER_PROJECTS_ROOT'] ?? (await chooseProjects(at, flags.projects))
   const agents = (existing['WORKER_BACKENDS']?.split(',') as Agent[]) ?? (await chooseAgents(flags.agents))
 
   if (!kept) {
@@ -151,9 +182,13 @@ async function setup(flags: Flags, checks: Checks): Promise<void> {
 
   await step('Downloading the release', () => install.unpack(at, manifest, flags.from))
   await step('Installing the worker packages', () => install.syncPackages(at, manifest))
+  if (last && last.schema_version < manifest.schema_version) {
+    const backup = await step('Backing up the existing data', () => lifecycle.snapshot(at, last))
+    ui.log.info(`The new version changes the format of your data. A backup is in ${backup}`)
+  }
   await step('Writing the configuration', () => install.configure(at, manifest, { projects, agents }))
   const project = await install.createSampleProject(projects)
-  await step('Downloading the image', () => install.pullImage(at))
+  await step('Downloading the image', () => install.pullImage(manifest))
   await step('Starting the gateway and task server', () => install.startServices(at))
   const gateway = gatewayOf(at)
   await step('Starting the worker', async () => {
@@ -199,6 +234,56 @@ async function verify(): Promise<void> {
   await runFirstTask(gateway, project, (config['WORKER_BACKENDS'] ?? 'claude').split(',')[0] as Agent)
 }
 
+async function update(flags: Flags): Promise<void> {
+  const at = layout()
+  const manifest = install.readManifest(flags.from)
+  const gateway = gatewayOf(at)
+  ui.intro(`AI-Team update to ${manifest.version}`)
+  const idle = async (): Promise<void> => {
+    if (flags.now) return
+    let working = await runningSessions(gateway)
+    if (working > 0 && !interactive) {
+      throw new SetupError(`${working} session(s) are working. Try again later, or use --now to interrupt them.`)
+    }
+    if (working === 0) return
+    await step(`Waiting until ${working} working session(s) finish. Ctrl+C stops the update`, async () => {
+      while (working > 0) {
+        await sleep(5000)
+        working = await runningSessions(gateway)
+      }
+    })
+  }
+  ui.log.success(await lifecycle.update(at, manifest, gateway, { step, idle, folder: flags.from }))
+  ui.outro('Finished.')
+}
+
+async function uninstall(flags: Flags): Promise<void> {
+  const at = layout()
+  const personal = lifecycle.personalPaths(at)
+  if (personal.length === 0 && !install.installedVersion(at)) throw new SetupError(`Nothing is installed in ${at.home}.`)
+  ui.intro('AI-Team uninstall')
+  const list = personal.join('\n')
+  ui.note(
+    `Removed: the worker service, the containers, the image and ${at.releases}\n` +
+      `${flags.purge ? 'ALSO DELETED, and it cannot be undone:' : 'Kept:'}\n${list}\n\n` +
+      'Working sessions stop. Your projects and your agent logins are not touched.',
+    'Before you continue',
+  )
+  let confirmed: boolean
+  if (flags.purge) {
+    // A path cannot be typed by accident, and names what is about to go.
+    const typed = interactive
+      ? answer(await ui.text({ message: `To delete everything, type the folder: ${at.home}` }))
+      : flags['confirm-purge']
+    confirmed = typed === at.home
+  } else {
+    confirmed = flags.yes ?? (interactive && answer(await ui.confirm({ message: 'Uninstall?', initialValue: false })))
+  }
+  if (!confirmed) throw new SetupError('Nothing was changed. This was not confirmed.')
+  await lifecycle.uninstall(at, step, flags.purge ?? false)
+  ui.outro(flags.purge ? 'Everything was removed.' : 'Removed. Run setup again to continue with the same data.')
+}
+
 async function doctor(): Promise<number> {
   const at = layout()
   gatewayOf(at)
@@ -233,6 +318,8 @@ export async function main(args: string[], checks: Checks = {}): Promise<number>
       return values.help ? 0 : 2
     }
     if (command === 'setup') await setup(values, checks)
+    else if (command === 'update') await update(values)
+    else if (command === 'uninstall') await uninstall(values)
     else if (command === 'verify') await verify()
     else if (command === 'doctor') return await doctor()
     else throw new SetupError(`Unknown command: ${command}. Try: ai-team --help`)

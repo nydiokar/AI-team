@@ -13,7 +13,12 @@ export interface Result {
 export interface Layout {
   home: string
   config: string
+  /** The manifest of the release that last used the data. It outlives an uninstall. */
+  record: string
+  /** Exists only while an update is under way. */
+  journal: string
   data: string
+  backups: string
   releases: string
   current: string
 }
@@ -23,7 +28,10 @@ export function layout(home = process.env['AI_TEAM_HOME'] || join(homedir(), '.a
   return {
     home,
     config: join(home, 'config', '.env'),
+    record: join(home, 'config', 'release.json'),
+    journal: join(home, 'update.json'),
     data: join(home, 'data'),
+    backups: join(home, 'backups'),
     releases: join(home, 'releases'),
     current: join(home, 'current'),
   }
@@ -74,6 +82,15 @@ export function readConfig(path: string): Record<string, string> {
     if (at > 0 && !line.startsWith('#')) values[line.slice(0, at).trim()] = line.slice(at + 1).trim()
   }
   return values
+}
+
+/** The user unit of the worker, and the folder it runs. */
+export function workerUnit(): { path: string; folder: string | undefined } {
+  const config = process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config')
+  const path = join(config, 'systemd/user/ai-team-worker.service')
+  if (!existsSync(path)) return { path, folder: undefined }
+  const folder = /^WorkingDirectory=(.*)$/m.exec(readFileSync(path, 'utf8'))?.[1] ?? 'an unknown folder'
+  return { path, folder: folder.replaceAll('%%', '%') }
 }
 
 export function compose(at: Layout, ...args: string[]): string[] {

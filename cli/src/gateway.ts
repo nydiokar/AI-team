@@ -8,6 +8,7 @@ import type { Agent } from './preflight.ts'
 
 export interface Gateway {
   url: string
+  taskServer: string
   token: string
   node: string
 }
@@ -30,6 +31,32 @@ async function call<T>(gateway: Gateway, path: string, body?: object): Promise<T
 interface Node {
   node_id: string
   live: boolean
+  activity?: { counts: { running: number } }
+}
+
+export async function runningSessions(gateway: Gateway): Promise<number> {
+  const { nodes } = await call<{ nodes: Node[] }>(gateway, '/api/nodes?activity=true')
+  return nodes.reduce((sum, node) => sum + (node.activity?.counts.running ?? 0), 0)
+}
+
+interface Build {
+  git_sha: string
+  nodes_build_mismatch: number
+  nodes_build_unknown: number
+}
+
+/** Both services and the worker must run the expected commit, not only answer. */
+export async function waitForBuild(gateway: Gateway, sha: string, { seconds = 60, every = 2000 } = {}): Promise<void> {
+  const end = Date.now() + seconds * 1000
+  let seen = ''
+  while (Date.now() < end) {
+    const own = await call<{ build: Build }>(gateway, '/health')
+    const { build } = await call<{ build: Build }>({ ...gateway, url: gateway.taskServer }, '/health')
+    if (own.build.git_sha === sha && build.git_sha === sha && !build.nodes_build_mismatch && !build.nodes_build_unknown) return
+    seen = `gateway ${own.build.git_sha}, task server ${build.git_sha}, other workers ${build.nodes_build_mismatch}`
+    await sleep(every)
+  }
+  throw new SetupError(`The new version is not running everywhere. Expected ${sha}, found: ${seen}.`)
 }
 
 export async function waitForWorker(gateway: Gateway, seconds = 60): Promise<void> {

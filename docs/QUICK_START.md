@@ -42,6 +42,11 @@ the link to the web UI. At the end it offers to run one small task with your age
 Everything is stored in `~/.ai-team`. Run the same command again to continue after an interruption.
 Replace `setup` with `doctor` to find the cause of a problem, or with `verify` to repeat the small task.
 
+To update, run the command of the newer release with `update`. It waits until no session is working,
+backs up your data, and returns to the old version if the new one does not start. `uninstall` removes
+the software and keeps your settings, data and backups. These two work only for an install made with
+this command.
+
 The rest of this page does the same by hand. Skip to [step 7](#7-open-the-web-ui-and-run-a-session)
 if you used the command.
 
