@@ -40,8 +40,8 @@ so it mirrors the code rather than drifting from it.
 
 | What | How |
 |---|---|
-| **Native session resume** | The gateway resumes the backend's own session per turn — no transcript replay, no context loss. |
-| **Multi-machine mesh** | Add worker nodes on other machines and route tasks to them. Pinned sessions stay on the machine that owns their native backend. |
+| **Native session resume** | The gateway resumes the backend's own session per turn, without replaying the transcript. After a worker restart, a Claude session continues from a summary of its last turns. |
+| **Multi-machine mesh** (beta) | Add worker nodes on other machines and route tasks to them. Pinned sessions stay on the machine that owns their native backend. |
 | **Manager / Case orchestration** | One manager, one durable Case in SQLite, N workers. The manager dispatches, waits, reviews git diffs, and closes — or escalates to you. |
 | **Durable waits** | Wait state is an append-only event on the Case, not in memory. A gateway restart or manager crash does not lose an in-flight job. |
 | **Cost visibility** | Per-turn token usage and cost tracked across backends. Daily, session, and per-Case budget alerts. |
@@ -52,11 +52,12 @@ so it mirrors the code rather than drifting from it.
 > **Agents run without permission prompts.** An agent can edit files and run commands as your user
 > without asking first. Use a machine and a projects folder where that is acceptable.
 
-You need Linux, Docker with Compose v2, [uv](https://docs.astral.sh/uv/) 0.13.16 or newer, and Claude
-Code logged in. Docker runs the gateway and task server, and a worker process on the host runs the
-agents. A session needs both.
+The [Quick Start](docs/QUICK_START.md) installs AI-Team on one Linux machine with one command and runs a
+first task. You need Docker, Node.js, [uv](https://docs.astral.sh/uv/) and Claude Code logged in. These
+are release candidates: expect changes before 1.0.0.
 
-Follow the [Quick Start](docs/QUICK_START.md) to install on one machine and run a first session.
+[Update or remove](docs/UPDATE_AND_REMOVE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
+[Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 For the Docker Compose production deployment (gateway + included Web UI + standalone
 mesh task server), see [Docker Operations](docs/RUNBOOKS/OPERATIONS_DOCKER.md).

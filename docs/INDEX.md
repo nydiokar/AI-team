@@ -23,7 +23,10 @@ as trace/history, don't build against it · 🔵 planning — spec/proposal, not
 |---|---|---|
 | [`OVERVIEW.md`](OVERVIEW.md) | 🟢 | Front door — "you are here" + routing table. Not a source of truth itself. |
 | [`README.md`](README.md) | 🟢 | Repo README: product summary, commands, config, links out to canonical docs. |
-| [`QUICK_START.md`](QUICK_START.md) | 🟢 | Install + first run. |
+| [`QUICK_START.md`](QUICK_START.md) | 🟢 | Install + first run with the setup command. |
+| [`MANUAL_INSTALL.md`](MANUAL_INSTALL.md) | 🟢 | The same install by hand, for arm64 or from source. |
+| [`UPDATE_AND_REMOVE.md`](UPDATE_AND_REMOVE.md) | 🟢 | `update` and `uninstall`, and what they keep. |
+| [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | 🟢 | Every `doctor` check, common messages, logs. |
 | [`ROADMAP.md`](ROADMAP.md) | 🟢 | Parked work and reopening criteria. Current focus lives in `.ai/CONTEXT.md`. |
 | [`PRODUCTIZATION_PLAN.md`](PRODUCTIZATION_PLAN.md) | 🔵 | Making AI-Team independently installable: inspection findings, release design, work packages and validation gates. |
 
