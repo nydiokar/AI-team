@@ -65,31 +65,23 @@ _MAX_TIMEOUT_SEC = 7 * 86400
 _TOOLS = [
     {
         "name": "watch_job",
+        # Claude Code defers MCP tools behind a search, and agents then reach for the
+        # background option they can see. The other jobs tools only matter after this one.
+        "_meta": {"anthropic/alwaysLoad": True},
         "description": (
-            "Register a long-running shell command as a watched job. "
-            "The worker spawns it detached, captures ALL stdout and stderr to a log file, "
-            "records it in System > Jobs, and posts the terminal result into the owning "
-            "session when it finishes. "
+            "Run a long shell command outside your turn and get its result back. Use it when a "
+            "command will probably take more than 5 minutes (image build, CI watch, training, "
+            "ETL), or when its result must reach you even if the worker restarts. For shorter "
+            "waits, use your own background option."
             "\n\n"
-            "Use this whenever you are about to run a command that will take more than "
-            "~30 seconds: training runs, builds, ETL jobs, data processing, deployments. "
-            "Registration returns immediately; the job runs independently and does not "
-            "consume a task slot. Continue independent work, or return control while it runs. "
-            "By default, an unconsumed completion wakes this same session so you can continue. "
-            "Completion follows process exit. If output goes only to a private log, the "
-            "capture in System > Jobs can stay empty throughout the run. "
-            "For a durable assignment, pass the current turn credentials and stable operation ID. "
-            "Launch progress reaches the Manager automatically. Record a yield with the job ID "
-            "before returning, then interpret the job outcome in your continuation. "
-            "A Manager can separately subscribe to process exit when useful. "
-            "Use job_result to read status/results: a terminal read acknowledges consumption "
-            "and prevents a redundant queued continuation. If you inspect a private log or "
-            "artifact directly, call job_result before proceeding to acknowledge the result. "
-            "For long waits tied to a Claude SDK session, the gateway can also observe "
-            "or preserve the session prompt cache while the detached job runs. "
+            "The call returns a job ID at once. The command runs exactly once, survives a worker "
+            "restart, and wakes this session with its exit code and last output. End your turn or "
+            "do other work; do not poll. job_result reads the job (recent output while it runs, "
+            "or the result, which also cancels a pending wake-up). cancel_job stops it."
             "\n\n"
-            "Commands run on the worker OS shell. On Windows workers, use cmd/PowerShell "
-            "syntax, not POSIX shell syntax. Do NOT use for short commands."
+            "Commands use the worker's shell: cmd/PowerShell syntax on Windows. Output redirected "
+            "to a file is not captured. For a durable assignment, pass turn_id, turn_proof and "
+            "operation_id, and record a yield with the job ID before you return."
         ),
         "inputSchema": {
             "type": "object",
@@ -100,7 +92,7 @@ _TOOLS = [
                 },
                 "label": {
                     "type": "string",
-                    "description": "Human-readable label shown in System > Jobs and the terminal session result, e.g. 'Training run epoch 100' or 'Nightly ETL'.",
+                    "description": "Human-readable label shown in the session's Info tab and the terminal session result, e.g. 'Training run epoch 100' or 'Nightly ETL'.",
                 },
                 "cwd": {
                     "type": "string",
@@ -425,7 +417,7 @@ def _watch_job(args: dict[str, Any]) -> str:
         f"Time limit: {f'{timeout_sec} s' if timeout_sec else 'none'}\n"
         f"\n"
         f"The worker will spawn it now and capture its output.\n"
-        f"You can watch it in System > Jobs. When it finishes, the result is posted "
+        f"The operator can watch it in this session's Info tab. When it finishes, the result is posted "
         f"to the session chat; agent follow-up runs when enabled and a session is available."
         f"\nContinue independent work or return control. Call job_result with {job_id} "
         f"when inspecting its result so it cannot trigger another unstarted continuation."

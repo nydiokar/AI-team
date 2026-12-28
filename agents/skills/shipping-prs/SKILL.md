@@ -52,7 +52,8 @@ Body: why, not what. Reference the dispatch id (`A97`) when there is one.
 not exercise — be specific; another layer can make a correct-looking change inert),
 **Deploy** (needs gateway rebuild? migrations? flags?).
 
-**6. CI + freshness.** `gh pr checks <n> --watch`. On red: `gh run view <run-id> --log-failed`,
+**6. CI + freshness.** Run `gh pr checks <n> --watch --interval 60` with `watch_job`
+([rule](../../../AGENTS.md#long-commands-watch_job)); checks take about 8 minutes. On red: `gh run view <run-id> --log-failed`,
 fix, push. If `main` moved: `git merge origin/main` on the branch (history uses merge commits —
 do not rebase a pushed branch, and `--force` is never used here), re-test, push.
 

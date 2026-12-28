@@ -217,6 +217,12 @@ Anything else that is reversible: decide, note it in the PR, continue.
 - **A job that ends on its own, or fails to stop, keeps its exit code.** `cancelled` and `timed_out` mean the
   runner stopped it.
 - **Processes attached by pid cannot be cancelled.** The worker did not start them and has no runner there.
+- **`watch_job` loads without a lookup in Claude sessions (slice 4).** Claude Code honours
+  `_meta["anthropic/alwaysLoad"]: true` per tool and does not delay startup for it
+  ([docs](https://code.claude.com/docs/en/mcp), CLI 2.1.358 installed). Only `watch_job` is marked, because
+  each upfront tool costs context in every session. `job_result` and `cancel_job` are named in its description.
+- **Codex and OpenCode get the same tools.** On kanebra all three backends run the same
+  `scripts/mcp_jobs.py`, and neither config restricts its tools. Only Claude roles use an allowlist, which now has `cancel_job`.
 - **Lean classification (slice 3): `transition` + `admission`.** Lean is not installed on kanebra, so there is
   no model or proof. Instead `tests/test_watched_job_control.py` runs every ordered pair of the five endings
   against the real database, plus the wrong-session, attached-process and old-worker refusals with no change
