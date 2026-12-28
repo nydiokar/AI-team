@@ -84,6 +84,7 @@ _REASON_STATUS = {
     "unknown_backend": 400,
     # [A82 Stage 8a] retired backend (e.g. the OpenCode CLI): use opencode-server
     "backend_retired": 410,
+    "manager_backend_unsupported": 422,
     "unknown_model": 400,
     "unknown_effort": 400,
     "invalid_repo_path": 400,
@@ -559,8 +560,8 @@ class TurnRequestPageOut(BaseModel):
     # it carries NO new behaviour; it only lets the session window surface the
     # hold reason + the (unchanged) resume decision co-located with the composer.
     # ``pause_reason`` ∈ {operator_hold, operator_pause, quota, transient, retry,
-    # manager_rebound, carrier_offline, agent_busy, backoff, legacy_draining,
-    # lineage}.
+    # manager_rebound, carrier_offline, agent_busy, manager_tools, backoff,
+    # legacy_draining, lineage}.
     blocked: bool = False
     pause_reason: str | None = None
     resume_case_id: str | None = None

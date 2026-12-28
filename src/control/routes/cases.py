@@ -500,9 +500,10 @@ def build_router(
 
             if not result.get("ok"):
                 reason = result.get("reason") or "manager_invoke_failed"
+                detail = {"detail": result["detail"]} if result.get("detail") else {}
                 raise HTTPException(
                     status_code=_REASON_STATUS.get(reason, 400),
-                    detail={"ok": False, "reason": reason},
+                    detail={"ok": False, "reason": reason, **detail},
                 )
 
             idem_put("manager", manager_cache_key, result)

@@ -5904,10 +5904,10 @@ class MeshDB:
             if (flags["blocked_until"] and str(flags["blocked_until"]) > ts) or (
                 flags["not_before"] and str(flags["not_before"]) > ts
             ):
-                busy = _conflict_class(reason) == _SESSION_BUSY_CONFLICT
+                conflict = _conflict_class(reason)
                 return {
                     "blocked": True,
-                    "pause_reason": "agent_busy" if busy else "backoff",
+                    "pause_reason": _CONFLICT_PAUSE_REASON.get(conflict, "backoff"),
                     "resume_case_id": None,
                 }
             if flags["lineage_state"] == "pending":
@@ -16983,6 +16983,12 @@ _BACKEND_CONFLICT_BACKOFF_AFTER = 3
 # background jobs) frees up without notice: re-check at most every 15 s so the
 # waiting message starts soon after, not after the generic 300 s cap.
 _SESSION_BUSY_CONFLICT = "backend_conflict: session_not_quiescent"
+# Refusals the operator should see by name instead of as a generic backoff.
+_CONFLICT_PAUSE_REASON: dict[str, str] = {
+    _SESSION_BUSY_CONFLICT: "agent_busy",
+    "backend_conflict: manager_tools_unavailable": "manager_tools",
+    "backend_conflict: case_capability_unavailable": "manager_tools",
+}
 _SESSION_BUSY_BACKOFF_CAP_SEC = 15.0
 
 

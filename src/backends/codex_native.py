@@ -8,6 +8,7 @@ to ``codex_app_server`` and ``codex_ownership`` respectively.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -32,6 +33,17 @@ from src.backends.codex_app_server import (
 )
 from src.backends.codex_failures import MISSING_TURN_REASON, codex_failure
 from src.backends.codex_ownership import CodexOwnership
+from src.backends.manager_mcp import (
+    DISCOVERY_TIMEOUT_SEC,
+    FORWARDED_ENV,
+    MANAGER_SERVER_NAME,
+    STARTUP_TIMEOUT_SEC,
+    ManagerToolsUnavailableError,
+    manager_access,
+    manager_server,
+    require_manager_tools,
+    required_tools,
+)
 from src.control.telemetry_sink import NullTelemetrySink
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
@@ -40,6 +52,7 @@ from src.core.process_utils import (
     process_identity,
     resolve_codex_executable,
 )
+from src.core.roles import MANAGER_ROLE_ID
 from src.core.telemetry import EMITTER_PROCESS_INSTANCE_ID, TelemetryContext
 from src.core.telemetry_adapters.codex import CodexTelemetryAdapter
 from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits, turn_control
@@ -297,7 +310,10 @@ class CodexBackend(CodingBackend):
         self._sender_attached: dict[str, str | None] = {}
         self._case_capabilities: dict[str, str] = {}
         self._case_capability_births: set[str] = set()
-        self._case_attached: dict[str, tuple[str | None, bool]] = {}
+        self._case_attached: dict[str, tuple[str | None, bool, str | None]] = {}
+        # Sessions that ran as a Manager here. Closing a Case clears the role, but
+        # the same session opens its next Case with these tools.
+        self._manager_sessions: set[str] = set()
         # [A82 step 4a] managed turns: live calls by turn uuid, held (recovery)
         # ownerships by session key, armed cancels, and the late-reply sink.
         self._calls: dict[str, _ManagedCall] = {}
@@ -337,17 +353,9 @@ class CodexBackend(CodingBackend):
         *,
         birth: bool = False,
     ) -> bool:
-        """Store a Manager capability for the per-thread Manager MCP environment."""
+        """Store a Case capability for the per-thread Manager MCP environment."""
         if not session_id:
             return False
-        if token:
-            root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-            path = root / "config.toml"
-            try:
-                if "manager" not in tomllib.loads(path.read_text()).get("mcp_servers", {}):
-                    return False
-            except Exception:
-                return False
         with self._lock:
             prior = self._case_capabilities.get(session_id)
             prior_birth = session_id in self._case_capability_births
@@ -567,6 +575,7 @@ class CodexBackend(CodingBackend):
             self._sender_tokens.pop(session.session_id, None)  # [A82 Stage 5]
             self._case_capabilities.pop(session.session_id, None)
             self._case_capability_births.discard(session.session_id)
+            self._manager_sessions.discard(session.session_id)
             # [A82 Stage 8a, pre-cutover N-A] A held or forgotten managed turn
             # may still run natively: unloading the thread here would make
             # ``_native_status`` report ``notLoaded`` (quiet) without asking the
@@ -684,6 +693,7 @@ class CodexBackend(CodingBackend):
                 "managed Codex turn needs the carrier turn uuid",
                 task_id=getattr(ownership, "task_id", None),
             )
+        self._note_case_role(session)
         call = _ManagedCall(turn=turn, session_key=session.session_id or "", isolated=isolated)
         box: dict[str, Any] = {}
 
@@ -1035,6 +1045,15 @@ class CodexBackend(CodingBackend):
     ) -> tuple[ExecutionResult | None, bool]:
         """Classify a managed failure → (typed result, or None for the generic
         failure projection; whether ownership is HELD for recovery)."""
+        if isinstance(exc, ManagerToolsUnavailableError):
+            return ExecutionResult(
+                False,
+                "",
+                native_id,
+                errors=[str(exc)],
+                error_class="managed_conflict",
+                return_code=1,
+            ), False
         if isinstance(exc, _NotSubmitted) or (
             not submitted
             and (str(exc) in _PRE_SUBMIT_CONFLICTS or isinstance(exc, CodexRPCTimeout))
@@ -1114,20 +1133,13 @@ class CodexBackend(CodingBackend):
         config: dict[str, JsonValue] = {"shell_environment_policy.set": identity}
         root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         path = root / "config.toml"
+        servers: dict[str, Any] = {}
         if path.exists():
-            configured = tomllib.loads(path.read_text())
-            for name, server in configured.get("mcp_servers", {}).items():
-                if "command" in server:
-                    server_env = {**server.get("env", {}), **identity}
-                    if name == "manager" and session_id in self._case_capabilities:
-                        server_env["AI_TEAM_CASE_CAPABILITY"] = self._case_capabilities[session_id]
-                        if session_id in self._case_capability_births:
-                            server_env["AI_TEAM_CASE_BIRTH_CAPABILITY"] = self._case_capabilities[
-                                session_id
-                            ]
-                        else:
-                            server_env.pop("AI_TEAM_CASE_BIRTH_CAPABILITY", None)
-                    config[f"mcp_servers.{name}.env"] = server_env
+            servers = tomllib.loads(path.read_text()).get("mcp_servers", {})
+        for name, server in servers.items():
+            if name != MANAGER_SERVER_NAME and "command" in server:
+                config[f"mcp_servers.{name}.env"] = {**server.get("env", {}), **identity}
+        config.update(self._manager_config(session_id, servers.get(MANAGER_SERVER_NAME)))
         token = self._sender_tokens.get(session_id)
         if token:
             from src.control.agent_sender import (
@@ -1141,15 +1153,76 @@ class CodexBackend(CodingBackend):
                 config[f"mcp_servers.{SENDER_SERVER_NAME}.{field}"] = server_def[field]
         return config
 
+    def _note_case_role(self, session: Session) -> None:
+        """Remember a Manager; any other explicit role ends that. No role keeps it."""
+        role = getattr(session, "case_role", None)
+        with self._lock:
+            if role == MANAGER_ROLE_ID:
+                self._manager_sessions.add(session.session_id)
+            elif role:
+                self._manager_sessions.discard(session.session_id)
+
+    def _case_binding(self, session_id: str) -> tuple[str | None, bool, str | None]:
+        """(capability, birth, Manager MCP access) the session's thread must carry."""
+        token = self._case_capabilities.get(session_id)
+        birth = session_id in self._case_capability_births
+        role = MANAGER_ROLE_ID if session_id in self._manager_sessions else None
+        return token, birth, manager_access(role, has_capability=bool(token), birth=birth)
+
+    def _manager_config(
+        self, session_id: str, registered: dict[str, Any] | None
+    ) -> dict[str, JsonValue]:
+        """Thread config of the Manager MCP server. A ``manager`` entry in the user's
+        config.toml would reach every thread, so it is off without Case access."""
+        prefix = f"mcp_servers.{MANAGER_SERVER_NAME}"
+        token, birth, access = self._case_binding(session_id)
+        if access is None:
+            # Disabling a server that is not configured makes Codex refuse the thread.
+            return {f"{prefix}.enabled": False} if registered is not None else {}
+        server = manager_server(
+            session_id, token, birth=birth, base_env=(registered or {}).get("env")
+        )
+        settings: dict[str, Any] = {
+            **server,
+            "enabled": True,
+            "env_vars": list(FORWARDED_ENV),
+            "startup_timeout_sec": STARTUP_TIMEOUT_SEC,
+        }
+        if access != MANAGER_ROLE_ID:
+            settings["enabled_tools"] = list(required_tools(access))
+        return {f"{prefix}.{field}": value for field, value in settings.items()}
+
+    def _verify_manager_tools(
+        self, client: CodexAppServerClient, native_id: str, session_id: str
+    ) -> None:
+        """Refuse the turn unless this thread's Manager MCP server is usable now."""
+        access = self._case_binding(session_id)[2]
+        if access is None:
+            return
+        status, tools, error = "not_configured", [], ""
+        try:
+            entry = client.mcp_server_status(native_id, MANAGER_SERVER_NAME, DISCOVERY_TIMEOUT_SEC)
+        except (CodexRPCError, CodexRPCTimeout) as exc:
+            status, error = "discovery_failed", str(exc)
+        else:
+            if entry is not None:
+                found, error = entry.get("tools"), str(entry.get("toolsError") or "")
+                tools = list(found) if isinstance(found, dict) else []
+                # Older app-servers list the tools without a connection state.
+                status = str(entry.get("runtimeStatus") or ("failed" if error else "connected"))
+        require_manager_tools(
+            access, session_id=session_id, status=status, tools=tools, error=error
+        )
+
+    def _forget_loaded(self, native_id: str) -> None:
+        self._loaded.pop(native_id, None)
+        self._sender_attached.pop(native_id, None)
+        self._case_attached.pop(native_id, None)
+
     def _thread_mcp_config_changed(self, native_id: str, session_id: str) -> bool:
-        current_case: tuple[str | None, bool] = (
-            self._case_capabilities.get(session_id),
-            session_id in self._case_capability_births,
-        )
-        return (
-            self._sender_attached.get(native_id) != self._sender_tokens.get(session_id)
-            or self._case_attached.get(native_id) != current_case
-        )
+        return self._sender_attached.get(native_id) != self._sender_tokens.get(
+            session_id
+        ) or self._case_attached.get(native_id) != self._case_binding(session_id)
 
     def _run(
         self,
@@ -1253,9 +1326,8 @@ class CodexBackend(CodingBackend):
                 # Archiving here would also affect persisted history and can
                 # archive descendant threads. This is a capability refresh.
                 client.unload(native_id)
-                self._loaded.pop(native_id, None)
-                self._sender_attached.pop(native_id, None)
-                self._case_attached.pop(native_id, None)
+                self._forget_loaded(native_id)
+            verify_tools = not compact and not call.isolated
             if native_id not in self._loaded:
                 if call.isolated:
                     settings = self._quota_thread_config(client, workspace)
@@ -1267,9 +1339,19 @@ class CodexBackend(CodingBackend):
                         native_id, workspace, model, self._thread_config(key)
                     )
                 thread = response["thread"]
-                returned_id = thread["id"]
+                returned_id = str(thread["id"])
                 if native_id and returned_id != native_id:
                     raise CodexProtocolError("codex_thread_identity_mismatch")
+                if verify_tools and not native_id:
+                    # Before the thread is recorded: Codex cannot resume a thread
+                    # that never ran, so a refused first turn must start a new one.
+                    try:
+                        self._verify_manager_tools(client, returned_id, key)
+                    except ManagerToolsUnavailableError:
+                        with contextlib.suppress(CodexProtocolError):
+                            client.archive(returned_id)
+                        raise
+                    verify_tools = False
                 native_id = returned_id
                 ownership.record_thread(native_id)
                 if call.isolated and (
@@ -1285,10 +1367,7 @@ class CodexBackend(CodingBackend):
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
                     raise _NotSubmitted("codex_thread_not_idle")
                 self._loaded[native_id] = workspace
-                self._case_attached[native_id] = (
-                    self._case_capabilities.get(key),
-                    key in self._case_capability_births,
-                )
+                self._case_attached[native_id] = self._case_binding(key)
                 self._sender_attached[native_id] = self._sender_tokens.get(key)
             elif self._loaded[native_id] != workspace:
                 raise CodexProtocolError("codex_workspace_mismatch")
@@ -1298,6 +1377,14 @@ class CodexBackend(CodingBackend):
                 status = self._native_status(client, native_id)
                 if status not in _SUBMITTABLE_STATES:
                     raise _NotSubmitted(f"codex_thread_not_idle:{status}")
+            if verify_tools:
+                try:
+                    self._verify_manager_tools(client, native_id, key)
+                except ManagerToolsUnavailableError:
+                    # The retry re-attaches, which starts the server again.
+                    client.unload(native_id)
+                    self._forget_loaded(native_id)
+                    raise
             active.thread_id = native_id
             channel = client.subscribe(native_id)
 

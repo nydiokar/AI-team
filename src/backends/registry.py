@@ -33,6 +33,15 @@ RETIRED_BACKENDS: dict[str, str] = {
 }
 
 
+# Backends that can carry the Manager's Case tools with a per-session identity.
+# OpenCode sessions share one server and its MCP configuration, so they cannot.
+_MANAGER_BACKENDS: frozenset[str] = frozenset({"claude", "codex"})
+
+
+def supports_manager_role(name: str) -> bool:
+    return (name or "").strip().lower() in _MANAGER_BACKENDS
+
+
 def is_retired_backend(name: str) -> bool:
     return (name or "").strip().lower() in RETIRED_BACKENDS
 

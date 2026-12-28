@@ -47,6 +47,7 @@ SPY = os.environ.get("FAKE_CODEX_SPY", "")
 STATE = os.path.join(HOME, "fake_rollouts.json")
 lock = threading.RLock()
 threads = {}
+configs = {}
 archived = set()
 
 def ctl():
@@ -161,12 +162,24 @@ for line in sys.stdin:
             emit({"id": rid, "error": {"code": -32600, "message":
                 f"session {tid} is archived. Run `codex unarchive {tid}` to unarchive it first."}})
             continue
+        if method == "thread/resume" and tid in threads and "client" not in threads[tid]:
+            emit({"id": rid, "error": {"code": -32600, "message":
+                f"no rollout found for thread id {tid}"}})  # never ran a turn
+            continue
+        configs[tid] = p.get("config") or {}
         if c.get("attach_delay"):
             time.sleep(c["attach_delay"])
         with lock:
             th = threads.setdefault(tid, {"active": None, "status": "idle"})
             status = c.get("attach_status") or ("active" if th["active"] else "idle")
         emit({"id": rid, "result": {"thread": {"id": tid, "cwd": p["cwd"], "status": {"type": status}}}})
+    elif method == "mcpServerStatus/list":
+        # As measured on codex-cli 0.180.0: a dead server keeps its cached tools.
+        cfg, pre = configs.get(p["threadId"], {}), "mcp_servers." + p["serverName"] + "."
+        entry = {"name": p["serverName"], "runtimeStatus": c.get("mcp_status", "connected"),
+                 "tools": {n: {} for n in cfg.get(pre + "enabled_tools") or c.get("mcp_tools", [])},
+                 "toolsError": c.get("mcp_error")}
+        emit({"id": rid, "result": {"data": [entry] if pre + "command" in cfg else []}})
     elif method == "thread/read":
         if c.get("read_delay"):
             time.sleep(c["read_delay"])

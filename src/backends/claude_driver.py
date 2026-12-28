@@ -50,6 +50,14 @@ from src.backends.claude_role_adapter import (
     CASE_SUBMISSION_TOOL_NAME,
     claude_system_prompt,
 )
+from src.backends.manager_mcp import (
+    DISCOVERY_TIMEOUT_SEC,
+    MANAGER_SERVER_NAME,
+    ManagerToolsUnavailableError,
+    manager_access,
+    manager_server,
+    require_manager_tools,
+)
 
 # [A108] Tool names resolve through the overlay-aware source (controller-authoritative
 # when TOOL_PROFILES_DYNAMIC is ON, else the static seed) — same signatures as the
@@ -64,7 +72,6 @@ from src.core.interfaces import ExecutionResult, Session
 from src.core.process_utils import process_tree_snapshot, terminate_snapshot
 from src.core.roles import (
     MANAGER_ROLE_ID,
-    MANAGER_TOOL_PROFILE,
     WORKER_ROLE_ID,
     load_manager_role,
     load_worker_role,
@@ -558,47 +565,13 @@ def _mcp_jobs_configured() -> bool:
         return False
 
 
-def _mcp_manager_configured() -> bool:
-    """[M3 A34] Whether the ai-team 'manager' MCP server is registered in
-    ~/.claude.json. Mirrors _mcp_jobs_configured(); absent ⇒ never offered."""
+def _registered_manager_env() -> dict[str, object]:
+    """Settings of the operator's own 'manager' entry in ~/.claude.json, if any."""
     try:
         cfg = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
-        return "manager" in cfg.get("mcpServers", {})
-    except Exception:
-        return False
-
-
-def _manager_mcp_server_for_case_capability(
-    session_id: str,
-    token: str,
-    *,
-    birth: bool = False,
-) -> dict[str, object] | None:
-    """Build this session's Manager MCP config with its scoped Case token."""
-    try:
-        cfg = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
-        raw = cfg.get("mcpServers", {}).get("manager")
-        if not isinstance(raw, dict) or not raw.get("command"):
-            return None
-        server: dict[str, object] = dict(raw)
-        env: dict[str, str] = {
-            str(key): str(value) for key, value in (raw.get("env") or {}).items()
-        }
-        env.update(
-            {
-                "AI_TEAM_CASE_CAPABILITY": token,
-                "AI_TEAM_SESSION_ID": session_id,
-                "SESSION_ID": session_id,
-            }
-        )
-        if birth:
-            env["AI_TEAM_CASE_BIRTH_CAPABILITY"] = token
-        else:
-            env.pop("AI_TEAM_CASE_BIRTH_CAPABILITY", None)
-        server["env"] = env
-        return server
-    except Exception:
-        return None
+        return dict(cfg["mcpServers"]["manager"].get("env") or {})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def _session_allowed_tools(
@@ -616,10 +589,10 @@ def _session_allowed_tools(
          gets; granted only when the jobs server is configured on the node.
       3. The role's own profile, resolved via ``tool_profile_for_role`` — the ONE
          role→profile map. A new role/subtype is a registry entry, not a branch
-         here. ``manager_v1`` tools additionally require the 'manager' server
-         configured; without it the role gets no role-profile tools. The protected
-         assignment-submission tool is granted only to a Worker holding a Case
-         claim capability, independently of the general role profile.
+         here. The 'manager' server behind ``manager_v1`` is attached by the
+         session itself (``manager_mcp``), not by the node's configuration. The
+         protected assignment-submission tool is granted only to a Worker holding a
+         Case claim capability, independently of the general role profile.
 
     The Manager grant is scoped per session via the role→profile registry.
     """
@@ -627,16 +600,12 @@ def _session_allowed_tools(
     if _mcp_jobs_configured():
         tools.extend(base_tool_names())
     if role:
-        profile = tool_profile_for_role(role)
-        # manager_v1 tools live on the 'manager' MCP server; if it is not
-        # configured on this node, drop all role-profile tools rather than
-        # falling back to another profile or naming tools no server will answer.
-        if profile == MANAGER_TOOL_PROFILE and not _mcp_manager_configured():
-            profile = ""
         role_tools = [
-            name for name in profile_tool_names(profile) if name != CASE_SUBMISSION_TOOL_NAME
+            name
+            for name in profile_tool_names(tool_profile_for_role(role))
+            if name != CASE_SUBMISSION_TOOL_NAME
         ]
-        if role == WORKER_ROLE_ID and case_submission_enabled and _mcp_manager_configured():
+        if role == WORKER_ROLE_ID and case_submission_enabled:
             role_tools.append(CASE_SUBMISSION_TOOL_NAME)
         tools.extend(role_tools)
     return tools
@@ -878,6 +847,7 @@ class _SDKSession:
         sender_slot: Any | None = None,
         case_capability: str | None = None,
         case_capability_birth: bool = False,
+        manager_access: str | None = None,
     ):
         self.session_key = session_key
         self.cwd = cwd
@@ -918,6 +888,8 @@ class _SDKSession:
         self.sender_slot = sender_slot
         self.case_capability = case_capability
         self.case_capability_birth = case_capability_birth
+        # Which Manager MCP surface this process carries (manager_mcp.manager_access).
+        self.manager_access = manager_access
         self.backend_session_id: str = ""
         self._lock = threading.Lock()  # serialises concurrent send_turn calls
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1043,14 +1015,13 @@ class _SDKSession:
 
             tools = [*tools, *TOOL_FQNS]
             mcp_servers[SENDER_SERVER_NAME] = build_claude_sender_server(slot)
-        if self.case_capability:
-            manager_server = _manager_mcp_server_for_case_capability(
+        if self.manager_access:
+            mcp_servers[MANAGER_SERVER_NAME] = manager_server(
                 self.session_key,
                 self.case_capability,
                 birth=self.case_capability_birth,
+                base_env=_registered_manager_env(),
             )
-            if manager_server is not None:
-                mcp_servers["manager"] = manager_server
         return ClaudeAgentOptions(
             cwd=self.cwd,
             allowed_tools=tools,
@@ -1157,6 +1128,49 @@ class _SDKSession:
                     self.pid,
                     survivors,
                 )
+
+    async def _manager_server_status(self) -> dict[str, Any]:
+        """The Manager MCP server as the CLI sees it now, once it stopped starting."""
+        deadline = time.monotonic() + DISCOVERY_TIMEOUT_SEC
+        while True:
+            report = await self._client.get_mcp_status()
+            entry = next(
+                (s for s in report.get("mcpServers", []) if s.get("name") == MANAGER_SERVER_NAME),
+                {"status": "not_configured"},
+            )
+            if entry.get("status") != "pending" or time.monotonic() >= deadline:
+                return dict(entry)
+            await asyncio.sleep(0.2)
+
+    def ensure_manager_tools(self, access: str) -> None:
+        """Raise ``ManagerToolsUnavailableError`` unless this process has a usable
+        Manager MCP server for ``access`` now; it is closed if that can be done
+        without cutting work off. Nothing has been submitted at this point."""
+        entry: dict[str, Any] = {"status": "discovery_failed"}
+        if self._loop is not None and not self._closed:
+            fut = asyncio.run_coroutine_threadsafe(self._manager_server_status(), self._loop)
+            failure: BaseException | None
+            try:
+                failure = fut.exception(timeout=DISCOVERY_TIMEOUT_SEC + 5)
+            except TimeoutError as exc:
+                fut.cancel()
+                failure = exc
+            if failure is None:
+                entry = fut.result()
+            else:  # an unanswered probe is a refusal
+                entry["error"] = str(failure) or type(failure).__name__
+        try:
+            require_manager_tools(
+                access,
+                session_id=self.session_key,
+                status=str(entry.get("status") or "unknown"),
+                tools=[str(tool.get("name")) for tool in entry.get("tools") or []],
+                error=str(entry.get("error") or ""),
+            )
+        except ManagerToolsUnavailableError:
+            if self.is_quiescent():
+                self.close()
+            raise
 
     async def _reader_loop(self) -> None:
         """Drain the SDK message stream for the life of the session.
@@ -2110,8 +2124,6 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         """Update this session's Case authority, resuming a quiet CLI if needed."""
         if not session_id:
             return False
-        if token and not _mcp_manager_configured():
-            return False
         with self._lock:
             live = self._sessions.get(session_id)
             prior = self._case_capabilities.get(session_id)
@@ -2185,6 +2197,14 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 e,
             )
             return None, None
+
+    def _manager_access(self, session: Session) -> str | None:
+        key = session.session_id
+        return manager_access(
+            getattr(session, "case_role", None),
+            has_capability=bool(getattr(self, "_case_capabilities", {}).get(key)),
+            birth=key in getattr(self, "_case_capability_births", set()),
+        )
 
     def _get_or_create(
         self,
@@ -2302,6 +2322,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                     sender_slot=getattr(self, "_sender_slots", {}).get(key),
                     case_capability=getattr(self, "_case_capabilities", {}).get(key),
                     case_capability_birth=key in self._case_capability_births,
+                    manager_access=self._manager_access(session),
                 )
                 sdk_sess._on_proactive = self._on_proactive
                 sdk_sess.start()
@@ -2442,6 +2463,18 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 else self._get_or_create(session, model, effort, proc_env)
             )
             session.driver_type = "sdk"
+            access = None if local_command else self._manager_access(session)
+            if access:
+                try:
+                    sdk_sess.ensure_manager_tools(access)
+                except ManagerToolsUnavailableError:
+                    # A pooled process may predate the session's role, or its server
+                    # died: continue the conversation in a new process, once. A new
+                    # process that fails is a carrier problem and refuses the turn.
+                    if not (sdk_sess._ever_submitted and sdk_sess._closed):
+                        raise
+                    sdk_sess = self._get_or_create(session, model, effort, proc_env)
+                    sdk_sess.ensure_manager_tools(access)
             # Build a lightweight progress callback so the SDK message loop can
             # emit task_activity events in real time. IDs are passed explicitly
             # (not via contextvars) because the SDK loop runs in its own thread.
