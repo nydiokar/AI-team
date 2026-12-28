@@ -362,6 +362,12 @@ class ClaudeCodeBackend(CodingBackend):
         """[A82 Stage 5] Per-session sender tool on the SDK driver only."""
         return self._driver.provision_sender_capability(session_id, token)
 
+    def provision_case_capability(
+        self, session_id: str, token: str | None, *, birth: bool = False
+    ) -> bool:
+        """Per-session Case authority, held by the SDK driver that owns the process."""
+        return self._driver.provision_case_capability(session_id, token, birth=birth)
+
     def forget_turn(self, session: Session, turn_uuid: str) -> bool:
         """[A102] The carrier learned this turn's row is terminal: drop its
         pending entry so the session can become quiescent again."""

@@ -39,9 +39,9 @@ def _manager_script_path() -> Path:
 
 def _register_claude_manager(script: Path) -> None:
     """[M3 A34] OPT-IN: register the ai-team 'manager' MCP server in Claude Code's
-    user config (~/.claude.json). Only runs with `--with-manager`. A Manager-role
-    session is granted the manager tools only when this server is configured
-    (see claude_driver._session_allowed_tools)."""
+    user config (~/.claude.json). Only runs with `--with-manager`. For a CLI used
+    outside the gateway: gateway sessions get the server from the worker by role
+    (see src/backends/manager_mcp.py)."""
     cfg_path = Path.home() / ".claude.json"
     existing: dict = {}
     if cfg_path.exists():

@@ -415,6 +415,14 @@ class CodingBackend(ABC):
         supports a per-session sender tool. Default: unsupported."""
         return False
 
+    def provision_case_capability(
+        self, session_id: str, token: str | None, *, birth: bool = False
+    ) -> bool:
+        """Give (or, with ``None``, withdraw) the session's Case authority to THIS
+        backend instance, in memory only. False refuses the claimed turn before it
+        starts. Default: unsupported, so only a turn without authority may run."""
+        return token is None
+
     # [A82 Stage 4b] Producer 2 — managed compaction + operator cancel.
 
 

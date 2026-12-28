@@ -126,7 +126,6 @@ def test_tool_scoping_manager_only_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
     from src.backends.claude_role_adapter import manager_tool_names
 
-    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     mgr = d._session_allowed_tools(role="manager")
     other = d._session_allowed_tools(role=None)
     assert all(t in mgr for t in manager_tool_names())
@@ -137,7 +136,6 @@ def test_role_boot_manager_session_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
     from src.backends.claude_role_adapter import manager_tool_names
 
-    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = d.ClaudeSDKClientDriver.__new__(d.ClaudeSDKClientDriver)
     sp, tools = inst._role_boot(types.SimpleNamespace(session_id="m1", case_role="manager"))
     assert sp["type"] == "preset" and sp["preset"] == "claude_code" and sp["append"]

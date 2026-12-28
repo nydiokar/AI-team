@@ -1802,7 +1802,17 @@ class WorkerAgent:
             logger.error(
                 "event=case_capability_provision_failed task_id=%s — not starting", task_id
             )
-            await self._release_managed_claim(task_id, claim_token)
+            # Never a silent loop: the refusal is shown on the turn and backed off.
+            await self._release_managed_claim(
+                task_id,
+                claim_token,
+                not_invoked=True,
+                blocked_reason=(
+                    f"case_capability_unavailable: carrier={self.cfg.node_id} "
+                    f"backend={task_row.get('backend') or 'claude'} could not take this "
+                    "session's Case authority"
+                ),
+            )
             return None
         try:
             self._claim_record(

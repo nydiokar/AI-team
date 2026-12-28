@@ -97,14 +97,14 @@ With the `setting_sources` fix, a node Manager gets its MCP tools when ALL hold 
 1. **`claude_agent_sdk` in the node's venv** → the node runs the SDK driver (not `print_resume`,
    which has no `_role_boot` at all).
 2. **`MANAGER_ROLE_ENABLED=1`** in the node worker's env (gates `_role_boot`).
-3. **The `manager` server in the node's `~/.claude.json`** — run `python scripts/setup_mcp.py
-   --with-manager` on the node. `_role_boot` allow-lists the tool names; user-scope
-   `setting_sources` now loads the server that backs them.
+3. **`scripts/mcp_manager.py` starts with the worker's Python.** The session attaches the server
+   itself, so the node needs no `manager` entry in its CLI configuration
+   ([Manager MCP provisioning](../backend/ARCHITECTURE.md#manager-mcp-provisioning)).
 4. `case_role`/`role_boot` travel the mesh (already handled — PR #18/#25).
 
-Follow-up worth considering (not in this change): inject `mcp_servers` **programmatically** into
-`ClaudeAgentOptions` for role sessions so a node needs no per-node `~/.claude.json` at all — the
-gateway hands the SDK the server config directly. That removes step 3 as a manual per-node step.
+Step 3 used to be a manual `setup_mcp.py --with-manager` run per node, for Claude only. Since
+2026-12-28 ([#374](https://github.com/nydiokar/AI-team/issues/374)) Claude and Codex sessions get
+the server from the worker.
 
 ## Consequences
 
