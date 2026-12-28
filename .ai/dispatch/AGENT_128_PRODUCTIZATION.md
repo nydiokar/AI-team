@@ -91,6 +91,8 @@ Filled in as each item is accepted.
   answered within 2.4 s. The validator reported six wording and accuracy findings, including a fix text that did not
   work and a line that suggested agents ask for permission. All six were changed.
   **Retest at `d6399184`: PASS**, from a fresh install. One advice text was incomplete and is corrected in #414.
+- **WP2 pre-release `v1.0.0-rc.1`, `eef5ca1c`, 2026-12-28:** the release workflow passed on its first run. All files and the image
+  download without a login and the checksums match. The x86_64 image is 118 MB compressed. Install in the VM requested.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.
