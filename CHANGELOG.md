@@ -2,6 +2,10 @@
 
 Versions before 1.0.0 were not published. Release candidates are for testing.
 
+## Unreleased
+
+- After several crashes in a row, the agent learns every request that was interrupted, not only the last.
+
 ## 1.0.0-rc.5 — 2026-12-28
 
 - An update needs 3 GB of free space. Before, a full disk could leave AI-Team unable to run agents.

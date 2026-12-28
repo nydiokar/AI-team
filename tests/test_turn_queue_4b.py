@@ -459,22 +459,32 @@ def test_a_request_that_a_crash_cut_off_is_in_the_summary(tmp_path, monkeypatch,
     _wire(o)
     if native:
         _with_native(db)
-    first = _submit(o, description="paint the fence", operation_id="a")
-    _pass(db, o)
-    tok = _run(db, first)
-    assert db.enter_recovery(first, tok, "carrier lost")
-    evidence = {"quiescent": True, "terminal": True, "task_id": first}
-    db.resolve_recovery(first, tok, evidence, resolved_status="failed")
 
-    second = _submit(o, description="continue", operation_id="b")
+    def cut_off(text: str, operation: str) -> dict:
+        task = _submit(o, description=text, operation_id=operation)
+        _pass(db, o)
+        payload = json.loads(db.get_task(task)["payload"])
+        tok = _run(db, task)
+        assert db.enter_recovery(task, tok, "carrier lost")
+        evidence = {"quiescent": True, "terminal": True, "task_id": task}
+        db.resolve_recovery(task, tok, evidence, resolved_status="failed")
+        return payload
+
+    cut_off("paint the fence", "a")
+    # A second crash must not leave only "carry on" behind.
+    summary = cut_off("carry on", "b")["restart_summary"]
+    assert summary.count("interrupted before it finished") == 1 and "paint the fence" in summary
+
+    third = _submit(o, description="continue", operation_id="c")
     _pass(db, o)
-    payload = json.loads(db.get_task(second)["payload"])
+    payload = json.loads(db.get_task(third)["payload"])
     assert payload["action"] == ("resume_session" if native else "create_session")
-    assert "interrupted before it finished" in payload["restart_summary"]
-    assert "paint the fence" in payload["restart_summary"]
-    # Only the last turn counts. A failure of another kind is not an interruption.
-    db.complete_turn(second, _run(db, second), {"success": False}, status="failed")
-    assert db.get_interrupted_prompt("sess-1") == ""
+    summary = payload["restart_summary"]
+    assert summary.count("interrupted before it finished") == 2
+    assert summary.index("paint the fence") < summary.index("carry on")
+    # A turn that ended in another way closes the matter.
+    db.complete_turn(third, _run(db, third), {"success": False}, status="failed")
+    assert db.get_interrupted_prompts("sess-1") == []
 
 
 def test_K03_compaction_refused_without_a_managed_carrier(tmp_path, monkeypatch):
