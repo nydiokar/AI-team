@@ -25,6 +25,7 @@ as trace/history, don't build against it · 🔵 planning — spec/proposal, not
 | [`README.md`](README.md) | 🟢 | Repo README: product summary, commands, config, links out to canonical docs. |
 | [`QUICK_START.md`](QUICK_START.md) | 🟢 | Install + first run. |
 | [`ROADMAP.md`](ROADMAP.md) | 🟢 | Parked work and reopening criteria. Current focus lives in `.ai/CONTEXT.md`. |
+| [`PRODUCTIZATION_PLAN.md`](PRODUCTIZATION_PLAN.md) | 🔵 | Making AI-Team independently installable: inspection findings, release design, work packages and validation gates. |
 
 ## Architecture & contracts
 
