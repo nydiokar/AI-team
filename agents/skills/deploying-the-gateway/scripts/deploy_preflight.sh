@@ -46,6 +46,11 @@ fi
 
 echo "== compose + host"
 docker compose config --quiet 2>/dev/null || stop "docker compose config failed — host env (DOCKER_DATA_ROOT, MESH_TAILSCALE_IP) not resolvable from $REPO"
+# The endpoint has no default since A128: without it, titles and summaries stop being generated.
+if grep -qE '^SESSION_METADATA_ENABLED=["'\'']?1' .env 2>/dev/null \
+  && ! grep -qE '^SESSION_METADATA_BASE_URL=["'\'']?http' .env; then
+  stop "SESSION_METADATA_ENABLED=1 without SESSION_METADATA_BASE_URL in .env — ask the operator for the endpoint"
+fi
 df -h --output=avail,target /var/lib/docker 2>/dev/null | tail -1 | sed 's/^/docker disk free: /'
 
 echo
