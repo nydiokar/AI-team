@@ -14,6 +14,7 @@ from src.core.install_check import (
     PRESETS,
     Check,
     Role,
+    _check_docker,
     infer_role,
     run_checks,
     validate_config,
@@ -120,6 +121,7 @@ def checks_against(
     return_status: int = 200,
     worker_token_status: int = 200,
     error: type[httpx.TransportError] = httpx.ConnectError,
+    docker: tuple[Check, ...] = (),
 ) -> dict[str, Check]:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.port in down:
@@ -135,7 +137,13 @@ def checks_against(
         return httpx.Response(return_status, json={})
 
     client = httpx.Client(transport=httpx.MockTransport(respond))
-    found = run_checks(preset_env("standalone"), "standalone", client=client, logins=lambda env: [])
+    found = run_checks(
+        preset_env("standalone"),
+        "standalone",
+        client=client,
+        logins=lambda env: [],
+        docker=lambda: list(docker),
+    )
     return {check.id: check for check in found}
 
 
@@ -175,6 +183,32 @@ def test_checks_behind_a_failure_are_skipped_not_blamed() -> None:
     assert "docker compose up -d" in found["api.auth"].fix
 
 
+def test_docker_is_blamed_only_when_a_service_is_down() -> None:
+    refused = Check(id="docker.access", status="fail", message="refused")
+    assert "docker.access" not in checks_against([node()], docker=(refused,))
+    assert "docker.access" in checks_against([node()], down=(9003,), docker=(refused,))
+
+
+@pytest.mark.parametrize(
+    ("script", "fixes"),
+    [
+        ("exit 0", []),
+        ("echo 'permission denied while trying to connect' >&2; exit 1", ["usermod"]),
+        ("echo 'Cannot connect to the Docker daemon' >&2; exit 1", ["systemctl start docker"]),
+    ],
+)
+def test_docker_problems_get_their_own_fix(
+    script: str, fixes: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "docker"
+    fake.write_text(f"#!/bin/sh\n{script}\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr("src.core.install_check.which", lambda name: str(fake))
+    found = _check_docker()
+    assert len(found) == len(fixes)
+    assert all(fix in check.fix for fix, check in zip(fixes, found, strict=True))
+
+
 def test_wrong_worker_token_and_heartbeat_age_are_shown() -> None:
     refused = checks_against([node()], worker_token_status=401)["task_server.auth"]
     assert refused.status == "fail"
@@ -210,7 +244,12 @@ def test_doctor_json_sets_the_exit_code_and_hides_secrets(
     assert payload["ok"] is False
     assert payload["role"] == "standalone"
     failed = {check["id"] for check in payload["checks"] if check["status"] == "fail"}
-    assert failed == {"gateway.health", "task_server.health", "provider.claude"}
+    assert failed == {
+        "gateway.health",
+        "task_server.health",
+        "docker.access",
+        "provider.claude",
+    }
     assert WORKER_SECRET not in output
     assert DASHBOARD_SECRET not in output
 

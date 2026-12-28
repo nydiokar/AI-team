@@ -10,11 +10,15 @@ task server. A worker process on the host runs the agents. Both listen on this m
 
 You need:
 
-- Linux with [Docker Engine and Compose v2](https://docs.docker.com/engine/install/), usable by your
-  user without `sudo`
-- `git`, `openssl` and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.16 or newer
+- Linux with [Docker Engine and Compose v2](https://docs.docker.com/engine/install/)
+- Permission to use Docker without `sudo`. `docker version` must show a `Server` section. If it says
+  `permission denied`, an administrator has to
+  [add you to the docker group](https://docs.docker.com/engine/install/linux-postinstall/).
+- `curl`, `git`, `openssl` and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.16 or newer
 - [Claude Code](https://code.claude.com/docs/en/setup), logged in as the same user. Check with
   `claude auth status`.
+
+The steps themselves need no `sudo`.
 
 If AI-Team already runs on this machine, stop here. These steps would replace its containers. Check
 that this prints nothing:
@@ -23,13 +27,32 @@ that this prints nothing:
 docker compose ls --all --quiet | grep -x ai-team
 ```
 
-## 1. Get the code
+## 1. Get AI-Team
+
+Choose one. A [release](https://github.com/nydiokar/AI-team/releases) is faster, because its image is
+already built. It supports x86_64 only.
+
+**Release.** Download it, check it and unpack it:
+
+```bash
+VERSION=1.0.0-rc.2
+URL=https://github.com/nydiokar/AI-team/releases/download/v$VERSION
+curl -fL --remote-name-all "$URL/ai-team-$VERSION.tar.gz" "$URL/manifest.json" "$URL/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf "ai-team-$VERSION.tar.gz"
+cd "ai-team-$VERSION"
+uv sync --locked --no-default-groups
+```
+
+**Source.** Clone it. Step 5 then builds the image:
 
 ```bash
 git clone https://github.com/nydiokar/AI-team.git ai-team
 cd ai-team
 uv sync --locked --no-default-groups
 ```
+
+Run all later commands in this folder.
 
 ## 2. Create a projects folder
 
@@ -43,8 +66,10 @@ git -C ~/projects/hello init --quiet --initial-branch=main
 
 ## 3. Create the data directories
 
+Sessions, results and logs are stored here, outside the install folder:
+
 ```bash
-sudo APP_UID=$(id -u) APP_GID=$(id -g) ./scripts/prepare_docker_data_dirs.sh /srv/ai-team
+./scripts/prepare_docker_data_dirs.sh "$HOME/ai-team-data"
 ```
 
 ## 4. Write the configuration
@@ -54,7 +79,7 @@ new secrets, readable only by you. It stops if the file already exists.
 
 ```bash
 ( umask 077; set -o noclobber; cat > .env <<EOF
-DOCKER_DATA_ROOT=/srv/ai-team
+DOCKER_DATA_ROOT=$HOME/ai-team-data
 MESH_TAILSCALE_IP=127.0.0.1
 MESH_ENABLED=true
 MESH_EMBEDDED_SERVER=false
@@ -78,28 +103,52 @@ EOF
 - For Codex as well, log in to it and set `WORKER_BACKENDS=claude,codex`.
 - Variables already exported in your shell override this file.
 
+If you chose the release, also add its image:
+
+```bash
+echo "AI_TEAM_IMAGE=$(sed -n 's/^ *"image": "\(.*\)",$/\1/p' ../manifest.json)" >> .env
+```
+
 ## 5. Start the gateway and task server
 
-The first start builds the image, which takes several minutes.
+From a release:
+
+```bash
+docker compose up -d --no-build --wait
+```
+
+From source, where the first build takes several minutes:
 
 ```bash
 AI_TEAM_GIT_SHA=$(git rev-parse HEAD) docker compose up -d --build --wait
+```
+
+Both services should answer:
+
+```bash
 curl http://127.0.0.1:9003/health
 curl http://127.0.0.1:9002/health
 ```
 
 ## 6. Start the worker
 
-Run it in a second terminal, in the same folder, and leave it running:
+This installs the worker as a systemd service of your user. It keeps running after you log out and
+starts again after a reboot:
+
+```bash
+./scripts/install_worker_service.sh
+```
+
+The service reads `.env` and remembers your current `PATH`. It does not see other variables exported
+in your shell. If an agent gets its key from one, such as `ANTHROPIC_API_KEY`, add it to `.env`.
+
+Without systemd, run the worker in a second terminal and leave it open:
 
 ```bash
 uv run --locked --no-sync python worker_main.py
 ```
 
-To keep it running after you log out or reboot, see
-[Native Worker](RUNBOOKS/OPERATIONS_PM2.md#native-worker-canonical-execution-node).
-
-Back in the first terminal, check that the worker is connected. The output should include
+Check that the worker is connected. The output should include
 `"node_id":"local"` and `"live":true`:
 
 ```bash
@@ -127,37 +176,6 @@ Then:
 
 An idle worker can take up to 30 seconds to pick up a message.
 
-## Install from a release instead
-
-A [release](https://github.com/nydiokar/AI-team/releases) needs no clone and no image build. It
-supports x86_64 only. Follow the steps above with three changes.
-
-Instead of step 1, download the release, check it and unpack it. Set `VERSION` to the release you want:
-
-```bash
-VERSION=1.0.0-rc.1
-URL=https://github.com/nydiokar/AI-team/releases/download/v$VERSION
-curl -fL --remote-name-all "$URL/ai-team-$VERSION.tar.gz" "$URL/manifest.json" "$URL/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf "ai-team-$VERSION.tar.gz"
-cd "ai-team-$VERSION"
-uv sync --locked --no-default-groups
-```
-
-After step 4, add the published image to the configuration:
-
-```bash
-echo "AI_TEAM_IMAGE=$(sed -n 's/^ *"image": "\(.*\)",$/\1/p' ../manifest.json)" >> .env
-```
-
-Instead of step 5, start without building:
-
-```bash
-docker compose up -d --no-build --wait
-curl http://127.0.0.1:9003/health
-curl http://127.0.0.1:9002/health
-```
-
 ## If something looks wrong
 
 Run the checks first. They cover the settings, both services, the worker and the agent login, and
@@ -178,9 +196,11 @@ Add `--json` for a machine-readable result. The exit code is 1 when a check fail
 | The web UI asks for a token | Open the pairing link from step 7 |
 | Compose stops with `set DOCKER_DATA_ROOT` | Run it from the folder that contains `.env` |
 
-Logs: `docker compose logs --tail=200 gateway task-server`, and the worker's own terminal.
+Logs: `docker compose logs --tail=200 gateway task-server` for the services, and
+`journalctl --user -u ai-team-worker` for the worker.
 
-After changing `.env`, run `docker compose up -d` and restart the worker.
+After changing `.env`, run `docker compose up -d` and `systemctl --user restart ai-team-worker`.
+Restarting the worker interrupts sessions that are working.
 
 Do **not** run `python main.py status` next to a running gateway. It takes the gateway lock and stops
 the running process.

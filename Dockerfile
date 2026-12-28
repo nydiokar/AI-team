@@ -71,7 +71,8 @@ COPY --from=controller --exclude=**/claude_agent_sdk/_bundled /opt/venv /opt/ven
 COPY --from=controller --chown=ai-team:ai-team /app /app
 COPY --from=controller /usr/local/bin/docker-entrypoint /usr/local/bin/docker-entrypoint
 ARG AI_TEAM_GIT_SHA=unknown
-ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
+ARG AI_TEAM_VERSION=
+ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA} AI_TEAM_VERSION=${AI_TEAM_VERSION}
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
 CMD ["python", "main.py"]
 

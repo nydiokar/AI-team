@@ -319,6 +319,33 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.host}:{parsed.port or 80}"
 
 
+def _check_docker() -> list[Check]:
+    """Why Compose cannot start anything. Empty when Docker answers."""
+    executable = which("docker")
+    if executable is None:
+        fix = "Install Docker Engine with Compose v2: https://docs.docker.com/engine/install/"
+        return [_fail("docker.access", "The docker command was not found.", fix)]
+    try:
+        done = subprocess.run(
+            [executable, "version"], capture_output=True, text=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return [_fail("docker.access", "Docker did not answer.", "Check that Docker is running.")]
+    if done.returncode == 0:
+        return []
+    if "permission denied" in done.stderr.lower():
+        return [
+            _fail(
+                "docker.access",
+                "Your user may not use Docker, so nothing can be started.",
+                "An administrator can run `sudo usermod -aG docker <your user>`. Then log out and "
+                "in again. Members of that group have full control of the machine.",
+            )
+        ]
+    fix = "Start it with `sudo systemctl start docker`."
+    return [_fail("docker.access", "Docker is not running or not reachable.", fix)]
+
+
 def _probe_nodes(
     client: httpx.Client, gateway: str, env: Env
 ) -> tuple[Check, list[dict[str, object]]]:
@@ -456,6 +483,7 @@ def run_checks(
     *,
     client: httpx.Client | None = None,
     logins: Callable[[Env], list[Check]] = _check_logins,
+    docker: Callable[[], list[Check]] = _check_docker,
 ) -> list[Check]:
     """Settings first, then the running services in the order they depend on each other."""
     checks = validate_config(env, role)
@@ -479,6 +507,8 @@ def run_checks(
         )
         task_server = _probe_health(http, "task_server.health", "task server", server, fix)
         checks.append(task_server)
+        if role != "worker" and "fail" in {health.status, task_server.status}:
+            checks += docker()
         if task_server.status == "ok":
             checks.append(_probe_worker_token(http, server, env))
         else:

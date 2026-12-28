@@ -91,6 +91,13 @@ Filled in as each item is accepted.
   answered within 2.4 s. The validator reported six wording and accuracy findings, including a fix text that did not
   work and a line that suggested agents ask for permission. All six were changed.
   **Retest at `d6399184`: PASS**, from a fresh install. One advice text was incomplete and is corrected in #414.
+- **WP2 pre-release `v1.0.0-rc.1`, `eef5ca1c`, 2026-12-28:** the release workflow passed on its first run. All files and the image
+  download without a login and the checksums match. The x86_64 image is 118 MB compressed.
+  **VM verdict: PASS** on all six required items. The published files installed with no clone and no build: services
+  healthy after 41 s and the first reply after 48 s (stub inference). A reboot and access through `ssh -L` from the second VM
+  also worked. Found, and addressed for `v1.0.0-rc.2`: the archive had no way to keep the worker running, a user without `sudo` or
+  Docker access got no usable advice, and a release worker did not report its build. #413 stays open and blocks
+  the full public release.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.
@@ -101,7 +108,7 @@ Filled in as each item is accepted.
 - [x] WP0 public corrections merged and proven from a fresh clone (stub inference)
 - [x] VM environment ready
 - [x] WP1 presets and doctor
-- [ ] WP2 packaged pre-release
+- [x] WP2 packaged pre-release (stub inference)
 - [ ] WP3 and Gate A
 - [ ] WP4 and Gate B
 - [ ] WP5 and Gate C

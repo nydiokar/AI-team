@@ -26,6 +26,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.core.build_info import BuildInfo  # noqa: E402
+
 # What a worker needs to run and sync itself, and what the controller host needs for Compose.
 _ARCHIVE_PATHS = (
     "LICENSE",
@@ -73,9 +75,17 @@ def _git(*args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=_ROOT, capture_output=True, check=True).stdout
 
 
+def _head_sha() -> str:
+    return _git("rev-parse", "HEAD").decode().strip()
+
+
 def build_archive(version: str) -> bytes:
     """Tracked files only, so local configuration and state can never be included."""
-    tar = _git("archive", "--format=tar", f"--prefix=ai-team-{version}/", "HEAD", *_ARCHIVE_PATHS)
+    prefix = f"ai-team-{version}/"
+    # An unpacked release has no git history, so it carries its own identity.
+    identity = BuildInfo(version=version, git_sha=_head_sha()).model_dump_json()
+    options = [f"--prefix={prefix}", f"--add-virtual-file={prefix}release.json:{identity}"]
+    tar = _git("archive", "--format=tar", *options, "HEAD", *_ARCHIVE_PATHS)
     return gzip.compress(tar, mtime=0)
 
 
@@ -142,7 +152,7 @@ def main() -> None:
     archive_name = f"ai-team-{version}.tar.gz"
     manifest = Manifest(
         version=version,
-        git_sha=_git("rev-parse", "HEAD").decode().strip(),
+        git_sha=_head_sha(),
         schema_version=schema_version(),
         image=args.image,
         archive=archive_name,
