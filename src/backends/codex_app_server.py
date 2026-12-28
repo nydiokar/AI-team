@@ -44,6 +44,7 @@ REQUEST_METHODS = frozenset(
         "thread/read",
         "account/rateLimits/read",
         "config/read",
+        "mcpServerStatus/list",
     }
 )
 CONSUMED_NOTIFICATIONS = frozenset(
@@ -278,6 +279,22 @@ class CodexAppServerClient:
         if not isinstance(servers, dict):
             raise CodexProtocolError("codex_quota_mcp_config_invalid")
         return tuple(servers)
+
+    def mcp_server_status(
+        self, thread_id: str, server: str, timeout: float
+    ) -> dict[str, JsonValue] | None:
+        """One server's live state on a thread's own connection, or None if the
+        thread has no such server. Waits for a server that is still starting."""
+        result = self.request(
+            "mcpServerStatus/list",
+            {"threadId": thread_id, "serverName": server, "detail": "toolsAndAuthOnly"},
+            timeout=timeout,
+        )
+        servers = result.get("data")
+        for entry in servers if isinstance(servers, list) else []:
+            if isinstance(entry, dict) and entry.get("name") == server:
+                return entry
+        return None
 
     def attach_thread(
         self,

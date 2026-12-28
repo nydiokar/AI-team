@@ -109,7 +109,6 @@ def test_worker_tool_scoping_grants_no_manager_tools_when_flag_on(monkeypatch):
     from src.backends import claude_driver as d
 
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
-    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     worker = d._session_allowed_tools(role="worker")
     # Even with the manager server present, a worker holds NO manager tools.
     assert not any("manager" in t for t in worker)
@@ -132,9 +131,7 @@ def test_role_boot_joined_worker_stays_tier0_without_opt_in(monkeypatch):
     """THE constraint: a case_role='worker' session that
     was NOT opted-in (role_boot is None) must return the SAME role-less result as
     today — proving we do NOT auto-promote every joined worker."""
-    from src.backends import claude_driver as d
 
-    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = _driver()
 
     default_off = inst._role_boot(_worker_session(role_boot=None))
@@ -164,7 +161,6 @@ def test_role_boot_worker_grants_case_submission_only_with_claim_capability(monk
     from src.backends import claude_driver as d
 
     monkeypatch.setattr(d, "_mcp_jobs_configured", lambda: False)
-    monkeypatch.setattr(d, "_mcp_manager_configured", lambda: True)
     inst = _driver()
     inst._case_capabilities = {"w1": "claim-token"}
 

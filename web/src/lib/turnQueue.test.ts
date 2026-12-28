@@ -122,6 +122,16 @@ describe("UI01 queue card labels — same id moves Waiting → Starting → Work
     expect(blockedReasonLabel("backend_conflict: other")).toContain("retrying automatically");
   });
 
+  it("names the carrier and the missing tool when a Manager has no tools", () => {
+    const raw = "backend_conflict: manager_tools_unavailable: carrier=kanebra server=manager";
+    expect(blockedReasonLabel(`${raw} status=not_configured missing=dispatch_worker,list_nodes,+18 more; recovery: x`)).toBe(
+      "Manager tools unavailable on kanebra (missing dispatch_worker) — retrying automatically",
+    );
+    expect(blockedReasonLabel(`${raw} status=failed missing=none; recovery: x`)).toContain("server not connected");
+    expect(blockedReasonLabel("backend_conflict: case_capability_unavailable: carrier=k")).toContain("Case authority");
+    expect(pauseReasonLabel("manager_tools")).toContain("Manager's tools are unavailable");
+  });
+
   // [A99 D5] Sender identity is required and must never be a bare
   // "system"/"continuation": always a principal, plus what the turn is when it
   // is not a plain operator instruction.

@@ -7657,11 +7657,21 @@ class TaskOrchestrator(ITaskOrchestrator):
         typed refusal (``_abandon_manager_boot``: Case force-cancelled, session
         closed) and then re-raised — no orphan Case/session per retry.
         """
+        from src.backends.registry import is_valid_backend, supports_manager_role
         from src.control.db import get_db
         from src.control.turn_admission import session_enrollment
         from src.control.turn_queue import TurnQueueError
         from src.core.interfaces import SessionOrigin
         from src.core.roles import ManagerInvocation, render_first_assignment
+
+        if is_valid_backend(backend) and not supports_manager_role(backend):
+            # Refused before a Session or Case exists: it could never dispatch.
+            return {
+                "ok": False,
+                "reason": "manager_backend_unsupported",
+                "detail": f"{backend} sessions cannot carry the Manager's Case tools. "
+                "Choose Claude or Codex for the Manager; its workers may use any backend.",
+            }
 
         protected_db = get_db() if protected_owner is not None else None
         protected_criteria: list[str] = [completion_criteria] if completion_criteria else []
@@ -7688,8 +7698,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                 for field in required_owner_fields
             ):
                 return {"ok": False, "reason": "protected_owner_identity_invalid"}
-            if backend.casefold() == "opencode":
-                return {"ok": False, "reason": "protected_backend_identity_unavailable"}
             try:
                 existing_invocation = protected_db.get_protected_case_invocation(
                     protected_owner["invocation_id"],

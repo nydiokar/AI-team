@@ -98,7 +98,7 @@ Operating either mode: [`RUNBOOKS/OPERATIONS_PM2.md`](../RUNBOOKS/OPERATIONS_PM2
 | Web UI (`web/dist`) | static files in your **browser** — our own primary UI | the Control API | `9003` |
 | Telegram | in-process interface, secondary/optional | Telegram servers (long-poll) | — |
 | Worker | separate process, this host or another machine | the task server | `9002` (`CONTROLLER_URL`) |
-| Manager MCP (`scripts/mcp_manager.py`) | stdio MCP server inside a Manager's Claude session | the Control API (`/api/sessions`, `/api/instructions`, `/api/cases/*`, `/api/work`) | `9003` |
+| Manager MCP (`scripts/mcp_manager.py`) | stdio MCP server the worker attaches to a Manager's Claude or Codex session | the Control API (`/api/sessions`, `/api/instructions`, `/api/cases/*`, `/api/work`) | `9003` |
 
 The Web UI and a worker sit at opposite ends: the Web UI is a **client** that controls
 the gateway; a worker is a **compute node** the controller hands tasks to. They never
@@ -273,7 +273,7 @@ runtime flag `CONTROL_API_DOCS=true` to re-enable them for local development.
 ## 2b. Manager / Case surface (M2/M3, flag-gated)
 
 On top of the plain task/session surface above, the gateway can run a **Manager**:
-a Claude session bound to one durable **Case**, which can dispatch **worker**
+a Claude or Codex session bound to one durable **Case**, which can dispatch **worker**
 sessions into the same Case and authoritatively close it. This is invoked, not
 autonomous-by-default: nothing here runs unless something calls `/api/manager`.
 Managers drive these routes through `scripts/mcp_manager.py` tools (`dispatch_worker`,
@@ -322,6 +322,26 @@ For the loop this surface drives (dispatch → worker joins → review → close
 [`docs/Task_Harness_v0.7_AUTOMATION.md`](../Task_Harness_v0.7_AUTOMATION.md).
 
 ---
+
+### Manager MCP provisioning
+
+`src/backends/manager_mcp.py` owns the server definition, who gets it, and the readiness check.
+
+- **Who gets it.** `case_role=manager` gets the Manager surface. A Worker whose claim carries a
+  Case capability gets `submit_case_evidence`. On Codex, a `manager` entry in the carrier's own
+  `config.toml` is turned off for every other thread. Claude still loads a user-registered
+  `manager` server into regular sessions; the Control API decides what such a session may do.
+- **Readiness.** Before each turn that needs the tools, the backend asks the CLI for the live
+  connection and the tool list. If either is missing the prompt is not submitted. The turn returns
+  to the queue with `blocked_reason` `backend_conflict: manager_tools_unavailable: carrier=…
+  status=… missing=…; recovery: …`, is retried with backoff, and the session's `pause_reason` is
+  `manager_tools`. A retry starts the server again.
+- **Between Cases.** Closing a Case clears `case_role`. The live Manager keeps its tools, so it can
+  open the next Case. This memory is the worker process's: after a worker restart, a Codex session
+  with no open Case is a regular session again until a Case is opened on it.
+- **OpenCode** sessions share one server and its MCP configuration, so they cannot hold a
+  per-session Manager identity. `POST /api/manager` refuses them with 422
+  `manager_backend_unsupported`. OpenCode workers are unaffected.
 
 ## 3. HTTP surface — the mesh task server (`:9002`)
 

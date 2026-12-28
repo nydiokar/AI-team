@@ -243,6 +243,14 @@ export function blockedReasonLabel(reason: string | null | undefined): string | 
     if (raw.endsWith(": background_jobs")) return "The agent's background jobs are still running";
     return "The session is still busy";
   }
+  const tools = /^backend_conflict: manager_tools_unavailable: carrier=(\S+).* missing=([\w,]+)/.exec(raw);
+  if (tools) {
+    const missing = tools[2] === "none" ? "server not connected" : `missing ${tools[2].split(",")[0]}`;
+    return `Manager tools unavailable on ${tools[1]} (${missing}) — retrying automatically`;
+  }
+  if (raw.startsWith("backend_conflict: case_capability_unavailable")) {
+    return "The worker node could not take this session's Case authority — retrying automatically";
+  }
   const key = raw.split(/[:\s]/, 1)[0];
   return BLOCKED_REASON_LABEL[key] ?? humanize(key);
 }
@@ -262,6 +270,8 @@ export const PAUSE_REASON_LABEL: Record<string, string> = {
   carrier_offline: "Waiting — the worker node is offline",
   agent_busy:
     "Waiting — this session is still busy with earlier work. Your message is sent automatically when it finishes",
+  manager_tools:
+    "Held — the Manager's tools are unavailable on its worker node. Open the waiting message for details",
   backoff: "Waiting — backing off, will retry shortly",
   legacy_draining: "Waiting — a prior task is still finishing",
   lineage: "Preparing — committing Case lineage",
