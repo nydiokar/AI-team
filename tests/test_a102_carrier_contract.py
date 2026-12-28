@@ -100,6 +100,15 @@ def test_the_restart_summary_is_used_only_without_a_live_conversation(holds, exp
     assert backend.calls[0][2] == expected
 
 
+def test_a_first_turn_that_was_cut_off_reaches_its_new_conversation():
+    backend = _Backend()
+    backend.holds_conversation = lambda session_id: False
+    row = _row("create_session")
+    row["payload"]["restart_summary"] = "<prior_context>s</prior_context>"
+    assert asyncio.run(_execute_task(row, {"claude": backend}, ownership=_ownership()))["success"]
+    assert backend.calls[0][2] == "<prior_context>s</prior_context>\n\nprompt"
+
+
 @pytest.mark.parametrize("action", ["create_session", "resume_session", "compact_session"])
 def test_session_turn_without_ownership_is_structurally_refused(action):
     backend = _Backend()

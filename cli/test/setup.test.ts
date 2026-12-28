@@ -142,9 +142,15 @@ test('says when a running worker still has old service settings', async () => {
   assert.match(state.output, /Its service settings changed/)
 })
 
-test('doctor without an install says so', async () => {
-  assert.equal(await cli('doctor'), 1)
-  assert.match(state.output, /not installed/)
+test('commands that need an install say so when there is none', async () => {
+  assert.equal(await setup('--accept-unprompted-agents'), 0, state.output)
+  assert.equal(await cli('uninstall', '--yes'), 0, state.output)
+  for (const command of ['doctor', 'verify', 'link']) {
+    state.output = ''
+    assert.equal(await cli(command), 1)
+    assert.match(state.output, /not installed/)
+    assert.ok(!state.output.includes('secret-dashboard'))
+  }
 })
 
 test('Ctrl+C during a step stops its program and says how to continue', async () => {

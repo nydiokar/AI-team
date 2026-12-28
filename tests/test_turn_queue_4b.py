@@ -452,6 +452,31 @@ def test_a_turn_prepared_before_a_crash_is_noticed_carries_the_summary(tmp_path,
     assert "remember lantern" in payload["restart_summary"]
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_a_request_that_a_crash_cut_off_is_in_the_summary(tmp_path, monkeypatch, native):
+    """Otherwise "continue" reaches an agent that does not know what it was doing."""
+    db, o = _setup(tmp_path, monkeypatch)
+    _wire(o)
+    if native:
+        _with_native(db)
+    first = _submit(o, description="paint the fence", operation_id="a")
+    _pass(db, o)
+    tok = _run(db, first)
+    assert db.enter_recovery(first, tok, "carrier lost")
+    evidence = {"quiescent": True, "terminal": True, "task_id": first}
+    db.resolve_recovery(first, tok, evidence, resolved_status="failed")
+
+    second = _submit(o, description="continue", operation_id="b")
+    _pass(db, o)
+    payload = json.loads(db.get_task(second)["payload"])
+    assert payload["action"] == ("resume_session" if native else "create_session")
+    assert "interrupted before it finished" in payload["restart_summary"]
+    assert "paint the fence" in payload["restart_summary"]
+    # Only the last turn counts. A failure of another kind is not an interruption.
+    db.complete_turn(second, _run(db, second), {"success": False}, status="failed")
+    assert db.get_interrupted_prompt("sess-1") == ""
+
+
 def test_K03_compaction_refused_without_a_managed_carrier(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch, machine="nobody")
     _wire(o)

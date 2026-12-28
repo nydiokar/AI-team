@@ -1323,3 +1323,16 @@ def test_auth_failure_restarts_only_the_failed_cli_before_retrying_after_login()
         assert second.success
         assert driver._sessions[session.session_id] is not original
         assert driver._sessions[session.session_id].resume == "sid-auth"
+
+
+def test_a_failure_before_the_connection_is_reported_as_itself(monkeypatch):
+    """A damaged package used to end as "failed to connect within 90s"."""
+    import src.backends.claude_driver as cd
+
+    async def broken(self):
+        raise EOFError("marshal data too short")
+
+    monkeypatch.setattr(cd._SDKSession, "_async_run", broken)
+    monkeypatch.setattr(cd._SDKSession, "_CONNECT_TIMEOUT_SEC", 10)
+    with pytest.raises(EOFError, match="marshal data too short"):
+        cd._SDKSession("session-1", "/repo", None, {}).start()

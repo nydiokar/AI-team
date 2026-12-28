@@ -987,6 +987,8 @@ class _SDKSession:
         except Exception as e:
             self._error = e
         finally:
+            # start() may still be waiting. Without this it reports only a timeout.
+            self._ready.set()
             try:
                 self._loop.run_until_complete(self._loop.shutdown_asyncgens())
                 self._loop.run_until_complete(self._loop.shutdown_default_executor(timeout=25))

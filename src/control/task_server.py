@@ -353,7 +353,11 @@ async def _lifespan(app: FastAPI):
     # execution disabled there are none, and the row leaks as a phantom node.
     local_execution: bool = bool(_cfg.system.local_execution_enabled)
     if local_execution:
-        _register_local_node()
+        try:
+            _register_local_node()
+        except sqlite3.Error as e:
+            # The heartbeat loop below registers an unknown node again.
+            logger.warning("event=local_node_registration_failed err=%s", e)
     logger.info("event=task_server_started")
     reaper_task = asyncio.create_task(_stale_claim_reaper_loop())
     local_hb_task = asyncio.create_task(_local_node_heartbeat_loop()) if local_execution else None
@@ -900,7 +904,10 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
         ),
         incarnation_id=payload.incarnation_id or None,
     )
-    get_registry().register(info)
+    try:
+        get_registry().register(info)
+    except sqlite3.Error as e:
+        raise HTTPException(status_code=503, detail="The node could not be saved; retry") from e
     return {"status": "registered", "node_id": payload.node_id}
 
 

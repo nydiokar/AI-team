@@ -1,6 +1,8 @@
 // Update, rollback and uninstall against stand-ins.
 import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { basename, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { cli, fakePrograms, makeRelease, setup, state, VERSION } from './harness.ts'
@@ -108,6 +110,20 @@ test('an update never interrupts working sessions by itself', async () => {
   assert.equal(installed(), VERSION)
   assert.ok(!existsSync(home('update.json')))
   assert.equal(await update('--now'), 0, state.output)
+})
+
+test('an update needs free disk space before it downloads anything', async (context) => {
+  context.mock.method(fs, 'statfs', async () => ({ bavail: 300, bsize: 1e6 }))
+  syncBuiltinESMExports()
+  try {
+    assert.equal(await update(), 1)
+  } finally {
+    context.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.match(state.output, /disk space is free. Nothing was changed/)
+  assert.equal(installed(), VERSION)
+  assert.deepEqual(readdirSync(home('releases')), [VERSION])
 })
 
 test('a version that cannot read the data is refused', async () => {

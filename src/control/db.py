@@ -7704,6 +7704,30 @@ class MeshDB:
         )
         return list(reversed([dict(r) for r in rows]))
 
+    def get_interrupted_prompt(self, session_id: str) -> str:
+        """The request of the session's last finished turn, if a worker that stopped cut it off."""
+        row = (
+            self._conn()
+            .execute(
+                """
+            SELECT prompt, status, error
+            FROM mesh_tasks
+            WHERE session_id = ?
+              AND status IN ('completed', 'failed', 'cancelled')
+              AND COALESCE(action, '') NOT IN (
+                  'watched_job', 'cancel_managed', 'cancel_turn', 'cancel_codex', 'close_session'
+              )
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+                (session_id,),
+            )
+            .fetchone()
+        )
+        if row is None or row["status"] != "failed":
+            return ""
+        return (row["prompt"] or "") if "recovery_resolved: " in (row["error"] or "") else ""
+
     def list_tasks(
         self,
         status: str | None = None,
@@ -13245,6 +13269,7 @@ class MeshDB:
                 )
         except Exception as e:
             logger.warning("event=db_upsert_node_failed node_id=%s err=%s", node_id, e)
+            raise
         return incarnation_id
 
     def heartbeat_node(

@@ -118,8 +118,14 @@ class NodeRegistry:
         info.status = "online"
         info.last_heartbeat = now
         info.registered_at = now
+        try:
+            old_incarnation, new_incarnation = self._db_upsert(info)
+        except Exception:
+            # The saved row still has the old incarnation, so every claim of this worker
+            # would be refused. An unknown node registers again with its next heartbeat.
+            self._nodes.pop(info.node_id, None)
+            raise
         self._nodes[info.node_id] = info
-        old_incarnation, new_incarnation = self._db_upsert(info)
         # Sweep claims only when the worker process identity changed. A controller
         # restart also forces workers to re-register, but the worker process is
         # still alive and may still be executing its claimed task.
@@ -362,7 +368,8 @@ class NodeRegistry:
                 node.incarnation_id = incarnation_id
                 return old_incarnation, incarnation_id
         except Exception as e:
-            logger.debug("event=db_node_upsert_err node_id=%s err=%s", node.node_id, e)
+            logger.warning("event=db_node_upsert_err node_id=%s err=%s", node.node_id, e)
+            raise
         return None, node.incarnation_id
 
     def _db_heartbeat(

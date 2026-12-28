@@ -65,6 +65,7 @@ import random
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
@@ -8500,19 +8501,26 @@ class TaskOrchestrator(ITaskOrchestrator):
                 e,
             )
 
-    async def _restart_summary(self, session_id: str) -> str:
+    async def _restart_summary(self, session_id: str, *, first_turn: bool = False) -> str:
         """The bounded ``<prior_context>`` block for a session that starts a new
-        native conversation, or "" when it has no completed turn."""
-        turns = await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
-        if not turns:
+        native conversation, or "" when there is nothing to tell. A ``first_turn`` has
+        no earlier conversation, so only a request that was cut off counts."""
+        turns = (
+            []
+            if first_turn
+            else await asyncio.to_thread(self._db_get_session_turns_tail, session_id)
+        )
+        interrupted = await asyncio.to_thread(self._db_get_interrupted_prompt, session_id)
+        if not turns and not interrupted:
             return ""
         lines: list[str] = [
             '<prior_context source="restart-recovery">',
             "Your Claude Code session was interrupted by a worker restart.",
-            "The following are the most recent completed turns for continuity.",
             "Check git status and recent commits before continuing any task.",
             "",
         ]
+        if turns:
+            lines.append("The following are the most recent completed turns for continuity.")
         total_chars = 0
         blocks: list[str] = []
         # Newest first, so the cap drops the oldest turns.
@@ -8531,6 +8539,13 @@ class TaskOrchestrator(ITaskOrchestrator):
             total_chars += len(block)
         for block in reversed(blocks):
             lines += [block, "---"]
+        if interrupted:
+            if len(interrupted) > self._RESTART_CTX_PER_TURN_CHARS:
+                interrupted = interrupted[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
+            lines += [
+                "This request was interrupted before it finished. Parts of it may be done already:",
+                self._defuse_fence(interrupted),
+            ]
         lines.append("</prior_context>")
         return "\n".join(lines)
 
@@ -8546,6 +8561,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning("event=restart_context_db_error session_id=%s error=%s", session_id, e)
             return []
+
+    def _db_get_interrupted_prompt(self, session_id: str) -> str:
+        try:
+            from src.control.db import get_db
+
+            db = get_db()
+            return db.get_interrupted_prompt(session_id) if db is not None else ""
+        except (sqlite3.Error, OSError) as e:
+            logger.warning("event=restart_context_db_error session_id=%s error=%s", session_id, e)
+            return ""
 
     async def _maybe_inject_compact_context(self, task: "Task") -> None:
         """Opt-in: prepend bounded prior context when a task declares `continues:`.
@@ -11977,12 +12002,14 @@ Generated from user description: {description}
         # before that has no summary in its prompt. The worker adds this one if it
         # holds no process for the session. Other backends resume natively.
         elif (
-            action == "resume_session"
+            action in ("create_session", "resume_session")
             and session is not None
             and session.backend == "claude"
-            and session.driver_status != "lost"
+            and (session.driver_status != "lost" or not session.backend_session_id)
         ):
-            payload["restart_summary"] = await self._restart_summary(sid)
+            payload["restart_summary"] = await self._restart_summary(
+                sid, first_turn=not session.backend_session_id
+            )
         # Keep the task spec so a row returned to `queued` (dead carrier) can be
         # re-prepared from the same intent.
         spec = (

@@ -1027,20 +1027,20 @@ async def _execute_task(
                 ownership=ownership,
                 on_process=on_process,
             )
+            message = prompt or session.last_user_message or ""
+            summary = payload.get("restart_summary")
+            if summary and not backend.holds_conversation(session.session_id):
+                message = f"{summary}\n\n{message}"
+                logger.info("event=restart_summary_added session_id=%s", session.session_id)
             if action == "compact_session":
                 method = backend.compact_session
                 args = (session,)
             elif action == "create_session" or not session.backend_session_id:
-                session.last_user_message = prompt or session.last_user_message or ""
+                session.last_user_message = message
                 method = backend.create_session
                 args = (session,)
             else:
                 method = backend.resume_session
-                message = prompt or session.last_user_message or ""
-                summary = payload.get("restart_summary")
-                if summary and not backend.holds_conversation(session.session_id):
-                    message = f"{summary}\n\n{message}"
-                    logger.info("event=restart_summary_added session_id=%s", session.session_id)
                 args = (session, message)
             raw = await asyncio.to_thread(
                 call_backend,

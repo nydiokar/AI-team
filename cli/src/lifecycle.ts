@@ -6,6 +6,7 @@ import { waitForBuild, waitForWorker, type Gateway } from './gateway.ts'
 import { compose, must, SetupError, workerUnit, type Layout } from './host.ts'
 import * as install from './install.ts'
 import type { Manifest } from './install.ts'
+import { lowDisk } from './preflight.ts'
 
 interface Journal {
   from: Manifest
@@ -97,6 +98,8 @@ export async function update(
       `Version ${to.version} cannot read the data of version ${from.version}. Nothing was changed.`,
     )
   }
+  const disk = await lowDisk(at.home)
+  if (disk) throw new SetupError(`${disk.problem} Nothing was changed. ${disk.fix}`)
   // Everything slow happens first, while the old version still runs.
   await step(`Downloading version ${to.version}`, () => install.unpack(at, to, folder))
   await step('Installing the worker packages', () => install.syncPackages(at, to))
