@@ -80,6 +80,12 @@ Hyper-V needs admin rights that the session does not have. The guests run their 
 
 Filled in as each item is accepted.
 
+- **WP0 first run, `ba7608ae`, snapshot `prereqs`, 2026-12-28:** the Quick Start worked from a fresh clone. Both services were
+  healthy after 2 min 18 s and the first reply came after 2 min 55 s. Inference was a stub, so this is not Gate A.
+  Defects: the web UI offered a machine that cannot work (fixed in `b261a4b2`), context is lost when a message arrives
+  before a crashed worker re-registers ([#413](https://github.com/nydiokar/AI-team/issues/413), older than this job), and node
+  `status` can stay `online` without a worker (the guide now checks `live`). Retest at `b261a4b2` requested.
+
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.
