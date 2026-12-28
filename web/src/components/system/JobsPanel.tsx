@@ -13,9 +13,13 @@ import {
   XCircle,
   AlertTriangle,
   ChevronRight,
+  Ban,
+  TimerOff,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useJobs } from "../../hooks/useLiveData";
+import { useCancelJob } from "../../hooks/useSessionActions";
+import { isTerminalJob, jobStatusLabel } from "../../lib/jobStatus";
 import type { RawJob } from "../../transport/rawApi";
 import { clockLabel, elapsed, relAgeFrom } from "../../lib/time";
 import {
@@ -43,7 +47,38 @@ const STATUS_VISUAL: Record<
   done: { Icon: CheckCircle2, tint: "text-ok" },
   failed: { Icon: XCircle, tint: "text-bad" },
   lost: { Icon: AlertTriangle, tint: "text-warn" },
+  cancelled: { Icon: Ban, tint: "text-ink-muted" },
+  timed_out: { Icon: TimerOff, tint: "text-warn" },
 };
+
+/** Stop a running job. Asks first: the command and everything it started are ended. */
+function CancelJobButton({ job }: { job: RawJob }) {
+  const cancel = useCancelJob();
+  const stopping = Boolean(job.cancel_requested_at) || cancel.isPending;
+  return (
+    <div className="flex shrink-0 flex-col items-end gap-1 py-2.5 pr-4 text-[11px]">
+      <button
+        type="button"
+        disabled={stopping}
+        className="rounded-md px-2 py-0.5 text-bad ring-1 ring-hairline hover:bg-surface-2 disabled:text-ink-muted"
+        onClick={() => {
+          if (window.confirm(`Stop "${job.label ?? job.id}"? The command and every process it started will be ended.`)) {
+            cancel.mutate(job.id);
+          }
+        }}
+      >
+        {stopping ? "Stopping…" : "Cancel"}
+      </button>
+      {cancel.error != null && (
+        <span role="alert" className="max-w-[180px] text-right text-bad">{cancel.error.message}</span>
+      )}
+    </div>
+  );
+}
+
+function lastLine(tail: string | null | undefined): string {
+  return (tail ?? "").trimEnd().split("\n").pop() ?? "";
+}
 
 function elapsedBetween(startedAt: string | null, finishedAt: string | null): string {
   if (!startedAt || !finishedAt) return "";
@@ -74,6 +109,9 @@ export function JobRow({ job, running }: { job: RawJob; running?: boolean }) {
       <Icon className={`mt-0.5 size-3.5 shrink-0 ${tint} ${spin ? "animate-spin" : ""}`} />
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium text-ink">{job.label ?? job.id}</p>
+        {running && lastLine(job.tail) && (
+          <p className="truncate font-mono text-[11px] text-ink-muted" title={job.tail ?? ""}>{lastLine(job.tail)}</p>
+        )}
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted">
           {unlinkedSession && (
             <span
@@ -97,7 +135,7 @@ export function JobRow({ job, running }: { job: RawJob; running?: boolean }) {
             </>
           ) : (
             <>
-              <span className={job.status === "failed" ? "text-bad" : ""}>{job.status}</span>
+              <span className={job.status === "failed" ? "text-bad" : ""}>{jobStatusLabel(job.status)}</span>
               {job.exit_code != null && <span className="font-mono">exit {job.exit_code}</span>}
               {started && <span>started {started}</span>}
               {finishedFor && <span className="tabular-nums">ran {finishedFor}</span>}
@@ -111,20 +149,19 @@ export function JobRow({ job, running }: { job: RawJob; running?: boolean }) {
     </>
   );
 
-  if (sessionHref) {
-    return (
-      <Link
-        to={sessionHref}
-        className="flex items-start gap-2.5 px-4 py-2.5 text-[13px] transition-colors hover:bg-surface-2/40"
-      >
-        {inner}
-      </Link>
-    );
-  }
-
+  const layout = "flex min-w-0 flex-1 items-start gap-2.5 px-4 py-2.5 text-[13px]";
+  // A process the worker did not start has no command, and cannot be stopped by it.
+  const cancellable = running && Boolean(job.command);
   return (
-    <div className="flex items-start gap-2.5 px-4 py-2.5 text-[13px]">
-      {inner}
+    <div className="flex items-start">
+      {sessionHref ? (
+        <Link to={sessionHref} className={`${layout} transition-colors hover:bg-surface-2/40`}>
+          {inner}
+        </Link>
+      ) : (
+        <div className={layout}>{inner}</div>
+      )}
+      {cancellable && <CancelJobButton job={job} />}
     </div>
   );
 }
@@ -150,9 +187,7 @@ export function JobsPanel({
 
   const running = filterJobsByOwnership(data?.running ?? [], owned);
   const recent = filterJobsByOwnership(
-    (data?.recent ?? []).filter(
-      (j) => j.status === "done" || j.status === "failed" || j.status === "lost",
-    ),
+    (data?.recent ?? []).filter(isTerminalJob),
     owned,
   );
   const total = running.length + recent.length;

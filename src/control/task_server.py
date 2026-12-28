@@ -618,6 +618,7 @@ class RegisterJobPayload(BaseModel):
     turn_id: Identifier | None = None
     turn_proof: Identifier | None = Field(default=None, repr=False)
     operation_id: Identifier | None = None
+    timeout_sec: int | None = Field(default=None, ge=1, le=7 * 86400)
 
 
 class JobDonePayload(BaseModel):
@@ -663,6 +664,7 @@ class JobProbePayload(BaseModel):
     observed_command: str | None = None
     observed_started_epoch: float | None = None
     probe_error: str = ""
+    tail: str | None = Field(default=None, max_length=8000)
 
 
 # ---------------------------------------------------------------------------
@@ -2512,6 +2514,7 @@ def register_job(payload: RegisterJobPayload) -> dict[str, Any]:
         turn_proof=payload.turn_proof,
         operation_id=payload.operation_id,
         attach_pid=payload.attach_pid,
+        timeout_sec=payload.timeout_sec,
         strict=True,
     )
     runtime_sec = payload.expected_runtime_sec
@@ -2696,6 +2699,42 @@ async def consume_job_result(
             _JOB_RESULT_SLOTS.release()
 
 
+@app.post(
+    "/jobs/{job_id}/cancel",
+    dependencies=[Depends(_require_auth)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": JobResultPayload.model_json_schema()},
+            },
+        }
+    },
+)
+async def accept_job_cancel(job_id: str, request: Request) -> dict[str, JsonValue]:
+    """Owning agent asks the worker to stop its job. Same caller identity as a result read."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
+        raise HTTPException(status_code=422, detail="invalid_job_id")
+
+    def cancel(payload: JobResultPayload) -> dict[str, JsonValue]:
+        db = get_db()
+        if db is None:
+            raise HTTPException(status_code=503, detail="job_cancel_unavailable")
+        result = db.request_job_cancel(
+            job_id,
+            owner=(payload.session_id, payload.node_id),
+            turn_id=payload.turn_id,
+            turn_proof=payload.turn_proof,
+        )
+        _nudge_job_node(payload.node_id)
+        return result
+
+    try:
+        return await _bounded_job_write(request, JobResultPayload, cancel)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="job_not_owned") from None
+
+
 @app.post("/jobs/{job_id}/start", dependencies=[Depends(_require_auth)])
 def start_job(job_id: str, payload: JobStartPayload) -> dict[str, str]:
     """Worker records PID/PGID for a spawned job."""
@@ -2740,6 +2779,7 @@ def record_job_probe(job_id: str, payload: JobProbePayload) -> dict[str, str]:
         observed_command=payload.observed_command,
         observed_started_epoch=payload.observed_started_epoch,
         probe_error=payload.probe_error,
+        tail=payload.tail,
     )
     return {"status": "recorded", "job_id": job_id}
 
@@ -2763,6 +2803,8 @@ def report_job_done(job_id: str, payload: JobDonePayload) -> dict[str, str]:
             payload.tail or "watched job process identity could not be verified",
             status="lost",
         )
+    elif payload.status in ("cancelled", "timed_out"):
+        db.fail_job(job_id, payload.tail, status=payload.status, exit_code=payload.exit_code)
     elif payload.exit_code == 0:
         db.complete_job(job_id, payload.exit_code, payload.tail)
     else:
@@ -2910,7 +2952,9 @@ class JobsReadOut(BaseModel):
 )
 def list_jobs(
     node_id: Annotated[str | None, Query(max_length=128)] = None,
-    status: Annotated[str | None, Query(pattern="^(running|done|failed|lost)$")] = None,
+    status: Annotated[
+        str | None, Query(pattern="^(running|done|failed|lost|cancelled|timed_out)$")
+    ] = None,
     session_id: Annotated[str | None, Query(max_length=128)] = None,
     ownership: str | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 20,

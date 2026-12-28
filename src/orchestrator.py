@@ -5729,7 +5729,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         success = status == "done"
 
         prompt = f"Watched job finished: {label}"
-        lines = [f"Watched job `{label}` {status}."]
+        lines = [f"Watched job `{label}` {status.replace('_', ' ')}."]
         if exit_code is not None:
             lines.append(f"Exit code: `{exit_code}`")
         if job.get("notify_agent"):

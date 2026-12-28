@@ -219,6 +219,7 @@ are retired. The carrier supplies the backend's `TurnControl` for each claimed t
 | GET | `/api/nodes` | worker nodes + liveness |
 | GET | `/api/mesh/health` | mesh health trend + reconcile backlog |
 | GET | `/api/jobs` | watched jobs (running + recent) |
+| POST | `/api/jobs/{id}/cancel` | ask the job's worker to stop it; 409 when that worker is too old |
 | GET | `/api/projects` | repos a node can use (repo picker) |
 | GET | `/api/models` | model catalog per backend/node |
 | GET | `/api/backends/usage` | account/usage facts per backend |
@@ -372,7 +373,8 @@ interim guard (A74) refuses a proactive turn for a pinned session from a differe
 | telemetry | POST | `/events/activity` | re-emit a remote worker's activity into the gateway SSE |
 | sessions | POST | `/sessions/{id}/proactive-turn` | persist an autonomous SDK turn + notify |
 | files | POST · GET · DELETE | `/files`, `/files/{file_id}` | stage / fetch / delete an upload for a remote worker |
-| jobs | POST | `/jobs` · `/jobs/{id}/start` · `/probe` · `/done` | watched-job lifecycle (register, PID, liveness, terminal) |
+| jobs | POST | `/jobs` · `/jobs/{id}/start` · `/probe` · `/done` | watched-job lifecycle (register, PID, liveness + live output, terminal) |
+| jobs | POST | `/jobs/{id}/cancel` | the owning session asks for a stop; the worker settles the result |
 | jobs | GET | `/jobs`, `/jobs/{id}` | list / detail |
 
 Backends a worker can run (`src/backends/registry.py`): `claude` (default), `codex`

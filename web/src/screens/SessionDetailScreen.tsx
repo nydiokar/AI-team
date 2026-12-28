@@ -77,6 +77,7 @@ import {
 } from "../lib/sessionActivityPresentation";
 import type { Artifact, RemoteFile, SessionActivityItem } from "../domain/models";
 import type { RawCacheHeartbeat, RawJob } from "../transport/rawApi";
+import { isTerminalJob } from "../lib/jobStatus";
 
 type SessionTab = "chat" | "info";
 
@@ -329,9 +330,7 @@ function SessionStateSequence({
 export function SessionJobsSection({ sessionId }: { sessionId: string }) {
   const { data, isLoading, error, refetch } = useJobs(20, sessionId);
   const running: RawJob[] = data?.running ?? [];
-  const recent: RawJob[] = (data?.recent ?? []).filter(
-    (j) => j.status === "done" || j.status === "failed" || j.status === "lost",
-  );
+  const recent: RawJob[] = (data?.recent ?? []).filter(isTerminalJob);
   const total = running.length + recent.length;
 
   return (

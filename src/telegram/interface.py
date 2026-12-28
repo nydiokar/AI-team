@@ -3732,6 +3732,7 @@ Please check the system logs for more details.
 
         try:
             from src.control.db import get_db
+            from src.control.job_completion import JOB_TERMINAL_STATUSES
 
             db = get_db()
             if db is None:
@@ -3756,6 +3757,8 @@ Please check the system logs for more details.
                     label = j.get("label", j.get("id", "?"))
                     pid = j.get("pid")
                     pid_str = f" (PID {pid})" if pid else ""
+                    if j.get("cancel_requested_at"):
+                        pid_str += " · stopping"
                     checked = j.get("last_checked_at")
                     checked_str = f" · checked {checked[:19]}" if checked else " · not checked yet"
                     probe_error = j.get("last_probe_error")
@@ -3763,7 +3766,7 @@ Please check the system logs for more details.
                     lines.append(f"• `{label}`{pid_str}{checked_str}{err_str}")
                 lines.append("")
 
-            done = [j for j in recent if j.get("status") in ("done", "failed", "lost")]
+            done = [j for j in recent if j.get("status") in JOB_TERMINAL_STATUSES]
             if done:
                 lines.append(f"**Recent ({len(done)}):**")
                 for j in done[:limit]:
@@ -3771,7 +3774,13 @@ Please check the system logs for more details.
                     s = j.get("status", "?")
                     ec = j.get("exit_code")
                     ec_str = f" exit={ec}" if ec is not None else ""
-                    icon = {"done": "✅", "failed": "❌", "lost": "⚠️"}.get(s, "❓")
+                    icon = {
+                        "done": "✅",
+                        "failed": "❌",
+                        "lost": "⚠️",
+                        "cancelled": "⏹️",
+                        "timed_out": "⏱️",
+                    }.get(s, "❓")
                     lines.append(f"{icon} `{label}` — {s}{ec_str}")
                 lines.append("")
 

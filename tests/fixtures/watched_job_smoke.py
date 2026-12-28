@@ -1,4 +1,4 @@
-"""Prove watched jobs survive a worker restart, run once and report their true result.
+"""Prove watched jobs survive a worker restart, run once, end truthfully and can be stopped.
 
 Real worker, runner and command processes against a scripted controller; no agent CLI,
 no network. Run by pytest on Linux and as a script by CI on Windows and Linux.
@@ -31,6 +31,26 @@ print("working", flush=True)
 while not (folder / "release").exists(): time.sleep(0.05)
 print("finished", flush=True)
 sys.exit(code)
+"""
+
+# A job that is hard to stop: a child ignores the polite request, and a second one has
+# left the command's session and lost its parent. All of them write down their pid.
+STUBBORN = """
+import os, pathlib, signal, subprocess, sys, time
+folder, role = pathlib.Path(sys.argv[1]), sys.argv[2]
+me = [sys.executable, __file__, str(folder)]
+if role == "middle":
+    subprocess.Popen([*me, "orphan"], start_new_session=True)
+    sys.exit(0)
+if role != "leader":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if hasattr(signal, "SIGBREAK"): signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+(folder / f"{role}.pid").write_text(str(os.getpid()))
+if role == "leader":
+    subprocess.Popen([*me, "child"])
+    subprocess.Popen([*me, "middle"]).wait()
+    print("tree is up", flush=True)
+time.sleep(300)
 """
 
 # A worker reduced to its job supervisor. ``crash`` names the step it dies at.
@@ -109,6 +129,8 @@ class Controller:
     def apply(self, job: dict[str, Any], action: str, body: dict[str, Any]) -> None:
         if action == "start":
             job["pid"] = body["pid"]
+        elif action == "probe" and job["status"] == "running":
+            job["tail"] = body.get("tail", job["tail"])
         elif action == "done" and job["status"] == "running":
             ended = "done" if body["exit_code"] == 0 else "failed"
             job.update(
@@ -128,6 +150,7 @@ class Bench:
         self.folder = folder
         folder.mkdir(parents=True)
         (folder / "job.py").write_text(JOB)
+        (folder / "stubborn.py").write_text(STUBBORN)
         self.controller = Controller()
         self.worker: subprocess.Popen[bytes] | None = None
 
@@ -147,6 +170,7 @@ class Bench:
             or f'"{sys.executable}" "{self.folder / "job.py"}" {code} "{self.folder}"',
             "cwd": str(self.folder),
             "pid": None,
+            "tail": "",
             "status": "running",
         }
         self.controller.jobs[job_id] = job
@@ -264,6 +288,51 @@ def reports_a_killed_runner_as_lost(folder: Path) -> None:
         assert bench.runs() == 1
 
 
+def _stubborn_tree(bench: Bench, **row: Any) -> tuple[dict[str, Any], list[psutil.Process]]:
+    script = bench.folder / "stubborn.py"
+    job = bench.register(
+        "job_tree", command=f'"{sys.executable}" "{script}" "{bench.folder}" leader'
+    )
+    job.update(row)
+    bench.start_worker()
+    files = [bench.folder / f"{role}.pid" for role in ("leader", "child", "orphan")]
+    until(lambda: all(file.exists() and file.read_text() for file in files), "process tree")
+    return job, [psutil.Process(int(file.read_text())) for file in files]
+
+
+def cancel_stops_the_whole_tree(folder: Path) -> None:
+    with Bench(folder) as bench:
+        job, tree = _stubborn_tree(bench)
+        until(lambda: job["tail"] == "tree is up", "live output while running")
+        assert job["status"] == "running"
+        job["cancel_requested_at"] = "now"
+        until(lambda: job["status"] != "running", "cancelled")
+        assert job["status"] == "cancelled" and "could not be stopped" not in job["tail"], job
+        assert not [process for process in tree if process.is_running()]
+        assert len(bench.controller.accepted) == 1
+
+
+def time_limit_holds_while_the_worker_is_down(folder: Path) -> None:
+    with Bench(folder) as bench:
+        job, tree = _stubborn_tree(bench, timeout_sec=4)
+        until(lambda: job["pid"], "job running")
+        bench.kill_worker_tree()
+        until(lambda: not [p for p in tree if p.is_running()], "tree stopped without a worker")
+        assert job["status"] == "running"
+        bench.start_worker()
+        until(lambda: job["status"] != "running", "time limit reported")
+        assert job["status"] == "timed_out", job
+
+
+def cancel_before_the_start_runs_nothing(folder: Path) -> None:
+    with Bench(folder) as bench:
+        job = bench.register("job_early")
+        job["cancel_requested_at"] = "now"
+        bench.start_worker()
+        until(lambda: job["status"] != "running", "early cancel")
+        assert (job["status"], bench.runs()) == ("cancelled", 0)
+
+
 CRASHES = ["claimed", "launched", "before-start-report", "after-start-report"]
 CRASHES += [f"launching:{delay}" for delay in (0.0, 0.03, 0.06, 0.1, 0.15, 0.25)]
 
@@ -279,3 +348,7 @@ if __name__ == "__main__":
     print(f"one run: worker killed at {len(CRASHES)} points around the start")
     reports_a_killed_runner_as_lost(base / "killed")
     print("killed runner: reported lost")
+    cancel_stops_the_whole_tree(base / "cancel")
+    time_limit_holds_while_the_worker_is_down(base / "timeout")
+    cancel_before_the_start_runs_nothing(base / "early")
+    print("control: cancel and time limit leave no descendant behind")

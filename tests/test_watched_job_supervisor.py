@@ -93,6 +93,18 @@ def test_killed_runner_is_reported_lost(tmp_path: Path) -> None:
     smoke.reports_a_killed_runner_as_lost(tmp_path / "bench")
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        smoke.cancel_stops_the_whole_tree,
+        smoke.time_limit_holds_while_the_worker_is_down,
+        smoke.cancel_before_the_start_runs_nothing,
+    ],
+)
+def test_control(tmp_path: Path, scenario: Callable[[Path], None]) -> None:
+    scenario(tmp_path / "bench")
+
+
 # -- one supervisor in this process ---------------------------------------------
 
 

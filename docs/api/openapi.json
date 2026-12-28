@@ -1632,6 +1632,69 @@
         ]
       }
     },
+    "/api/jobs/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel Job",
+        "operationId": "api_cancel_job_api_jobs__job_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop requested. The job ends when its worker reports it; a job that has already ended keeps its result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job (job_not_found)."
+          },
+          "409": {
+            "description": "Not cancellable, or the worker is too old."
+          },
+          "429": {
+            "description": "Concurrent cancel limit reached (job_cancel_busy)."
+          },
+          "503": {
+            "description": "Jobs authority unavailable (jobs_unavailable)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
     "/api/mesh/health": {
       "get": {
         "summary": "Mesh Health",
@@ -11274,6 +11337,39 @@
           "status"
         ],
         "title": "InterruptCaseOut"
+      },
+      "JobCancelOut": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "label",
+          "node_id",
+          "status",
+          "cancel_requested"
+        ],
+        "title": "JobCancelOut"
       },
       "JobWatchOut": {
         "properties": {

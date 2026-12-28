@@ -868,6 +868,14 @@ export const api = {
     return get(`/api/jobs?${qs.toString()}`, token);
   },
 
+  /** POST /api/jobs/{id}/cancel — ask the worker to stop a watched job. */
+  async cancelJob(
+    token: string,
+    jobId: string,
+  ): Promise<{ job_id: string; status: string; cancel_requested: boolean }> {
+    return post(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, token, {}, undefined, AbortSignal.timeout(15000));
+  },
+
   async meshHealth(token: string, limit = 24): Promise<RawMeshHealthResponse> {
     return get(`/api/mesh/health?limit=${limit}`, token);
   },

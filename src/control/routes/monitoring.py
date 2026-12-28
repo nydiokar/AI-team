@@ -15,9 +15,10 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,11 +31,14 @@ from src.control.control_api import (
     logger,
 )
 from src.control.jobs_read_model import JobsUnavailableError, list_controller_jobs
+from src.control.node_inspector import nudge_node_direct
+from src.control.turn_queue import TurnNotFoundError, TurnQueueError
 from src.core import observability
 from src.core.build_info import build_info
 
 _HOME_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOBS_READ_SLOTS = threading.BoundedSemaphore(4)
+_JOB_CANCEL_SLOTS = threading.BoundedSemaphore(4)
 _BACKEND_USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
 
 
@@ -233,6 +237,14 @@ class ModelsOut(BaseModel):
     backend: str | None = None
     node_id: str
     models: Any
+
+
+class JobCancelOut(BaseModel):
+    job_id: str
+    label: str
+    node_id: str
+    status: str
+    cancel_requested: bool
 
 
 class JobsOut(BaseModel):
@@ -1048,6 +1060,45 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
             raise HTTPException(status_code=503, detail="jobs_unavailable") from None
         finally:
             _JOBS_READ_SLOTS.release()
+
+    @router.post(
+        "/api/jobs/{job_id}/cancel",
+        dependencies=[Depends(require_auth)],
+        responses={
+            200: {
+                "model": JobCancelOut,
+                "description": "Stop requested. The job ends when its worker reports it; "
+                "a job that has already ended keeps its result.",
+            },
+            404: {"description": "No such job (job_not_found)."},
+            409: {"description": "Not cancellable, or the worker is too old."},
+            429: {"description": "Concurrent cancel limit reached (job_cancel_busy)."},
+            503: {"description": "Jobs authority unavailable (jobs_unavailable)."},
+        },
+    )
+    def api_cancel_job(
+        job_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")],
+    ) -> JSONResponse:
+        if not _JOB_CANCEL_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="job_cancel_busy")
+        try:
+            db = core._db()
+            if db is None:
+                raise HTTPException(status_code=503, detail="jobs_unavailable")
+            result = db.request_job_cancel(job_id, owner=None)
+            # Best effort, at most two seconds: the worker also polls.
+            nudge_node_direct(str(result["node_id"]), db)
+            return JSONResponse(result)
+        except TurnNotFoundError:
+            raise HTTPException(status_code=404, detail="job_not_found") from None
+        except TurnQueueError as exc:
+            raise HTTPException(
+                status_code=exc.status_code, detail={"reason": exc.code, "message": exc.detail}
+            ) from None
+        except sqlite3.Error:
+            raise HTTPException(status_code=503, detail="jobs_unavailable") from None
+        finally:
+            _JOB_CANCEL_SLOTS.release()
 
     @router.get(
         "/api/mesh/health",
