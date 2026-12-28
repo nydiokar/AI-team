@@ -50,7 +50,9 @@ every 30 s → `_deliver_job_completion` → one managed turn with identity `wat
 | F6 | No cancel, no time limit. `job_result` on a running job has no output, because `tail` is only written at the end. | `mcp_jobs.py`, `task_server.py`, `db.py` |
 | F7 | `AGENTS.md`, `deploying-the-gateway` and `shipping-prs` never name `watch_job`; the deploy skill says "run in background". In a Claude session the tool was also deferred: it had to be loaded before use. | those files |
 
-F1 to F4 come from reading the code. **Nobody has reproduced them.** Slice 2 starts with failing tests.
+F1 to F4 come from reading the code. All four were reproduced on 2026-12-28 with real processes against
+the old watcher (`main` @ `fcaaa04f`): the job died with the worker tree; an exit code of 0 became `lost`
+after a restart and after one refused `/done`; a refused `/start` plus a worker crash ran the command twice.
 
 **Measured from the production DB, 126 jobs:** finish reported → wake admitted: median 16 s, p90 27 s,
 max 30 s (n=37). Admitted → claimed: median 25 s (n=20; includes sessions that were busy).
@@ -198,7 +200,23 @@ Anything else that is reversible: decide, note it in the PR, continue.
 - `main` rejects direct pushes until the `test` and `isolated-docker` checks pass, docs included
   (seen 2026-12-27; `AGENTS.md` still says otherwise). Update this packet inside your slice PRs.
 
+## DECISIONS MADE WHILE BUILDING
+
+- **Signals never retry (slice 1).** Turn signals come in bursts. A signalled pass skips effects that were
+  already attempted, or a burst would spend the five-attempt retry budget within seconds of an outage.
+- **R2.** The worker starts a launcher that starts the runner and exits. The runner uses the base
+  interpreter and the standard library only, so it holds no venv file that a restart may replace.
+- **Liveness is a file lock** held by the runner, not a pid: it survives no reboot and no pid reuse.
+- **`runner.json` is created once**, by the runner before it starts the command or by the worker when it
+  gives the job up. Whoever loses does nothing, so a late runner cannot start an abandoned job.
+- **One environment change.** Jobs no longer inherit `WORKER_INCARNATION_ID`. The boot reaper kills agent
+  processes carrying an older stamp, so a job running `claude` would have died at the restart it survives.
+
 ## TRAIL / EVIDENCE (fill at close)
+
+- Offline exit → wake admitted, 20 jobs, real worker, routes and poller (`tests/test_watched_job_latency.py`,
+  2026-12-28): median 0.42 s, p95 0.70 s. Before: median 16 s, p90 27 s in production, plus up to 10 s to
+  notice the exit.
 
 - Comparison that led here: operator conversation of 2026-12-27, after PR #387.
 - Prior contracts: `AGENT_105_CROSS_PROCESS_TURN_SIGNAL.md`, `AGENT_109_WATCHED_JOB_CONSUMPTION.md`.
@@ -207,7 +225,7 @@ Anything else that is reversible: decide, note it in the PR, continue.
 ## Milestone (burndown)
 
 - [ ] Slice 1 merged and deployed; before/after wake latency recorded
-- [ ] F1 to F4 reproduced as failing tests (or disproved here, with evidence)
+- [x] F1 to F4 reproduced (2026-12-28), now covered by `tests/fixtures/watched_job_smoke.py`
 - [ ] Slice 2 merged; restart, outage and one-run proofs green on Linux and Windows CI
 - [ ] Slice 3 merged and deployed; old workers refuse the new features readably
 - [ ] Slice 4 merged; rule in `AGENTS.md`, both skills aligned

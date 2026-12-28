@@ -24,7 +24,6 @@ import logging
 import os
 import queue
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -44,8 +43,8 @@ from src.core.process_utils import (
     reap_stale_worker_children,
     reap_unowned_worker_children,
 )
+from src.worker.watched_jobs import JobSupervisor
 
-_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 _REGISTRATION_TIMEOUT_SECONDS = 30
 _REGISTRATION_RETRY_MAX_SECONDS = 30.0
 _MODEL_CAPABILITIES_REFRESH_SECONDS = 24 * 60 * 60
@@ -110,236 +109,6 @@ def _backend_error_detail(raw: Any) -> str:
     if stdout_tail:
         parts.append("stdout_tail:\n" + stdout_tail)
     return "\n\n".join(parts)[:4000]
-
-
-# ---------------------------------------------------------------------------
-# Job watcher helpers (T3)
-# ---------------------------------------------------------------------------
-
-
-def _pid_alive(pid: int) -> bool:
-    """Check if a process is still running.
-
-    Uses `os.kill(pid, 0)` on Unix (signal 0 = test-only). On Windows,
-    `os.kill(pid, 0)` raises OSError for non-existent processes but may also
-    raise for access-denied on existing ones, so we fall back to CreateToolhelp32Snapshot.
-    """
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            PROCESS_QUERY_INFORMATION = 0x0400
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
-            if handle:
-                ctypes.windll.kernel32.CloseHandle(handle)
-                return True
-            return ctypes.windll.kernel32.GetLastError() != 0x57  # ERROR_INVALID_PARAMETER
-        except Exception:
-            # Fallback: try CreateToolhelp32Snapshot
-            try:
-                import ctypes
-
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                TH32CS_SNAPPROCESS = 0x00000002
-                snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-                if snapshot and snapshot != -1:
-                    from ctypes import wintypes
-
-                    class PROCESSENTRY32(ctypes.Structure):
-                        _fields_ = [
-                            ("dwSize", wintypes.DWORD),
-                            ("cntUsage", wintypes.DWORD),
-                            ("th32ProcessID", wintypes.DWORD),
-                            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-                            ("th32ModuleID", wintypes.DWORD),
-                            ("cntThreads", wintypes.DWORD),
-                            ("th32ParentProcessID", wintypes.DWORD),
-                            ("pcPriClassBase", ctypes.c_long),
-                            ("dwFlags", wintypes.DWORD),
-                            ("szExeFile", ctypes.c_char * 260),
-                        ]
-
-                    pe = PROCESSENTRY32()
-                    pe.dwSize = ctypes.sizeof(PROCESSENTRY32)
-                    if kernel32.Process32First(snapshot, ctypes.byref(pe)):
-                        while True:
-                            if pe.th32ProcessID == pid:
-                                kernel32.CloseHandle(snapshot)
-                                return True
-                            if not kernel32.Process32Next(snapshot, ctypes.byref(pe)):
-                                break
-                    kernel32.CloseHandle(snapshot)
-                return False
-            except Exception:
-                return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, ProcessLookupError):
-        return False
-
-
-def _unix_boot_time() -> float | None:
-    try:
-        for line in Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("btime "):
-                return float(line.split()[1])
-    except Exception:
-        return None
-    return None
-
-
-def _process_identity(pid: int) -> dict[str, Any]:
-    """Return best-effort process identity for a PID.
-
-    The watcher uses this only as a safety check after restarts. PID existence
-    alone is not enough because the OS may reuse a PID for an unrelated process.
-    """
-    if not _pid_alive(pid):
-        return {"alive": False, "error": "pid not found"}
-
-    if sys.platform == "win32":
-        try:
-            ps = (
-                f'Get-CimInstance Win32_Process -Filter "ProcessId={pid:d}" | '
-                "Select-Object -First 1 ProcessId,CreationDate,CommandLine | "
-                "ConvertTo-Json -Compress"
-            )
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps],
-                text=True,
-                capture_output=True,
-                timeout=5,
-                creationflags=_NO_WINDOW,
-            )
-            if proc.returncode != 0 or not proc.stdout.strip():
-                return {
-                    "alive": True,
-                    "error": proc.stderr.strip() or "windows process query returned no data",
-                }
-            data = json.loads(proc.stdout)
-            creation = data.get("CreationDate")
-            started_epoch = None
-            if creation:
-                # CIM returns ISO-ish text on modern PowerShell; keep parsing
-                # conservative and tolerate failure by leaving the field empty.
-                try:
-                    started_epoch = datetime.fromisoformat(
-                        str(creation).replace("Z", "+00:00")
-                    ).timestamp()
-                except Exception:
-                    started_epoch = None
-            return {
-                "alive": True,
-                "command": data.get("CommandLine") or "",
-                "started_epoch": started_epoch,
-                "error": "",
-            }
-        except Exception as e:
-            return {"alive": True, "error": f"windows process query failed: {e}"}
-
-    stat_path = Path(f"/proc/{pid}/stat")
-    cmdline_path = Path(f"/proc/{pid}/cmdline")
-    try:
-        stat = stat_path.read_text(encoding="utf-8", errors="replace")
-        # Field 2 can contain spaces inside parentheses, so split after the
-        # final ") ". starttime is field 22, index 19 in the remaining fields.
-        fields = stat.rsplit(") ", 1)[1].split()
-        start_ticks = int(fields[19])
-        ticks_per_sec = os.sysconf(os.sysconf_names.get("SC_CLK_TCK", "SC_CLK_TCK"))
-        boot_time = _unix_boot_time()
-        started_epoch = (
-            (boot_time + (start_ticks / ticks_per_sec)) if boot_time is not None else None
-        )
-        raw_cmd = cmdline_path.read_bytes()
-        command = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
-        if not command:
-            command = (
-                Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
-            )
-        return {
-            "alive": True,
-            "command": command,
-            "started_epoch": started_epoch,
-            "error": "",
-        }
-    except Exception as e:
-        return {"alive": True, "error": f"unix process query failed: {e}"}
-
-
-def _job_identity_mismatch(job: dict[str, Any], identity: dict[str, Any]) -> str:
-    """Return a human-readable mismatch reason, or empty string when acceptable."""
-    if not identity.get("alive"):
-        return identity.get("error") or "pid not found"
-
-    observed_started = identity.get("started_epoch")
-    expected_started = job.get("last_seen_started_epoch")
-    if expected_started is not None and observed_started is not None:
-        try:
-            if abs(float(observed_started) - float(expected_started)) > 1.0:
-                return (
-                    "pid start time changed: "
-                    f"expected {expected_started}, observed {observed_started}"
-                )
-        except (TypeError, ValueError):
-            pass
-
-    expected_command = (job.get("last_seen_command") or "").strip()
-    observed_command = (identity.get("command") or "").strip()
-    if expected_command and observed_command and expected_command != observed_command:
-        return (
-            "pid command changed: "
-            f"expected {expected_command[:180]!r}, observed {observed_command[:180]!r}"
-        )
-
-    return ""
-
-
-def _read_log_tail(log_path: str | None, max_lines: int = 20, max_chars: int = 2000) -> str:
-    """Read the last N lines of a log file for the completion notification."""
-    if not log_path:
-        return ""
-    try:
-        p = Path(log_path)
-        if not p.exists():
-            return ""
-        text = p.read_text(encoding="utf-8", errors="replace")
-        lines = text.rstrip("\n").split("\n")
-        tail = "\n".join(lines[-max_lines:])
-        if len(tail) > max_chars:
-            tail = "..." + tail[-max_chars:]
-        return tail
-    except Exception:
-        return ""
-
-
-def _collect_exit_code(pid: int) -> int | None:
-    """Try to get the exit code of a finished process on Windows.
-
-    On Unix, waitpid can collect it. On Windows we use process handle
-    if available, else return None (caller defaults to -1).
-    """
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            PROCESS_QUERY_INFORMATION = 0x0400
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
-            if handle:
-                exit_code = ctypes.c_uint32()
-                ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
-                ctypes.windll.kernel32.CloseHandle(handle)
-                return exit_code.value
-        except Exception:
-            pass
-        return None
-    try:
-        _, status = os.waitpid(pid, os.WNOHANG)
-        if status != 0:
-            return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-    except (ChildProcessError, OSError):
-        pass
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -466,11 +235,13 @@ async def _post_result_until_accepted(
 def _mark_nudge_received(
     poll_event: asyncio.Event,
     heartbeat_event: asyncio.Event | None = None,
+    job_event: asyncio.Event | None = None,
 ) -> None:
     """Wake worker loops that should react immediately to a gateway nudge."""
     poll_event.set()
-    if heartbeat_event is not None:
-        heartbeat_event.set()
+    for event in (heartbeat_event, job_event):
+        if event is not None:
+            event.set()
 
 
 async def _run_nudge_listener(
@@ -479,6 +250,7 @@ async def _run_nudge_listener(
     poll_event: asyncio.Event,
     heartbeat_event: asyncio.Event | None = None,
     worker_token: str = "",
+    job_event: asyncio.Event | None = None,
 ) -> None:
     """Accept nudges and fixed, token-authenticated backend auth RPCs."""
     request_slots = asyncio.Semaphore(8)
@@ -516,7 +288,7 @@ async def _run_nudge_listener(
             is_nudge = method == "POST" and path == "/nudge"
             if is_nudge:
                 response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-                _mark_nudge_received(poll_event, heartbeat_event)
+                _mark_nudge_received(poll_event, heartbeat_event, job_event)
                 logger.debug("event=nudge_received")
             elif path.startswith(("/claude-auth/", "/backend-auth/")):
                 from src.worker.claude_auth import BackendAuthError, backend_auth_session
@@ -1561,9 +1333,6 @@ class WorkerAgent:
             0  # semaphore-acquired count; differs from len(_active) which includes queued tasks
         )
         self._inflight_sessions: set = set()  # session_ids with a claimed, executing turn task
-        self._job_procs: dict[
-            str, subprocess.Popen
-        ] = {}  # job_id → Popen (kept alive for exit-code retrieval)
         self._canary = (os.getenv("WORKER_CANARY") or "").lower() in {"1", "true", "yes"}
         self._incarnation_id = uuid.uuid4().hex
         self._model_capabilities = _discover_node_models(self.cfg.backends, self._backends)
@@ -1612,6 +1381,12 @@ class WorkerAgent:
         # Separate small bounded capacity for control cancellation (design §7);
         # already provided by `_codex_control_semaphore` — referenced by the
         # shutdown-release guard below.
+        self._jobs = JobSupervisor(
+            self._http,
+            self.cfg.node_id,
+            Path(self._carrier_state_dir()),
+            default_cwd=self.cfg.projects_root,
+        )
         self._setup_activity_forwarding()
         self._setup_proactive_delivery()
         try:
@@ -3427,336 +3202,6 @@ class WorkerAgent:
                     task.cancel()
 
     # ------------------------------------------------------------------
-    # Job watcher loop (T3 — Watched Jobs)
-    # ------------------------------------------------------------------
-
-    async def _job_watcher_loop(self) -> None:
-        """Monitor running jobs for this node: spawn new ones, check PIDs,
-        report completions, reconcile after restart."""
-        try:
-            while not self._shutdown.is_set():
-                try:
-                    running = (
-                        await asyncio.to_thread(
-                            self._http.get,
-                            "/jobs",
-                            {"node_id": self.cfg.node_id, "status": "running", "limit": "50"},
-                        )
-                        or []
-                    )
-                except Exception as e:
-                    logger.debug("event=job_watcher_fetch_failed err=%s", e)
-                    running = []
-
-                for job in running:
-                    job_id = job.get("id", "")
-                    pid = job.get("pid")
-                    command = job.get("command")
-
-                    if pid is None and command:
-                        stored_proc = self._job_procs.get(job_id)
-                        if stored_proc is not None and stored_proc.poll() is None:
-                            # Spawn succeeded earlier but start receipt was ambiguous.
-                            # Reconcile by reporting start instead of spawning again.
-                            identity = await asyncio.to_thread(_process_identity, stored_proc.pid)
-                            try:
-                                await asyncio.to_thread(
-                                    self._http.post,
-                                    f"/jobs/{job_id}/start",
-                                    {
-                                        "node_id": self.cfg.node_id,
-                                        "pid": stored_proc.pid,
-                                        "pgid": stored_proc.pid,
-                                        "log_path": job.get("log_path"),
-                                        "started_epoch": identity.get("started_epoch"),
-                                        "observed_command": identity.get("command"),
-                                    },
-                                )
-                            except (OSError, urllib.error.URLError, ValueError, RuntimeError) as e:
-                                logger.debug(
-                                    "event=job_start_reconcile_failed job_id=%s err=%s",
-                                    job_id,
-                                    e,
-                                )
-                        elif stored_proc is not None and stored_proc.poll() is not None:
-                            # Process exited before start was recorded; report completion.
-                            log_path = job.get("log_path")
-                            tail = _read_log_tail(log_path) if log_path else ""
-                            exit_code = stored_proc.poll()
-                            self._job_procs.pop(job_id, None)
-                            try:
-                                await asyncio.to_thread(
-                                    self._http.post,
-                                    f"/jobs/{job_id}/done",
-                                    {
-                                        "node_id": self.cfg.node_id,
-                                        "exit_code": exit_code if exit_code is not None else -1,
-                                        "tail": tail,
-                                    },
-                                )
-                            except (OSError, urllib.error.URLError, ValueError, RuntimeError) as e:
-                                logger.warning(
-                                    "event=job_done_post_failed job_id=%s err=%s", job_id, e
-                                )
-                        else:
-                            # Spawn the detached process
-                            await self._spawn_job_process(job)
-                    elif pid is not None:
-                        # Check if process still alive.
-                        # IMPORTANT (Windows): we retain the Popen handle in
-                        # self._job_procs, which keeps an OS handle open on the
-                        # process. A finished-but-handle-held process still answers
-                        # OpenProcess(), so _pid_alive() would report it alive
-                        # forever and the job would never complete. proc.poll() is
-                        # authoritative here: None while running, exit code once
-                        # exited. Only fall back to the OS probe when we have no
-                        # stored handle (e.g. after a worker restart).
-                        stored_proc = self._job_procs.get(job_id)
-                        if stored_proc is not None:
-                            alive = stored_proc.poll() is None
-                            if alive:
-                                identity = await asyncio.to_thread(_process_identity, int(pid))
-                                try:
-                                    await asyncio.to_thread(
-                                        self._http.post,
-                                        f"/jobs/{job_id}/probe",
-                                        {
-                                            "node_id": self.cfg.node_id,
-                                            "observed_command": identity.get("command"),
-                                            "observed_started_epoch": identity.get("started_epoch"),
-                                            "probe_error": identity.get("error", ""),
-                                        },
-                                    )
-                                except Exception as e:
-                                    logger.debug(
-                                        "event=job_probe_post_failed job_id=%s err=%s", job_id, e
-                                    )
-                        else:
-                            identity = await asyncio.to_thread(_process_identity, int(pid))
-                            mismatch = _job_identity_mismatch(job, identity)
-                            try:
-                                await asyncio.to_thread(
-                                    self._http.post,
-                                    f"/jobs/{job_id}/probe",
-                                    {
-                                        "node_id": self.cfg.node_id,
-                                        "observed_command": identity.get("command"),
-                                        "observed_started_epoch": identity.get("started_epoch"),
-                                        "probe_error": identity.get("error", ""),
-                                    },
-                                )
-                            except Exception as e:
-                                logger.debug(
-                                    "event=job_probe_post_failed job_id=%s err=%s", job_id, e
-                                )
-                            if mismatch:
-                                tail = (
-                                    _read_log_tail(job.get("log_path"))
-                                    if job.get("log_path")
-                                    else ""
-                                )
-                                detail = mismatch
-                                if tail:
-                                    detail = f"{detail}\n\nLast log lines:\n{tail}"
-                                try:
-                                    await asyncio.to_thread(
-                                        self._http.post,
-                                        f"/jobs/{job_id}/done",
-                                        {
-                                            "node_id": self.cfg.node_id,
-                                            "exit_code": -1,
-                                            "status": "lost",
-                                            "tail": detail,
-                                        },
-                                    )
-                                    logger.warning(
-                                        "event=job_lost job_id=%s pid=%s reason=%s",
-                                        job_id,
-                                        pid,
-                                        mismatch,
-                                    )
-                                except Exception as e:
-                                    logger.warning(
-                                        "event=job_lost_post_failed job_id=%s err=%s", job_id, e
-                                    )
-                                continue
-                            alive = bool(identity.get("alive"))
-                        if not alive:
-                            # Process exited — collect tail and exit code.
-                            # Prefer proc.poll() from the stored Popen object: on Windows
-                            # the OS handle stays open as long as Popen is alive, so this
-                            # reliably returns the real exit code even after the process ends.
-                            log_path = job.get("log_path")
-                            tail = _read_log_tail(log_path) if log_path else ""
-                            stored_proc = self._job_procs.pop(job_id, None)
-                            if stored_proc is not None:
-                                exit_code = stored_proc.poll()
-                            else:
-                                exit_code = await asyncio.to_thread(_collect_exit_code, pid)
-                            try:
-                                await asyncio.to_thread(
-                                    self._http.post,
-                                    f"/jobs/{job_id}/done",
-                                    {
-                                        "node_id": self.cfg.node_id,
-                                        "exit_code": exit_code if exit_code is not None else -1,
-                                        "tail": tail,
-                                    },
-                                )
-                                logger.info(
-                                    "event=job_completed job_id=%s exit_code=%s", job_id, exit_code
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    "event=job_done_post_failed job_id=%s err=%s", job_id, e
-                                )
-
-                try:
-                    await asyncio.wait_for(self._shutdown.wait(), timeout=10)
-                except TimeoutError:
-                    pass
-        except asyncio.CancelledError:
-            pass
-
-    def _spawn_job_process_sync(
-        self,
-        *,
-        command: str,
-        job_cwd: str | None,
-        log_path: str,
-    ) -> subprocess.Popen:
-        """Create the watched-job log and child process off the event loop.
-
-        The caller owns the returned Popen handle. The log file descriptor is
-        closed in this worker process after the child inherits it.
-        """
-        from src.core.process_utils import ensure_node_on_path
-
-        log_dir = Path(log_path).parent
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_fh = open(log_path, "w", encoding="utf-8")
-        try:
-            # Watched jobs accept shell command strings, including pipelines.
-            return subprocess.Popen(  # noqa: S602
-                command,
-                shell=True,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                cwd=job_cwd,
-                env=ensure_node_on_path(),
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | _NO_WINDOW)
-                if sys.platform == "win32"
-                else 0,
-            )
-        finally:
-            log_fh.close()
-
-    async def _spawn_job_process(self, job: dict[str, Any]) -> None:
-        """Spawn a detached process for a watched job."""
-        command = job.get("command", "")
-        job_id = job.get("id", "")
-        label = job.get("label", job_id)
-        if not command or not job_id:
-            return
-        if job_id in self._job_procs or job_id in getattr(self, "_spawning_jobs", set()):
-            return
-
-        spawning = getattr(self, "_spawning_jobs", None)
-        if spawning is None:
-            spawning = set()
-            self._spawning_jobs = spawning
-        spawning.add(job_id)
-
-        job_cwd = job.get("cwd") or self.cfg.projects_root or None
-        log_dir = Path(job_cwd) / ".ai" if job_cwd else Path.cwd() / ".ai"
-        log_path = str(log_dir / f"job_{job_id.replace('job_', '')}.log")
-        proc: subprocess.Popen | None = None
-        proc_holder: dict[str, subprocess.Popen] = {}
-        loop = asyncio.get_running_loop()
-        thread_state: dict[str, bool] = {"entered": False}
-
-        def _spawn_and_capture() -> subprocess.Popen:
-            thread_state["entered"] = True
-            try:
-                spawned = self._spawn_job_process_sync(
-                    command=command,
-                    job_cwd=job_cwd,
-                    log_path=log_path,
-                )
-                # Publish ownership before the awaiting coroutine observes
-                # completion/cancellation. The event loop is single-threaded,
-                # so this dict assignment is safe.
-                proc_holder["proc"] = spawned
-                self._job_procs[job_id] = spawned
-                return spawned
-            finally:
-                # Clear the guard only after creation settles, even when the
-                # awaiting coroutine was cancelled while this thread ran.
-                try:
-                    loop.call_soon_threadsafe(spawning.discard, job_id)
-                except RuntimeError:
-                    pass  # Loop closed during shutdown; no watcher tick follows.
-
-        try:
-            proc = await asyncio.to_thread(_spawn_and_capture)
-            pgid = proc.pid  # On Windows, process group = pid
-            if sys.platform != "win32":
-                try:
-                    pgid = os.getpgid(proc.pid)
-                except OSError:
-                    pgid = proc.pid
-            identity = await asyncio.to_thread(_process_identity, proc.pid)
-            await asyncio.to_thread(
-                self._http.post,
-                f"/jobs/{job_id}/start",
-                {
-                    "node_id": self.cfg.node_id,
-                    "pid": proc.pid,
-                    "pgid": pgid,
-                    "log_path": log_path,
-                    "started_epoch": identity.get("started_epoch"),
-                    "observed_command": identity.get("command"),
-                },
-            )
-            logger.info("event=job_spawned job_id=%s label=%s pid=%d", job_id, label, proc.pid)
-        except asyncio.CancelledError:
-            # Cancellation is ambiguous across thread boundaries. If the spawn
-            # thread published a handle (or still will), the watcher reconciles
-            # it without a duplicate spawn; the guard is cleared by that thread.
-            proc = proc_holder.get("proc") or self._job_procs.get(job_id)
-            if proc is None:
-                logger.warning("event=job_spawn_cancelled job_id=%s label=%s", job_id, label)
-            else:
-                logger.warning(
-                    "event=job_spawn_cancelled_after_start job_id=%s label=%s pid=%d",
-                    job_id,
-                    label,
-                    proc.pid,
-                )
-            raise
-        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as e:
-            logger.warning("event=job_spawn_failed job_id=%s label=%s err=%s", job_id, label, e)
-            proc = proc or proc_holder.get("proc") or self._job_procs.get(job_id)
-            if proc is not None:
-                # Process exists but we could not establish ownership/reporting.
-                # Keep the handle; avoid duplicate spawn.
-                return
-            try:
-                await asyncio.to_thread(
-                    self._http.post,
-                    f"/jobs/{job_id}/done",
-                    {"node_id": self.cfg.node_id, "exit_code": -1, "tail": f"Spawn failed: {e}"},
-                )
-            except (OSError, urllib.error.URLError, ValueError, RuntimeError):
-                pass
-        finally:
-            # If the thread never started (e.g. pool rejected), no callback
-            # will clear the guard; otherwise the thread owns that cleanup.
-            if not thread_state["entered"]:
-                spawning.discard(job_id)
-
-    # ------------------------------------------------------------------
     # Poll loop
     # ------------------------------------------------------------------
 
@@ -4340,6 +3785,7 @@ class WorkerAgent:
                 self._poll_now,
                 self._heartbeat_now,
                 self.cfg.worker_token,
+                self._jobs.wake,
             )
         )
         heartbeat = asyncio.create_task(self._heartbeat_loop())
@@ -4353,7 +3799,7 @@ class WorkerAgent:
             job_watcher = asyncio.create_task(self._shutdown.wait())
         else:
             poller = asyncio.create_task(self._poll_loop())
-            job_watcher = asyncio.create_task(self._job_watcher_loop())
+            job_watcher = asyncio.create_task(self._jobs.run(self._shutdown))
 
         try:
             await self._shutdown.wait()

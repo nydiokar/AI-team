@@ -160,6 +160,7 @@ def _worker(
     w._semaphore = asyncio.Semaphore(2)
     w._codex_control_semaphore = asyncio.Semaphore(1)
     w._heartbeat_now, w._poll_now, w._shutdown = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    w._jobs = agent_mod.JobSupervisor(http, NODE, tmp_path / "jobs")
     w._backends, w._telemetry_sink, w._canary = {"claude": _ManagedCapableBackend()}, None, True
     w._model_capabilities = {}
     kw = {} if max_retained is None else {"max_retained_bytes": max_retained}
