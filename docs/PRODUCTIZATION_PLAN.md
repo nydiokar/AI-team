@@ -109,7 +109,7 @@ One version number covers four artifacts, published together from a tag:
 
 **Host layout.** Releases live in versioned directories with a `current` link. Configuration (mode 0600) and data live outside them, so updates and uninstalls never touch either by accident.
 
-**Worker service.** Use a systemd user unit, which removes the PM2 dependency for new installs. Existing PM2 workers are unaffected. The unit must use `KillMode=process`: watched jobs detach into a new session but stay in the service's cgroup, so systemd's default would kill them on every restart.
+**Worker service.** Use a systemd user unit, which removes the PM2 dependency for new installs. Existing PM2 workers are unaffected. The unit must use `KillMode=process`: watched jobs detach into a new session but stay in the service's cgroup, so systemd's default would kill them on every restart. Two facts measured on a clean Ubuntu 24.04 VM: the unit must set `PATH`, because the user manager's `PATH` lacks `~/.local/bin`, where Claude Code's installer puts `claude`; and setup must enable linger, or the unit does not start at boot before login.
 
 **CLI.** A `cli/` package with Clack as its only runtime dependency. Every prompt has an equivalent flag so CI can run it unattended. It orchestrates Docker, systemd and the existing API. Configuration rules stay in Python so there is one authority.
 

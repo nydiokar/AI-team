@@ -134,6 +134,17 @@ jobs:
           -v "$GITHUB_WORKSPACE:/workspace"
           ai-team-python-tests --tb=short -n 2 --durations=15 -rs
 
+      - name: Build the publishable controller image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: release-controller
+          load: true
+          tags: ai-team-release-check
+          cache-from: type=gha,scope=python-tests
+      - name: Verify it starts and holds no bundled Claude binary
+        run: python3 tests/fixtures/release_image_smoke.py ai-team-release-check
+
       - name: Build worker image with the same Python stack
         uses: docker/build-push-action@v7
         with:

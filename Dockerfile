@@ -19,7 +19,7 @@ RUN pnpm build
 # source edits reuse the dependency layer.
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv-bin
 
-FROM ${PYTHON_IMAGE} AS runtime
+FROM ${PYTHON_IMAGE} AS python-base
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \
@@ -35,6 +35,8 @@ RUN apt-get update \
     && useradd --uid 10001 --gid ai-team --home-dir /app --shell /usr/sbin/nologin ai-team \
     && mkdir -p state logs tasks results summaries \
     && chown ai-team:ai-team /app state logs tasks results summaries
+
+FROM python-base AS runtime
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-default-groups
@@ -55,11 +57,23 @@ ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
 CMD ["python", "main.py"]
 
-# The controller owns Telegram. Web Push and the dispatch Parquet projection are
-# required runtime dependencies and are present in both controller and worker images.
+# The controller owns Telegram. Web Push is a required runtime dependency and is
+# present in both controller and worker images.
 FROM runtime AS controller
 RUN --mount=type=cache,id=ai-team-uv,target=/root/.cache/uv \
     uv sync --locked --no-default-groups --extra telegram --no-editable
+
+# The controller image that may be published. claude-agent-sdk bundles a Claude Code
+# binary under Anthropic's terms, and the controller never runs it. It is left out of
+# the copy, not deleted later: a deleted file still ships in the earlier layer.
+FROM python-base AS release-controller
+COPY --from=controller --exclude=**/claude_agent_sdk/_bundled /opt/venv /opt/venv
+COPY --from=controller --chown=ai-team:ai-team /app /app
+COPY --from=controller /usr/local/bin/docker-entrypoint /usr/local/bin/docker-entrypoint
+ARG AI_TEAM_GIT_SHA=unknown
+ENV AI_TEAM_GIT_SHA=${AI_TEAM_GIT_SHA}
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
+CMD ["python", "main.py"]
 
 # Optional verification image. Run with a checkout mounted at /workspace and
 # --network none: loopback integration works without access to paid APIs or hosts.
