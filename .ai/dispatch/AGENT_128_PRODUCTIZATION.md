@@ -25,16 +25,17 @@ updated_at: "2026-12-28T12:57:54.984215+00:00"
 | Part | State |
 |---|---|
 | WP0, WP1, WP2 | Done and accepted in the VM, with stand-in AI replies |
-| WP3 setup command | Published in `v1.0.0-rc.3` (`e1b75e5d`). Setup and reboot pass in the VM, the rest of the test is running |
-| WP4 update and uninstall | Written, in `rc.3`. The update test needs `rc.4` as its target |
+| WP3 setup command | `v1.0.0-rc.3` (`e1b75e5d`) passed all eight VM items, with stand-in AI replies. Its smaller gaps are fixed in `rc.4` |
+| WP4 update and uninstall | Uninstall passed with `rc.3`. `v1.0.0-rc.4` (`d6c25dda`) is published, and its update and rollback test was requested on 2026-12-28 |
 | Real Claude and Codex | **Not tested by anyone.** The checklist and its result live in [#419](https://github.com/nydiokar/AI-team/issues/419) |
 | WP5 other machines, WP6 public docs | Not started |
 
 **Read [#419](https://github.com/nydiokar/AI-team/issues/419) before doing anything here.** A ticked box is accepted by a person and is not
 repeated. A comment about a failure is the next work. Without either, it is not tested.
 
-**Next for an agent, in this order:** act on the validator's `rc.3` report and on failures in #419; publish `rc.4`, which also
-carries the summary work below; have `update` and its rollback tested from `rc.3` to `rc.4`; then WP6 for one machine.
+**Next for an agent, in this order:** act on failures in #419 and on the validator's `rc.4` report (task `task_faacdd2e`,
+session `bcf2220acdba`: update, rollback, restart summary, and the fixes for the `rc.3` gaps). If `rc.4` passes, move
+`docs/QUICK_START.md` and #419 from `rc.3` to `rc.4`. Then WP6 for one machine.
 
 **Operator decision, 2026-12-28 (closes the A98 question for this release):** after a worker restart an agent gets a
 **summary**, not a full resume of its conversation. Better compaction is out of scope. Built for `rc.4`: the summary is no
@@ -132,9 +133,12 @@ Filled in as each item is accepted.
   refuses to run a package from a URL, so the guide now downloads it first; that form was run on kanebra up to its refusal of arm64.
   **VM, first two items: PASS.** Interactive setup took 63 s including the image and a first task (stub inference), and sessions
   answered after a reboot with nobody logged in. Snapshot `rc3-installed`. Found: a Claude key that exists only in the shell passes
-  the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`. The other items are still running.
+  the checks, but the worker cannot see it, and `doctor` reported no problem. Fixed for `rc.4`.
+  Final verdict: all eight items pass. Smaller gaps, fixed in PR #421: Ctrl+C reported success and left the download running;
+  the link with the token was printed without a terminal; several refusals and `doctor` fixes did not say what to do.
+- **`v1.0.0-rc.4`, `d6c25dda`, 2026-12-28:** published, checksums match. Not yet tested in the VM.
 - **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
-  failed start that restores the old version and its data. Nothing of it has run on a real machine yet. Known limit for WP5:
+  failed start that restores the old version and its data. Later the same day setup and uninstall passed in the VM (`rc.3`); `update` had not run there yet. Known limit for WP5:
   an update expects every connected worker to run the new version, so it fits a standalone install only.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
