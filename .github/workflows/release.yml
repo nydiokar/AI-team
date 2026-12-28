@@ -75,6 +75,17 @@ jobs:
           uv run --no-sync python scripts/release/build_release.py
           --tag "$GITHUB_REF_NAME" --image "$PINNED_IMAGE"
           --web-licenses "$RUNNER_TEMP/web-licenses.json" --out dist
+      - name: Package the installer with the manifest of this release
+        run: |
+          pnpm --dir cli install --frozen-lockfile
+          pnpm --dir cli build
+          cp dist/manifest.json cli/
+          cd cli
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm pack --pack-destination ../dist
+          cd ../dist
+          sha256sum ai-team-cli-*.tgz >> SHA256SUMS
+          test "$(npx --yes "./ai-team-cli-$VERSION.tgz" --version)" = "$VERSION"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

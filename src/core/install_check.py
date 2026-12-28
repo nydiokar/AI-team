@@ -508,7 +508,9 @@ def run_checks(
         task_server = _probe_health(http, "task_server.health", "task server", server, fix)
         checks.append(task_server)
         if role != "worker" and "fail" in {health.status, task_server.status}:
-            checks += docker()
+            # Before the services, whose own fixes need a working Docker.
+            position = checks.index(health)
+            checks[position:position] = docker()
         if task_server.status == "ok":
             checks.append(_probe_worker_token(http, server, env))
         else:

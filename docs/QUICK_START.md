@@ -27,6 +27,29 @@ that this prints nothing:
 docker compose ls --all --quiet | grep -x ai-team
 ```
 
+## Install with the setup command
+
+On x86_64 with Node.js 22.18 or newer, one command does all the steps below:
+
+```bash
+npx --yes https://github.com/nydiokar/AI-team/releases/download/v1.0.0-rc.3/ai-team-cli-1.0.0-rc.3.tgz setup
+```
+
+It checks this machine first and lists anything that is missing. It then asks for your projects
+folder and for permission to run agents without prompts, installs and starts everything, and prints
+the link to the web UI. At the end it offers to run one small task with your agent account.
+
+Everything is stored in `~/.ai-team`. Run the same command again to continue after an interruption.
+Replace `setup` with `doctor` to find the cause of a problem, or with `verify` to repeat the small task.
+
+To update, run the command of the newer release with `update`. It waits until no session is working,
+backs up your data, and returns to the old version if the new one does not start. `uninstall` removes
+the software and keeps your settings, data and backups. These two work only for an install made with
+this command.
+
+The rest of this page does the same by hand. Skip to [step 7](#7-open-the-web-ui-and-run-a-session)
+if you used the command.
+
 ## 1. Get AI-Team
 
 Choose one. A [release](https://github.com/nydiokar/AI-team/releases) is faster, because its image is
@@ -35,7 +58,7 @@ already built. It supports x86_64 only.
 **Release.** Download it, check it and unpack it:
 
 ```bash
-VERSION=1.0.0-rc.2
+VERSION=1.0.0-rc.3
 URL=https://github.com/nydiokar/AI-team/releases/download/v$VERSION
 curl -fL --remote-name-all "$URL/ai-team-$VERSION.tar.gz" "$URL/manifest.json" "$URL/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -175,6 +198,18 @@ Then:
 4. Send a second message. The conversation continues in the same session.
 
 An idle worker can take up to 30 seconds to pick up a message.
+
+## Optional: long background jobs
+
+Agents can start a long command, end their turn, and continue when it finishes. This adds the tool
+to the settings of Claude Code, and of OpenCode and Codex:
+
+```bash
+.venv/bin/python scripts/setup_mcp.py
+systemctl --user restart ai-team-worker
+```
+
+Run it in the install folder, which is `~/.ai-team/current` if you used the setup command.
 
 ## If something looks wrong
 

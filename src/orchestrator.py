@@ -8439,7 +8439,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     # restart path is proven stable with the simpler approach.
 
     _RESTART_CTX_TURN_LIMIT: int = 3  # max turn pairs to include
-    _RESTART_CTX_PER_TURN_CHARS: int = 1_500  # truncate each assistant reply here
+    _RESTART_CTX_PER_TURN_CHARS: int = 1_500  # truncate each prompt and each reply here
     _RESTART_CTX_TOTAL_CHARS: int = 4_000  # hard cap on the entire block
     _RESTART_CTX_MAX_AGE_HOURS: int = 24  # skip if most-recent turn is older
 
@@ -8519,20 +8519,24 @@ class TaskOrchestrator(ITaskOrchestrator):
                 "",
             ]
             total_chars = 0
-            turns_included = 0
-            for turn in turns:
-                prompt_text = (turn.get("prompt") or "").strip()
-                reply_text = (turn.get("reply_text") or "").strip()
-                if len(reply_text) > self._RESTART_CTX_PER_TURN_CHARS:
-                    reply_text = reply_text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
-                block = f"User:\n{self._defuse_fence(prompt_text)}\n\nAssistant:\n{self._defuse_fence(reply_text)}"
+            blocks: list[str] = []
+            # Newest first, so the cap drops the oldest turns.
+            for turn in reversed(turns):
+                texts: list[str] = []
+                for text in (turn.get("prompt") or "", turn.get("reply_text") or ""):
+                    text = text.strip()
+                    if len(text) > self._RESTART_CTX_PER_TURN_CHARS:
+                        text = text[: self._RESTART_CTX_PER_TURN_CHARS] + "\n… [truncated]"
+                    texts.append(self._defuse_fence(text))
+                block = f"User:\n{texts[0]}\n\nAssistant:\n{texts[1]}"
                 if total_chars + len(block) > self._RESTART_CTX_TOTAL_CHARS:
                     lines.append("… [earlier turns omitted — total context cap reached]")
                     break
-                lines.append(block)
-                lines.append("---")
+                blocks.append(block)
                 total_chars += len(block)
-                turns_included += 1
+            turns_included = len(blocks)
+            for block in reversed(blocks):
+                lines += [block, "---"]
 
             lines.append("</prior_context>")
             ctx_block = "\n".join(lines)

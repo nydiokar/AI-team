@@ -98,6 +98,18 @@ Filled in as each item is accepted.
   also worked. Found, and addressed for `v1.0.0-rc.2`: the archive had no way to keep the worker running, a user without `sudo` or
   Docker access got no usable advice, and a release worker did not report its build. #413 stays open and blocks
   the full public release.
+- **WP2 pre-release `v1.0.0-rc.2`, `96f44929`, 2026-12-28:** published with the worker service, install without `sudo`
+  and release identity. Files, checksums, `release.json` and image identity verified without a login. **VM verdict: PASS**
+  for install (healthy 45 s, first reply 58 s), worker service, users without `sudo` or Docker access, and release identity;
+  stub inference. The worker is back 14.7 s after a reboot with nobody logged in, and 10 s after SIGKILL.
+  **Conversation after a worker restart: PARTIAL.** The agent gets a recap of at most three turns instead of its conversation, so
+  earlier "context kept" results in this packet mean "recent turns kept". Whether to resume the native session is reserved
+  for the owner by A98 and is open, see #413. Fixed for `rc.3`: the recap dropped the newest turns first, the containers never
+  stopped cleanly, the jobs tool was not found, a changed service was not announced, and doctor's order.
+  Left open: an interrupted turn shows raw `recovery_resolved` text as its result (low).
+- **WP3 setup command and WP4 update and uninstall, 2026-12-28:** `cli/`, tested against stand-ins only, including a
+  failed start that restores the old version and its data. Nothing of it has run on a real machine yet. Known limit for WP5:
+  an update expects every connected worker to run the new version, so it fits a standalone install only.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.

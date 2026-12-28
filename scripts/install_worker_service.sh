@@ -34,7 +34,8 @@ StartLimitIntervalSec=0
 WorkingDirectory=$root_escaped
 ExecStart=\"${root_escaped//\$/\$\$}/.venv/bin/python\" worker_main.py
 # The agents and the tools they run are found through the PATH of the installing shell.
-Environment=\"PATH=${PATH//%/%%}\"
+# The install's own commands come last, so its Python never replaces the user's.
+Environment=\"PATH=${PATH//%/%%}:$root_escaped/.venv/bin\"
 Restart=always
 RestartSec=10
 # Jobs started by an agent outlive the worker. It closes its own agents on stop.
@@ -61,6 +62,10 @@ if ! systemctl --user --quiet is-active "$name" &&
   stop "A worker is already running. Stop it first, for example with Ctrl+C in its terminal."
 fi
 
+changed=no
+if systemctl --user --quiet is-active "$name" && [ "$content" != "$(cat "$unit")" ]; then
+  changed=yes
+fi
 mkdir -p "$(dirname "$unit")"
 printf '%s\n' "$content" >"$unit"
 systemctl --user daemon-reload
@@ -79,4 +84,8 @@ if [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" !
 sudo loginctl enable-linger $(id -un)"
 fi
 echo "The worker is running, and starts again after a reboot."
+if [ "$changed" = yes ]; then
+  echo "Its service settings changed. They apply after: systemctl --user restart ${name%.service}"
+  echo "That interrupts working sessions."
+fi
 echo "Log: journalctl --user -u ${name%.service} -f"
