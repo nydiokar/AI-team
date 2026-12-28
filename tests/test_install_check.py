@@ -118,12 +118,17 @@ def checks_against(
     down: tuple[int, ...] = (),
     nodes_status: int = 200,
     return_status: int = 200,
+    worker_token_status: int = 200,
+    error: type[httpx.TransportError] = httpx.ConnectError,
 ) -> dict[str, Check]:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.port in down:
-            raise httpx.ConnectError("refused", request=request)
+            raise error("no answer", request=request)
         if request.url.path == "/health":
             return httpx.Response(200, json={"status": "ok"})
+        if request.url.port == 9002:
+            assert request.headers["Authorization"] == f"Bearer {WORKER_SECRET}"
+            return httpx.Response(worker_token_status, json=[])
         assert request.headers["Authorization"] == f"Bearer {DASHBOARD_SECRET}"
         if request.url.path == "/api/nodes":
             return httpx.Response(nodes_status, json={"nodes": nodes})
@@ -141,6 +146,7 @@ def test_working_install_passes() -> None:
         "config",
         "gateway.health",
         "task_server.health",
+        "task_server.auth",
         "api.auth",
         "worker.online",
     ]
@@ -154,6 +160,27 @@ def test_live_failures_are_separated() -> None:
     assert checks_against([node(live=False)])["worker.online"].status == "fail"
     assert checks_against([node(managed_backends="[]")])["worker.online"].status == "fail"
     assert checks_against([node("other")])["worker.online"].status == "fail"
+
+
+def test_checks_behind_a_failure_are_skipped_not_blamed() -> None:
+    # A stopped task server makes every worker look stopped.
+    found = checks_against([], down=(9002,))
+    assert found["worker.online"].status == found["task_server.auth"].status == "skip"
+    found = checks_against([node()], down=(9003,), error=httpx.ReadTimeout)
+    assert found["gateway.health"].status == "fail"
+    assert found["api.auth"].status == found["worker.online"].status == "skip"
+    found = checks_against([node()], nodes_status=401)
+    assert found["worker.online"].status == "skip"
+    # `restart` does not reload .env, so the fix must name the command that does.
+    assert "docker compose up -d" in found["api.auth"].fix
+
+
+def test_wrong_worker_token_and_heartbeat_age_are_shown() -> None:
+    assert checks_against([node()], worker_token_status=401)["task_server.auth"].status == "fail"
+    assert (
+        "last heard 41 s ago"
+        in checks_against([node(heartbeat_age_sec=41.2)])["worker.online"].message
+    )
 
 
 def test_blocked_return_path_is_a_warning() -> None:

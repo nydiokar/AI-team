@@ -86,6 +86,9 @@ Filled in as each item is accepted.
   before a crashed worker re-registers ([#413](https://github.com/nydiokar/AI-team/issues/413), older than this job), and node
   `status` can stay `online` without a worker (the guide now checks `live`). Retest at `b261a4b2` requested.
 
+- **WP1 doctor, `688b2d54`, 2026-12-28:** found every one of six deliberate breaks, leaked no token in 45 output files and
+  answered within 2.4 s. The validator reported six wording and accuracy findings, including a fix text that did not
+  work and a line that suggested agents ask for permission. All six are changed on the combined branch and need a retest.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.

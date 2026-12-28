@@ -15,15 +15,20 @@ import httpx
 from pydantic import BaseModel
 
 Role = Literal["standalone", "controller", "worker"]
-Status = Literal["ok", "warn", "fail"]
+Status = Literal["ok", "warn", "fail", "skip"]
 Env = Mapping[str, str]
 
 _TIMEOUT_SEC = 5
+_RELOAD = (
+    "Run `docker compose up -d` in the folder that holds .env. "
+    "`docker compose restart` keeps the old values."
+)
 _PLACEHOLDER = re.compile(r"replace|change|your|generate", re.IGNORECASE)
 _LOGIN_COMMANDS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "auth", "status"),
     "codex": ("codex", "login", "status"),
 }
+_LOGIN_HELP = {"claude": "claude auth login", "codex": "codex login"}
 _WORKER_REQUIRED = (
     "WORKER_NODE_ID",
     "WORKER_TOKEN",
@@ -126,6 +131,10 @@ def _fail(check_id: str, message: str, fix: str) -> Check:
 
 def _warn(check_id: str, message: str, fix: str) -> Check:
     return Check(id=check_id, status="warn", message=message, fix=fix)
+
+
+def _skip(check_id: str, reason: str) -> Check:
+    return Check(id=check_id, status="skip", message=f"Not checked, because {reason}.")
 
 
 def controller_env(env: Env) -> dict[str, str]:
@@ -314,7 +323,7 @@ def _probe_nodes(
     client: httpx.Client, gateway: str, env: Env
 ) -> tuple[Check, list[dict[str, object]]]:
     token = _get(env, "DASHBOARD_TOKEN") or _get(env, "WORKER_TOKEN")
-    fix = "Restart the gateway after changing .env, and check that it reads the same file."
+    fix = _RELOAD
     try:
         response = client.get(f"{gateway}/api/nodes", headers={"Authorization": f"Bearer {token}"})
         if response.status_code != 200:
@@ -326,12 +335,33 @@ def _probe_nodes(
     return Check(id="api.auth", status="ok", message="The gateway accepts the token."), nodes
 
 
+def _probe_worker_token(client: httpx.Client, server: str, env: Env) -> Check:
+    try:
+        response = client.get(
+            f"{server}/nodes", headers={"Authorization": f"Bearer {_get(env, 'WORKER_TOKEN')}"}
+        )
+        accepted = response.status_code == 200
+    except (httpx.HTTPError, httpx.InvalidURL):
+        accepted = False
+    if accepted:
+        message = "The task server accepts the worker token."
+        return Check(id="task_server.auth", status="ok", message=message)
+    return _fail(
+        "task_server.auth",
+        "The task server does not accept this WORKER_TOKEN.",
+        f"Use the same WORKER_TOKEN on the controller and every worker. On the controller: {_RELOAD}",
+    )
+
+
+def _last_heard(node: dict[str, object]) -> str:
+    age = node.get("heartbeat_age_sec")
+    heard = f", last heard {round(age)} s ago" if isinstance(age, int | float) else ""
+    return f"{node.get('node_id')}{heard}"
+
+
 def _check_workers(nodes: list[dict[str, object]], env: Env) -> Check:
-    usable = [
-        str(node.get("node_id"))
-        for node in nodes
-        if node.get("live") and _list(node.get("managed_backends"))
-    ]
+    connected = [node for node in nodes if node.get("live") and _list(node.get("managed_backends"))]
+    usable = [str(node.get("node_id")) for node in connected]
     fix = (
         "Start the worker and read its log. It needs an agent CLI from WORKER_BACKENDS on its PATH."
     )
@@ -342,7 +372,10 @@ def _check_workers(nodes: list[dict[str, object]], env: Env) -> Check:
         return _fail(
             "worker.online", f"Worker '{carrier}' is not connected or has no usable agent.", fix
         )
-    return Check(id="worker.online", status="ok", message=f"Connected: {', '.join(usable)}.")
+    # A stopped worker still counts as connected until its heartbeat expires.
+    heard = "; ".join(_last_heard(node) for node in connected)
+    message = f"Connected: {heard}. A worker that stops is noticed after about 90 s."
+    return Check(id="worker.online", status="ok", message=message)
 
 
 def _check_logins(env: Env) -> list[Check]:
@@ -366,12 +399,17 @@ def _check_logins(env: Env) -> list[Check]:
             logged_in = False
         # Its output can name the account, so only the exit code is used.
         checks.append(
-            Check(id=check_id, status="ok", message=f"{command[0]} is logged in.")
+            Check(
+                id=check_id,
+                status="ok",
+                message=f"{command[0]} reports a login in this shell. No request was sent to test it.",
+            )
             if logged_in
             else _fail(
                 check_id,
-                f"{command[0]} is not logged in for this user.",
-                f"Log in with the {command[0]} command as the user that runs the worker.",
+                f"{command[0]} reports no login in this shell.",
+                f"Run `{_LOGIN_HELP[command[0]]}` as the user that runs the worker. "
+                "If the worker gets a key from its own environment, run doctor with the same one.",
             )
         )
     return checks
@@ -438,12 +476,25 @@ def run_checks(
             if role == "worker"
             else "Start it with `docker compose up -d`. Without Compose, run server_main.py."
         )
-        checks.append(_probe_health(http, "task_server.health", "task server", server, fix))
+        task_server = _probe_health(http, "task_server.health", "task server", server, fix)
+        checks.append(task_server)
+        if task_server.status == "ok":
+            checks.append(_probe_worker_token(http, server, env))
+        else:
+            checks.append(_skip("task_server.auth", "the task server does not answer"))
         if role != "worker" and health.status == "ok":
             auth, nodes = _probe_nodes(http, gateway, env)
             checks.append(auth)
-            if auth.status == "ok":
+            if auth.status != "ok":
+                checks.append(_skip("worker.online", "the gateway refused the request"))
+            elif task_server.status != "ok":
+                # Workers report to the task server, so they look stopped without it.
+                checks.append(_skip("worker.online", "the task server does not answer"))
+            else:
                 checks.append(_check_workers(nodes, env))
+        elif role != "worker":
+            for check_id in ("api.auth", "worker.online"):
+                checks.append(_skip(check_id, "the gateway does not answer"))
         if role != "controller":
             checks += logins(env)
         if nodes:

@@ -915,7 +915,8 @@ def _doctor():
     print(f"  Log level        : {config.system.log_level}")
     print(f"  CLAUDE timeout (s): {config.claude.timeout}")
     print(f"  CLAUDE max_turns  : {config.claude.max_turns} (0=unlimited/CLI default)")
-    print(f"  Skip permissions  : {config.claude.skip_permissions}")
+    asks = config.claude.driver_type == "print_resume" and not config.claude.skip_permissions
+    print(f"  Permission prompts: {'on' if asks else 'off, agents act without asking'}")
     try:
         print(f"  Guarded write    : {getattr(config.system, 'guarded_write', False)}")
     except Exception:
@@ -978,7 +979,7 @@ def _doctor():
         print(f"  Version check failed: {e}")
     try:
         r2 = _run([exe, "auth", "status"], capture_output=True, text=True, timeout=5)
-        print(f"  auth status rc={r2.returncode} out={(r2.stdout or r2.stderr).strip()[:120]}")
+        print(f"  auth status rc={r2.returncode} (0 means logged in)")
     except Exception as e:
         print(f"  Auth check failed: {e}")
 
