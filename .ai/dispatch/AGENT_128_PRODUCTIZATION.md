@@ -98,6 +98,10 @@ Filled in as each item is accepted.
   also worked. Found, and addressed for `v1.0.0-rc.2`: the archive had no way to keep the worker running, a user without `sudo` or
   Docker access got no usable advice, and a release worker did not report its build. #413 stays open and blocks
   the full public release.
+- **WP2 pre-release `v1.0.0-rc.2`, `96f44929`, 2026-12-28:** published with the worker service, install without `sudo`
+  and release identity. Files, checksums, `release.json` and image identity verified without a login. VM test requested; the
+  first request ended at the validator's usage limit and was sent again.
+- **WP3 setup command, 2026-12-28:** `cli/`, tested against stand-ins only. It has not run on a real machine yet.
 - **WP2 image, arm64 build on kanebra, 2026-12-28:** 357 MB unpacked and 126 MB with gzip, against 983 MB unpacked for
   the current image. No layer holds the bundled Claude binary, and the gateway answers `/health`. The same check
   fails on the current image, as it should. x86_64 is covered by CI. Not yet published or installed in the VM.

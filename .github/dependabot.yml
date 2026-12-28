@@ -49,6 +49,24 @@ updates:
           - patch
 
   - package-ecosystem: npm
+    directory: /cli
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Vilnius
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 8
+    groups:
+      cli-patch-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
     directory: /deploy/agent-runtimes
     schedule:
       interval: weekly

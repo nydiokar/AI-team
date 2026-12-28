@@ -1,0 +1,30 @@
+{
+  "name": "ai-team-cli",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Installs AI-Team on one Linux machine and checks that it works.",
+  "license": "MIT",
+  "bin": {
+    "ai-team": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "manifest.json"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'test/*.test.ts'"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}

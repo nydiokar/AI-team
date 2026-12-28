@@ -1,0 +1,122 @@
+// The install steps. Each one can run again after an interruption.
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, readlinkSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { compose, must, SetupError, type Layout } from './host.ts'
+import type { Agent } from './preflight.ts'
+
+export interface Manifest {
+  version: string
+  git_sha: string
+  schema_version: number
+  image: string
+  archive: string
+  archive_sha256: string
+}
+
+const DOWNLOADS = 'https://github.com/nydiokar/AI-team/releases/download'
+const NODE_ID = 'local'
+// The worker writes these next to its code. Links keep them when the release changes.
+const WORKER_FOLDERS = ['state', 'logs', 'tasks', 'results', 'summaries']
+
+/** The published package carries the manifest of its own release. `folder` replaces it. */
+export function readManifest(folder?: string): Manifest {
+  const path = folder ? join(folder, 'manifest.json') : new URL('../manifest.json', import.meta.url)
+  if (!existsSync(path)) throw new SetupError('This copy of the installer names no release. Use --from <folder>.')
+  const manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest
+  if (!/^[\w.-]+$/.test(manifest.version) || basename(manifest.archive) !== manifest.archive) {
+    throw new SetupError('The release manifest is not valid.')
+  }
+  return manifest
+}
+
+export function installedVersion(at: Layout): string | undefined {
+  return existsSync(at.current) ? basename(readlinkSync(at.current)) : undefined
+}
+
+export async function unpack(at: Layout, manifest: Manifest, folder?: string): Promise<void> {
+  const target = join(at.releases, manifest.version)
+  if (existsSync(target)) return
+  let archive: Buffer
+  if (folder) {
+    archive = await readFile(join(folder, manifest.archive))
+  } else {
+    const response = await fetch(`${DOWNLOADS}/v${manifest.version}/${manifest.archive}`)
+    if (!response.ok) throw new SetupError(`The download failed with status ${response.status}.`)
+    archive = Buffer.from(await response.arrayBuffer())
+  }
+  if (createHash('sha256').update(archive).digest('hex') !== manifest.archive_sha256) {
+    throw new SetupError('The downloaded archive does not match its checksum. Nothing was installed.')
+  }
+  await mkdir(at.releases, { recursive: true, mode: 0o700 })
+  const draft = await mkdtemp(join(at.releases, '.new-'))
+  try {
+    await writeFile(join(draft, manifest.archive), archive)
+    await must('Unpacking', 'tar', ['-xzf', join(draft, manifest.archive), '-C', draft])
+    // Renamed last, so a release folder is always complete.
+    await rename(join(draft, manifest.archive.replace(/\.tar\.gz$/, '')), target)
+  } finally {
+    await rm(draft, { recursive: true })
+  }
+}
+
+export async function syncPackages(at: Layout, manifest: Manifest): Promise<void> {
+  const release = join(at.releases, manifest.version)
+  await must('Installing the worker packages', 'uv', ['sync', '--locked', '--no-default-groups'], release)
+}
+
+export async function configure(
+  at: Layout,
+  manifest: Manifest,
+  answers: { projects: string; agents: Agent[] },
+): Promise<void> {
+  const release = join(at.releases, manifest.version)
+  if (!existsSync(at.config)) {
+    await mkdir(join(at.config, '..'), { recursive: true, mode: 0o700 })
+    await must('Writing the configuration', join(release, '.venv/bin/python'), [
+      join(release, 'scripts/write_install_config.py'),
+      '--role=standalone',
+      `--out=${at.config}`,
+      `DOCKER_DATA_ROOT=${at.data}`,
+      `AI_TEAM_IMAGE=${manifest.image}`,
+      `WORKER_NODE_ID=${NODE_ID}`,
+      `WORKER_BACKENDS=${answers.agents.join(',')}`,
+      `WORKER_PROJECTS_ROOT=${answers.projects}`,
+      `CLAUDE_BASE_CWD=${answers.projects}`,
+      `CLAUDE_ALLOWED_ROOT=${answers.projects}`,
+    ])
+  }
+  await must('Creating the data folders', join(release, 'scripts/prepare_docker_data_dirs.sh'), [at.data, NODE_ID])
+  await link(at.config, join(release, '.env'))
+  for (const name of WORKER_FOLDERS) await link(join(at.data, 'workers', NODE_ID, name), join(release, name))
+  await link(release, at.current)
+}
+
+async function link(target: string, path: string): Promise<void> {
+  const draft = `${path}.${process.pid}.new`
+  await symlink(target, draft)
+  await rename(draft, path)
+}
+
+/** A project to try the first task in. It must exist before the worker looks for projects. */
+export async function createSampleProject(projects: string): Promise<string> {
+  const project = join(projects, 'ai-team-hello')
+  if (!existsSync(join(project, '.git'))) {
+    await mkdir(project, { recursive: true })
+    await must('Creating the sample project', 'git', ['init', '--quiet', '--initial-branch=main', project])
+  }
+  return project
+}
+
+export async function startServices(at: Layout): Promise<void> {
+  await must('Starting the services', 'docker', compose(at, 'up', '-d', '--no-build', '--wait'))
+}
+
+export async function pullImage(at: Layout): Promise<void> {
+  await must('Downloading the image', 'docker', compose(at, 'pull', '--quiet'))
+}
+
+export async function startWorker(at: Layout): Promise<void> {
+  await must('Starting the worker', join(at.current, 'scripts/install_worker_service.sh'), [])
+}

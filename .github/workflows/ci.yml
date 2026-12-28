@@ -73,6 +73,28 @@ jobs:
           uv run --locked --extra telegram --group dev --group test pytest
           .claude/skills/architecture-pathway-audit/tests --tb=short
 
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install the pinned pnpm
+        run: npm install --global "pnpm@$(node -p 'require("../deploy/agent-runtimes/package.json").dependencies.pnpm')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Run the packed command as a user gets it
+        run: |
+          pnpm build
+          npm pack
+          npx --yes ./ai-team-cli-*.tgz --help
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:
