@@ -535,7 +535,8 @@ def provider_from_environment[Provider: LlamaMetadataProvider](
     provider_class: type[Provider],
 ) -> Provider:
     return provider_class(
-        os.getenv("SESSION_METADATA_BASE_URL", "http://100.112.245.29:8085/v1"),
+        # No default: session text goes only to an endpoint the operator chose.
+        os.getenv("SESSION_METADATA_BASE_URL", ""),
         os.getenv("SESSION_METADATA_MODEL", "qwen35-4b"),
         os.getenv("SESSION_METADATA_API_KEY", ""),
         float(os.getenv("SESSION_METADATA_TIMEOUT", "15")),

@@ -25,8 +25,8 @@ credential) to anything on that network.
 
 Be honest, like hcom: **the dispatch surface is code execution on a node.** A
 Manager (or anyone who can post an instruction) causes arbitrary Claude/Codex sessions
-to run inside a repo on a worker, and those sessions run with
-`CLAUDE_SKIP_PERMISSIONS=true` / `GUARDED_WRITE=false`. Only enroll machines you would
+to run inside a repo on a worker, and those sessions run without permission prompts.
+Neither `CLAUDE_SKIP_PERMISSIONS=false` nor `GUARDED_WRITE=true` changes that. Only enroll machines you would
 give shell access to.
 
 ## What the tokens mean

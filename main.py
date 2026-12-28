@@ -993,17 +993,9 @@ def _health(args=None):
     checks["codex_cli"] = bool(_which("codex"))
     checks["backend_available"] = bool(checks["claude_cli"] or checks["codex_cli"])
 
+    required = {*dirs, "backend_available"}
     payload = {
-        "ok": all(
-            [
-                checks["tasks_dir"],
-                checks["results_dir"],
-                checks["summaries_dir"],
-                checks["logs_dir"],
-                checks["telegram_configured"],
-                checks["backend_available"],
-            ]
-        ),
+        "ok": all(checks[name] for name in required),
         "checks": checks,
         "errors": dir_errors,
     }
@@ -1013,7 +1005,8 @@ def _health(args=None):
     else:
         print(f"Health: {'OK' if payload['ok'] else 'FAIL'}")
         for key, value in checks.items():
-            print(f"  {key:20s}: {'OK' if value else 'FAIL'}")
+            missing = "FAIL" if key in required else "not set up (optional)"
+            print(f"  {key:20s}: {'OK' if value else missing}")
         for key, value in dir_errors.items():
             print(f"  {key:20s}: {value}")
 
