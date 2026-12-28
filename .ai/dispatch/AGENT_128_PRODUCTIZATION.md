@@ -1,0 +1,81 @@
+```yaml
+job_id: AGENT_128_PRODUCTIZATION
+created_at: "2026-12-28T12:57:51.947492+00:00"        # CANONICAL — set once at dispatch, never derive again
+status: active              # ready | active | blocked | done | dead
+owner: claude-5d441b7ad867
+depends_on: []
+results_ref: null             # -> DISPATCH_LOG.md section with the verdict prose
+evidence: []                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-12-28T12:57:54.984215+00:00"
+```
+
+# DISPATCH — 128 · Productization: a new user installs AI-Team and finishes a first task in ten minutes
+
+**Level:** 3 (deployment, security defaults, release pipeline) · **Type:** code and docs
+**Authored:** 2026-12-28 · **Spec:** [Productization plan](../../docs/PRODUCTIZATION_PLAN.md)
+**Depends on:** none
+**Branch:** one `feat/` or `fix/` branch and PR per slice, in a worktree.
+**Authorization:** on 2026-12-28 the operator approved autonomous work on everything unblocked. Escalate only for credentials, host access, expenditure or irreversible changes.
+
+> **Read this first.** The plan holds the findings, design, work packages and gates. This packet holds
+> only who owns what, the current state and the evidence. Do not copy the plan here.
+
+## Ownership
+
+| Role | Session | Owns | Does not touch |
+|---|---|---|---|
+| Implementation | `5d441b7ad867` on kanebra | All product code, templates and docs. Opens and merges PRs. | VMs |
+| Validation | `bcf2220acdba` on Horse | VM creation, snapshots and reset. Clean installs, gate runs, independent verdicts. Scripts under `scripts/validation/` only. | Product files. Defects go to implementation. |
+
+The two sessions coordinate with `send_instruction`. A test request always names a commit SHA and exact
+steps. A verdict names the same SHA, the VM snapshot, the commands and their output.
+
+## Work and dependencies
+
+| Item | Owner | Needs | Accepted when |
+|---|---|---|---|
+| WP0 public corrections | Implementation | none | Validation completes a session turn from a fresh clone using only the corrected guide |
+| VM environment | Validation | none | Ubuntu 24.04 x86_64 VM runs commands unattended and resets to `bare` and `prereqs` snapshots |
+| WP1 presets and doctor | Implementation | WP0 merged | Each conflict has a failing-case test, presets pass, doctor output holds no secret |
+| WP2 packaging | Implementation | WP1 | A pre-release installs in the VM without a clone or build |
+| WP3 CLI and Gate A | Both | WP2, VM | Gate A verdict from validation |
+| WP4 lifecycle and Gate B | Both | Gate A | Gate B verdict from validation |
+| WP5 distributed and Gate C | Both | Gate B, A71 for leaving beta | Gate C verdict from validation |
+| WP6 public docs and Gate D | Both | Gate B, named tester | Gate D result |
+
+## Limits
+
+- Existing deployments are not changed. Nothing destructive runs outside a disposable VM.
+- The Windows host runs a live worker and is the operator's own computer: no reboot, no worker restart.
+- No host credentials are copied into a VM.
+- No new orchestration infrastructure and no added product scope.
+
+## Before the next gateway deploy
+
+WP0 removes the private default for `SESSION_METADATA_BASE_URL`. If the live controller has
+`SESSION_METADATA_ENABLED=1` and relies on that default, metadata generation stops after the deploy.
+Set the URL explicitly in the controller's `.env` first. The live value was not inspected, because
+reading live environment files was denied.
+
+## Needs the operator
+
+- Provider login inside a VM, for the one real Claude turn at Gate A.
+- npm name and account (deferred), and a Gate D tester.
+
+## Evidence
+
+Filled in as each item is accepted.
+
+---
+## Milestone (burndown)
+
+- [ ] WP0 public corrections merged and proven from a fresh clone
+- [ ] VM environment ready
+- [ ] WP1 presets and doctor
+- [ ] WP2 packaged pre-release
+- [ ] WP3 and Gate A
+- [ ] WP4 and Gate B
+- [ ] WP5 and Gate C
+- [ ] WP6 and Gate D
+
+## Closure (fill on completion)

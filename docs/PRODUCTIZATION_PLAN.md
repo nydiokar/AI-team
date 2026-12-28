@@ -1,12 +1,12 @@
 # Productization plan
 
-- **Status** Proposed 2026-12-28. No implementation has started. [Open decisions](#open-decisions) gate WP2 and WP3.
+- **Status** Approved 2026-12-28. Progress, ownership and evidence are in the [A128 packet](../.ai/dispatch/AGENT_128_PRODUCTIZATION.md). See [Decisions](#decisions).
 - **Baseline** `e678146e`. Findings come from source at that commit unless marked otherwise.
 - **Outcome** Someone who has never seen the code installs AI-Team and completes a first agent task within ten minutes. Prerequisite installation and provider login are excluded.
 
 ## Scope
 
-**Reference environment (proposed):** Ubuntu 24.04 LTS, x86_64, systemd, Docker Engine with Compose v2, Node.js 22 or newer, and Claude Code already logged in. Other systems may work but are not supported in the first release.
+**Reference environment:** Ubuntu 24.04 LTS, x86_64, systemd, Docker Engine with Compose v2, Node.js 22 or newer, and Claude Code already logged in. Other systems may work but are not supported in the first release.
 
 **Topology:** the one that runs today. Compose runs the gateway and task server. A native worker on the host runs the agents.
 
@@ -91,7 +91,7 @@ Missing: installer, presets, release pipeline, uninstall, service definition oth
 ### Secrets
 
 - Pushed history has no match for Anthropic, OpenAI-style, GitHub, AWS, Telegram or Tailscale tokens, or private keys. The scan was checked against a known string. It is a pattern scan, not a full audit.
-- **Unverified:** a generic pattern matched `deploy/controller.env.example` and `deploy/worker.env.example` in commit `f53daaa8`. They are probably placeholders, but the values were not inspected. The root `.env.example` was not read either, because access was denied during the inspection.
+- **Checked 2026-12-28:** every secret-named value in the root `.env.example`, `deploy/controller.env.example` and `deploy/worker.env.example`, across all revisions on `main`, is empty or made of ordinary placeholder words. The check printed only lengths and word shapes. Nothing needs rotating.
 - CI has no secret scanning. The repository's GitHub security settings were not checked.
 - `WORKER_TOKEN` is one shared secret. Any holder can run code on every node, and removing one worker means rotating it everywhere. See [Mesh security](backend/MESH_SECURITY.md).
 - Per-node credentials (A71) exist only on the unmerged branch `feat/security-per-node-credentials`. `MESH_NODE_CREDENTIALS_ROLLOUT.md` applies only after that merge and calls a script that is not on `main` yet.
@@ -201,9 +201,9 @@ The join code carries the shared `WORKER_TOKEN` and must be described as equival
 
 | Gate | Test | Machine |
 |---|---|---|
-| A · Standalone | Install from published artifacts, first task, reboot, task again | New Ubuntu 24.04 x86_64 VM |
+| A · Standalone | Install from published artifacts, first task, reboot, task again | Disposable local Ubuntu 24.04 x86_64 VM, reset to a clean snapshot |
 | B · Lifecycle | Update across a schema change with data intact; forced failure rolls back; uninstall leaves only the retained paths; reinstall finds the data | Same VM type |
-| C · Distributed | Second VM joins and completes a pinned task; blocked 9001 is diagnosed | Two VMs on a test tailnet |
+| C · Distributed | Second VM joins and completes a pinned task; blocked 9001 is diagnosed | Two disposable local VMs on a test tailnet |
 | D · Acceptance | A person who has not worked on AI-Team uses only the public guide, timed, with no help | New VM, their own provider login |
 
 **Clean means** no clone, no copied configuration, no developer credentials and no cached images. A GitHub-hosted runner repeats an unattended install on every release using loopback inference, so it makes no paid calls. It supplements the gates but does not replace them, because runners come with tools already installed.
@@ -229,14 +229,16 @@ WP0 → WP1 → WP2 → WP3 → **Gate A** → WP4 → **Gate B** → WP5 → **
 
 WP0 can ship at once. A standalone-only release is possible after Gate B, with WP6 covering standalone and WP5 following later.
 
-## Open decisions
+## Decisions
 
-| # | Decision | Recommendation | Blocks |
-|---|---|---|---|
-| D1 | Reference environment | Ubuntu 24.04 x86_64, Claude Code only | WP2 |
-| D2 | npm name and publishing account | A scoped name; `ai-team` belongs to another project | WP2 publish |
-| D3 | Clean VMs and an independent tester | Two short-lived cloud VMs; tester named before WP6 | Gates A–D |
-| D4 | First public release | Standalone first, distributed as beta | WP5, WP6 order |
+Made by the operator on 2026-12-28.
+
+| # | Decision |
+|---|---|
+| D1 | Ubuntu 24.04 x86_64 is the reference environment. Claude Code is the first validated provider. Existing Codex compatibility is preserved. |
+| D2 | The npm name and publishing account are deferred until packaging is validated. WP2 builds and tests the package but does not publish it. |
+| D3 | Clean machines are disposable local VMs on a dedicated Windows host, not cloud VMs. The Gate D tester is still to be named before WP6. |
+| D4 | Standalone ships first. Distributed deployment stays beta until per-node credentials are implemented and verified. |
 
 ## Main risks
 
