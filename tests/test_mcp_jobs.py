@@ -12,6 +12,7 @@ def test_watch_job_defaults_to_agent_followup(monkeypatch, tmp_path):
         payloads.append(payload)
         return {"job_id": "job_abc123"}
 
+    monkeypatch.delenv("AI_TEAM_SESSION_ID", raising=False)
     monkeypatch.setenv("WORKER_NODE_ID", "Horse")
     monkeypatch.setenv("SESSION_ID", "sess_123")
     monkeypatch.setattr(mcp_jobs, "_post_job", _post_job)
@@ -33,7 +34,7 @@ def test_watch_job_defaults_to_agent_followup(monkeypatch, tmp_path):
         }
     ]
     assert "Agent follow-up: yes" in text
-    assert "System > Jobs" in text
+    assert "Info tab" in text
     assert "Telegram" not in text
 
 
@@ -127,3 +128,14 @@ def test_watch_job_prefers_canonical_identity_and_explains_consumption(monkeypat
     assert "job_result" in text
     description = next(t["description"] for t in mcp_jobs._TOOLS if t["name"] == "watch_job")
     assert "turn ends immediately" not in description
+
+
+def test_only_watch_job_loads_upfront_and_names_its_companions():
+    from scripts import mcp_jobs
+
+    tools = {tool["name"]: tool for tool in mcp_jobs._TOOLS}
+    upfront = [n for n, t in tools.items() if t.get("_meta", {}).get("anthropic/alwaysLoad")]
+    assert upfront == ["watch_job"]
+    description = tools["watch_job"]["description"]
+    assert "job_result" in description and "cancel_job" in description
+    assert len(description) < 1200  # it is in the context of every Claude session

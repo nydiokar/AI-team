@@ -45,9 +45,12 @@ your only rollback for data. Use SQLite's online backup (safe while the DB is in
 **3–5. Tag, build, recreate** — run the preflight's commands in order:
 ```bash
 docker tag ai-team:local ai-team:pre-<sha>
-AI_TEAM_GIT_SHA=<sha> docker compose build gateway   # builds the shared image; slow on this Pi — run in background, allow ~20 min
+AI_TEAM_GIT_SHA=<sha> docker compose build gateway   # builds the shared image; allow ~20 min on this Pi
 docker compose up -d --no-build gateway task-server
 ```
+Run the build with `watch_job` ([rule](../../../AGENTS.md#long-commands-watch_job)), with the main
+checkout as `cwd` and `expected_runtime_sec=1200`. Its result wakes you for the recreate step.
+
 Recreate **both**: they share the image and the DB schema, and a task-server left on old code
 against a migrated DB is a split-brain. Recreating the task-server briefly interrupts worker
 polling (workers retry); it does not restart workers.
