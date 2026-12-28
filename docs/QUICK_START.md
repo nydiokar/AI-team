@@ -128,6 +128,15 @@ An idle worker can take up to 30 seconds to pick up a message.
 
 ## If something looks wrong
 
+Run the checks first. They cover the settings, both services, the worker and the agent login, and
+print a fix for each problem:
+
+```bash
+uv run --locked --no-sync python main.py doctor
+```
+
+Add `--json` for a machine-readable result. The exit code is 1 when a check fails.
+
 | You see | Cause |
 |---|---|
 | `carrier_required` | `MESH_ENABLED` is not `true` in the gateway's environment |

@@ -54,8 +54,9 @@ steps. A verdict names the same SHA, the VM snapshot, the commands and their out
 
 WP0 removes the private default for `SESSION_METADATA_BASE_URL`. If the live controller has
 `SESSION_METADATA_ENABLED=1` and relies on that default, metadata generation stops after the deploy.
-Set the URL explicitly in the controller's `.env` first. The live value was not inspected, because
-reading live environment files was denied.
+**Do not deploy until the operator confirms the URL is set in the controller's `.env`.** The live file was
+not inspected, because reading it was denied. On 2026-12-28 a test run on kanebra inherited
+`SESSION_METADATA_ENABLED` as on, with the URL or key missing, so the controller probably uses the default.
 
 ## Needs the operator
 

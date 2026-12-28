@@ -398,7 +398,7 @@ def main():
             _create_sample_artifact()
             return
         if command == "doctor":
-            _doctor()
+            _doctor_command(sys.argv[2:])
             return
         if command == "health":
             _health(sys.argv[2:])
@@ -462,7 +462,7 @@ Usage:
     python main.py clean artifacts --days N   Delete results/summaries older than N days
     python main.py validate-artifacts        Validate results/*.json against schema
     python main.py create-sample-artifact    Generate a sample artifact (new schema)
-    python main.py doctor                    Print effective config and CLI availability
+    python main.py doctor [--json]           Print effective config and check that a session can run
     python main.py health [--json]          Print machine-readable local health and exit non-zero on failure
     python main.py tail-events [--task TASK_ID] [--lines N]   Show recent NDJSON events
     python main.py telemetry-reconcile [--turn-id ID] [--since HOURS]
@@ -875,6 +875,28 @@ def _create_sample_artifact():
     )
     orch._write_artifacts(task_id, tr)
     print(f"Created sample artifact: {Path(config.system.results_dir) / (task_id + '.json')}")
+
+
+def _doctor_command(args):
+    """Print effective configuration, then check whether a session can run."""
+    from src.core.install_check import infer_role, run_checks
+
+    if "--json" not in args:
+        _doctor()
+    role = infer_role(os.environ)
+    checks = run_checks(os.environ, role)
+    ok = all(check.status != "fail" for check in checks)
+    if "--json" in args:
+        payload = {"ok": ok, "role": role, "checks": [check.model_dump() for check in checks]}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"\nInstall checks ({role}):")
+        for check in checks:
+            print(f"  {check.status.upper():4s} {check.id}: {check.message}")
+            if check.fix:
+                print(f"       Fix: {check.fix}")
+    if not ok:
+        sys.exit(1)
 
 
 def _doctor():
