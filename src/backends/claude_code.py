@@ -376,6 +376,10 @@ class ClaudeCodeBackend(CodingBackend):
         forget = getattr(sdk_sess, "forget_turn", None)
         return bool(callable(forget) and forget(turn_uuid))
 
+    def holds_conversation(self, session_id: str) -> bool:
+        """False when the next turn would start an empty native conversation."""
+        return self._driver.holds_conversation(session_id)
+
     def is_quiescent(self, session: Session) -> bool:
         probe = getattr(self._driver, "is_session_quiescent", None)
         return bool(callable(probe) and probe(session.session_id))

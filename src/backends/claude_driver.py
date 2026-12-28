@@ -2424,6 +2424,12 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             resume_if_new=getattr(session, "backend_session_id", "") or None,
         )
 
+    def holds_conversation(self, session_id: str) -> bool:
+        """Whether the next turn continues the native conversation. A closed pooled
+        process counts, because its replacement resumes it (``_get_or_create``)."""
+        with self._lock:
+            return session_id in self._sessions
+
     def is_session_quiescent(self, session_id: str) -> bool:
         """Quiescence of the pooled SDK session. No live pooled process ⇒ no
         native work in flight on this carrier ⇒ quiescent."""

@@ -425,6 +425,33 @@ def test_K02_compaction_waits_for_the_slot_and_keeps_its_bare_command(tmp_path, 
     assert json.loads(db.get_task(t1)["payload"])["prompt"].startswith("<prior_context>")
 
 
+def test_a_turn_prepared_before_a_crash_is_noticed_carries_the_summary(tmp_path, monkeypatch):
+    """[#413] The gateway still believes the driver is live, so only the worker can
+    tell that the conversation is gone. The prompt itself stays untouched."""
+    db, o = _setup(tmp_path, monkeypatch)
+    _wire(o)
+    _with_native(db)
+    first = _submit(o, description="remember lantern", operation_id="a")
+    _pass(db, o)
+    assert json.loads(db.get_task(first)["payload"])["restart_summary"] == ""
+    db.complete_turn(
+        first,
+        _run(db, first),
+        {"success": True},
+        status="completed",
+        native_session_id="n1",
+        enrichment={"reply_text": "I will"},
+        driver_state={"driver_status": "live"},
+    )
+
+    second = _submit(o, description="which word?", operation_id="b")
+    _pass(db, o)
+    payload = json.loads(db.get_task(second)["payload"])
+    assert payload["action"] == "resume_session"
+    assert payload["prompt"] == "which word?"
+    assert "remember lantern" in payload["restart_summary"]
+
+
 def test_K03_compaction_refused_without_a_managed_carrier(tmp_path, monkeypatch):
     db, o = _setup(tmp_path, monkeypatch, machine="nobody")
     _wire(o)
