@@ -199,6 +199,18 @@ Then:
 
 An idle worker can take up to 30 seconds to pick up a message.
 
+## Optional: long background jobs
+
+Agents can start a long command, end their turn, and continue when it finishes. This adds the tool
+to the settings of Claude Code, and of OpenCode and Codex:
+
+```bash
+.venv/bin/python scripts/setup_mcp.py
+systemctl --user restart ai-team-worker
+```
+
+Run it in the install folder, which is `~/.ai-team/current` if you used the setup command.
+
 ## If something looks wrong
 
 Run the checks first. They cover the settings, both services, the worker and the agent login, and

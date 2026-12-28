@@ -278,6 +278,27 @@ def test_total_chars_cap_adds_omission_marker():
     assert "omitted" in task.prompt or '<prior_context source="restart-recovery">' in task.prompt
 
 
+def test_the_newest_turns_survive_the_cap():
+    """Old turns are the ones to drop, and a long prompt never empties the block."""
+    sess = _session(driver_status="lost", backend_session_id="bsid")
+    turns = [
+        {
+            "task_id": f"t{i}",
+            "prompt": f"PROMPT-{i} " + "p" * 4_500,
+            "reply_text": f"REPLY-{i}",
+            "created_at": _recent_ts(3 - i),
+        }
+        for i in range(3)
+    ]
+    task = _task()
+    _run(_orch(session=sess, turns=turns)._maybe_inject_restart_recovery_context(task))
+
+    assert "PROMPT-2" in task.prompt and "REPLY-2" in task.prompt
+    assert "PROMPT-0" not in task.prompt
+    assert task.prompt.index("omitted") < task.prompt.index("PROMPT-1")
+    assert task.prompt.index("PROMPT-1") < task.prompt.index("PROMPT-2")
+
+
 # ---------------------------------------------------------------------------
 # Age gate
 # ---------------------------------------------------------------------------

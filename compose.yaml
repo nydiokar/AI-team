@@ -10,6 +10,8 @@ x-runtime-security: &runtime-security
   cap_add:
     - SETUID
     - SETGID
+    # The init process stays root, so it needs this to pass on the stop signal.
+    - KILL
   tmpfs:
     - /tmp:rw,noexec,nosuid,size=64m
   logging:

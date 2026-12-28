@@ -186,7 +186,8 @@ def test_checks_behind_a_failure_are_skipped_not_blamed() -> None:
 def test_docker_is_blamed_only_when_a_service_is_down() -> None:
     refused = Check(id="docker.access", status="fail", message="refused")
     assert "docker.access" not in checks_against([node()], docker=(refused,))
-    assert "docker.access" in checks_against([node()], down=(9003,), docker=(refused,))
+    found = list(checks_against([node()], down=(9003,), docker=(refused,)))
+    assert found.index("docker.access") < found.index("gateway.health")
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -159,7 +160,13 @@ def _register_codex(script: Path) -> None:
 
 
 def main() -> None:
-    with_manager = "--with-manager" in sys.argv[1:]
+    parser = argparse.ArgumentParser(
+        description="Add the AI-Team jobs tool to the settings of Claude Code, OpenCode and Codex."
+    )
+    parser.add_argument(
+        "--with-manager", action="store_true", help="also add the manager tools to Claude Code"
+    )
+    with_manager: bool = parser.parse_args().with_manager
 
     script = _script_path()
     if not script.exists():

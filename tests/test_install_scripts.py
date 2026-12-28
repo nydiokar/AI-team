@@ -60,6 +60,9 @@ def test_worker_service_unit(install: Path, tmp_path: Path) -> None:
     assert f"WorkingDirectory={escaped}" in lines
     assert f'ExecStart="{escaped}/.venv/bin/python" worker_main.py' in lines
     assert any(line.startswith('Environment="PATH=/opt/100%%/bin:') for line in lines)
+    # Agents find the install's own tools, but keep the user's Python.
+    path = next(line for line in lines if line.startswith('Environment="PATH='))
+    assert path.endswith(f':{escaped}/.venv/bin"')
     # Jobs started by an agent must survive a worker restart.
     assert "KillMode=process" in lines
     assert "WantedBy=default.target" in lines
@@ -101,3 +104,20 @@ def test_worker_service_of_another_install_is_kept(install: Path, tmp_path: Path
     assert done.returncode == 1
     assert "/somewhere/else" in done.stderr
     assert unit.read_text() == "WorkingDirectory=/somewhere/else\n"
+
+
+def test_changed_settings_of_a_running_worker_are_announced(install: Path, tmp_path: Path) -> None:
+    script = install / "scripts" / "install_worker_service.sh"
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    # No test may reach the real service manager, or wait for it.
+    for name, body in {"systemctl": "exit 0", "loginctl": "echo yes", "sleep": "exit 0"}.items():
+        (stub / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stub / name).chmod(0o755)
+    config = str(tmp_path / "config")
+    first = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/usr/bin:/bin")
+    assert first.returncode == 0, first.stderr
+    same = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/usr/bin:/bin")
+    assert "settings changed" not in same.stdout
+    other = run(script, XDG_CONFIG_HOME=config, PATH=f"{stub}:/opt/new:/usr/bin:/bin")
+    assert "systemctl --user restart ai-team-worker" in other.stdout
