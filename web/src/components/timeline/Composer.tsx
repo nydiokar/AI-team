@@ -19,11 +19,13 @@ export function Composer({
   running,
   stopping = false,
   activeTurnId,
+  stopPausesQueue = true,
 }: {
   sessionId: string;
   running: boolean;
   stopping?: boolean;
   activeTurnId?: string | null;
+  stopPausesQueue?: boolean;
 }) {
   // Seed from any persisted draft for this session so a half-typed instruction
   // survives navigating away and back (and full reloads / PWA restarts).
@@ -198,7 +200,8 @@ export function Composer({
       )}
       {(stopPending || stopRequested) && (
         <p role="status" className="mb-1.5 px-1 text-[11px] text-ink-soft">
-          {stopPending ? "Requesting stop…" : "Stop requested — waiting for the agent to confirm. Queued messages are paused."}
+          {stopPending ? "Requesting stop…" : "Stop requested, waiting for the agent to confirm."}
+          {!stopPending && stopPausesQueue && " Queued messages are paused."}
         </p>
       )}
       {stop.isError && stop.variables === sessionId && (
@@ -206,7 +209,7 @@ export function Composer({
           Could not confirm the stop request. The agent may still be running — retry Stop.
         </p>
       )}
-      {!running && stop.isSuccess && stop.variables === sessionId && !stop.data?.cancelled && (
+      {!stopPending && stop.isSuccess && stop.variables === sessionId && !stop.data?.cancelled && (
         <p role="status" className="mb-1.5 px-1 text-[11px] text-ink-soft">No active turn to stop.</p>
       )}
       {rejected && (

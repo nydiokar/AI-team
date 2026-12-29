@@ -11719,20 +11719,7 @@ Generated from user description: {description}
         *,
         pause_queue: bool = False,
     ) -> tuple[bool, str | None] | None:
-        """[A82 Stage 4b] "Stop" for an ENROLLED session: cancel the turn that
-        OWNS the active slot, read from the ledger (never ``last_task_id``,
-        never a queued id). Returns (cancelled, task_id), or None for an
-        unenrolled session (the legacy stop path, no read while nothing is
-        enrolled). [Stage 4b rework] Stop HOLDS the session like legacy stop
-        (session ``cancelled``, set in the cancel transaction): Case automation
-        (wake dispatcher, transient/quota resume, orphan sweep) does not restart
-        it, and activation starts no queued turn until an operator action (a new
-        human/operator admission) releases the hold.
-
-        [A82 Stage 6] ``pause_queue=True`` is the operator "Stop active" of every
-        surface (web stop, Telegram stop): the PERSISTENT queue pause commits
-        BEFORE the cancel (freeing the slot can never launch the next queued
-        instruction) and only an explicit resume releases it (design §7)."""
+        """Stop the managed slot holder or the observed autonomous Claude turn."""
         from src.control.db import get_db
         from src.control.turn_admission import session_enrollment_sync, set_queue_paused_sync
         from src.control.turn_queue import OwnershipConflictError
@@ -11741,16 +11728,32 @@ Generated from user description: {description}
         sid = str(getattr(session, "session_id", "") or "")
         if not sid or not session_enrollment_sync(db, sid):
             return None
-        if pause_queue:
+        native_enabled = (
+            session.backend == "claude" and os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1"
+        )
+        if pause_queue and not native_enabled:
             try:
                 set_queue_paused_sync(db, sid, True)
             except OwnershipConflictError:
                 pass  # closed meanwhile: nothing can activate there anyway
         active = db.get_active_turn(sid)
-        if not active:
-            return (False, None)
-        tid = str(active["id"])
-        return (bool(self._cancel_managed_turn_if_managed(tid, hold_session=True)), tid)
+        if active:
+            tid = str(active["id"])
+            return (
+                bool(self._cancel_managed_turn_if_managed(tid, hold_session=not native_enabled)),
+                tid,
+            )
+        if native_enabled and db is not None:
+            from src.control.node_inspector import nudge_node_direct
+            from src.services.native_session_status import active_native_target
+
+            target = active_native_target(db, session)
+            if target:
+                carrier, activity_id = target
+                if db.request_autonomous_stop(sid, carrier, activity_id):
+                    nudge_node_direct(carrier, db)
+                    return (True, None)
+        return (False, None)
 
     def _close_managed_session(self, session: Any) -> str | None:
         """``SessionService.close_session`` hook. None ⇒ unenrolled (legacy
@@ -12308,10 +12311,9 @@ Generated from user description: {description}
         """The carrier node id an enrolled session's managed turns are assigned
         to (no liveness/registration check): a pin to another node, else this
         host's ``MESH_LOCAL_CARRIER_NODE_ID``, else the pin; "" if none."""
-        pinned = str(getattr(session, "machine_id", "") or "").strip() if session else ""
-        host = socket.gethostname()
-        local = str(getattr(config.mesh, "local_carrier_node_id", "") or "").strip()
-        return pinned if pinned and pinned != host else (local or pinned)
+        from src.services.native_session_status import managed_carrier_node
+
+        return managed_carrier_node(getattr(session, "machine_id", None))
 
     def _start_turn_scheduler(self) -> None:
         """Start the single managed-turn scheduler loop when a mesh DB exists and

@@ -244,6 +244,25 @@ describe("UI02 session state from the ledger overlay (queued is not BUSY)", () =
     expect(s.turnQueue?.activeTurnId).toBe("t-active");
   });
 
+  it("projects autonomous activity and keeps managed recovery visible", () => {
+    const native = {
+      state: "working" as const,
+      observed_at: null,
+      tool: "Bash",
+      background_jobs: 1,
+      background_labels: ["Shell"],
+    };
+    const source = { ...base, status: "awaiting_input", turn_queue: queue(null) };
+    expect(toSession({ ...source, native_status: native }).nativeActivity?.tool).toBe("Bash");
+    expect(deriveOpState({ ...source, native_status: native })).toBe("running");
+    expect(deriveOpState({ ...source, native_status: { ...native, state: "idle" } })).toBe("background_jobs");
+    expect(deriveOpState({ ...source, native_status: { ...native, state: "unknown" } })).toBe("activity_unknown");
+    expect(deriveOpState({ ...source, native_status: { ...native, state: "needs_input" } })).toBe("waiting_for_input");
+    expect(deriveOpState({
+      ...source, turn_queue: queue("recovery_required"), native_status: native,
+    })).toBe("failed_attention");
+  });
+
   it("legacy (unenrolled) sessions keep the persisted-status mapping", () => {
     expect(deriveOpState({ ...base, status: "busy" })).toBe("running");
     expect(toSession({ ...base }).turnQueue).toBeNull();

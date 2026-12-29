@@ -32,6 +32,8 @@ function opMap(s: SessionOpState): { role: Role; label: string } {
     case "waiting_for_approval": return { role: "warn", label: "Needs approval" };
     case "failed_attention": return { role: "bad", label: "Failed" };
     case "idle": return { role: "idle", label: "Idle" };
+    case "background_jobs": return { role: "running", label: "Background jobs" };
+    case "activity_unknown": return { role: "idle", label: "Activity unknown" };
   }
 }
 

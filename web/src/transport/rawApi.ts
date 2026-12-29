@@ -40,6 +40,13 @@ export interface RawSessionView {
   repo_path: string;
   /** SessionStatus value: idle|busy|awaiting_input|error|cancelled|closed. */
   status: string;
+  native_status?: {
+    state: "working" | "idle" | "needs_input" | "unknown";
+    observed_at: string | null;
+    tool: string | null;
+    background_jobs: number;
+    background_labels: string[];
+  };
   machine_id: string;
   /** Native session id the backend returned (resume key) — "" when not captured. */
   backend_session_id: string;

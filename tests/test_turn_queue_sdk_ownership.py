@@ -233,6 +233,7 @@ def _start_fake_session(fake: _FakeClient) -> _SDKSession:
         loop.close()
 
     t = threading.Thread(target=run, daemon=True)
+    sess._thread = t
     t.start()
     assert sess._ready.wait(timeout=3), "fake session never became ready"
     return sess
@@ -618,3 +619,79 @@ def test_SDK07_managed_quiescence_reserved_on_sdk_loop_thread():
         assert fake.interrupts == 0
     finally:
         sess.close()
+
+
+@pytest.mark.asyncio
+async def test_native_session_status_tracks_autonomous_frames(monkeypatch):
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = _FakeClient()
+    reader = asyncio.create_task(session._reader_loop())
+    try:
+        assert session.native_status().state == "unknown"
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "running"}))
+        await asyncio.sleep(0)
+        assert session.native_status().state == "working"
+
+        assistant = _assistant("")
+        assistant.content = [sdk.ToolUseBlock(id="tool", name="Bash", input={})]
+        fake.q.put_nowait(assistant)
+        await asyncio.sleep(0)
+        assert session.native_status().tool == "Bash"
+
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "requires_action"}))
+        await asyncio.sleep(0)
+        assert session.native_status().state == "needs_input"
+
+        fake.q.put_nowait(
+            sdk.SystemMessage(
+                "background_tasks_changed",
+                {"tasks": [{"task_id": "job", "task_type": "local_bash"}]},
+            )
+        )
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "idle"}))
+        fake.q.put_nowait(_result("autonomous"))
+        await asyncio.sleep(0)
+        assert session.native_status().state == "idle"
+        assert session.native_status().background_jobs == 1
+        assert session.native_status().tool is None
+
+        fake.q.put_nowait(sdk.SystemMessage("background_tasks_changed", {"tasks": []}))
+        await asyncio.sleep(0)
+        assert session.native_status().background_jobs == 0
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+    assert session.native_status().state == "unknown"
+
+
+def test_native_stop_is_fenced_to_current_autonomous_activity(monkeypatch):
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    fake = _FakeClient()
+    session = _start_fake_session(fake)
+
+    async def frames(*messages):
+        for message in messages:
+            fake.q.put_nowait(message)
+        await asyncio.sleep(0)
+
+    def send_frames(*messages):
+        asyncio.run_coroutine_threadsafe(frames(*messages), session._loop).result(timeout=2)
+
+    try:
+        send_frames(_assistant("first autonomous turn"))
+        first_id = session.native_status().activity_id
+        assert first_id
+        send_frames(_result("first done"), _assistant("second autonomous turn"))
+        second_id = session.native_status().activity_id
+        assert second_id and second_id != first_id
+        assert not session.stop_autonomous(first_id)
+        assert fake.interrupts == 0
+        assert session.stop_autonomous(second_id)
+        assert fake.interrupts == 1
+        assert not session.stop_autonomous(second_id)
+        assert fake.interrupts == 1
+    finally:
+        session.close()
+        session._thread.join(timeout=3)

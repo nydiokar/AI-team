@@ -1487,3 +1487,61 @@ def test_F05_web_upload_into_a_held_enrolled_session_has_no_side_effect(tmp_path
     assert _sess().status == SessionStatus.AWAITING_INPUT
     assert not (repo / "uploads").exists()
     assert len(_managed_rows(db)) == 1
+
+
+def test_native_stop_uses_fresh_owner_and_preserves_pending_queue(tmp_path, monkeypatch):
+    from src.control import node_inspector, task_server
+    from src.control.node_registry import NodeRegistry
+    from src.services.native_session_status import native_session_views
+
+    db, orchestrator = _setup(tmp_path, monkeypatch)
+    _wire(orchestrator)
+    _with_native(db)
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setattr(task_server, "get_registry", lambda: registry)
+    monkeypatch.setattr(node_inspector, "nudge_node_direct", lambda *_: True)
+    registry = NodeRegistry()
+    task_server.register_node(
+        task_server.NodeRegisterPayload(
+            node_id="worker-a",
+            incarnation_id="inc-1",
+            capabilities=task_server._Capabilities(
+                backends=["claude"], queue_protocols=[1], managed_backends=["claude"]
+            ),
+        )
+    )
+    activity_id = "a" * 32
+    task_server.node_heartbeat(
+        task_server.HeartbeatPayload(
+            node_id="worker-a",
+            live_state=task_server.LiveStatePayload(
+                incarnation_id="inc-1",
+                native_sessions={
+                    "sess-1": {
+                        "state": "working",
+                        "tool": "Bash",
+                        "activity_id": activity_id,
+                    }
+                },
+            ),
+        )
+    )
+    session = _sess()
+    view = native_session_views(db, [session])["sess-1"]
+    assert view.state == "working" and view.tool == "Bash" and view.observed_at
+    assert "activity_id" not in view.model_dump()
+    queued = _submit(orchestrator, operation_id="waiting")
+    assert orchestrator.stop_managed_session_turn(session, pause_queue=True) == (True, None)
+    assert orchestrator.stop_managed_session_turn(session, pause_queue=True) == (True, None)
+    [control] = _control_rows(db, "cancel_managed")
+    assert control["machine_id"] == "worker-a"
+    assert json.loads(control["payload"]) == {"target_native_activity_id": activity_id}
+    assert db.get_task(queued)["status"] == "queued"
+    assert not db.session_turn_queue_states(["sess-1"])["sess-1"]["paused"]
+    with db._write() as conn:
+        conn.execute(
+            "UPDATE nodes SET live_state_updated_at = ? WHERE node_id = 'worker-a'",
+            ("2000-01-01T00:00:00+00:00",),
+        )
+    assert native_session_views(db, [session])["sess-1"].state == "unknown"
+    assert orchestrator.stop_managed_session_turn(session, pause_queue=True) == (False, None)

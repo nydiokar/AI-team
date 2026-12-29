@@ -72,7 +72,7 @@ export function collectLiveInvalidationTargets(
     const eventName = String(raw.event ?? "");
     const progressOnly = PROGRESS_ONLY_EVENTS.has(eventName);
 
-    if (eventName === "session_metadata_changed") {
+    if (eventName === "session_metadata_changed" || eventName === "session_native_status_changed") {
       target.navigationMetadata = true;
       continue;
     }

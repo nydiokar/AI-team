@@ -299,3 +299,36 @@ def test_a_registration_that_was_not_saved_fails_and_is_repeated(tmp_path, monke
     registry.register(after)
     assert db.get_node("node-a")["incarnation_id"] == "after"
     assert registry.heartbeat("node-a") is True
+
+
+def test_native_heartbeat_http_bounds_and_incarnation(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from src.control import task_server
+
+    registry = NodeRegistry()
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    monkeypatch.setattr("src.control.db.get_db", lambda: db)
+    monkeypatch.setattr(task_server, "get_registry", lambda: registry)
+    monkeypatch.setattr(task_server, "_worker_token", lambda: "test-worker-token")
+    client = TestClient(task_server.app, headers={"Authorization": "Bearer test-worker-token"})
+
+    assert (
+        client.post(
+            "/nodes/register", json={"node_id": "node-a", "incarnation_id": "new"}
+        ).status_code
+        == 200
+    )
+    assert client.post("/nodes/heartbeat", content=b" " * (256 * 1024 + 1)).status_code == 413
+    assert client.post("/nodes/heartbeat", content=b"{").status_code == 422
+    native_sessions = {"session-a": {"state": "working", "tool": "Bash"}}
+    payload = {
+        "node_id": "node-a",
+        "live_state": {"incarnation_id": "old", "native_sessions": native_sessions},
+    }
+    assert client.post("/nodes/heartbeat", json=payload).status_code == 409
+    assert db.get_node("node-a")["live_state"] is None
+    payload["live_state"]["incarnation_id"] = "new"
+    assert client.post("/nodes/heartbeat", json=payload).status_code == 200
+    stored = json.loads(db.get_node("node-a")["live_state"])
+    assert stored["native_sessions"]["session-a"]["state"] == "working"

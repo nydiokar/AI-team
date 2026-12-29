@@ -3,7 +3,8 @@
   "lean_version": "4.37.1",
   "imports": [
     "Examples.Positive",
-    "Examples.Walkthrough"
+    "Examples.Walkthrough",
+    "Examples.SessionNativeStop"
   ],
   "allowed_axioms": [
     "propext",
@@ -14,7 +15,10 @@
     "O1": [
       "SyntheticVoucher.guard_sound",
       "SyntheticVoucher.guard_complete",
-      "SyntheticVoucher.guard_exact"
+      "SyntheticVoucher.guard_exact",
+      "SessionNativeStop.stopsExactActivity",
+      "SessionNativeStop.staleStopRefused",
+      "SessionNativeStop.managedStopRefused"
     ],
     "O2": [
       "SyntheticVoucher.required_totality"
@@ -41,7 +45,8 @@
       "SyntheticVoucher.rejection_specified"
     ],
     "O8": [
-      "SyntheticVoucher.close_idempotent"
+      "SyntheticVoucher.close_idempotent",
+      "SessionNativeStop.consumedStopRefused"
     ],
     "O9": [
       "SyntheticVoucher.step_preserves_inv",
@@ -57,6 +62,7 @@
     "idempotencyCounterexample": "none"
   },
   "negative_checks": {
-    "badRelNondeterminism": "some"
+    "badRelNondeterminism": "some",
+    "staleStopCounterexample": "some"
   }
 }

@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from src.core.interfaces import Session, SessionStatus
+from src.core.native_session_status import NativeSessionView
 from src.core.session_projection import SessionListProjection
 from src.core.session_reason import SessionReason
 
@@ -73,6 +74,7 @@ class SessionView:
     reason: SessionReason | None = None
     # [A82 Stage 6] Ledger-derived queue overlay; None ⇒ not enrolled (or no db).
     turn_queue: SessionTurnQueueState | None = None
+    native_status: NativeSessionView | None = None
 
     @classmethod
     def from_session(cls, s: Session | SessionListProjection) -> SessionView:
@@ -141,9 +143,22 @@ class SessionView:
 
         return replace(self, turn_queue=SessionTurnQueueState(**state) if state else None)
 
+    def with_native_status(self, status: NativeSessionView | None) -> SessionView:
+        from dataclasses import replace
+
+        return replace(
+            self,
+            native_status=status,
+            needs_input=status.state == "needs_input" if status else self.needs_input,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = asdict(self)  # JSON-ready for a future Web UI / WebSocket
         if self.turn_queue is None:
             # [A82 Stage 6 F5a] unenrolled ⇒ the legacy payload stays byte-identical.
             del out["turn_queue"]
+        if self.native_status is None:
+            del out["native_status"]
+        else:
+            out["native_status"] = self.native_status.model_dump(mode="json")
         return out

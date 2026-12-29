@@ -61,6 +61,7 @@ from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
 from src.control.staged_uploads import prune, staged_file
 from src.control.telemetry_store import TelemetryStore
 from src.core.build_info import build_info, node_build_skew
+from src.core.native_session_status import NativeSessionReports
 from src.core.telemetry import TelemetryEvent
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,8 @@ _JOBS_LIST_READ_SLOTS = threading.BoundedSemaphore(4)
 _JOB_RESULT_SLOTS = threading.BoundedSemaphore(4)
 _JOB_DONE_SLOTS = threading.BoundedSemaphore(4)
 _JOB_WRITE_SLOTS = threading.BoundedSemaphore(4)
+_HEARTBEAT_SLOTS = threading.BoundedSemaphore(8)
+_HEARTBEAT_MAX_BYTES = 256 * 1024
 
 # --- Deferred telemetry projection ------------------------------------------
 # Raw telemetry events insert synchronously (fast, indexed). The CPU-bound turn
@@ -520,6 +523,7 @@ class LiveStatePayload(BaseModel):
     slots_total: int = 0
     canary: bool = False
     incarnation_id: str = ""
+    native_sessions: NativeSessionReports | None = None
 
 
 class HeartbeatPayload(BaseModel):
@@ -912,12 +916,71 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
 
 
 @app.post("/nodes/heartbeat", dependencies=[Depends(_require_auth)])
+async def receive_node_heartbeat(request: Request) -> dict[str, str]:
+    if not _HEARTBEAT_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="heartbeat_busy")
+    release_here = True
+    try:
+        body = bytearray()
+        async with asyncio.timeout(3):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > _HEARTBEAT_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="heartbeat_body_too_large")
+                body.extend(chunk)
+        try:
+            payload = HeartbeatPayload.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="invalid_heartbeat") from None
+        future = asyncio.get_running_loop().run_in_executor(None, node_heartbeat, payload)
+
+        def finished(done: asyncio.Future) -> None:
+            _HEARTBEAT_SLOTS.release()
+            if not done.cancelled():
+                done.exception()
+
+        future.add_done_callback(finished)
+        release_here = False
+        return await asyncio.shield(future)
+    except (TimeoutError, ClientDisconnect):
+        raise HTTPException(status_code=408, detail="heartbeat_body_incomplete") from None
+    finally:
+        if release_here:
+            _HEARTBEAT_SLOTS.release()
+
+
 def node_heartbeat(payload: HeartbeatPayload) -> dict[str, str]:
-    live_state = payload.live_state.model_dump() if payload.live_state is not None else None
-    ok = get_registry().heartbeat(payload.node_id, live_state=live_state, models=payload.models)
+    from src.control.turn_queue import BackingStoreError, OwnershipConflictError
+
+    registry = get_registry()
+    node = registry.get(payload.node_id)
+    live_state = (
+        payload.live_state.model_dump(mode="json") if payload.live_state is not None else None
+    )
+    previous_native = (node.live_state or {}).get("native_sessions") if node else None
+    if live_state is not None and live_state.get("native_sessions") is None:
+        live_state.pop("native_sessions", None)
+    native = live_state is not None and "native_sessions" in live_state
+    incarnation = payload.live_state.incarnation_id if native and payload.live_state else None
+    if native and not incarnation:
+        raise HTTPException(status_code=422, detail="invalid_heartbeat_incarnation")
+    try:
+        ok = registry.heartbeat(
+            payload.node_id,
+            live_state=live_state,
+            models=payload.models,
+            report_incarnation=incarnation,
+        )
+    except OwnershipConflictError:
+        raise HTTPException(status_code=409, detail="heartbeat_superseded") from None
+    except (BackingStoreError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="heartbeat_unavailable") from None
     if not ok:
         # Unknown node — prompt re-register instead of silently failing
         raise HTTPException(status_code=404, detail="Node not found; send /nodes/register first")
+    if live_state is not None and live_state.get("native_sessions") != previous_native:
+        from src.core.observability import emit_event
+
+        emit_event("session_native_status_changed", node_id=payload.node_id)
     return {"status": "ok"}
 
 
