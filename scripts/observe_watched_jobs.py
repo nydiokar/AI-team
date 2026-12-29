@@ -34,6 +34,7 @@ SAMPLE_SQL = """
            j.started_epoch AS started, j.finished_at AS reported,
            w.created_at AS admitted, w.claimed_at AS claimed, w.started_at AS turn_started,
            w.status AS wake_status, c.consumed_at, c.action_state,
+           j.label LIKE 'A127 study probe %' AS probe,
            EXISTS (
                SELECT 1 FROM mesh_tasks AS previous
                WHERE previous.session_id = j.session_id AND previous.queue_protocol = 1
@@ -214,7 +215,9 @@ def main() -> None:
             [
                 s
                 for s in post_rollout
-                if s["node_id"] == args.node and s["registered"] >= start.timestamp()
+                if s["node_id"] == args.node
+                and s["registered"] >= start.timestamp()
+                and not s.get("probe")
             ]
         )
         report = {
@@ -225,6 +228,7 @@ def main() -> None:
             "after_gateway_before_local_rollout": gateway_only,
             "post_rollout_by_node": per_node,
             "local_registered_after_rollout": local,
+            "canaries": summarize([s for s in post_rollout if s.get("probe")]),
             "verdict": verdict(local) if finished else "Study in progress.",
             "samples": all_samples,
         }
@@ -245,7 +249,9 @@ def main() -> None:
         f"{format_stage(local['idle']['exit_to_admission'])}\n"
         f"Worker exit → report: {format_stage(local['all']['exit_to_report'])}\n"
         f"Idle admission → claim: {format_stage(local['idle']['admission_to_claim'])}\n"
-        f"{local['jobs']} local jobs, {local['lost']} marked lost.\n"
+        f"{local['jobs']} local organic jobs, {local['lost']} marked lost.\n"
+        "Canary exit → admission: "
+        f"{format_stage(report['canaries']['all']['exit_to_admission'])}\n"
         f"{local['idle_missing_exit']} idle wakes without an exit receipt, "
         f"{local['idle_missing_wake_with_exit']} with an exit receipt but no admission.\n"
         f"{report['verdict']}\n"

@@ -27,6 +27,8 @@ output, session IDs, prompts or bot tokens.
   descriptive target. Surface missing receipts, missing wakes, and negative clock deltas.
   A short sample is inconclusive. The campaign estimates performance on observed production
   traffic and does not infer a confidence interval or Windows exit-to-admission latency.
+  Jobs labeled `A127 study probe …` are reported in the canary cohort and excluded
+  from the primary comparison.
 
 ## Run on the controller host
 
