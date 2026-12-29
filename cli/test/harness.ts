@@ -2,13 +2,13 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync,
+  chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, beforeEach } from 'node:test'
+import { after, afterEach, before, beforeEach } from 'node:test'
 import { main } from '../src/cli.ts'
 
 const CHECKS = { arch: 'x64', ports: [] as number[] }
@@ -109,6 +109,8 @@ beforeEach(() => {
   delete process.env['ANTHROPIC_API_KEY']
   process.env['XDG_CONFIG_HOME'] = join(root, 'xdg')
 })
+
+afterEach(() => rmSync(state.root, { recursive: true, force: true }))
 
 export async function cli(...args: string[]): Promise<number> {
   const write = process.stdout.write
