@@ -4,7 +4,8 @@
   "imports": [
     "Examples.Positive",
     "Examples.Walkthrough",
-    "Examples.SessionNativeStop"
+    "Examples.SessionNativeStop",
+    "Examples.SessionNativeInput"
   ],
   "allowed_axioms": [
     "propext",
@@ -18,7 +19,10 @@
       "SyntheticVoucher.guard_exact",
       "SessionNativeStop.stopsExactActivity",
       "SessionNativeStop.staleStopRefused",
-      "SessionNativeStop.managedStopRefused"
+      "SessionNativeStop.managedStopRefused",
+      "SessionNativeInput.listedMatchExact",
+      "SessionNativeInput.emptyListOverridesEcho",
+      "SessionNativeInput.absentListUsesEcho"
     ],
     "O2": [
       "SyntheticVoucher.required_totality"
@@ -30,7 +34,9 @@
       "SyntheticVoucher.step_preserves_inv",
       "SyntheticVoucher.trace_preserves_inv",
       "Walkthrough.step_preserves_inv",
-      "Walkthrough.trace_preserves_inv"
+      "Walkthrough.trace_preserves_inv",
+      "SessionNativeInput.unrelatedResultPreservesOwnership",
+      "SessionNativeInput.matchingResultReleasesOwnership"
     ],
     "O5": [
       "SyntheticVoucher.witness_trace",
@@ -46,7 +52,8 @@
     ],
     "O8": [
       "SyntheticVoucher.close_idempotent",
-      "SessionNativeStop.consumedStopRefused"
+      "SessionNativeStop.consumedStopRefused",
+      "SessionNativeInput.repeatedResultDoesNotSettleASecondRequest"
     ],
     "O9": [
       "SyntheticVoucher.step_preserves_inv",
@@ -63,6 +70,7 @@
   },
   "negative_checks": {
     "badRelNondeterminism": "some",
-    "staleStopCounterexample": "some"
+    "staleStopCounterexample": "some",
+    "emptyListCounterexample": "some"
   }
 }

@@ -1,0 +1,10 @@
+{"type": "system", "subtype": "session_state_changed", "state": "running"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "background-task", "task_type": "local_bash"}]}
+{"type": "result", "subtype": "success", "num_turns": 2, "is_error": false, "user_message_uuids": ["initial"]}
+{"type": "system", "subtype": "session_state_changed", "state": "idle"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": []}
+{"type": "system", "subtype": "session_state_changed", "state": "running"}
+{"type": "command_lifecycle", "command_uuid": "next", "state": "queued"}
+{"type": "command_lifecycle", "command_uuid": "next", "state": "started"}
+{"type": "command_lifecycle", "command_uuid": "next", "state": "completed"}
+{"type": "result", "subtype": "success", "num_turns": 2, "is_error": false, "origin": {"kind": "task-notification"}, "user_message_uuids": ["next"]}

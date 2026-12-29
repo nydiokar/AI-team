@@ -83,7 +83,51 @@ Watched jobs (#389), OpenCode recovery repair (#386), and durable event waiting
 The model treats activity identities as fresh per native turn. It does not
 model transport delivery, the SDK process, timestamps, or UI rendering.
 
-- [ ] Native status and independent Stop
+### Slice 2 evidence
+
+The bundled Claude CLI from Python SDK 0.2.205 ran inside a throwaway Docker
+container with networking disabled and a loopback fake inference server.
+It returned the initial result, reported one background job, then reported
+working when that job woke it. A tagged `next` prompt sent during the
+autonomous Bash call appeared in the task-notification result 5.46 seconds
+after delivery to the CLI. A separate blocking hook emitted queued, started,
+and completed command lifecycle frames before a task-notification result
+that did not list the prompt, followed by idle. A third run answered the
+next prompt in 30 ms with a 20-second background job still live. The CLI
+reported a full job snapshot and a start event without a running-status
+delta. The SDK reader now feeds the full snapshot into the existing
+quiescence inputs. The runtime evidence covers CLI framing with fake
+inference. Human-visible live gateway delivery and real-provider acceptance
+remain pending.
+
+| Requirement | Lean evidence | Production check |
+| --- | --- | --- |
+| An explicit result list controls attribution | `SessionNativeInput.listedMatchExact`, `emptyListOverridesEcho`, executable empty-list counterexample | SDK reader tests for unrelated, absorbed and empty-list results |
+| Older sequential results can carry no list | `absentListUsesEcho` | Existing SDK echo and local command tests |
+| An unrelated result preserves the outstanding slot | `unrelatedResultPreservesOwnership` | Fake stream with unrelated autonomous result before a UUID-attributed result |
+| A matching result settles the outstanding request once | `matchingResultReleasesOwnership`, `repeatedResultDoesNotSettleASecondRequest` | SDK dispatch tests, existing ledger ownership and recovery tests |
+| Ambiguous writes and disconnects hold the request | Transport behavior outside the model | Fake CLI disconnect tests and existing stamped managed recovery path |
+
+No new HTTP entry point or ledger store is introduced. One SDK request
+remains outstanding per session, on the same carrier slot and deadline.
+Result attribution checks at most 64 UUIDs. The feature retains the existing
+managed recovery and request-size limits.
+
+### Evidence for subsequent slices
+
+- The isolated Claude CLI put the initial request and two later `next`
+  requests in one result, in send order. A human-origin `now` prompt got
+  its own result after the CLI moved the current Bash tool to the background.
+  The gateway still needs a durable link and atomic settlement for this case.
+- Codex CLI 0.180.0 refused a wrong `expectedTurnId` and echoed the
+  accepted steer request's client message ID on its user item in the original
+  turn. The loopback provider saw the accepted prompt only. The gateway still
+  needs to persist the attempted steer and recover an unknown RPC outcome.
+- The [OpenCode V2 audit](../../docs/OPENCODE_V2_MIGRATION_AUDIT.md#24-correlation-assistant-parentid-is-gone)
+  identifies the missing native association from inbox item to assistant
+  result. OpenCode steering stays disabled pending attribution evidence.
+
+- [x] Native status and independent Stop merged behind its flag in [PR #426](https://github.com/nydiokar/AI-team/pull/426)
 - [ ] Claude autonomous-turn input
 - [ ] Claude managed-turn delivery modes
 - [ ] Codex steering

@@ -164,6 +164,7 @@ class _FakeClient:
         self.replies: dict = {}
         self.queries_sent: list = []
         self.query_uuids: list = []
+        self.priorities: list = []
         self.interrupts: int = 0
         self.echo = True
         self.defer_echo = False
@@ -178,6 +179,7 @@ class _FakeClient:
             async for m in message:
                 text = m["message"]["content"]
                 uid = m.get("uuid") or str(_uuid.uuid4())
+                self.priorities.append(m.get("priority"))
         self.queries_sent.append(text)
         self.query_uuids.append(uid)
         if self.echo and not self.defer_echo:
@@ -655,10 +657,12 @@ async def test_native_session_status_tracks_autonomous_frames(monkeypatch):
         assert session.native_status().state == "idle"
         assert session.native_status().background_jobs == 1
         assert session.native_status().tool is None
+        assert not session.is_quiescent()
 
         fake.q.put_nowait(sdk.SystemMessage("background_tasks_changed", {"tasks": []}))
         await asyncio.sleep(0)
         assert session.native_status().background_jobs == 0
+        assert session.is_quiescent()
     finally:
         reader.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -695,3 +699,262 @@ def test_native_stop_is_fenced_to_current_autonomous_activity(monkeypatch):
     finally:
         session.close()
         session._thread.join(timeout=3)
+
+
+@pytest.mark.asyncio
+async def test_next_input_joins_autonomous_turn_and_attributes_by_uuid(monkeypatch):
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setenv("CLAUDE_NATIVE_NEXT_INPUT", "1")
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = _FakeClient()
+    session._replay_user_messages = True
+    fake.defer_echo = True
+    delivered = []
+    session._on_proactive = lambda _, outcome: delivered.append(outcome.output)
+    reader = asyncio.create_task(session._reader_loop())
+    try:
+        # A previous result proved this native process reports received UUIDs.
+        previous = _result("earlier reply")
+        previous.user_message_uuids = ["previous"]
+        fake.q.put_nowait(previous)
+        fake.q.put_nowait(_task_updated("server", "running"))
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "running"}))
+        await asyncio.sleep(0)
+        assert not session.is_quiescent()
+        assert session.can_accept_input()
+
+        request = asyncio.create_task(
+            session._reserve_and_submit("next instruction", turn_control("own-request"))
+        )
+        await asyncio.sleep(0)
+        assert fake.priorities == ["next"]
+        assert not session.can_accept_input()
+
+        unrelated = _result("unrelated autonomous reply")
+        unrelated.user_message_uuids = []
+        fake.q.put_nowait(unrelated)
+        await asyncio.sleep(0)
+        assert not request.done()
+
+        absorbed = _result("reply to the new instruction")
+        absorbed.user_message_uuids = ["task-notification", "own-request"]
+        fake.q.put_nowait(
+            sdk.SystemMessage(
+                "command_lifecycle", {"command_uuid": "own-request", "state": "completed"}
+            )
+        )
+        notice = _result("")
+        notice.num_turns = 0
+        fake.q.put_nowait(notice)
+        await asyncio.sleep(0)
+        assert not request.done()
+        fake.q.put_nowait(absorbed)
+        assert (await asyncio.wait_for(request, timeout=1)).output == "reply to the new instruction"
+        assert not session.is_quiescent()
+        assert session.can_accept_input()
+        assert fake.interrupts == 0
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_next_input_discarded_by_cli_has_a_visible_terminal_result(monkeypatch):
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setenv("CLAUDE_NATIVE_NEXT_INPUT", "1")
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = _FakeClient()
+    session._replay_user_messages = True
+    fake.defer_echo = True
+    reader = asyncio.create_task(session._reader_loop())
+    try:
+        previous = _result("earlier reply")
+        previous.user_message_uuids = ["previous"]
+        fake.q.put_nowait(previous)
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "running"}))
+        await asyncio.sleep(0)
+        request = asyncio.create_task(
+            session._reserve_and_submit("drop this instruction", turn_control("dropped-request"))
+        )
+        await asyncio.sleep(0)
+        fake.q.put_nowait(
+            sdk.SystemMessage(
+                "command_lifecycle",
+                {"command_uuid": "dropped-request", "state": "completed"},
+            )
+        )
+        await asyncio.sleep(0)
+        assert not request.done()
+        fake.q.put_nowait(_result("autonomous turn ended"))
+        result = await asyncio.wait_for(request, timeout=1)
+        assert result.is_error
+        assert result.error_class == "prompt_discarded"
+        assert session.can_accept_input()
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+def test_discarded_cli_command_is_visible_to_the_continuous_reader():
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from src.backends.claude_driver import _stream_prompt_disposition
+
+    raw = {"type": "command_lifecycle", "command_uuid": "request", "state": "discarded"}
+    message = parse_message(_stream_prompt_disposition(raw))
+    assert isinstance(message, sdk.SystemMessage)
+    assert message.subtype == "command_lifecycle"
+    assert message.data["command_uuid"] == "request"
+    assert _stream_prompt_disposition({**raw, "state": "completed"})["type"] == "system"
+    assert _stream_prompt_disposition({**raw, "state": "queued"})["type"] == "command_lifecycle"
+
+
+@pytest.mark.parametrize("disconnect", ["during_write", "after_pickup"])
+@pytest.mark.asyncio
+async def test_next_input_disconnect_holds_the_request_without_salvaging_autonomous_text(
+    monkeypatch, disconnect
+):
+    from src.control.turn_queue import RecoveryRequiredError
+
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setenv("CLAUDE_NATIVE_NEXT_INPUT", "1")
+
+    class DisconnectingClient(_FakeClient):
+        async def query(self, message, session_id="default"):
+            await super().query(message, session_id)
+            if disconnect == "during_write":
+                raise OSError("ambiguous CLI write")
+
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = DisconnectingClient()
+    session._replay_user_messages = True
+    fake.defer_echo = True
+    reader = asyncio.create_task(session._reader_loop())
+    try:
+        previous = _result("earlier reply")
+        previous.user_message_uuids = ["previous"]
+        fake.q.put_nowait(previous)
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "running"}))
+        fake.q.put_nowait(_assistant("unrelated autonomous text"))
+        await asyncio.sleep(0)
+        request = asyncio.create_task(
+            session._reserve_and_submit("next instruction", turn_control("own-request"))
+        )
+        await asyncio.sleep(0)
+        if disconnect == "after_pickup":
+            picked_up = _assistant("working on request")
+            picked_up.user_message_uuids = ["own-request"]
+            fake.q.put_nowait(picked_up)
+            await asyncio.sleep(0)
+            reader.cancel()
+        with pytest.raises(RecoveryRequiredError):
+            await asyncio.wait_for(request, timeout=1)
+        assert fake.queries_sent == ["next instruction"]
+        assert fake.interrupts == 0
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_next_input_idle_before_result_keeps_late_attribution(monkeypatch):
+    from src.control.turn_queue import RecoveryRequiredError
+
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setenv("CLAUDE_NATIVE_NEXT_INPUT", "1")
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = _FakeClient()
+    session._replay_user_messages = True
+    fake.defer_echo = True
+    reader = asyncio.create_task(session._reader_loop())
+    try:
+        previous = _result("earlier reply")
+        previous.user_message_uuids = ["previous"]
+        fake.q.put_nowait(previous)
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "running"}))
+        await asyncio.sleep(0)
+        request = asyncio.create_task(
+            session._reserve_and_submit("next instruction", turn_control("own-request"))
+        )
+        await asyncio.sleep(0)
+        fake.q.put_nowait(
+            sdk.SystemMessage(
+                "command_lifecycle", {"command_uuid": "own-request", "state": "completed"}
+            )
+        )
+        fake.q.put_nowait(sdk.SystemMessage("session_state_changed", {"state": "idle"}))
+        with pytest.raises(RecoveryRequiredError):
+            await asyncio.wait_for(request, timeout=1)
+        assert not session.can_accept_input()
+
+        loop = asyncio.get_running_loop()
+        late_seen = asyncio.Event()
+        replies = []
+
+        def proactive(_, outcome):
+            replies.append(outcome)
+            loop.call_soon_threadsafe(late_seen.set)
+
+        session._on_proactive = proactive
+        late = _result("late attributed reply")
+        late.user_message_uuids = ["own-request"]
+        fake.q.put_nowait(late)
+        await asyncio.wait_for(late_seen.wait(), timeout=1)
+        [reply] = replies
+        assert reply.late_managed and reply.managed_turn_uuid == "own-request"
+        assert reply.output == "late attributed reply"
+        assert fake.queries_sent == ["next instruction"]
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.parametrize("capture", ["delivered", "hook_blocked"])
+@pytest.mark.asyncio
+async def test_native_next_replays_real_cli_control_frames(monkeypatch, capture):
+    import json
+    from pathlib import Path
+
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from src.backends.claude_driver import _stream_prompt_disposition
+
+    monkeypatch.setenv("CLAUDE_NATIVE_SESSION_STATUS", "1")
+    monkeypatch.setenv("CLAUDE_NATIVE_NEXT_INPUT", "1")
+    path = Path(__file__).parent / "fixtures" / "claude_native_next" / f"{capture}.ndjson"
+    session = _SDKSession("status", "/tmp", None, {})
+    session._client = fake = _FakeClient()
+    session._replay_user_messages = True
+    fake.defer_echo = True
+    reader = asyncio.create_task(session._reader_loop())
+    request = None
+    try:
+        # The captures were reduced to attribution and activity fields. Add
+        # irrelevant result fields supplied by the normal SDK message shape.
+        for line in path.read_text().splitlines():
+            raw = json.loads(line)
+            if raw.get("command_uuid") == "next" and request is None:
+                assert session.can_accept_input()
+                request = asyncio.create_task(
+                    session._reserve_and_submit("next instruction", turn_control("next"))
+                )
+                await asyncio.sleep(0)
+            if raw["type"] == "result":
+                raw.update(duration_ms=1, duration_api_ms=1, session_id="native", result="reply")
+            message = parse_message(_stream_prompt_disposition(raw))
+            if message is not None:
+                fake.q.put_nowait(message)
+                await asyncio.sleep(0)
+        assert request is not None
+        outcome = await asyncio.wait_for(request, timeout=1)
+        assert fake.priorities == ["next"]
+        assert outcome.error_class == ("prompt_discarded" if capture == "hook_blocked" else "")
+        assert outcome.is_error == (capture == "hook_blocked")
+    finally:
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
