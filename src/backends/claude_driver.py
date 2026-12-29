@@ -931,6 +931,7 @@ class _SDKSession:
         self._closed = False
         self._native_status_enabled = os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1"
         self._native_status = NativeSessionReport()
+        self._native_background_ids: set[str] = set()
         self._native_next_input_enabled = _native_next_configured()
         self._native_state_seen = False
         self._native_result_ids_seen = False
@@ -1682,13 +1683,14 @@ class _SDKSession:
             "local_agent": "Agent",
             "monitor": "Monitor",
         }
-        count = 0
+        active_ids: set[str] = set()
         for task in tasks:
-            if not isinstance(task, dict) or not isinstance(task.get("task_id"), str):
+            if not isinstance(task, dict) or task.get("ambient") is True:
                 continue
-            if task.get("ambient") is True:
+            task_id = task.get("task_id")
+            if not isinstance(task_id, str) or not task_id:
                 continue
-            count += 1
+            active_ids.add(task_id)
             task_type = task.get("task_type")
             label = (
                 categories.get(task_type, "Background job")
@@ -1697,8 +1699,15 @@ class _SDKSession:
             )
             if label not in labels:
                 labels.append(label)
+        # The CLI can emit a background snapshot and task_started without any
+        # running task_updated. Feed that evidence into the existing retirement
+        # oracle even though the same job does not block next input.
+        self._bg_task_status.update(dict.fromkeys(active_ids, "running"))
+        for task_id in self._native_background_ids - active_ids:
+            self._bg_task_status.pop(task_id, None)
+        self._native_background_ids = active_ids
         self._native_status = self._native_status.model_copy(
-            update={"background_jobs": count, "background_labels": tuple(labels)}
+            update={"background_jobs": len(active_ids), "background_labels": tuple(labels)}
         )
 
     def _native_prompt_owner(self, message: Any) -> _PendingTurn | None:

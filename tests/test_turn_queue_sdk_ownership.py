@@ -657,10 +657,12 @@ async def test_native_session_status_tracks_autonomous_frames(monkeypatch):
         assert session.native_status().state == "idle"
         assert session.native_status().background_jobs == 1
         assert session.native_status().tool is None
+        assert not session.is_quiescent()
 
         fake.q.put_nowait(sdk.SystemMessage("background_tasks_changed", {"tasks": []}))
         await asyncio.sleep(0)
         assert session.native_status().background_jobs == 0
+        assert session.is_quiescent()
     finally:
         reader.cancel()
         with pytest.raises(asyncio.CancelledError):
