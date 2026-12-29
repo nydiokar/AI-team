@@ -19,7 +19,7 @@ This stays a RECORD: nothing reads any of these fields to drive execution.
 
 import sqlite3
 
-from src.control.db import _CURRENT_VERSION, FLOW_STAGES, MeshDB, _now
+from src.control.db import _CURRENT_VERSION, _DDL, FLOW_STAGES, MeshDB, _now
 
 # Every column migration 22 adds. All TEXT/NULLable.
 _A21_COLUMNS = {
@@ -97,6 +97,9 @@ def _build_v21_db(path: str) -> str:
         )
         """
     )
+    # A real version-21 DB has the session model column, which later migrations index.
+    conn.executescript(_DDL)
+    conn.execute("ALTER TABLE sessions ADD COLUMN model TEXT")  # migration 11
     # Mark every version up through 21 as applied so MeshDB only runs migration 22.
     for v in range(1, 22):
         conn.execute(
