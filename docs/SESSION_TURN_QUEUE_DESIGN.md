@@ -33,8 +33,9 @@ The product promise is:
 
 - Accept several instructions while a session is busy, acknowledge only after
   persistence, and show their durable waiting state.
-- Execute accepted requests in per-session acceptance order, without injecting
-  into the current turn. Different sessions share bounded carrier capacity.
+- Execute accepted requests in per-session acceptance order. Different sessions
+  share bounded carrier capacity. With the Claude native-input capability enabled,
+  its single active ledger request may join a native turn started by Claude itself.
 - Allow revision/withdrawal until activation; preserve the same task ID.
 - Reconcile retries by durable idempotency. Recover safely after process
   restart; visibly hold uncertain execution instead of silently replaying it.
@@ -373,6 +374,36 @@ incarnation alone is insufficient. Resolve conditionally to the observed
 terminal outcome (cancelled/failed if quiescent without a result); never
 implicitly replay that prompt. An explicit retry creates a linked new request.
 If quiescence cannot be established, retain the hold and show missing evidence.
+
+### Claude native input alongside autonomous work
+
+`CLAUDE_NATIVE_NEXT_INPUT=1` on a carrier opts Claude into native `next`
+delivery when `CLAUDE_NATIVE_SESSION_STATUS=1` is also enabled. The worker
+advertises its implementation in `live_state.native_next_backends`. A pooled
+process must report a native state and a result UUID list before it can join
+an autonomous turn. Old workers and processes without that evidence still
+use the ordinary quiescence check.
+
+The worker checks input readiness before authorizing start. The SDK loop
+checks it again when it reserves the outstanding request and writes the
+prompt. A prior unfulfilled request, an unresolved late handoff, an unknown
+state or a native input wait blocks this path. Compaction, Case authority
+and retirement keep the separate quiescence requirement. Effort changes
+retire the process only after its work ends. The ledger still has one active
+managed request per session.
+
+A result with a UUID list only fulfills a listed request. A singular result
+UUID can identify a request when the list is absent. Sequential turns retain
+the echo fallback. A request inserted into an autonomous turn needs positive
+native attribution. An unrelated result goes to the existing proactive
+sink and leaves the managed request pending.
+
+A completed command followed by a successful non-placeholder result that
+does not identify it can end as a discarded prompt. An idle frame arriving
+first, an incomplete result list or a write or disconnect with an ambiguous
+outcome enters the existing recovery path. A late matching result still
+resolves the same request. The worker never writes the prompt again after
+an uncertain SDK write.
 
 ## 7. Producer policies and closure
 

@@ -460,6 +460,9 @@ class _PendingTurn:
     usage_cb: Callable[[dict[str, object], str], None] | None = None
     turn_uuid: str | None = None
     echo_seen: bool = False
+    native_next: bool = False
+    native_command_completed: bool = False
+    local_command: bool = False
     # The managed caller hit its deadline; the eventual reply is routed as
     # ``late_managed`` instead of being set on an unread future.
     abandoned: bool = False
@@ -772,6 +775,25 @@ def _client_pid(client: Any) -> int:
     return pid if isinstance(pid, int) else 0
 
 
+def _native_next_configured() -> bool:
+    return (
+        os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1"
+        and os.getenv("CLAUDE_NATIVE_NEXT_INPUT") == "1"
+    )
+
+
+def _stream_prompt_disposition(frame: dict[str, Any]) -> dict[str, Any]:
+    # The pinned SDK consumes this frame in its read-until-idle path but its
+    # public continuous reader omits it. Retain the terminal lifecycle frames
+    # in the existing stream so a hook-blocked prompt can settle observably.
+    if frame.get("type") == "command_lifecycle" and frame.get("state") in (
+        "completed",
+        "discarded",
+    ):
+        return {**frame, "type": "system", "subtype": "command_lifecycle"}
+    return frame
+
+
 def _install_sdk_stream_resync() -> None:
     """Patch the SDK transport's stdout reader with the resyncing one.
 
@@ -798,7 +820,7 @@ def _install_sdk_stream_resync() -> None:
         try:
             async for data in _resync_stdout_reader(self._stdout_stream, self._max_buffer_size):
                 self._check_claude_version(data)
-                yield data
+                yield _stream_prompt_disposition(data) if _native_next_configured() else data
         except anyio.ClosedResourceError:
             pass
         except GeneratorExit:
@@ -909,6 +931,10 @@ class _SDKSession:
         self._closed = False
         self._native_status_enabled = os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1"
         self._native_status = NativeSessionReport()
+        self._native_background_ids: set[str] = set()
+        self._native_next_input_enabled = _native_next_configured()
+        self._native_state_seen = False
+        self._native_result_ids_seen = False
         # Persistent stream reader + FIFO of unfulfilled user turns. The reader
         # drains receive_messages() continuously so a result is NEVER left
         # buffered to be mis-attributed to the next query (the -1 turn offset
@@ -1188,7 +1214,9 @@ class _SDKSession:
                 error=str(entry.get("error") or ""),
             )
         except ManagerToolsUnavailableError:
-            if self.is_quiescent():
+            if self._native_next_input_enabled:
+                self.retire_if_quiescent()
+            elif self.is_quiescent():
                 self.close()
             raise
 
@@ -1199,8 +1227,8 @@ class _SDKSession:
         each turn's assistant narration and, on the terminal ``ResultMessage``,
         builds a :class:`TurnOutcome` and dispatches it:
 
-          * If a user query is awaiting a result (``self._pending``), the oldest
-            one is fulfilled — that's the reply to that prompt.
+          * A result naming a pending prompt fulfills that prompt. Sequential
+            turns can also be correlated by the echo that started the turn.
           * Otherwise the turn is *autonomous* (a run_in_background job finished
             and the agent kept going) — it's routed to the proactive sink so the
             user gets it as its own message instead of it silently buffering and
@@ -1284,6 +1312,16 @@ class _SDKSession:
                                 progress_cb("thinking")
                             elif isinstance(block, TextBlock) and block.text:
                                 progress_cb("writing")
+                    if self._native_next_input_enabled and not msg.parent_tool_use_id:
+                        owner = self._native_prompt_owner(msg)
+                        if (
+                            owner is not None
+                            and owner.native_next
+                            and self._turn_owner is not owner
+                        ):
+                            self._turn_owner = owner
+                            if owner.cancel_requested:
+                                self._spawn_managed_interrupt(owner)
                     usage = _plain_usage_dict(getattr(msg, "usage", None))
                     if usage is not None and not getattr(msg, "parent_tool_use_id", None):
                         message_id = getattr(msg, "message_id", None) or ""
@@ -1327,8 +1365,12 @@ class _SDKSession:
                         self._native_status = self._native_status.model_copy(
                             update={"tool": None, "activity_id": None}
                         )
+                    if self._native_next_input_enabled:
+                        self._correlate_result(msg)
                     outcome = self._outcome_from_result(acc, msg)
                     self._dispatch(outcome)
+                    if self._native_next_input_enabled and msg.num_turns > 0:
+                        self._settle_completed_native_prompt(msg)
                     acc = _TurnAccumulator(backend_session_id=self.backend_session_id)
                 elif RateLimitEvent and isinstance(msg, RateLimitEvent):
                     # [A78 §3] Mirror a REJECTED refusal into the NDJSON in the
@@ -1361,6 +1403,14 @@ class _SDKSession:
                     and msg.subtype in ("session_state_changed", "background_tasks_changed")
                 ):
                     self._update_native_status(msg.subtype, msg.data)
+                elif (
+                    self._native_next_input_enabled
+                    and isinstance(msg, SystemMessage)
+                    and msg.subtype == "command_lifecycle"
+                ):
+                    self._note_native_prompt_lifecycle(
+                        msg.data.get("command_uuid"), msg.data.get("state")
+                    )
                 elif isinstance(msg, SystemMessage) and msg.subtype == "compact_boundary":
                     metadata = msg.data.get("compact_metadata") or msg.data.get("compactMetadata")
                     if isinstance(metadata, dict):
@@ -1391,9 +1441,10 @@ class _SDKSession:
                         )
                         if owner is not None:
                             owner.echo_seen = True
-                            self._turn_owner = owner
-                            if owner.cancel_requested:
-                                self._spawn_managed_interrupt(owner)
+                            if not owner.native_next:
+                                self._turn_owner = owner
+                                if owner.cancel_requested:
+                                    self._spawn_managed_interrupt(owner)
         except asyncio.CancelledError:
             # Session closing. Fall through to `finally` so waiters don't hang.
             end_reason = "reader task cancelled"
@@ -1615,7 +1666,12 @@ class _SDKSession:
                 state = "idle"
             elif raw_state == "requires_action":
                 state = "needs_input"
+            self._native_state_seen |= state != "unknown"
             self._set_native_state(state, self._native_status.tool if state == "working" else None)
+            if state == "idle" and self._native_next_input_enabled:
+                owner = self._completed_native_prompt()
+                if owner is not None:
+                    self._hold_unattributed_native_prompt(owner)
             return
 
         tasks = data.get("tasks")
@@ -1627,13 +1683,14 @@ class _SDKSession:
             "local_agent": "Agent",
             "monitor": "Monitor",
         }
-        count = 0
+        active_ids: set[str] = set()
         for task in tasks:
-            if not isinstance(task, dict) or not isinstance(task.get("task_id"), str):
+            if not isinstance(task, dict) or task.get("ambient") is True:
                 continue
-            if task.get("ambient") is True:
+            task_id = task.get("task_id")
+            if not isinstance(task_id, str) or not task_id:
                 continue
-            count += 1
+            active_ids.add(task_id)
             task_type = task.get("task_type")
             label = (
                 categories.get(task_type, "Background job")
@@ -1642,8 +1699,120 @@ class _SDKSession:
             )
             if label not in labels:
                 labels.append(label)
+        # The CLI can emit a background snapshot and task_started without any
+        # running task_updated. Feed that evidence into the existing retirement
+        # oracle even though the same job does not block next input.
+        self._bg_task_status.update(dict.fromkeys(active_ids, "running"))
+        for task_id in self._native_background_ids - active_ids:
+            self._bg_task_status.pop(task_id, None)
+        self._native_background_ids = active_ids
         self._native_status = self._native_status.model_copy(
-            update={"background_jobs": count, "background_labels": tuple(labels)}
+            update={"background_jobs": len(active_ids), "background_labels": tuple(labels)}
+        )
+
+    def _native_prompt_owner(self, message: Any) -> _PendingTurn | None:
+        listed = getattr(message, "user_message_uuids", None)
+        if isinstance(listed, list):
+            ids = {uid for uid in listed[:64] if isinstance(uid, str)}
+        else:
+            single = getattr(message, "user_message_uuid", None)
+            ids = {single} if isinstance(single, str) else set()
+        return next((pending for pending in self._pending if pending.turn_uuid in ids), None)
+
+    def _correlate_result(self, message: Any) -> None:
+        if self._turn_owner is not None and self._turn_owner.local_command:
+            return  # reserved on a fresh process, so there is no competing result
+        listed = getattr(message, "user_message_uuids", None)
+        single = getattr(message, "user_message_uuid", None)
+        if isinstance(listed, list):
+            self._native_result_ids_seen = True
+        if isinstance(listed, list) or isinstance(single, str):
+            self._turn_owner = self._native_prompt_owner(message)
+        elif self._turn_owner is not None and self._turn_owner.native_next:
+            # An echo can prove a legacy sequential turn started. A steered
+            # prompt needs positive attribution, including on an error result.
+            self._turn_owner = None
+
+    def _note_native_prompt_lifecycle(self, prompt_id: object, state: object) -> None:
+        if not isinstance(prompt_id, str):
+            return
+        owner = next(
+            (
+                pending
+                for pending in self._pending
+                if pending.native_next and pending.turn_uuid == prompt_id
+            ),
+            None,
+        )
+        if owner is None:
+            return
+        if state == "discarded":
+            self._discard_native_prompt(owner)
+        elif state == "completed":
+            owner.native_command_completed = True
+
+    def _completed_native_prompt(self) -> _PendingTurn | None:
+        return next((p for p in self._pending if p.native_command_completed), None)
+
+    def _settle_completed_native_prompt(self, message: Any) -> None:
+        # A hook-blocked command reaches completed before the containing
+        # autonomous turn's result. The SDK's result list is authoritative.
+        # Let dispatch consume any listed UUID first. Zero-turn notifications
+        # are placeholders and must not settle a prompt whose result follows.
+        owner = self._completed_native_prompt()
+        if owner is None:
+            return
+        listed = getattr(message, "user_message_uuids", None)
+        if message.is_error or (isinstance(listed, list) and len(listed) >= 64):
+            self._hold_unattributed_native_prompt(owner)
+        else:
+            self._discard_native_prompt(owner)
+
+    def _hold_unattributed_native_prompt(self, owner: _PendingTurn) -> None:
+        from src.control.turn_queue import RecoveryRequiredError
+
+        # Idle can precede the terminal frame. Preserve the address for a late
+        # result and settle any current waiter through the existing hold path.
+        owner.abandoned = True
+        if not owner.future.done():
+            owner.future.set_exception(
+                RecoveryRequiredError(
+                    "Claude completed the command without confirming an attributable reply",
+                    session_key=self.session_key,
+                )
+            )
+
+    def _discard_native_prompt(self, owner: _PendingTurn) -> None:
+        previous = self._turn_owner
+        self._turn_owner = owner
+        self._last_query_terminal = True
+        self._dispatch(
+            TurnOutcome(
+                output="",
+                backend_session_id=self.backend_session_id,
+                raw_ndjson="",
+                is_error=True,
+                error_class="prompt_discarded",
+                error_text="Claude discarded the instruction before producing a reply.",
+            )
+        )
+        if previous is not owner:
+            self._turn_owner = previous
+
+    def _native_next_available(self) -> bool:
+        return (
+            self._native_next_input_enabled
+            and self._native_state_seen
+            and self._native_result_ids_seen
+        )
+
+    def can_accept_input(self) -> bool:
+        if not self._native_next_available() or self._reader_ended or self._closed:
+            return self.is_quiescent()
+        return (
+            not self._pending
+            and not self._late_handoffs
+            and self._native_status.state in ("idle", "working")
         )
 
     def _head_progress_cb(self) -> Any:
@@ -1710,7 +1879,20 @@ class _SDKSession:
         self._turn_owner = None
         while self._pending:
             pending = self._pending.popleft()
-            if not pending.future.done():
+            if pending.future.done():
+                continue
+            if pending.abandoned:
+                pending.future.cancel()
+            elif pending.native_next:
+                from src.control.turn_queue import RecoveryRequiredError
+
+                pending.future.set_exception(
+                    RecoveryRequiredError(
+                        "Claude disconnected before confirming the instruction's result",
+                        session_key=self.session_key,
+                    )
+                )
+            else:
                 pending.future.set_exception(err)
 
     async def _submit_turn(
@@ -1721,6 +1903,7 @@ class _SDKSession:
         progress_cb=None,
         ticket: dict[str, Any] | None = None,
         local_command: bool = False,
+        native_next: bool = False,
         usage_cb: Callable[[dict[str, object], str], None] | None = None,
     ) -> "TurnOutcome":
         """Send one user turn and await its terminal result.
@@ -1753,7 +1936,13 @@ class _SDKSession:
             )
         loop = asyncio.get_event_loop()
         future: asyncio.Future = loop.create_future()
-        pending = _PendingTurn(future=future, progress_cb=progress_cb, usage_cb=usage_cb)
+        pending = _PendingTurn(
+            future=future,
+            progress_cb=progress_cb,
+            usage_cb=usage_cb,
+            native_next=native_next,
+            local_command=local_command,
+        )
         self._pending.append(pending)
         # [A82 Stage 3] A query is now outstanding — this is the quiescence
         # oracle's `_last_query_terminal` conjunct (reset True by the reader on
@@ -1761,6 +1950,8 @@ class _SDKSession:
         # reader) closes the Stage-0 gap where an oracle read between submit and
         # the first response wrongly reported the session idle.
         self._last_query_terminal = False
+        from claude_agent_sdk import ClaudeSDKError
+
         try:
             # session_id here is the SDK's *internal* conversation-thread
             # selector, not the gateway session id; one _SDKSession owns one
@@ -1786,11 +1977,23 @@ class _SDKSession:
                     "message": {"role": "user", "content": text},
                     "parent_tool_use_id": None,
                     "uuid": uid,
+                    **({"priority": "next"} if native_next else {}),
                 }
 
             self._ever_submitted = True
             await self._client.query(_one())
-        except Exception:
+        except (ClaudeSDKError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            if native_next:
+                from src.control.turn_queue import RecoveryRequiredError
+
+                if future.done() and not future.cancelled():
+                    if future.exception() is None:
+                        return future.result()
+                pending.abandoned = True
+                raise RecoveryRequiredError(
+                    "Claude did not confirm the instruction write",
+                    session_key=self.session_key,
+                ) from exc
             # Query never landed — drop the pending entry so it can't swallow a
             # later result and re-introduce an offset.
             try:
@@ -1926,7 +2129,8 @@ class _SDKSession:
                 "turns need --replay-user-messages (echo correlation) on this session",
                 session_key=self.session_key,
             )
-        if not self.is_quiescent():
+        quiescent = self.is_quiescent()
+        if (local_command and not quiescent) or (not local_command and not self.can_accept_input()):
             logger.warning(
                 "event=sdk_turn_not_quiescent session_key=%s — native work is "
                 "still in flight; send fails closed",
@@ -1949,6 +2153,11 @@ class _SDKSession:
             progress_cb=progress_cb,
             ticket=ticket,
             local_command=local_command,
+            native_next=(
+                not local_command
+                and self._native_next_available()
+                and (not quiescent or self._native_status.state == "working")
+            ),
             usage_cb=usage_cb,
         )
 
@@ -2062,7 +2271,12 @@ class _SDKSession:
 
         def _retire() -> None:
             try:
-                if self.is_quiescent():
+                native_idle = (
+                    not self._native_next_available()
+                    or self._reader_ended
+                    or self._native_status.state == "idle"
+                )
+                if native_idle and self.is_quiescent():
                     self._closed = True
                     retired["v"] = True
             finally:
@@ -2263,9 +2477,13 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             prior = self._case_capabilities.get(session_id)
             prior_birth = session_id in self._case_capability_births
             if live is not None and (prior != token or prior_birth != birth):
-                if not live.is_quiescent():
-                    return False
-                live.close()
+                if _native_next_configured():
+                    if not live.retire_if_quiescent():
+                        return False
+                else:
+                    if not live.is_quiescent():
+                        return False
+                    live.close()
             if token:
                 self._case_capabilities[session_id] = token
             else:
@@ -2355,12 +2573,21 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         with self._lock:
             existing = self._sessions.get(key)
             if existing is not None and existing.effort != effort:
+                native_next = _native_next_configured()
+                if native_next and not existing.retire_if_quiescent():
+                    from src.control.turn_queue import OwnershipConflictError
+
+                    raise OwnershipConflictError(
+                        "Claude must finish native work before changing effort",
+                        session_key=key,
+                    )
                 resume_id = (
                     existing.backend_session_id
                     or getattr(session, "backend_session_id", "")
                     or None
                 )
-                existing.close()
+                if not native_next:
+                    existing.close()
                 self._sessions.pop(key, None)
                 existing = None
             if (
@@ -2574,6 +2801,15 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         # A session whose CLI exited (reader ended) reports quiescent itself,
         # unless a late reply is still being handed off.
         return sdk_sess.is_quiescent()
+
+    def can_accept_input(self, session: Session) -> bool:
+        with self._lock:
+            sdk_session = self._sessions.get(session.session_id)
+        if sdk_session is None:
+            return True
+        if sdk_session.effort != getattr(session, "effort", None):
+            return sdk_session.is_quiescent()
+        return sdk_session.can_accept_input()
 
     def session_busy_reason(self, session_id: str) -> str:
         """Why :meth:`is_session_quiescent` is False, or "" when it is not."""
