@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -352,3 +353,4 @@ if __name__ == "__main__":
     time_limit_holds_while_the_worker_is_down(base / "timeout")
     cancel_before_the_start_runs_nothing(base / "early")
     print("control: cancel and time limit leave no descendant behind")
+    shutil.rmtree(base)
