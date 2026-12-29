@@ -1602,6 +1602,21 @@ class WorkerAgent:
             )
             return False
 
+    async def _backend_accepts_input(self, backend_name: str, session: Any) -> bool:
+        backend = (self._backends or {}).get(backend_name)
+        probe = getattr(backend, "can_accept_input", None)
+        if not callable(probe):
+            return await self._backend_quiescent(backend_name, session)
+        if session is None:
+            return False
+        try:
+            return bool(await asyncio.to_thread(probe, session))
+        except (RuntimeError, ValueError, OSError):
+            logger.warning(
+                "event=managed_input_probe_failed backend=%s", backend_name, exc_info=True
+            )
+            return False
+
     def _backend_quiescence_reason(self, backend_name: str, session: Any) -> str:
         """[A82 pre-cutover, m2] The backend's own reason for its last
         not-quiescent answer (optional interface hook), or ""."""
@@ -1858,7 +1873,12 @@ class WorkerAgent:
             str(task_row.get("backend") or ""),
             task_row.get("payload") if isinstance(task_row.get("payload"), dict) else None,
         )
-        if not await self._backend_quiescent(str(task_row.get("backend") or ""), session):
+        accepts = (
+            self._backend_accepts_input
+            if task_row.get("action") in ("create_session", "resume_session")
+            else self._backend_quiescent
+        )
+        if not await accepts(str(task_row.get("backend") or ""), session):
             logger.info(
                 "event=managed_session_not_quiescent task_id=%s — releasing before "
                 "start; prompt stays pending",
@@ -3115,6 +3135,8 @@ class WorkerAgent:
         reports = self._native_session_reports()
         if reports is not None:
             state["native_sessions"] = reports
+            if os.getenv("CLAUDE_NATIVE_NEXT_INPUT") == "1":
+                state["native_next_backends"] = ["claude"]
         mem = self._memory_watchdog_sample()
         if mem is not None:
             state["memory"] = mem  # rides on extra="allow" LiveStatePayload (A98 O7)

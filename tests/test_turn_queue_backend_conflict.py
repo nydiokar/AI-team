@@ -365,3 +365,22 @@ def test_F3_flapping_refusal_details_of_one_class_still_back_off(db, tmp_path):
     assert seen[0][:2] == ("pending", 1) and seen[1][:2] == ("pending", 2)
     assert seen[2][0] == "queued", f"3 consecutive pre-submit refusals never backed off: {seen}"
     assert seen[2][2] == "backend_conflict: session_not_quiescent: native_status:unknown"
+
+
+def test_managed_claim_uses_input_readiness_without_changing_quiescence(db, tmp_path, monkeypatch):
+    class _InputReady(_Busy):
+        def can_accept_input(self, session: Any) -> bool:
+            return True
+
+    execution = _FakeBackend()
+    monkeypatch.setattr(agent_mod, "_execute_task", execution)
+    worker = _worker(tmp_path, _ClientHTTP(TestClient(ts.app)))
+    available = _InputReady("background_jobs")
+    worker._backends = {"claude": available}
+    _seed_turn(db, "t-native", "sess-native")
+
+    _run_one(worker, "t-native")
+
+    assert _row(db, "t-native")["status"] == "completed"
+    assert len(execution.rows) == 1
+    assert not available.is_quiescent(None)

@@ -384,6 +384,13 @@ class ClaudeCodeBackend(CodingBackend):
         probe = getattr(self._driver, "is_session_quiescent", None)
         return bool(callable(probe) and probe(session.session_id))
 
+    def can_accept_input(self, session: Session) -> bool:
+        from src.backends.claude_driver import _native_next_configured
+
+        if not _native_next_configured():
+            return self.is_quiescent(session)
+        return self._driver.can_accept_input(session)
+
     def quiescence_reason(self, session: Session) -> str | None:
         probe = getattr(self._driver, "session_busy_reason", None)
         return (probe(session.session_id) or None) if callable(probe) else None
