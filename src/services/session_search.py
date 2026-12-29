@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 
 from src.control.db import MeshDB
 from src.control.work_read_model import case_title
+from src.core.session_projection import SessionListProjection
+from src.services.native_session_status import native_session_views
 from src.services.session_metadata import display_metadata
 
 SessionFilter = Literal["active", "waiting", "kept", "idle", "closed"]
@@ -35,12 +37,14 @@ _PREVIEW_BUDGET_SEC = 1.0
 _CACHE_MAX = 20_000
 
 # Mirrors deriveLifecycle/deriveOpState/deriveNeedsAttention in the Web session adapter:
-# an enrolled session is active only while the turn ledger has a turn in flight.
+# an enrolled session is active only while the turn ledger has a turn in flight, or while
+# its carrier reports activity.
 _BUCKET = """
     CASE
         WHEN s.status = 'closed' THEN 'closed'
-        WHEN s.active_turn IN ('claimed', 'running') THEN 'active'
-        WHEN s.active_turn = 'recovery_required' THEN 'waiting'
+        WHEN s.active_turn = 'recovery_required' OR s.native = 'waiting' THEN 'waiting'
+        WHEN s.active_turn IN ('claimed', 'running') OR s.native = 'active' THEN 'active'
+        WHEN s.native = 'idle' THEN 'idle'
         WHEN s.status = 'busy' THEN CASE WHEN s.turn_queue_enrolled = 1 THEN 'idle' ELSE 'active' END
         WHEN s.status = 'paused_pinned_node_offline' THEN 'active'
         WHEN s.status IN ('awaiting_input', 'error', 'pinned_node_offline') THEN 'waiting'
@@ -188,6 +192,29 @@ def _decode_cursor(cursor: str) -> tuple[int, str, str]:
     return tier, updated_at, session_id
 
 
+def _native_states(db: MeshDB) -> dict[str, SessionFilter]:
+    """The filter state that each open session's carrier reports, where it reports one."""
+    rows = db._conn().execute(
+        """
+        SELECT session_id, backend, status, machine_id, backend_session_id
+        FROM sessions WHERE session_id IN (
+            SELECT session_id FROM sessions INDEXED BY idx_sessions_search
+            WHERE status <> 'closed' AND backend = 'claude'
+        )
+        """
+    )
+    sessions = [SessionListProjection.model_construct(**dict(row)) for row in rows]
+    states: dict[str, SessionFilter] = {}
+    for session_id, view in native_session_views(db, sessions).items():
+        if view.state == "needs_input":
+            states[session_id] = "waiting"
+        elif view.state == "working" or (view.state == "idle" and view.background_jobs):
+            states[session_id] = "active"
+        else:
+            states[session_id] = "idle"
+    return states
+
+
 def _section(bucket: SessionFilter, kept: bool) -> SessionFilter:
     return "kept" if kept and bucket in ("idle", "closed") else bucket
 
@@ -226,6 +253,7 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         "(:project IS NULL OR project = :project)",
         "(:backend IS NULL OR backend = :backend)",
     ]
+    conn.create_function("native_state", 1, _native_states(db).get)
     text_columns = text_joins = ""
     ctes: list[str] = []
     indexing = 0
@@ -351,7 +379,8 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
                            WHERE a.session_id = sessions.session_id AND a.queue_protocol = 1
                              AND a.status IN ('pending', 'claimed', 'running', 'recovery_required')
                            LIMIT 1
-                       ) END AS active_turn
+                       ) END AS active_turn,
+                       CASE WHEN status <> 'closed' THEN native_state(session_id) END AS native
                 FROM sessions INDEXED BY idx_sessions_search
             )
         )

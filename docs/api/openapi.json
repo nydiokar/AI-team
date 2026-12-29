@@ -12311,6 +12311,81 @@
         ],
         "title": "NativeRecoveryApprovalBody"
       },
+      "NativeSessionView": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "working",
+              "needs_input",
+              "idle",
+              "unknown"
+            ],
+            "title": "State",
+            "default": "unknown"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Bash",
+                  "Read",
+                  "Edit",
+                  "Write",
+                  "Glob",
+                  "Grep",
+                  "Task",
+                  "WebSearch",
+                  "WebFetch",
+                  "NotebookEdit",
+                  "MCP tool",
+                  "OpenCode"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "background_jobs": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Background Jobs",
+            "default": 0
+          },
+          "background_labels": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "Shell",
+                "Agent",
+                "Monitor",
+                "Background job"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Background Labels",
+            "default": []
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NativeSessionView"
+      },
       "NavigationMetadataOut": {
         "properties": {
           "title": {
@@ -14563,6 +14638,16 @@
                 "type": "null"
               }
             ]
+          },
+          "native_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeSessionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -14757,6 +14842,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/TurnQueueOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "native_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeSessionView"
               },
               {
                 "type": "null"

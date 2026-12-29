@@ -14,6 +14,8 @@ from src.control import control_api
 from src.control import db as db_module
 from src.control.db import MeshDB
 from src.core.interfaces import Session, SessionStatus
+from src.core.native_session_status import NativeSessionState, NativeSessionView
+from src.core.session_projection import SessionListProjection
 from src.services import session_store as store_module
 from src.services.session_metadata import display_metadata
 from src.services.session_search import (
@@ -215,6 +217,49 @@ def test_filter_state_matches_the_web_status_rules(
     assert find(db, "", expected).ids == ["s"]
 
 
+@pytest.mark.parametrize(
+    ("native", "jobs", "turn", "expected"),
+    [
+        ("working", 0, None, "active"),
+        ("needs_input", 0, "running", "waiting"),
+        ("needs_input", 0, "recovery_required", "waiting"),
+        ("working", 0, "recovery_required", "waiting"),
+        ("idle", 0, None, "idle"),
+        ("idle", 2, None, "active"),
+        ("idle", 0, "running", "active"),
+        ("unknown", 0, None, "idle"),
+    ],
+)
+def test_filter_state_follows_the_carrier_report(
+    db: MeshDB,
+    monkeypatch: pytest.MonkeyPatch,
+    native: NativeSessionState,
+    jobs: int,
+    turn: str | None,
+    expected: str,
+) -> None:
+    from src.services import session_search
+
+    add(db, "s", status=SessionStatus.AWAITING_INPUT, backend_session_id="n")
+    add(db, "done", status=SessionStatus.CLOSED, backend_session_id="n")
+    if turn:
+        db.enqueue_task(
+            "t", "s", None, "claude", "resume_session", {"prompt": "x"}, status="completed"
+        )
+        with db._write() as conn:
+            conn.execute(
+                "UPDATE mesh_tasks SET queue_protocol=1, queue_sequence=1, status=?", (turn,)
+            )
+
+    def views(_db: MeshDB, sessions: list[SessionListProjection]) -> dict[str, NativeSessionView]:
+        assert [s.session_id for s in sessions] == ["s"]
+        assert sessions[0].backend_session_id == "n"
+        return {"s": NativeSessionView(state=native, background_jobs=jobs)}
+
+    monkeypatch.setattr(session_search, "native_session_views", views)
+    assert find(db).sections == {"s": expected, "done": "closed"}
+
+
 @pytest.fixture
 def mixed(db: MeshDB) -> MeshDB:
     add(db, "closed-new", title="Report", day=9)
@@ -306,13 +351,14 @@ def test_punctuation_is_literal(db: MeshDB, text: str) -> None:
     assert find(db, text).ids == []
 
 
-def test_scan_never_reads_the_wide_session_rows(mixed: MeshDB) -> None:
+def test_history_scan_never_reads_the_wide_session_rows(mixed: MeshDB) -> None:
     statements: list[str] = []
     conn = mixed._conn()
     conn.set_trace_callback(statements.append)
     find(mixed, "report")
     conn.set_trace_callback(None)
-    reads = [s for s in statements if "FROM sessions" in s]
+    # Open sessions are few and are looked up by key for the carrier report.
+    reads = [s for s in statements if "FROM sessions" in s and "backend_session_id" not in s]
     assert reads
     for statement in reads:
         for step in conn.execute("EXPLAIN QUERY PLAN " + statement):
