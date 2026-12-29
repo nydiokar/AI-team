@@ -431,6 +431,23 @@ all its waiting work and refuses new work. “Stop active” cancels that turn;
 queued work stays visible but paused until explicit resume/send-next, so stop
 does not immediately launch the next queued instruction.
 
+The native Claude status rollout changes Stop for Claude sessions. With
+`CLAUDE_NATIVE_SESSION_STATUS=1` on gateway and carrier, Stop cancels the
+managed slot holder if one exists. Otherwise it sends an interrupt addressed
+to the autonomous activity reported by the owning carrier. The carrier
+checks the activity identifier and submission lock before writing the
+interrupt. Stop does not set the session or queue hold in this mode. Operators
+can pause the queue through its existing pause action.
+
+The session API exposes `native_status` alongside `turn_queue`. It includes
+the native state, optional tool, background count and labels, and controller
+observation time. Reports older than 75 seconds, reports from a superseded
+carrier, and missing reports for existing Claude conversations project as
+unknown. The persisted session status still drives Case scheduling and
+recovery. Native status is observational and does not authorize admission,
+retirement, or changes in Case authority.
+
+
 ## 8. Service boundary and pressure limits
 
 Per-session serialization does not protect the HTTP server from 100 concurrent

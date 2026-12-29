@@ -45,14 +45,17 @@ export function deriveLifecycle(raw: RawSessionView): SessionLifecycle {
   return raw.status === "closed" ? "closed" : "open";
 }
 
-/** Backend SessionStatus → operational state (gap-doc §3 table).
- *  [A82 Stage 6] An ENROLLED session (`turn_queue` present) is running only
- *  while the LEDGER has an in-flight slot holder; a held (recovery) turn needs
- *  attention; queued work (or a stale persisted BUSY) is never "running". */
+/** Combine the ledger's ownership state with the carrier's runtime report. */
 export function deriveOpState(raw: RawSessionView): SessionOpState {
+  if (raw.status === "closed") return "idle";
   const queue = toSessionTurnQueue(raw.turn_queue);
   const fromQueue = queueOpState(queue);
-  if (fromQueue) return fromQueue;
+  const native = raw.native_status;
+  if (fromQueue === "failed_attention") return fromQueue;
+  if (native?.state === "needs_input") return "waiting_for_input";
+  if (native?.state === "working" || fromQueue === "running") return "running";
+  if (native?.state === "idle") return native.background_jobs ? "background_jobs" : "idle";
+  if (native) return "activity_unknown";
   if (queue && raw.status === "busy") return "idle";
   switch (raw.status) {
     case "busy":
@@ -100,6 +103,13 @@ export function toSession(raw: RawSessionView): Session {
     lastBackendSessionId: raw.last_backend_session_id || raw.backend_session_id || null,
     lifecycle,
     opState,
+    ...(raw.native_status && {
+      nativeActivity: {
+        tool: raw.native_status.tool,
+        backgroundJobs: raw.native_status.background_jobs,
+        backgroundLabels: raw.native_status.background_labels,
+      },
+    }),
     needsAttention: lifecycle === "open" && deriveNeedsAttention(opState),
     model: raw.model ?? null,
     effort: raw.effort ?? null,

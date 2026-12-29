@@ -19,6 +19,7 @@ from typing import Any
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
+from src.services.native_session_status import native_session_views
 from src.services.session_store import SessionListRead, SessionStore
 
 logger = logging.getLogger(__name__)
@@ -397,8 +398,10 @@ class SessionService:
         queues = session_turn_queue_overlay(
             db, [s.session_id for s in sessions], strict=read_result is not None
         )
+        native = native_session_views(db, sessions)
         return [
             SessionView.from_session(s)
+            .with_native_status(native.get(s.session_id))
             .with_reason(reasons.get(s.session_id))
             .with_turn_queue(queues.get(s.session_id))
             for s in sessions

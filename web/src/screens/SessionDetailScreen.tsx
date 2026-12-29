@@ -649,9 +649,13 @@ export function SessionDetailScreen() {
     [turnQueue, finishedIds],
   );
   const timeline = useSessionTimeline(id, session, turns ?? [], approvals ?? [], queueIds);
-  const liveActivity = useTaskActivity(
+  const managedActivity = useTaskActivity(
     id, session?.turnQueue?.activeTurnId ?? session?.lastTaskId ?? undefined,
   );
+  const tool = session?.nativeActivity?.tool;
+  const liveActivity = session?.nativeActivity && !session.turnQueue?.activeTurnId
+    ? tool ? `Using ${tool}` : null
+    : managedActivity;
   const running = session?.opState === "running";
   const stopping = running && session?.turnQueue?.hold === "operator_stop";
   const closed = session?.lifecycle === "closed";
@@ -1446,7 +1450,8 @@ export function SessionDetailScreen() {
                 {retiredReason}
               </div>
             ) : (
-              <Composer sessionId={id} running={running} stopping={stopping}
+              <Composer sessionId={id} running={running || (session?.opState === "waiting_for_input" && Boolean(session?.nativeActivity))} stopping={stopping}
+                stopPausesQueue={!session?.nativeActivity}
                 activeTurnId={session?.turnQueue?.activeTurnId ?? session?.lastTaskId} />
             )}
           </>

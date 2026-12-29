@@ -4778,6 +4778,52 @@ class MeshDB:
         except Exception as e:
             raise _turn_backing_error("request_turn_cancel", task_id=task_id, err=e)
 
+    def request_autonomous_stop(self, sid: str, carrier: str, activity_id: str) -> bool:
+        """Queue one carrier control addressed to the observed native activity."""
+        from .turn_queue import CANCEL_MANAGED_ACTION
+
+        now = _now()
+        control_id = f"cancel-native-{activity_id}"
+        try:
+            with self._managed_write("request_autonomous_stop") as conn:
+                existing = conn.execute(
+                    "SELECT status FROM mesh_tasks WHERE id = ? AND session_id = ? AND machine_id = ?",
+                    (control_id, sid, carrier),
+                ).fetchone()
+                if existing:
+                    return existing["status"] in ("pending", "claimed")
+                inserted = conn.execute(
+                    """
+                    INSERT INTO mesh_tasks (
+                        id, session_id, machine_id, backend, action, payload,
+                        status, created_at, updated_at
+                    )
+                    SELECT ?, session_id, ?, backend, ?, ?, 'pending', ?, ?
+                    FROM sessions
+                    WHERE session_id = ? AND backend = 'claude' AND status != 'closed'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM mesh_tasks
+                          WHERE session_id = ? AND queue_protocol = 1
+                            AND status IN ('pending', 'claimed', 'running', 'recovery_required')
+                      )
+                    """,
+                    (
+                        control_id,
+                        carrier,
+                        CANCEL_MANAGED_ACTION,
+                        json.dumps({"target_native_activity_id": activity_id}),
+                        now,
+                        now,
+                        sid,
+                        sid,
+                    ),
+                )
+                return inserted.rowcount == 1
+        except TurnQueueError:
+            raise
+        except Exception as exc:
+            raise _turn_backing_error("request_autonomous_stop", session_id=sid, err=exc) from exc
+
     def close_session_turns(
         self, session_id: str, *, actor: str = "operator"
     ) -> "SessionCloseTurns":
@@ -13282,22 +13328,40 @@ class MeshDB:
         node_id: str,
         live_state: str | None = None,
         model_capabilities: str | None = None,
+        *,
+        report_incarnation: str | None = None,
     ) -> None:
         now = _now()
         try:
-            with self._write() as conn:
-                conn.execute(
+            strict = report_incarnation is not None
+            write = self._managed_write("native_heartbeat") if strict else self._write()
+            with write as conn:
+                updated = conn.execute(
                     """
                     UPDATE nodes
                     SET last_heartbeat = ?, status = 'online', updated_at = ?,
                         live_state = COALESCE(?, live_state),
                         live_state_updated_at = CASE WHEN ? IS NOT NULL THEN ? ELSE live_state_updated_at END,
                         model_capabilities = COALESCE(?, model_capabilities)
-                    WHERE node_id = ?
+                    WHERE node_id = ? AND (? IS NULL OR incarnation_id = ?)
                     """,
-                    (now, now, live_state, live_state, now, model_capabilities, node_id),
+                    (
+                        now,
+                        now,
+                        live_state,
+                        live_state,
+                        now,
+                        model_capabilities,
+                        node_id,
+                        report_incarnation,
+                        report_incarnation,
+                    ),
                 )
+                if strict and updated.rowcount != 1:
+                    raise OwnershipConflictError("native heartbeat incarnation changed")
         except Exception as e:
+            if report_incarnation is not None:
+                raise
             logger.warning("event=db_heartbeat_node_failed node_id=%s err=%s", node_id, e)
 
     def mark_node_offline(self, node_id: str) -> None:

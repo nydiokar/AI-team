@@ -52,6 +52,7 @@ from src.control.control_api import (
 )
 from src.control.routes._responses import CommandResult, TokenTotals
 from src.control.turn_queue import BackingStoreError
+from src.core.native_session_status import NativeSessionView
 from src.services.session_metadata import display_metadata, update_metadata
 from src.services.session_metadata_provider import valid_display_text
 
@@ -119,6 +120,7 @@ class SessionOut(BaseModel):
     keep_note: str
     reason: SessionReasonOut | None = None
     turn_queue: TurnQueueOut | None = None
+    native_status: NativeSessionView | None = None
 
 
 class SessionListOut(BaseModel):

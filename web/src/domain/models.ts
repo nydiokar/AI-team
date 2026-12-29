@@ -84,6 +84,7 @@ export interface Session {
   /** lifecycle ≠ operational state (spec §3.3 / acceptance #4). */
   lifecycle: SessionLifecycle;
   opState: SessionOpState;
+  nativeActivity?: { tool: string | null; backgroundJobs: number; backgroundLabels: string[] };
   /** True when opState needs a human (waiting_for_input/approval, failed). */
   needsAttention: boolean;
   model: string | null;
