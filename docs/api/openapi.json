@@ -3370,6 +3370,204 @@
         ]
       }
     },
+    "/api/sessions/search": {
+      "get": {
+        "summary": "Search Sessions",
+        "operationId": "api_search_sessions_api_sessions_search_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "active",
+                  "waiting",
+                  "kept",
+                  "idle",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              "maxItems": 5,
+              "title": "Status"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          },
+          {
+            "name": "backend",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Backend"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page over the complete session history. Text matches every term, best match first; without text, sessions are ordered by section and last activity. Filters are a union. `counts` ignore `status`, so each filter shows what it adds; `indexing` above zero means that some prompt previews are still unread and the request can be repeated. Titles and summaries are searched only for the dashboard credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSearchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter, limit or cursor (invalid_cursor)."
+          },
+          "429": {
+            "description": "Concurrent search limit reached (session_search_busy)."
+          },
+          "503": {
+            "description": "Session search unavailable (session_search_unavailable)."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}": {
+      "get": {
+        "summary": "Session",
+        "operationId": "api_session_api_sessions__session_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One session, whatever its age.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetailOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown session (session_not_found)."
+          },
+          "429": {
+            "description": "Concurrent sessions-read limit reached (sessions_busy)."
+          },
+          "503": {
+            "description": "Session read unavailable (sessions_unavailable)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
     "/api/sessions/{session_id}/navigation-metadata": {
       "post": {
         "summary": "Update Navigation Metadata",
@@ -14127,6 +14325,36 @@
         ],
         "title": "SessionAffiliationsOut"
       },
+      "SessionDetailOut": {
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/SessionOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session"
+        ],
+        "title": "SessionDetailOut"
+      },
+      "SessionFacetOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "count"
+        ],
+        "title": "SessionFacetOut"
+      },
       "SessionListOut": {
         "properties": {
           "sessions": {
@@ -14387,6 +14615,257 @@
           "confidence"
         ],
         "title": "SessionReasonOut"
+      },
+      "SessionSearchHit": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "backend": {
+            "type": "string",
+            "title": "Backend"
+          },
+          "repo_path": {
+            "type": "string",
+            "title": "Repo Path"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "machine_id": {
+            "type": "string",
+            "title": "Machine Id"
+          },
+          "backend_session_id": {
+            "type": "string",
+            "title": "Backend Session Id"
+          },
+          "last_backend_session_id": {
+            "type": "string",
+            "title": "Last Backend Session Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "last_task_id": {
+            "type": "string",
+            "title": "Last Task Id"
+          },
+          "last_summary": {
+            "type": "string",
+            "title": "Last Summary"
+          },
+          "navigation_metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NavigationMetadataOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_files_modified": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Last Files Modified"
+          },
+          "needs_input": {
+            "type": "boolean",
+            "title": "Needs Input"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "origin_channel": {
+            "type": "string",
+            "title": "Origin Channel"
+          },
+          "origin_kind": {
+            "type": "string",
+            "title": "Origin Kind"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "continued_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continued From"
+          },
+          "keep_pinned": {
+            "type": "boolean",
+            "title": "Keep Pinned"
+          },
+          "keep_note": {
+            "type": "string",
+            "title": "Keep Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionReasonOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "turn_queue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TurnQueueOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "active",
+              "waiting",
+              "kept",
+              "idle",
+              "closed"
+            ],
+            "title": "Section"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "backend",
+          "repo_path",
+          "status",
+          "machine_id",
+          "backend_session_id",
+          "last_backend_session_id",
+          "last_task_id",
+          "last_summary",
+          "last_files_modified",
+          "needs_input",
+          "is_active",
+          "origin_channel",
+          "origin_kind",
+          "updated_at",
+          "keep_pinned",
+          "keep_note",
+          "section"
+        ],
+        "title": "SessionSearchHit"
+      },
+      "SessionSearchOut": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionSearchHit"
+            },
+            "type": "array",
+            "title": "Sessions"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "section_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Section Counts"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/SessionFacetOut"
+            },
+            "type": "array",
+            "title": "Projects"
+          },
+          "backends": {
+            "items": {
+              "$ref": "#/components/schemas/SessionFacetOut"
+            },
+            "type": "array",
+            "title": "Backends"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "indexing": {
+            "type": "integer",
+            "title": "Indexing",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessions",
+          "total",
+          "counts",
+          "section_counts",
+          "projects",
+          "backends"
+        ],
+        "title": "SessionSearchOut"
       },
       "SessionSpend": {
         "properties": {

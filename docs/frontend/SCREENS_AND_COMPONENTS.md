@@ -7,7 +7,7 @@ for the layer names this doc assumes (domain / transport / hooks).
 
 | Route | Screen file | Shell? | What it is |
 |---|---|---|---|
-| `/sessions` | `screens/SessionsScreen.tsx` | tab | Session list, grouped/filtered by target, closed sessions collapsed. |
+| `/sessions` | `screens/SessionsScreen.tsx` | tab | Complete session history with server-side search, filters and pages — see below. |
 | `/sessions/:id` | `screens/SessionDetailScreen.tsx` | full-screen | The chat/session workspace — see below, the largest screen. |
 | `/work` | `screens/WorkScreen.tsx` | tab | Read-only Case inbox, grouped by attention bucket (A28). |
 | `/work/:id` | `screens/WorkDetailScreen.tsx` | full-screen | One Case: header, lineage, ledger, audit timeline. |
@@ -19,6 +19,30 @@ Full-screen routes (`/sessions/:id`, `/work/:id`) sit **outside**
 `MobileAppShell` — no bottom nav, back-stack navigation via a `ChevronLeft`
 button, per the mobile back-stack model. Tab routes render inside
 `MobileAppShell` (persistent `ConnectionBanner` + `BottomNavigation`).
+
+### SessionsScreen — find and manage sessions
+
+`useSessionSearch` (`GET /api/sessions/search`) owns matching, order, sections, counts
+and pages. The screen renders what it returns and never filters or sorts on its own.
+
+- **Filters** Active, Waiting, Kept, Idle and Closed are a union: each one adds its
+  sessions. A chip count is what that filter shows alone. Project and backend narrow
+  the result.
+- **Without text**, sessions are grouped as Active, Needs attention, Kept, Idle and
+  Closed, newest activity first. A kept session that runs or waits stays in its live
+  section. **With text**, one ranked list shows the best match first.
+- The URL holds the search and the filters, so Back returns to the same results.
+- Pinning always opens `SessionKeepSheet`, which offers the note. Nothing changes until
+  it is saved.
+
+Session Detail reads its session with `useSession` (`GET /api/sessions/{id}`), because
+`useSessions` holds only the 200 most recent sessions.
+
+Pictures with synthetic data: [before](../sessions-screen/before-phone.png) ·
+[after](../sessions-screen/after-phone.png) ·
+[desktop before](../sessions-screen/before-desktop.png) ·
+[desktop after](../sessions-screen/after-desktop.png). Layout checks run offline in a
+real browser: `web/e2e/sessions.spec.ts`.
 
 ### SessionDetailScreen — the core workspace
 
@@ -74,7 +98,8 @@ components/
 
 | File | Role |
 |---|---|
-| `SessionRow.tsx` | one row in the Sessions list. |
+| `SessionRow.tsx` | one session card: the whole card opens the session; pin and details are separate controls. |
+| `SessionKeepSheet.tsx` | keeps a session and asks for the note; also edits the note or removes the keep. |
 | `NewSessionSheet.tsx` | guided wizard mirroring Telegram `/session_new` — backend → node (if remote workers exist) → repo (auto-discovered or free-text path). |
 | `ModelPickerSheet.tsx` | parity with `/model` — model catalog for the session's backend. |
 | `GitPanelSheet.tsx` | parity with `/git_status` / `/commit` / `/commit_all`. |

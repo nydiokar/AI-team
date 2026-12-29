@@ -14,6 +14,25 @@ export interface RawSessionListResponse {
   sessions: RawSessionView[];
   read_state?: "fallback" | "partial";
 }
+/** GET /api/sessions/search — sections and order are decided by the server. */
+export type SessionSection = "active" | "waiting" | "kept" | "idle" | "closed";
+export interface RawSessionFacet {
+  name: string;
+  count: number;
+}
+export interface RawSessionSearchResponse {
+  sessions: (RawSessionView & { section: SessionSection })[];
+  /** Sessions that match the text, project, backend AND the selected filters. */
+  total: number;
+  /** What each filter shows on its own, whatever else is selected. */
+  counts: Record<"all" | SessionSection, number>;
+  section_counts: Record<SessionSection, number>;
+  projects: RawSessionFacet[];
+  backends: RawSessionFacet[];
+  next_cursor: string | null;
+  /** Above zero while the server still reads older titles; repeat the request. */
+  indexing: number;
+}
 // Shape = core.view_models.SessionView.to_dict() (asdict of the dataclass).
 export interface RawSessionView {
   session_id: string;

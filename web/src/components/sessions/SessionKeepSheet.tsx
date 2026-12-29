@@ -6,10 +6,9 @@ import { useKeepSession } from "../../hooks/useSessionActions";
 const KEEP_NOTE_MAX = 4000;
 
 /**
- * Keep-note editor. The pin itself is a one-tap toggle on the row / in the
- * detail menu; this sheet is only for the optional note. Opening it implies the
- * session is (or is being) kept — Save writes the note and keeps; "Remove keep"
- * clears both. No checkbox gate: the textarea is always editable.
+ * Keep a session and say why. Every pin control opens this sheet, so the note is
+ * offered at the moment of pinning and a second tap cannot silently delete it.
+ * Nothing changes until Save (keeps, note optional) or "Remove keep" (clears both).
  */
 export function SessionKeepSheet({
   session,

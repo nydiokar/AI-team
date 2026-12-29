@@ -61,7 +61,7 @@ function healthMap(h: TargetHealth): { role: Role; label: string } {
 // blunt "Waiting"/"Idle" into "waiting · on workers / on a script / paused:
 // quota / idle", "open case · nothing pending", and "held for node <id>". The
 // primary label always carries the meaning (acceptance #13); this only refines.
-function reasonSublabel(reason: SessionReason | null | undefined): string | null {
+export function reasonSublabel(reason: SessionReason | null | undefined): string | null {
   if (!reason) return null;
   switch (reason.kind) {
     case "paused_quota": return "paused: quota";

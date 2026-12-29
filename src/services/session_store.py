@@ -225,7 +225,11 @@ class SessionStore:
         return self.read_summaries(limit, keep_pinned=keep_pinned).sessions
 
     def read_summaries(
-        self, limit: int = 200, *, keep_pinned: bool | None = None
+        self,
+        limit: int = 200,
+        *,
+        keep_pinned: bool | None = None,
+        session_ids: list[str] | None = None,
     ) -> SessionListRead:
         """Compact rows plus explicit fallback/parse-failure provenance."""
         partial: bool = False
@@ -236,7 +240,9 @@ class SessionStore:
 
             db = get_db()
             if db is not None:
-                rows = db.list_session_summaries(limit=limit, keep_pinned=keep_pinned)
+                rows = db.list_session_summaries(
+                    limit=limit, keep_pinned=keep_pinned, session_ids=session_ids
+                )
                 sessions: list[SessionListProjection] = []
                 for row in rows:
                     try:
@@ -263,6 +269,8 @@ class SessionStore:
             if len(sessions) >= limit:
                 break
             try:
+                if session_ids is not None and p.stem not in session_ids:
+                    continue
                 session = SessionListProjection.from_row(json.loads(p.read_text(encoding="utf-8")))
                 if keep_pinned is not None and bool(session.keep_pinned) != keep_pinned:
                     continue

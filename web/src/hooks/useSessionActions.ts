@@ -14,7 +14,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, newIdempotencyKey } from "../transport/apiClient";
 import { useAuthStore } from "../stores/authStore";
 import { useForkStore } from "../stores/forkStore";
-import type { Session } from "../domain/models";
+import { patchSession } from "../lib/sessionCache";
 import type { StagedFile } from "../transport/rawApi";
 
 /** What the UI shows about an in-flight command (spec §9.2). */
@@ -230,15 +230,12 @@ export function useRestoreSession() {
 /**
  * Set or clear the operator keep marker and note.
  *
- * Optimistic: the pin is a one-tap toggle, so we patch every cached sessions
- * list immediately (both server-filtered variants — `keep_pinned=true` and
- * `keep_pinned=false` — plus any legacy "all" key) and roll back on error.
+ * Optimistic: we patch every cached copy of the session immediately and roll back
+ * on error.
  *
- * The patch flips the flag, it does NOT move the card between sections: those
- * lists are server-filtered and disjoint, so the card settles into its new
- * section on the refetch below. Moving it client-side would need a sort-order
- * insert into the other list, and a card that vanishes mid-toggle is worse than
- * one that lands a beat late. `["sessions"]` is a query-key PREFIX, so the
+ * The patch flips the flag, it does NOT move the card between sections: the server
+ * owns sections and order, so the card settles into its new section on the refetch
+ * below. A card that vanishes mid-toggle is worse than one that lands a beat late. `["sessions"]` is a query-key PREFIX, so the
  * invalidate covers every variant — the Kept count can never drift from the
  * server.
  */
@@ -251,17 +248,12 @@ export function useKeepSession() {
     retry: false,
     onMutate: async (vars) => {
       await qc.cancelQueries({ queryKey: ["sessions"] });
-      const prev = qc.getQueriesData<Session[]>({ queryKey: ["sessions"] });
-      qc.setQueriesData<Session[]>({ queryKey: ["sessions"] }, (old) =>
-        old?.map((s) =>
-          s.id === vars.sessionId
-            ? {
-                ...s,
-                keepPinned: vars.keepPinned,
-                keepNote: vars.keepPinned ? vars.keepNote : "",
-              }
-            : s,
-        ),
+      const prev = qc.getQueriesData({ queryKey: ["sessions"] });
+      qc.setQueriesData<Parameters<typeof patchSession>[0]>({ queryKey: ["sessions"] }, (old) =>
+        patchSession(old, vars.sessionId, {
+          keepPinned: vars.keepPinned,
+          keepNote: vars.keepPinned ? vars.keepNote : "",
+        }),
       );
       return { prev };
     },
