@@ -1,7 +1,6 @@
 """Move H Box 2 — ApprovalService gate logic. No network, no paid backend."""
 
-import os
-import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -9,8 +8,8 @@ from src.control.db import MeshDB
 from src.services.approval_service import ApprovalService
 
 
-def _db():
-    return MeshDB(db_path=os.path.join(tempfile.mkdtemp(), "h.db"))
+def _db(tmp_path: Path) -> MeshDB:
+    return MeshDB(db_path=str(tmp_path / "h.db"))
 
 
 class _SpyWorkflow:
@@ -27,8 +26,8 @@ class _SpyWorkflow:
         self.granted.append(kw)
 
 
-def test_request_creates_pending_and_emits():
-    db = _db()
+def test_request_creates_pending_and_emits(tmp_path):
+    db = _db(tmp_path)
     wf = _SpyWorkflow()
     svc = ApprovalService(db, workflow=wf)
     res = svc.request(action="deploy to prod", session_id="s1", risk="high", reversible=False)
@@ -41,15 +40,15 @@ def test_request_creates_pending_and_emits():
     assert len(wf.requested) == 1 and wf.requested[0]["session_id"] == "s1"
 
 
-def test_request_missing_action_rejected():
-    svc = ApprovalService(_db(), workflow=_SpyWorkflow())
+def test_request_missing_action_rejected(tmp_path):
+    svc = ApprovalService(_db(tmp_path), workflow=_SpyWorkflow())
     res = svc.request(action="", session_id="s1")
     assert not res.ok and res.reason == "missing_action"
 
 
 @pytest.mark.asyncio
-async def test_resolve_approved_flips_state_emits_and_fires_callback():
-    db = _db()
+async def test_resolve_approved_flips_state_emits_and_fires_callback(tmp_path):
+    db = _db(tmp_path)
     wf = _SpyWorkflow()
     fired = []
     svc = ApprovalService(db, workflow=wf, on_approve=lambda row: fired.append(row["id"]))
@@ -64,8 +63,8 @@ async def test_resolve_approved_flips_state_emits_and_fires_callback():
 
 
 @pytest.mark.asyncio
-async def test_resolve_rejected_does_not_fire_callback_and_marks_granted_false():
-    db = _db()
+async def test_resolve_rejected_does_not_fire_callback_and_marks_granted_false(tmp_path):
+    db = _db(tmp_path)
     wf = _SpyWorkflow()
     fired = []
     svc = ApprovalService(db, workflow=wf, on_approve=lambda row: fired.append(row["id"]))
@@ -79,8 +78,8 @@ async def test_resolve_rejected_does_not_fire_callback_and_marks_granted_false()
 
 
 @pytest.mark.asyncio
-async def test_double_resolve_is_already_resolved():
-    svc = ApprovalService(_db(), workflow=_SpyWorkflow())
+async def test_double_resolve_is_already_resolved(tmp_path):
+    svc = ApprovalService(_db(tmp_path), workflow=_SpyWorkflow())
     appr_id = svc.request(action="x", session_id="s1").reason
     assert (await svc.resolve(appr_id, "approved")).ok
     second = await svc.resolve(appr_id, "rejected")
@@ -88,23 +87,23 @@ async def test_double_resolve_is_already_resolved():
 
 
 @pytest.mark.asyncio
-async def test_resolve_missing_is_not_found():
-    svc = ApprovalService(_db(), workflow=_SpyWorkflow())
+async def test_resolve_missing_is_not_found(tmp_path):
+    svc = ApprovalService(_db(tmp_path), workflow=_SpyWorkflow())
     res = await svc.resolve("nope", "approved")
     assert not res.ok and res.reason == "not_found"
 
 
 @pytest.mark.asyncio
-async def test_invalid_decision_rejected():
-    svc = ApprovalService(_db(), workflow=_SpyWorkflow())
+async def test_invalid_decision_rejected(tmp_path):
+    svc = ApprovalService(_db(tmp_path), workflow=_SpyWorkflow())
     appr_id = svc.request(action="x", session_id="s1").reason
     res = await svc.resolve(appr_id, "maybe")
     assert not res.ok and res.reason == "invalid_decision"
 
 
 @pytest.mark.asyncio
-async def test_expired_approval_cannot_be_resolved():
-    db = _db()
+async def test_expired_approval_cannot_be_resolved(tmp_path):
+    db = _db(tmp_path)
     svc = ApprovalService(db, workflow=_SpyWorkflow())
     appr_id = svc.request(action="x", session_id="s1").reason
     # Simulate the reaper expiring it.

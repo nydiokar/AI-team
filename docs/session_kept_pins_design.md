@@ -40,17 +40,15 @@ can still render a pin icon.
    sessions into a dedicated top section rather than reordering the store.
 7. Prevent empty closed-session pruning from deleting `keep_pinned` sessions.
 8. Frontend (UX):
-   - the pin is a **one-tap optimistic toggle** on the row and in the detail
-     menu — no modal to keep/unkeep; the cache is patched immediately and rolled
-     back on error;
-   - kept sessions surface in a dedicated collapsible **"Kept" section** at the
-     top of the Sessions screen, pulled out of the normal groups so they never
-     appear twice — this is what makes "find it later" actually work;
-   - the note is an *optional* enrichment edited in a lightweight sheet (no
-     checkbox gate; always-editable textarea; inline error) reached from the
-     detail menu; Save keeps + writes the note, "Remove keep" clears both;
-   - the server-backed **kept-only filter** remains as the exhaustive archive
-     view (includes closed pins beyond the normal page limit);
+   - every pin control, on the card and in the detail menu, opens the keep sheet,
+     so the note is offered at the moment of pinning (changed 2026-12-29, #350;
+     it was a one-tap toggle). Save keeps + writes the optional note, "Remove keep"
+     clears both, and closing the sheet changes nothing. The cache is patched
+     immediately and rolled back on error;
+   - kept sessions surface in a dedicated **"Kept" section** of the Sessions
+     screen and never appear twice. A kept session that runs or waits stays in its
+     live section;
+   - the **Kept filter** shows every kept session, whatever its state or age;
    - search includes keep notes; keep note shown in Info.
 
 ## Service Boundary Check

@@ -153,6 +153,11 @@ body {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  /* An open card must not stretch the card beside it. */
+  .desktop-card-list:has(article button[aria-expanded="true"]) {
+    align-items: start;
+  }
 }
 
 /* Quiet, instrument-grade scrollbars. */

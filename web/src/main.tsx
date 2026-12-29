@@ -54,7 +54,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           // sessions list (incl. closed) and per-session conversations. The
           // high-churn polled lists (tasks/jobs/events/approvals) re-fetch live.
           shouldDehydrateQuery: (query) => {
-            const root = query.queryKey[0];
+            const [root, kind, params] = query.queryKey;
+            // Typed searches would fill the small localStorage quota one word at a time.
+            if (kind === "search" && (params as { q?: string } | undefined)?.q) return false;
             return root === "sessions" || root === "session-messages";
           },
         },

@@ -18,6 +18,7 @@ Exits non-zero on failure.
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -206,6 +207,7 @@ def main() -> int:
         for f in failures:
             print("  -", f)
         return 1
+    shutil.rmtree(tmp)
     print("\nLOOPBACK PASSED — worker daemon runs end-to-end against standalone server.")
     return 0
 

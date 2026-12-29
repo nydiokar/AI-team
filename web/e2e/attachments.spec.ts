@@ -50,10 +50,12 @@ async function gateway(page: Page): Promise<Gateway> {
       return reply({ ok: true, task_id: taskId, session: null });
     }
     if (path.endsWith("/messages")) return reply({ messages: state.turns });
-    if (path === "/api/sessions") return reply({ sessions: [{
+    const session = {
       session_id: "s1", backend: "claude", repo_path: "/workspace/app", status: "awaiting_input", machine_id: "node",
       created_at: "2026-12-28T11:00:00Z", updated_at: "2026-12-28T12:00:00Z",
-    }] });
+    };
+    if (path === "/api/sessions") return reply({ sessions: [session] });
+    if (path === "/api/sessions/s1") return reply({ session });
     return reply({ ok: true, events: [], alerts: [], sessions: [], nodes: [], turns: [], jobs: [], approvals: [], affiliations: [] });
   });
   return state;

@@ -2415,14 +2415,22 @@ class MeshDB:
         limit: int = 200,
         *,
         keep_pinned: bool | None = None,
+        session_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """View/reason columns only; full lifecycle reads stay in list_sessions.
 
         cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
         no task history, user-message or artifact blobs are materialized.
         """
-        where = "" if keep_pinned is None else "WHERE COALESCE(keep_pinned, 0) = ?"
-        params: list[int] = [] if keep_pinned is None else [int(keep_pinned)]
+        conditions: list[str] = []
+        params: list[int | str] = []
+        if keep_pinned is not None:
+            conditions.append("COALESCE(keep_pinned, 0) = ?")
+            params.append(int(keep_pinned))
+        if session_ids is not None:
+            conditions.append("session_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(session_ids))
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         params.append(limit)
         rows = (
             self._conn()
@@ -17030,6 +17038,15 @@ def _get_migrations() -> list[tuple]:
             END;
         """,
         ),  # A127: two more ways a watched job can end, for the same readers.
+        (
+            60,
+            """
+            CREATE INDEX idx_sessions_search ON sessions(
+                updated_at DESC, session_id, created_at, status, continued_from, repo_path,
+                backend, model, machine_id, keep_pinned, keep_note, turn_queue_enrolled
+            );
+        """,
+        ),  # Covers session search, so it never reads the large history columns.
     ]
 
 

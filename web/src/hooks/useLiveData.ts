@@ -6,9 +6,10 @@
  * until Move F (gap-doc §7). Raw payloads are translated through the adapters
  * here so components only ever see canonical ../domain types (spec §11.1).
  */
-import { useQuery } from "@tanstack/react-query";
-import { api, ApiError } from "../transport/apiClient";
-import { toSessions } from "../transport/sessionAdapter";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, ApiError, type SessionSearchParams } from "../transport/apiClient";
+import { toSession, toSessions } from "../transport/sessionAdapter";
+import { cachedSession, type SessionSearchPage } from "../lib/sessionCache";
 import { toTargets } from "../transport/nodeAdapter";
 import { toTasks, toTaskSections } from "../transport/taskAdapter";
 import { toApprovals } from "../transport/approvalAdapter";
@@ -38,6 +39,56 @@ export function useSessions(keepPinned?: boolean, limit = 200) {
     retry: (count, err) =>
       // Don't hammer on auth failures — a bad token won't fix itself.
       !(err instanceof ApiError && [401, 500].includes(err.status)) && count < 3,
+  });
+}
+
+/**
+ * One session by id. `useSessions` is a recent window, so an older session (opened
+ * from search or a link) is only reachable here. A copy already on screen renders
+ * first, so opening a card never waits.
+ */
+export function useSession(sessionId: string | undefined) {
+  const token = useAuthStore((s) => s.token);
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: ["sessions", "detail", sessionId],
+    queryFn: async ({ signal }) => toSession(await api.session(token, sessionId!, signal)),
+    enabled: Boolean(token && sessionId),
+    placeholderData: () => (sessionId ? cachedSession(queryClient, sessionId) : undefined),
+    refetchInterval: POLL_MS,
+    retry: (count, err) =>
+      !(err instanceof ApiError && [401, 404, 500].includes(err.status)) && count < 3,
+  });
+}
+
+/** Repeat soon while the server still reads titles of older sessions. */
+const INDEXING_POLL_MS = 1500;
+
+/**
+ * The complete session history: filtered, ranked and paged by the server. Every
+ * distinct query has its own key and an aborted request never writes to the cache, so
+ * a slow old response cannot replace a newer one.
+ */
+export function useSessionSearch(params: SessionSearchParams) {
+  const token = useAuthStore((s) => s.token);
+  return useInfiniteQuery({
+    queryKey: ["sessions", "search", params],
+    queryFn: async ({ pageParam, signal }): Promise<SessionSearchPage> => {
+      const { sessions, ...page } = await api.searchSessions(token, params, pageParam, signal);
+      return {
+        ...page,
+        query: params.q,
+        hits: sessions.map((raw) => ({ session: toSession(raw), section: raw.section })),
+      };
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor,
+    placeholderData: keepPreviousData,
+    enabled: Boolean(token),
+    refetchInterval: (query) =>
+      query.state.data?.pages.some((page) => page.indexing > 0) ? INDEXING_POLL_MS : POLL_MS,
+    retry: (count, err) =>
+      !(err instanceof ApiError && [401, 422, 500].includes(err.status)) && count < 3,
   });
 }
 

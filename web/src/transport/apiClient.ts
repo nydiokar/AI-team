@@ -13,6 +13,8 @@
 import type {
   RawSessionView,
   RawSessionListResponse,
+  RawSessionSearchResponse,
+  SessionSection,
   RawNode,
   RawTask,
   RawEventsResponse,
@@ -60,6 +62,14 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
   }
+}
+
+export interface SessionSearchParams {
+  q: string;
+  /** Union: every selected filter adds its sessions. Empty shows all. */
+  filters: SessionSection[];
+  project: string;
+  backend: string;
 }
 
 async function get<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
@@ -421,6 +431,36 @@ export const api = {
     );
     if (data.read_state) throw new ApiError(503, `sessions_${data.read_state}`);
     return data.sessions ?? [];
+  },
+
+  /** One session, whatever its age (the list above is a recent window). */
+  async session(token: string, sessionId: string, signal?: AbortSignal): Promise<RawSessionView> {
+    const data = await get<{ session: RawSessionView }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      token,
+      readSignal(signal),
+    );
+    return data.session;
+  },
+
+  /** One page of the complete session history. */
+  async searchSessions(
+    token: string,
+    params: SessionSearchParams,
+    cursor: string | null,
+    signal?: AbortSignal,
+  ): Promise<RawSessionSearchResponse> {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    for (const filter of params.filters) qs.append("status", filter);
+    if (params.project) qs.set("project", params.project);
+    if (params.backend) qs.set("backend", params.backend);
+    if (cursor) qs.set("cursor", cursor);
+    return get<RawSessionSearchResponse>(
+      `/api/sessions/search?${qs.toString()}`,
+      token,
+      readSignal(signal),
+    );
   },
 
   async cacheHeartbeats(
