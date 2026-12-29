@@ -107,6 +107,16 @@ async def _stop_pause_hint(session_id: str) -> str:
     return f"\n{_QUEUE_PAUSED_HINT}" if await _session_queue_paused_async(session_id) else ""
 
 
+async def _native_status_labels(sessions: list[Session]) -> dict[str, str]:
+    from src.control.db import get_db
+    from src.services.native_session_status import native_session_views
+
+    if os.getenv("CLAUDE_NATIVE_SESSION_STATUS") != "1":
+        return {}
+    views = await asyncio.to_thread(lambda: native_session_views(get_db(), sessions))
+    return {sid: view.label for sid, view in views.items()}
+
+
 async def _session_turn_queue_enrolled(session_id: str) -> bool:
     """[A82 Stage 4a] Durable enrollment marker: no read while no session is
     enrolled; unreadable while enrollment exists ⇒ treated as enrolled (fail
@@ -689,10 +699,12 @@ class TelegramInterface:
         except InspectError as e:
             return {"error": str(e)}
 
-    def _format_session_overview(self, session: Session, dirs: list | None = None) -> str:
+    def _format_session_overview(
+        self, session: Session, dirs: list | None = None, *, native_status: str | None = None
+    ) -> str:
         lines = [
             f"Session: {self._session_tag(session.session_id)}",
-            f"Backend: {session.backend}  |  Status: {session.status.value}",
+            f"Backend: {session.backend}  |  Status: {native_status or session.status.value}",
             f"Path: `{session.repo_path}`",
             f"Machine: {session.machine_id}",
             f"Updated: {session.updated_at}",
@@ -949,7 +961,14 @@ class TelegramInterface:
         except Exception:
             return value
 
-    def _session_one_liner(self, session: Session, active_id: str | None, show_node: bool) -> str:
+    def _session_one_liner(
+        self,
+        session: Session,
+        active_id: str | None,
+        show_node: bool,
+        *,
+        native_status: str | None = None,
+    ) -> str:
         """A scannable multi-line entry with a short summary tail. Used in lists.
 
         Rendered as PLAIN TEXT — repo names and agent summaries contain `_`,
@@ -962,7 +981,7 @@ class TelegramInterface:
         head = f"{star}{self._session_tag(session.session_id)} · {icon} {session.backend}{node}"
         meta = (
             f"   {self._session_repo_name(session)} · "
-            f"{self._status_chip(session.status)} · {self._relative_age(session.updated_at)}"
+            f"{native_status or self._status_chip(session.status)} · {self._relative_age(session.updated_at)}"
         )
         note = self._compact_session_note(session, limit=70)
         if note:
@@ -1000,14 +1019,16 @@ class TelegramInterface:
                     return session
         return None
 
-    def _format_session_list_item(self, session: Session, active_id: str | None) -> str:
+    def _format_session_list_item(
+        self, session: Session, active_id: str | None, *, native_status: str | None = None
+    ) -> str:
         active = session.session_id == active_id
         prefix = "⭐ ACTIVE" if active else "💬 open"
         backend_icon = "🤖" if session.backend == "codex" else "🧠"
         title = f"{prefix}  {backend_icon} {session.backend} / {self._session_repo_name(session)}"
         details = (
             f"  🆔 {self._session_tag(session.session_id)}  •  "
-            f"{self._session_status_label(session.status)} | "
+            f"{native_status or self._session_status_label(session.status)} | "
             f"🕒 {self._format_session_timestamp(session.updated_at)}"
         )
         note = self._compact_session_note(session)
@@ -2632,8 +2653,14 @@ class TelegramInterface:
 
         if open_sessions:
             lines = [f"💬 Open sessions ({len(open_sessions)}) — tap below to switch", ""]
-            for s in open_sessions[:12]:
-                lines.append(self._session_one_liner(s, active_id, show_node))
+            visible = open_sessions[:12]
+            statuses = await _native_status_labels(visible)
+            for s in visible:
+                lines.append(
+                    self._session_one_liner(
+                        s, active_id, show_node, native_status=statuses.get(s.session_id)
+                    )
+                )
                 lines.append("")
             if len(open_sessions) > 12:
                 lines.append(f"…and {len(open_sessions) - 12} more open.")
@@ -2711,7 +2738,13 @@ class TelegramInterface:
                 return
             active = self.session_store.get_active(update.effective_chat.id)
             active_id = active.session_id if active else None
-            lines = [self._format_session_list_item(s, active_id) for s in sessions[:10]]
+            statuses = await _native_status_labels(sessions[:10])
+            lines = [
+                self._format_session_list_item(
+                    s, active_id, native_status=statuses.get(s.session_id)
+                )
+                for s in sessions[:10]
+            ]
             await update.message.reply_text(
                 "Choose the session to make active:\n\n" + "\n\n".join(lines),
                 reply_markup=self._build_session_picker_markup(sessions, active_id),
@@ -3126,12 +3159,20 @@ class TelegramInterface:
             return
         result = await self._inspect(session, "list_dirs", {"limit": 8, "sort_by_recent": False})
         dirs = result.get("dirs") if "error" not in result else None
-        await update.message.reply_text(self._format_session_overview(session, dirs=dirs))
+        statuses = await _native_status_labels([session])
+        await update.message.reply_text(
+            self._format_session_overview(
+                session, dirs=dirs, native_status=statuses.get(session.session_id)
+            )
+        )
 
     async def _handle_session_cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/session_cancel [session_id]"""
+        message = update.message
+        if message is None:
+            return
         if not self._check_user_permission(update.effective_user.id):
-            await update.message.reply_text("❌ Access denied.")
+            await message.reply_text("❌ Access denied.")
             return
         args = context.args or []
         session = (
@@ -3140,15 +3181,14 @@ class TelegramInterface:
             else self.session_store.get_active(update.effective_chat.id)
         )
         if not session:
-            await update.message.reply_text("No session found.")
+            await message.reply_text("No session found.")
             return
         if not self._user_can_access_session(update.effective_user.id, session):
-            await update.message.reply_text("❌ You do not own that session.")
+            await message.reply_text("❌ You do not own that session.")
             return
         # [A82 Stage 4b] Enrolled session: cancel the turn owning the ACTIVE
         # slot (ledger truth, never last_task_id). None ⇒ legacy below.
-        # [A82 Stage 6] Same "Stop active" as the web: the persistent queue
-        # pause commits first; /session_resume is the explicit release.
+        # Call the same Stop service as the Web UI.
         stop_managed = getattr(self.orchestrator, "stop_managed_session_turn", None)
         try:
             # [Stage 8a, final-review F4] Blocking DB work: off the event loop.
@@ -3157,32 +3197,36 @@ class TelegramInterface:
                 if callable(stop_managed)
                 else None
             )
-        except Exception as e:
-            await update.message.reply_text(f"Cancellation not recorded: {e}")
+        except (TurnQueueError, RuntimeError, OSError) as e:
+            await message.reply_text(f"Cancellation not recorded: {e}")
             return
         if managed is not None:
             cancelled, active_id = managed
             hint = await _stop_pause_hint(session.session_id)
-            if cancelled:
-                await update.message.reply_text(
+            if cancelled and active_id is None:
+                await message.reply_text(
+                    f"Stop requested for the agent in {self._session_tag(session.session_id)}."
+                )
+            elif cancelled:
+                await message.reply_text(
                     f"Cancellation requested for `{active_id}` in session {self._session_tag(session.session_id)}."
                     f"{hint}"
                 )
             else:
-                await update.message.reply_text(f"No active turn to cancel in that session.{hint}")
+                await message.reply_text(f"No active turn to cancel in that session.{hint}")
             return
         if not session.last_task_id:
-            await update.message.reply_text("No task is associated with that session yet.")
+            await message.reply_text("No task is associated with that session yet.")
             return
         ok = bool(self.orchestrator.cancel_task(session.last_task_id))
         if ok:
             self.orchestrator.session_service.mark_cancelled(session.session_id)
             session = self.session_store.get(session.session_id) or session
-            await update.message.reply_text(
+            await message.reply_text(
                 f"Cancellation requested for `{session.last_task_id}` in session {self._session_tag(session.session_id)}."
             )
         else:
-            await update.message.reply_text(f"Task `{session.last_task_id}` is not cancellable.")
+            await message.reply_text(f"Task `{session.last_task_id}` is not cancellable.")
 
     async def _handle_session_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/session_resume [session_id] — [A82 Stage 6] release the operator queue

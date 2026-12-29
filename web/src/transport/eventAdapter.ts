@@ -54,7 +54,7 @@ const OPERATIONAL_SEVERITY: Record<string, SystemNotice["severity"]> = {
 };
 
 // Events deliberately SWALLOWED (too noisy / pure infra) → return null.
-const SWALLOW = new Set(["heartbeat"]);
+const SWALLOW = new Set(["heartbeat", "session_native_status_changed"]);
 
 function severityToText(ev: RawEvent): string {
   // Human one-liner. Kept terse; the raw kind is preserved on the notice.

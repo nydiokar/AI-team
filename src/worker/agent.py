@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -3063,6 +3064,13 @@ class WorkerAgent:
         except Exception:
             return None
 
+    def _native_session_reports(self) -> dict[str, dict[str, Any]] | None:
+        claude = (self._backends or {}).get("claude")
+        reports = getattr(claude, "native_session_reports", None)
+        if os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1" and callable(reports):
+            return reports()
+        return None
+
     def _live_state(self) -> dict:
         """Snapshot of current operational state for heartbeat reporting.
 
@@ -3104,6 +3112,9 @@ class WorkerAgent:
             for provider in observable_providers_for_backends(self.cfg.backends)
             if (key := getattr(config.quota, f"{provider}_principal_key", "")).strip()
         }
+        reports = self._native_session_reports()
+        if reports is not None:
+            state["native_sessions"] = reports
         mem = self._memory_watchdog_sample()
         if mem is not None:
             state["memory"] = mem  # rides on extra="allow" LiveStatePayload (A98 O7)
@@ -3115,6 +3126,7 @@ class WorkerAgent:
         try:
             while not self._shutdown.is_set():
                 self._heartbeat_now.clear()
+                native_reports = None
                 try:
                     if (
                         time.monotonic() - self._model_capabilities_at
@@ -3138,6 +3150,7 @@ class WorkerAgent:
                             )
                         self._model_capabilities_at = time.monotonic()
                     live = self._live_state()
+                    native_reports = live.get("native_sessions")
                     payload = {
                         "node_id": self.cfg.node_id,
                         "live_state": live,
@@ -3166,6 +3179,11 @@ class WorkerAgent:
                             await asyncio.to_thread(self._register)
                         except Exception as re_err:
                             logger.warning("event=re_register_failed err=%s", re_err)
+                    elif e.code == 409:
+                        # A newer process already registered this carrier. A
+                        # heartbeat must never displace that incarnation.
+                        _consecutive_failures = 0
+                        logger.warning("event=heartbeat_superseded node_id=%s", self.cfg.node_id)
                     else:
                         _consecutive_failures += 1
                         logger.warning("event=heartbeat_failed status=%s err=%s", e.code, e)
@@ -3185,24 +3203,29 @@ class WorkerAgent:
                     except Exception as re_err:
                         logger.warning("event=re_register_failed err=%s", re_err)
 
-                await self._wait_for_next_heartbeat()
+                await self._wait_for_next_heartbeat(native_reports)
         except asyncio.CancelledError:
             pass
 
-    async def _wait_for_next_heartbeat(self) -> None:
+    async def _wait_for_next_heartbeat(
+        self, native_reports: dict[str, dict[str, Any]] | None = None
+    ) -> None:
         """Wait for the normal interval, shutdown, or an on-demand heartbeat nudge."""
         shutdown_wait = asyncio.create_task(self._shutdown.wait())
         heartbeat_wait = asyncio.create_task(self._heartbeat_now.wait())
         try:
-            _, pending = await asyncio.wait(
-                {shutdown_wait, heartbeat_wait},
-                timeout=30,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            watches = {shutdown_wait, heartbeat_wait}
+            if native_reports is None:
+                await asyncio.wait(watches, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+                return
+            # Coalesce SDK frames across all sessions on this carrier while
+            # keeping the regular heartbeat interval when nothing changes.
+            for _ in range(15):
+                done, _ = await asyncio.wait(
+                    watches, timeout=2, return_when=asyncio.FIRST_COMPLETED
+                )
+                if done or native_reports != self._native_session_reports():
+                    return
         finally:
             for task in (shutdown_wait, heartbeat_wait):
                 if not task.done():
@@ -3234,6 +3257,9 @@ class WorkerAgent:
                 tasks = await self._fetch_pending()
                 if tasks:
                     empty_count = 0
+                    native_stops = sum(
+                        meta.get("native_stop", False) for meta in self._active_meta.values()
+                    )
                     for row in tasks:
                         if self._shutdown.is_set():
                             break
@@ -3261,11 +3287,22 @@ class WorkerAgent:
                             # it up once a slot frees. Keep scanning so
                             # control rows further down are still scheduled.
                             continue
+                        payload = row.get("payload")
+                        native_stop = (
+                            row.get("action") == CANCEL_MANAGED_ACTION
+                            and isinstance(payload, dict)
+                            and "target_native_activity_id" in payload
+                        )
+                        if native_stop:
+                            if native_stops >= 4:
+                                continue
+                            native_stops += 1
                         self._active_meta[task_id] = {
                             "task_id": task_id,
                             "backend": row.get("backend", ""),
                             "action": row.get("action", ""),
                             "phase": "scheduled",
+                            **({"native_stop": True} if native_stop else {}),
                             "started_at": datetime.now(tz=UTC).isoformat(),
                         }
                         t = asyncio.create_task(self._handle_task(row))
@@ -3626,7 +3663,20 @@ class WorkerAgent:
         target = payload.get("target_task_id") if isinstance(payload, dict) else None
         delivered = False
         detail = "no live managed attempt on this carrier"
-        if not isinstance(target, str) or not target or len(target) > 256:
+        native = payload.get("target_native_activity_id") if isinstance(payload, dict) else None
+        if isinstance(native, str) and re.fullmatch(r"[a-f0-9]{32}", native) and target is None:
+            session_id = task_row.get("session_id")
+            claude = (self._backends or {}).get("claude")
+            stop = getattr(claude, "stop_autonomous", None)
+            detail = "native activity is no longer current"
+            if isinstance(session_id, str) and 0 < len(session_id) <= 128 and callable(stop):
+                try:
+                    delivered = bool(await asyncio.to_thread(stop, session_id, native))
+                    if delivered:
+                        detail = "native interrupt delivered"
+                except (RuntimeError, OSError, TimeoutError) as exc:
+                    detail = f"native interrupt failed: {type(exc).__name__}"
+        elif not isinstance(target, str) or not target or len(target) > 256:
             detail = "invalid cancellation target"
         else:
             if target not in self._managed_claims and self._claim_store is not None:

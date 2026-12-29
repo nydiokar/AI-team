@@ -28,11 +28,13 @@ export const SESSION_LIFECYCLE_TRANSITIONS: Record<
 // ── Session operational state ──────────────────────────────────────────────
 // `waiting_for_approval` is reachable only once Move H wires approvals.
 export const SESSION_OP_TRANSITIONS: Record<SessionOpState, SessionOpState[]> = {
-  idle: ["running"],
-  running: ["idle", "waiting_for_input", "waiting_for_approval", "failed_attention"],
+  idle: ["running", "background_jobs", "activity_unknown"],
+  running: ["idle", "waiting_for_input", "waiting_for_approval", "failed_attention", "background_jobs", "activity_unknown"],
   waiting_for_input: ["running", "idle"],
   waiting_for_approval: ["running", "idle", "failed_attention"], // Move H
   failed_attention: ["running", "idle"],
+  background_jobs: ["running", "idle", "waiting_for_input", "activity_unknown"],
+  activity_unknown: ["running", "idle", "waiting_for_input", "background_jobs"],
 };
 
 // ── Task lifecycle (the full 9-state model; G′ for the missing states) ──────

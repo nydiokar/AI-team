@@ -173,11 +173,15 @@ class NodeRegistry:
         node_id: str,
         live_state: dict | None = None,
         models: dict[str, list[dict]] | None = None,
+        *,
+        report_incarnation: str | None = None,
     ) -> bool:
         """Update last_heartbeat and optional live_state. Returns False if node is unknown."""
         node = self._nodes.get(node_id)
         if node is None:
             return False
+        if report_incarnation is not None:
+            self._db_heartbeat(node_id, live_state, models, report_incarnation=report_incarnation)
         now = datetime.now(tz=UTC)
         # [A82 pre-cutover rework, F6] offline / heartbeat-stale → online.
         returned = (
@@ -192,7 +196,8 @@ class NodeRegistry:
             node.live_state_updated_at = node.last_heartbeat
         if models is not None:
             node.capabilities.models = dict(models)
-        self._db_heartbeat(node_id, live_state, models)
+        if report_incarnation is None:
+            self._db_heartbeat(node_id, live_state, models)
         if returned:
             self._carrier_back_online(node_id)
         return True
@@ -377,6 +382,8 @@ class NodeRegistry:
         node_id: str,
         live_state: dict | None = None,
         models: dict[str, list[dict]] | None = None,
+        *,
+        report_incarnation: str | None = None,
     ) -> None:
         try:
             from src.control.db import get_db
@@ -387,8 +394,15 @@ class NodeRegistry:
                     node_id,
                     live_state=json.dumps(live_state) if live_state is not None else None,
                     model_capabilities=json.dumps(models) if models is not None else None,
+                    report_incarnation=report_incarnation,
                 )
+            elif report_incarnation is not None:
+                from src.control.turn_queue import BackingStoreError
+
+                raise BackingStoreError("native heartbeat needs the node store")
         except Exception as e:
+            if report_incarnation is not None:
+                raise
             logger.debug("event=db_heartbeat_err node_id=%s err=%s", node_id, e)
 
     def _carrier_back_online(self, node_id: str) -> None:

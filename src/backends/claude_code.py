@@ -443,6 +443,12 @@ class ClaudeCodeBackend(CodingBackend):
         counter = getattr(self._driver, "live_session_count", None)
         return counter() if callable(counter) else 0
 
+    def stop_autonomous(self, session_id: str, activity_id: str) -> bool:
+        return self._driver.stop_autonomous(session_id, activity_id)
+
+    def native_session_reports(self) -> dict[str, dict[str, Any]]:
+        return self._driver.native_session_reports()
+
     def live_session_ids(self) -> list[str]:
         """Pooled live session ids (SDK driver only; else none)."""
         ids = getattr(self._driver, "live_session_ids", None)

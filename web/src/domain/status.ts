@@ -32,6 +32,8 @@ export type SessionOpState =
   | "running" //           ✅ from SessionStatus.BUSY (renamed in adapter)
   | "waiting_for_input" // ✅ from SessionStatus.AWAITING_INPUT (needs_input)
   | "waiting_for_approval" // 🟡 PARTIAL — gated on Move H
+  | "background_jobs"
+  | "activity_unknown"
   | "failed_attention"; //  🟡 from SessionStatus.ERROR (no review distinction yet)
 
 // ── Task lifecycle ─────────────────────────────────────────────────────────

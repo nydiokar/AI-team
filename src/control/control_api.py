@@ -922,7 +922,11 @@ def _session_payload(session, *, with_queue: bool = False) -> dict[str, Any] | N
         view = view.with_turn_queue(
             session_turn_queue_overlay(_db(), [session.session_id]).get(session.session_id),
         )
-    return view.to_dict()
+    from src.services.native_session_status import native_session_views
+
+    return view.with_native_status(
+        native_session_views(_db(), [session]).get(session.session_id)
+    ).to_dict()
 
 
 def _fork_carry_meta(continue_inline: str | None) -> dict[str, str] | None:

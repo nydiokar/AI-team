@@ -36,6 +36,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
@@ -67,8 +68,15 @@ from src.backends.tool_profile_source import (
     profile_tool_names,
     tool_profile_for_role,
 )
+from src.core.activity import ActivityTool
 from src.core.failure_markers import RATE_LIMIT_MARKERS, USAGE_LIMIT_MARKERS
 from src.core.interfaces import ExecutionResult, Session
+from src.core.native_session_status import (
+    NATIVE_STATUS_MAX_SESSIONS,
+    NativeJobLabel,
+    NativeSessionReport,
+    NativeSessionState,
+)
 from src.core.process_utils import process_tree_snapshot, terminate_snapshot
 from src.core.roles import (
     MANAGER_ROLE_ID,
@@ -338,11 +346,11 @@ def _make_activity_cb(session_id: str | None, task_id: str | None):
     return cb
 
 
-def _claude_activity_tool(name: object) -> str | None:
+def _claude_activity_tool(name: object) -> ActivityTool | None:
     """Allowlist SDK tool names before they can influence a live label."""
     if not isinstance(name, str):
         return None
-    return {
+    tools: dict[str, ActivityTool] = {
         "bash": "Bash",
         "read": "Read",
         "edit": "Edit",
@@ -353,7 +361,8 @@ def _claude_activity_tool(name: object) -> str | None:
         "websearch": "WebSearch",
         "webfetch": "WebFetch",
         "notebookedit": "NotebookEdit",
-    }.get(name.casefold())
+    }
+    return tools.get(name.casefold())
 
 
 @dataclass
@@ -898,6 +907,8 @@ class _SDKSession:
         self._ready = threading.Event()
         self._error: Exception | None = None
         self._closed = False
+        self._native_status_enabled = os.getenv("CLAUDE_NATIVE_SESSION_STATUS") == "1"
+        self._native_status = NativeSessionReport()
         # Persistent stream reader + FIFO of unfulfilled user turns. The reader
         # drains receive_messages() continuously so a result is NEVER left
         # buffered to be mis-attributed to the next query (the -1 turn offset
@@ -1033,9 +1044,16 @@ class _SDKSession:
             # captured at worker startup must never shadow a live session's identity.
             # All other keys use the existing "supplement, don't override" filter.
             env={
-                k: v
-                for k, v in self.proc_env.items()
-                if k in _AGENT_IDENTITY_KEYS or k not in os.environ
+                **{
+                    k: v
+                    for k, v in self.proc_env.items()
+                    if k in _AGENT_IDENTITY_KEYS or k not in os.environ
+                },
+                **(
+                    {"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1"}
+                    if self._native_status_enabled
+                    else {}
+                ),
             },
             # Raised far above any real message (observed max on a live node:
             # 149 KB) so the ceiling is a memory bound, not a failure mode.
@@ -1245,6 +1263,17 @@ class _SDKSession:
                         acc.last_assistant_text = blocks_text
                     # Real-time activity signals for the head (active) turn only.
                     progress_cb = self._head_progress_cb()
+                    if self._native_status_enabled and not msg.parent_tool_use_id:
+                        tool = next(
+                            (
+                                name
+                                for block in msg.content
+                                if isinstance(block, ToolUseBlock)
+                                and (name := _claude_activity_tool(block.name))
+                            ),
+                            None,
+                        )
+                        self._set_native_state("working", tool)
                     if progress_cb is not None:
                         for block in msg.content:
                             if isinstance(block, ToolUseBlock):
@@ -1294,6 +1323,10 @@ class _SDKSession:
                     # the updated flags.
                     self._last_query_terminal = True
                     self._assistant_in_flight = False
+                    if self._native_status_enabled:
+                        self._native_status = self._native_status.model_copy(
+                            update={"tool": None, "activity_id": None}
+                        )
                     outcome = self._outcome_from_result(acc, msg)
                     self._dispatch(outcome)
                     acc = _TurnAccumulator(backend_session_id=self.backend_session_id)
@@ -1322,6 +1355,12 @@ class _SDKSession:
                     status = getattr(msg, "status", None)
                     if tid and status:
                         self._bg_task_status[str(tid)] = str(status)
+                elif (
+                    self._native_status_enabled
+                    and isinstance(msg, SystemMessage)
+                    and msg.subtype in ("session_state_changed", "background_tasks_changed")
+                ):
+                    self._update_native_status(msg.subtype, msg.data)
                 elif isinstance(msg, SystemMessage) and msg.subtype == "compact_boundary":
                     metadata = msg.data.get("compact_metadata") or msg.data.get("compactMetadata")
                     if isinstance(metadata, dict):
@@ -1512,6 +1551,99 @@ class _SDKSession:
             backend_session_id=acc.backend_session_id,
             raw_ndjson=raw_ndjson,
             is_error=False,
+        )
+
+    def native_status(self) -> NativeSessionReport:
+        if self._reader_ended or self._closed:
+            return NativeSessionReport()
+        return self._native_status
+
+    def _set_native_state(self, state: NativeSessionState, tool: ActivityTool | None) -> None:
+        status = self._native_status
+        activity_id = None
+        if state in ("working", "needs_input"):
+            activity_id = status.activity_id or uuid.uuid4().hex
+        self._native_status = status.model_copy(
+            update={"state": state, "tool": tool, "activity_id": activity_id}
+        )
+
+    def stop_autonomous(self, activity_id: str) -> bool:
+        loop = self._loop
+        if loop is None or not loop.is_running() or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            request = asyncio.run_coroutine_threadsafe(
+                self._interrupt_autonomous(activity_id), loop
+            )
+            try:
+                return request.result(timeout=6)
+            except TimeoutError:
+                request.cancel()
+                return False
+        finally:
+            self._lock.release()
+
+    async def _interrupt_autonomous(self, activity_id: str) -> bool:
+        status = self.native_status()
+        if (
+            not self._native_status_enabled
+            or not activity_id
+            or status.activity_id != activity_id
+            or self._pending
+            or self._client is None
+        ):
+            return False
+        # Consume this address before interrupting. A duplicate control row
+        # cannot stop another turn, even if the outcome of this write is unknown.
+        self._native_status = status.model_copy(update={"activity_id": None})
+        from claude_agent_sdk import ClaudeSDKError
+
+        try:
+            async with asyncio.timeout(5):
+                await self._client.interrupt()
+        except (ClaudeSDKError, TimeoutError):
+            return False
+        return True
+
+    def _update_native_status(self, subtype: str, data: dict[str, Any]) -> None:
+        if subtype == "session_state_changed":
+            raw_state = data.get("state")
+            state: NativeSessionState = "unknown"
+            if raw_state == "running":
+                state = "working"
+            elif raw_state == "idle":
+                state = "idle"
+            elif raw_state == "requires_action":
+                state = "needs_input"
+            self._set_native_state(state, self._native_status.tool if state == "working" else None)
+            return
+
+        tasks = data.get("tasks")
+        if not isinstance(tasks, list):
+            return
+        labels: list[NativeJobLabel] = []
+        categories: dict[str, NativeJobLabel] = {
+            "local_bash": "Shell",
+            "local_agent": "Agent",
+            "monitor": "Monitor",
+        }
+        count = 0
+        for task in tasks:
+            if not isinstance(task, dict) or not isinstance(task.get("task_id"), str):
+                continue
+            if task.get("ambient") is True:
+                continue
+            count += 1
+            task_type = task.get("task_type")
+            label = (
+                categories.get(task_type, "Background job")
+                if isinstance(task_type, str)
+                else "Background job"
+            )
+            if label not in labels:
+                labels.append(label)
+        self._native_status = self._native_status.model_copy(
+            update={"background_jobs": count, "background_labels": tuple(labels)}
         )
 
     def _head_progress_cb(self) -> Any:
@@ -2734,6 +2866,19 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         insert/pop is irrelevant for a heartbeat gauge.
         """
         return len(self._sessions)
+
+    def stop_autonomous(self, session_id: str, activity_id: str) -> bool:
+        session = self._sessions.get(session_id)
+        return bool(session and session.stop_autonomous(activity_id))
+
+    def native_session_reports(self) -> dict[str, dict[str, Any]]:
+        # As with live_session_ids, the pool lock may be held during SDK connect.
+        items = list(self._sessions.items())[-NATIVE_STATUS_MAX_SESSIONS:]
+        return {
+            sid: session.native_status().model_dump(mode="json")
+            for sid, session in items
+            if session._native_status_enabled
+        }
 
     def live_session_ids(self) -> list[str]:
         """Pooled session ids — what the worker reconciles against the gateway.
