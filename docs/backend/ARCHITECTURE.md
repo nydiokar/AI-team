@@ -167,6 +167,8 @@ the comment in `routes/sessions.py`). The public surface (no Bearer) is pinned b
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/sessions` | list sessions (SessionView) |
+| GET | `/api/sessions/search` | search, filter, rank and page the complete history (see below) |
+| GET | `/api/sessions/{id}` | one session, whatever its age |
 | POST | `/api/sessions` | new session (`origin.channel="web"`); `Idempotency-Key` |
 | POST | `/api/instructions` | send a message/task (session or one-off); routed to the managed queue if enrolled; `Idempotency-Key` |
 | GET | `/api/sessions/{id}/messages` | conversation transcript |
@@ -185,6 +187,22 @@ the comment in `routes/sessions.py`). The public surface (no Bearer) is pinned b
 | GET | `/api/cache-heartbeats` | list prompt-cache heartbeat controllers (A80) |
 | POST | `/api/sessions/{id}/cache-heartbeat` | enable a heartbeat. 409 when `CACHE_HEARTBEAT_OBSERVE` and `CACHE_HEARTBEAT_ACTIVE` are both off |
 | DELETE | `/api/sessions/{id}/cache-heartbeat` | stop the session's heartbeats |
+
+**Session search** (`src/services/session_search.py`) is one ranked scan over the covering
+index `idx_sessions_search`, not a full-text index. It matches the exact titles that the UI
+shows, including prompt previews and inherited titles, and there is no second copy of the
+text to keep in step. Measured on the production Raspberry Pi 5 with 2,342 real sessions:
+48 ms for a search and 14 ms to browse, or about 70 ms for the whole request. Time grows
+with the number of sessions: about 1 s for a search of 46,840 sessions. Move to FTS5
+(available in the image, trigram tokenizer) if real history gets near that size.
+
+- Limits: 4 concurrent searches (then 429), 200 characters, 8 terms, 100 results per page
+  and a 10 s read budget. Paging uses a keyset cursor, so live changes do not repeat rows.
+- Titles and summaries are searched only for the dashboard credential, because only that
+  caller can see them.
+- The first search after a restart reads the previews of sessions without a generated
+  title for about 1 s at most. `indexing` reports how many remain; the UI repeats the request.
+- The filter states mirror `web/src/transport/sessionAdapter.ts`. Change both together.
 
 ### Turn requests (A82 managed turn queue)
 

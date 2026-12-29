@@ -49,7 +49,7 @@ import { EffortPickerSheet } from "../components/sessions/EffortPickerSheet";
 import { GitPanelSheet } from "../components/sessions/GitPanelSheet";
 import { SessionMetadataSheet } from "../components/sessions/SessionMetadataSheet";
 import { SessionKeepSheet } from "../components/sessions/SessionKeepSheet";
-import { useSessions, useApprovals, useSessionMessages, useArtifacts, useArtifact, useSessionTurns, useSessionTurnQueue, useSessionUsage, useSessionActivity, useJobs, useCacheHeartbeats } from "../hooks/useLiveData";
+import { useSession, useApprovals, useSessionMessages, useArtifacts, useArtifact, useSessionTurns, useSessionTurnQueue, useSessionUsage, useSessionActivity, useJobs, useCacheHeartbeats } from "../hooks/useLiveData";
 import { TurnQueuePanel } from "../components/timeline/TurnQueuePanel";
 import { CaseResumePanel } from "../components/work/CaseResumePanel";
 import { queueOwnedIds, transcriptFinishedIds, waitingTurnIds } from "../lib/turnQueue";
@@ -63,7 +63,6 @@ import {
   useRestoreSession,
   useCompactSession,
   useInspectSession,
-  useKeepSession,
 } from "../hooks/useSessionActions";
 import { cn } from "../lib/cn";
 import { invalidateRouteTarget } from "../lib/liveInvalidation";
@@ -475,8 +474,7 @@ function SessionInfoTab({
 }: {
   sessionId: string;
 }) {
-  const { data: sessions } = useSessions();
-  const session = sessions?.find((s) => s.id === sessionId);
+  const { data: session } = useSession(sessionId);
   const [dirs, setDirs] = useState<string[] | null>(null);
   const [dirsPath, setDirsPath] = useState<string>("");
   const [dirsExpanded, setDirsExpanded] = useState(false);
@@ -617,8 +615,7 @@ export function SessionDetailScreen() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const token = useAuthStore((s) => s.token);
-  const { data, isLoading: sessionsLoading } = useSessions();
-  const session = data?.find((s) => s.id === id);
+  const { data: session, isLoading: sessionsLoading } = useSession(id);
   const { data: cacheHeartbeats } = useCacheHeartbeats(id);
   const activeHeartbeat = (cacheHeartbeats ?? []).find((h) =>
     h.status === "active" || h.status === "observe_only",
@@ -821,7 +818,6 @@ export function SessionDetailScreen() {
   const close = useCloseSession();
   const restore = useRestoreSession();
   const compact = useCompactSession();
-  const keep = useKeepSession();
   const enableCacheHeartbeat = useMutation({
     mutationFn: async () => {
       if (!id) throw new Error("missing session id");
@@ -849,13 +845,8 @@ export function SessionDetailScreen() {
     onError: (e) => setStatusBanner(`Stop heartbeat failed: ${String((e as Error)?.message ?? "unknown")}`),
   });
 
-  // Keep from the detail menu: unkept → one-tap optimistic keep; kept → open the
-  // note editor. Mirrors the row's one-tap toggle while offering the richer edit.
-  const onKeepAction = useCallback(() => {
-    if (!session) return;
-    if (session.keepPinned) setKeepSheetOpen(true);
-    else keep.mutate({ sessionId: session.id, keepPinned: true, keepNote: "" });
-  }, [session, keep]);
+  // Keeping always asks for the note, here and on the session card.
+  const onKeepAction = useCallback(() => setKeepSheetOpen(true), []);
 
   useEffect(() => {
     if (!statusBanner) return;

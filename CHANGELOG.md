@@ -4,6 +4,9 @@ Versions before 1.0.0 were not published. Release candidates are for testing.
 
 ## Unreleased
 
+- Sessions: search the complete history by title, summary, project, path, model or Case. Filters can be combined.
+- Sessions: new cards show the full title, project and path first, on phones and desktops.
+- Pinning a session asks for the note at once. Older sessions open correctly from search and links.
 - After several crashes in a row, the agent learns every request that was interrupted, not only the last.
 
 ## 1.0.0-rc.5 — 2026-12-28

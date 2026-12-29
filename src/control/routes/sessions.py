@@ -55,9 +55,18 @@ from src.control.turn_queue import BackingStoreError
 from src.core.native_session_status import NativeSessionView
 from src.services.session_metadata import display_metadata, update_metadata
 from src.services.session_metadata_provider import valid_display_text
+from src.services.session_search import (
+    MAX_QUERY_CHARS,
+    InvalidCursorError,
+    SessionFilter,
+    SessionQuery,
+    search_sessions,
+)
+from src.services.session_store import SessionListRead
 
 _METADATA_WRITE_SLOTS = threading.BoundedSemaphore(4)
 _SESSIONS_READ_SLOTS = threading.BoundedSemaphore(4)
+_SEARCH_READ_SLOTS = threading.BoundedSemaphore(4)
 _USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
 _TRANSCRIPT_READ_SLOTS = threading.BoundedSemaphore(4)
 
@@ -126,6 +135,30 @@ class SessionOut(BaseModel):
 class SessionListOut(BaseModel):
     sessions: list[SessionOut]
     read_state: str | None = None
+
+
+class SessionSearchHit(SessionOut):
+    section: SessionFilter
+
+
+class SessionFacetOut(BaseModel):
+    name: str
+    count: int
+
+
+class SessionSearchOut(BaseModel):
+    sessions: list[SessionSearchHit]
+    total: int
+    counts: dict[str, int]
+    section_counts: dict[str, int]
+    projects: list[SessionFacetOut]
+    backends: list[SessionFacetOut]
+    next_cursor: str | None = None
+    indexing: int = 0
+
+
+class SessionDetailOut(BaseModel):
+    session: SessionOut
 
 
 class CreateSessionOut(BaseModel):
@@ -243,6 +276,35 @@ def build_router(
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(require_auth)])
 
+    def session_entries(request: Request, db: Any, read: SessionListRead) -> list[dict[str, Any]]:
+        """Serialize a bounded read as session views, with titles for the dashboard only."""
+        # [A83] Reason evidence remains on the batched read path.
+        views = orchestrator.session_service.list_views(db=db, read_result=read)
+        sessions = [v.to_dict() for v in views]
+        if (
+            db is not None
+            and read.source == "database"
+            and core._is_explicit_dashboard_credential(request.headers.get("authorization"))
+        ):
+            editable = os.getenv("SESSION_METADATA_ENABLED") == "1"
+            metadata = display_metadata(db, [v.session_id for v in views])
+            for entry in sessions:
+                navigation = metadata.get(entry["session_id"])
+                if editable or navigation:
+                    entry["navigation_metadata"] = {
+                        **(
+                            navigation
+                            or {
+                                "title": None,
+                                "summary": None,
+                                "manual": False,
+                                "kind": "missing",
+                            }
+                        ),
+                        "editable": editable,
+                    }
+        return sessions
+
     @router.get(
         "/api/sessions",
         responses={
@@ -268,35 +330,7 @@ def build_router(
                     read = orchestrator.session_service.store.read_summaries(
                         limit=limit, keep_pinned=keep_pinned
                     )
-                    # [A83] Reason evidence remains on the batched read path.
-                    views = orchestrator.session_service.list_views(
-                        limit=limit, keep_pinned=keep_pinned, db=db, read_result=read
-                    )
-                    sessions = [v.to_dict() for v in views]
-                    if (
-                        db is not None
-                        and read.source == "database"
-                        and core._is_explicit_dashboard_credential(
-                            request.headers.get("authorization")
-                        )
-                    ):
-                        editable = os.getenv("SESSION_METADATA_ENABLED") == "1"
-                        metadata = display_metadata(db, [v.session_id for v in views])
-                        for entry in sessions:
-                            navigation = metadata.get(entry["session_id"])
-                            if editable or navigation:
-                                entry["navigation_metadata"] = {
-                                    **(
-                                        navigation
-                                        or {
-                                            "title": None,
-                                            "summary": None,
-                                            "manual": False,
-                                            "kind": "missing",
-                                        }
-                                    ),
-                                    "editable": editable,
-                                }
+                    sessions = session_entries(request, db, read)
             except Exception as e:
                 logger.warning("control_api_sessions_failed err=%s", e)
                 raise HTTPException(status_code=503, detail="sessions_unavailable") from None
@@ -313,6 +347,104 @@ def build_router(
             return JSONResponse({"sessions": sessions})
         finally:
             _SESSIONS_READ_SLOTS.release()
+
+    @router.get(
+        "/api/sessions/search",
+        responses={
+            200: {
+                "model": SessionSearchOut,
+                "description": "One page over the complete session history. Text matches every term, best match first; without text, sessions are ordered by section and last activity. Filters are a union. `counts` ignore `status`, so each filter shows what it adds; `indexing` above zero means that some prompt previews are still unread and the request can be repeated. Titles and summaries are searched only for the dashboard credential.",
+            },
+            422: {"description": "Invalid filter, limit or cursor (invalid_cursor)."},
+            429: {"description": "Concurrent search limit reached (session_search_busy)."},
+            503: {"description": "Session search unavailable (session_search_unavailable)."},
+        },
+    )
+    def api_search_sessions(
+        request: Request,
+        q: str = Query(default="", max_length=MAX_QUERY_CHARS),
+        status: list[SessionFilter] = Query(default_factory=list, max_length=5),
+        project: str | None = Query(default=None, min_length=1, max_length=255),
+        backend: str | None = Query(default=None, min_length=1, max_length=64),
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
+    ) -> JSONResponse:
+        if not _SEARCH_READ_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="session_search_busy")
+        try:
+            db = core._db()
+            if db is None:
+                raise HTTPException(status_code=503, detail="session_search_unavailable")
+            page = search_sessions(
+                db,
+                SessionQuery(
+                    text=q,
+                    filters=frozenset(status),
+                    project=project,
+                    backend=backend,
+                    limit=limit,
+                    cursor=cursor,
+                    navigation=core._is_explicit_dashboard_credential(
+                        request.headers.get("authorization")
+                    ),
+                ),
+            )
+            with db.read_snapshot():
+                read = orchestrator.session_service.store.read_summaries(
+                    limit=limit, session_ids=page.ids
+                )
+                if read.source != "database":
+                    raise HTTPException(status_code=503, detail="session_search_unavailable")
+                entries = {e["session_id"]: e for e in session_entries(request, db, read)}
+            return JSONResponse(
+                {
+                    **page.model_dump(exclude={"ids", "sections"}),
+                    "sessions": [
+                        {**entries[sid], "section": page.sections[sid]}
+                        for sid in page.ids
+                        if sid in entries
+                    ],
+                }
+            )
+        except InvalidCursorError:
+            raise HTTPException(status_code=422, detail="invalid_cursor") from None
+        except (sqlite3.Error, BackingStoreError) as e:
+            logger.warning("control_api_session_search_failed err=%s", e)
+            raise HTTPException(status_code=503, detail="session_search_unavailable") from None
+        finally:
+            _SEARCH_READ_SLOTS.release()
+
+    @router.get(
+        "/api/sessions/{session_id}",
+        responses={
+            200: {"model": SessionDetailOut, "description": "One session, whatever its age."},
+            404: {"description": "Unknown session (session_not_found)."},
+            429: {"description": "Concurrent sessions-read limit reached (sessions_busy)."},
+            503: {"description": "Session read unavailable (sessions_unavailable)."},
+        },
+    )
+    def api_session(
+        request: Request, session_id: str = Path(min_length=1, max_length=_ID_STR_MAX)
+    ) -> JSONResponse:
+        if not _SESSIONS_READ_SLOTS.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="sessions_busy")
+        try:
+            db = core._db()
+            with db.read_snapshot() if db is not None else nullcontext():
+                read = orchestrator.session_service.store.read_summaries(
+                    limit=1, session_ids=[session_id]
+                )
+                entries = session_entries(request, db, read)
+        except (sqlite3.Error, BackingStoreError) as e:
+            logger.warning("control_api_session_failed err=%s", e)
+            raise HTTPException(status_code=503, detail="sessions_unavailable") from None
+        finally:
+            _SESSIONS_READ_SLOTS.release()
+        if not entries:
+            if read.partial or (db is not None and read.source != "database"):
+                raise HTTPException(status_code=503, detail="sessions_unavailable")
+            raise HTTPException(status_code=404, detail="session_not_found")
+        return JSONResponse({"session": entries[0]})
 
     @router.post(
         "/api/sessions/{session_id}/navigation-metadata",
