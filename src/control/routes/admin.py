@@ -110,7 +110,7 @@ class PushStatusOut(BaseModel):
     """``GET /api/push/status`` — browser-push availability snapshot."""
 
     available: bool
-    reason: str
+    reason: str | None
     vapid_public_key: str
     missing_env: list[str]
     enabled_subscriptions: int

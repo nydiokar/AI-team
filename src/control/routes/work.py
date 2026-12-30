@@ -246,7 +246,7 @@ class RosterJob(BaseModel):
     node: str | None = None
     status: str
     started_at: str | None = None
-    started_epoch: int | None = None
+    started_epoch: float | None = None
     finished_at: str | None = None
     exit_code: int | None = None
     tail: str | None = None
