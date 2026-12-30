@@ -67,6 +67,19 @@ jobs:
           tests/test_install_scripts.py
           --tb=short -rs
 
+      # Web unit tests. The web type check is already part of the required
+      # isolated-docker job: the release image builds web/ with `tsc -b`.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Run web unit tests
+        working-directory: web
+        run: |
+          npm install --global "pnpm@$(node -p 'require("../deploy/agent-runtimes/package.json").dependencies.pnpm')"
+          pnpm install --frozen-lockfile
+          pnpm test
+
       - name: Run architecture skill tests
         env:
           AI_TEAM_TEST_MODE: "1"
