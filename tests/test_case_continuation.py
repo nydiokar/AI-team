@@ -97,7 +97,7 @@ class _FakeStore:
     def __init__(self, *sessions):
         self._s = {s.session_id: s for s in sessions}
 
-    def get(self, sid):
+    def get(self, sid, *, strict=False):
         return self._s.get(sid)
 
     def add(self, s):

@@ -434,7 +434,7 @@ def build_router(
             await request.body(), request.headers.get("content-type")
         )
 
-        session = orchestrator.session_service.store.get(session_id)
+        session = core._session_for_turn(orchestrator, session_id)
         if session is None:
             if sender is not None:  # validated just now; vanished ⇒ out of scope
                 raise HTTPException(

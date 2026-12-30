@@ -96,8 +96,6 @@ def test_session_store_writes_one_clock(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_SESSIONS_DIR", tmp_path / "sessions")
     monkeypatch.setattr(ss, "_BINDINGS_FILE", tmp_path / "bindings.json")
     (tmp_path / "sessions").mkdir(parents=True, exist_ok=True)
-    # Avoid the DB shadow write in this unit test.
-    monkeypatch.setattr(ss.SessionStore, "_shadow_write", lambda self, s: None)
 
     store = ss.SessionStore()
     session = store.create(backend="claude", repo_path=str(tmp_path))

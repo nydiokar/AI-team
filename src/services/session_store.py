@@ -28,6 +28,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -51,6 +52,9 @@ _BINDINGS_FILE = _PROJECT_ROOT / "state" / "telegram" / "active_bindings.json"
 _FILES_LOCK = threading.Lock()
 
 _TASK_HISTORY_MAX = 20
+
+_READ_ERRORS = (BackingStoreError, sqlite3.Error, OSError)
+_BAD_RECORD = (AttributeError, KeyError, TypeError, ValueError)
 
 _APPENDED = frozenset({"task_history", "previous_backend_session_ids"})
 
@@ -84,8 +88,8 @@ class SessionEditRefused(Exception):
 def _columns_of(row: dict[str, Any]) -> dict[str, Any]:
     """The columns of a stored record in comparable form, limited to those it has."""
     try:
-        columns = session_columns(Session(**session_values(row)))
-    except (KeyError, TypeError, ValueError):
+        columns = session_columns(SimpleNamespace(**session_values(row)))
+    except _BAD_RECORD:
         return dict(row)  # unreadable, e.g. an unknown status: compare it as it is
     return {name: value for name, value in columns.items() if name in row}
 
@@ -243,7 +247,7 @@ class SessionStore:
         try:
             db = self._database()
             row = db.get_session(session_id) if db is not None else None
-        except Exception as e:  # noqa: BLE001 - every failed read takes the fallback
+        except _READ_ERRORS as e:
             if strict:
                 raise BackingStoreError(f"session read failed: {e}", session_id=session_id) from e
             logger.warning("event=session_db_read_failed id=%s err=%s", session_id, e)
@@ -251,7 +255,7 @@ class SessionStore:
         if row:
             try:
                 return self._from_row(row, pending)
-            except Exception as e:  # noqa: BLE001 - a bad row takes the same fallback
+            except _BAD_RECORD as e:
                 if strict:
                     raise BackingStoreError(
                         f"session row unreadable: {e}", session_id=session_id
@@ -265,7 +269,7 @@ class SessionStore:
         try:
             stored = self._read_json(session_id)
             return self._from_row(stored, pending) if stored is not None else None
-        except Exception as e:  # noqa: BLE001 - same tolerance as the row above
+        except (OSError, *_BAD_RECORD) as e:
             if strict:
                 raise BackingStoreError(
                     f"session file unreadable: {e}", session_id=session_id
@@ -305,7 +309,7 @@ class SessionStore:
 
         try:
             row, _ = self._commit(session_id, change)
-        except (OSError, KeyError, TypeError, ValueError) as e:
+        except (OSError, *_BAD_RECORD) as e:
             raise BackingStoreError(f"session not stored: {e}", session_id=session_id) from e
         if row is None:
             return None
@@ -360,7 +364,11 @@ class SessionStore:
                 ",".join(changes),
                 e,
             )
-            self._emit("session_save_degraded", session_id, state=state, fields=list(changes))
+            from src.core.observability import emit_event
+
+            emit_event(
+                "session_save_degraded", session_id=session_id, state=state, fields=list(changes)
+            )
         if kept:
             logger.info(
                 "event=session_save_kept_newer session_id=%s fields=%s", session_id, ",".join(kept)
@@ -435,15 +443,6 @@ class SessionStore:
                 "session_status_emit_failed id=%s err=%s", getattr(session, "session_id", "?"), e
             )
 
-    def _emit(self, event: str, session_id: str, **fields: Any) -> None:
-        """Best-effort: observability must never break a persist."""
-        try:
-            from src.core.observability import emit_event
-
-            emit_event(event, session_id=session_id, **fields)
-        except Exception as e:  # noqa: BLE001
-            logger.debug("session_event_emit_failed id=%s event=%s err=%s", session_id, event, e)
-
     def list_all(self, limit: int = 10000, *, keep_pinned: bool | None = None) -> list[Session]:
         # Read from DB first when available (DB is canonical state source).
         waiting = set(self._pending_ids())
@@ -463,7 +462,7 @@ class SessionStore:
                             e,
                         )
                 return sessions
-        except Exception as e:  # noqa: BLE001 - every failed read takes the fallback
+        except _READ_ERRORS as e:
             logger.warning("event=session_db_list_failed err=%s", e)
         # Fall back to JSON directory scan when DB is unavailable.
         sessions = []
@@ -524,7 +523,7 @@ class SessionStore:
             if db is not None and getattr(db._local, "read_deadline", None) is not None:
                 raise  # cancellation/SQL failure cannot become an unbudgeted fallback
             logger.warning("event=session_db_list_failed", exc_info=True)
-        except Exception as e:  # noqa: BLE001 - every other failed read takes the fallback
+        except _READ_ERRORS as e:
             logger.warning("event=session_db_list_failed err=%s", e)
         # Fall back to JSON directory scan when DB is unavailable.
         sessions = []
@@ -681,7 +680,7 @@ class SessionStore:
                 row = db.get_session(session_id)
                 if row is not None:
                     self._write(self._from_dict(row))
-        except (sqlite3.Error, OSError, KeyError, TypeError, ValueError) as e:
+        except (sqlite3.Error, OSError, *_BAD_RECORD) as e:
             logger.warning("event=session_mirror_failed id=%s err=%s", session_id, e)
 
     def _write(self, session: Session) -> None:
@@ -723,7 +722,7 @@ class SessionStore:
             return {name: FieldChange(**change) for name, change in stored.items()}
         except FileNotFoundError:
             return {}
-        except (OSError, TypeError, ValueError, AttributeError) as e:
+        except (OSError, *_BAD_RECORD) as e:
             logger.error("event=session_pending_unreadable id=%s err=%s", session_id, e)
             return {}
 

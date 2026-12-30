@@ -125,7 +125,7 @@ class _StubStore:
     def __init__(self, sessions):
         self._d = dict(sessions)
 
-    def get(self, sid):
+    def get(self, sid, *, strict=False):
         return self._d.get(sid)
 
 

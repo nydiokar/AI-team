@@ -8,6 +8,7 @@ Status and cache-count parsing still reject exactly where the full parser does.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,7 +47,7 @@ class SessionListProjection(BaseModel):
         return cls.model_construct(**session_values(row))
 
 
-def session_columns(session: object) -> dict[str, object]:
+def session_columns(session: object) -> dict[str, Any]:
     """A session's ``sessions`` columns, as stored. The inverse of ``session_values``:
     every value is a scalar, so two results can be compared column by column."""
 

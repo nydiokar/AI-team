@@ -359,7 +359,7 @@ async def _receive_upload(
     orchestrator: Any, session_id: str, request: Request
 ) -> tuple[Any, FormData, FormFile, str | None]:
     """The session and the validated form. The caller closes the form."""
-    session = await asyncio.to_thread(orchestrator.session_service.store.get, session_id)
+    session = await asyncio.to_thread(core._session_for_turn, orchestrator, session_id)
     if session is None:
         raise core._upload_error(404, "session_not_found")
     if not session.repo_path:
@@ -1021,7 +1021,7 @@ def build_router(
 
             session = None
             if body.session_id:
-                session = orchestrator.session_service.store.get(body.session_id)
+                session = core._session_for_turn(orchestrator, body.session_id)
                 if session is None:
                     raise HTTPException(status_code=404, detail="session_not_found")
                 if await core._session_turn_queue_enrolled(session.session_id):
@@ -1036,7 +1036,7 @@ def build_router(
                         principal,
                         protected_actor_identity=protected_actor_identity,
                     )
-                    session = orchestrator.session_service.store.get(session.session_id)
+                    session = orchestrator.session_service.store.get(session.session_id) or session
                     resp = {
                         "ok": True,
                         "task_id": str(task_id),

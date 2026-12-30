@@ -15,12 +15,15 @@ IR01 the 2026-10-09 incident end to end: a Manager-own turn, operator messages, 
 
 import asyncio
 import json
+import sqlite3
 
 import pytest
 
 from src.control import turn_admission as ta
+from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import Session
 from src.core.interfaces import SessionStatus as SS
+from src.services import session_store
 from tests.test_turn_queue_4b import _pass, _run, _wire
 from tests.test_turn_queue_producer1 import (  # noqa: F401
     NOW,
@@ -664,3 +667,65 @@ def test_agent_inbox_view_session_keyed(tmp_path, monkeypatch):
 
     assert o.agent_inbox_view("nobody")["resolved"] == []
     assert o.agent_inbox_view("")["ok"] is False
+
+
+def test_unreadable_recipient_keeps_its_messages_and_its_manager(tmp_path, monkeypatch):
+    """#435: a failed session read is not a dead recipient. Nothing is killed or
+    respawned, and the next tick delivers."""
+    db, o = _env(tmp_path, monkeypatch)
+    cid = db.open_case("goal", "sess-1", role="manager")
+    _add_session(db, "w-1")
+    boot = _submit(o, description="boot", source="manager_invoke", operation_id="boot")
+    _pass(db, o)
+    tok = _run(db, boot)
+    child = _submit(
+        o,
+        description="worker: do it",
+        session_id="w-1",
+        source="automation_session",
+        join_case_id=cid,
+        operation_id="d-1",
+    )
+    assert db.complete_turn(boot, tok, {"success": True, "output": "ok"}, status="completed")
+    _finish(db, o, child)
+    waiting = _rows(db, "SELECT * FROM agent_inbox WHERE recipient_session_id = 'sess-1'")
+    assert waiting
+    copy = o.session_store.get("sess-1")
+    read = db.get_session
+
+    def unreadable(session_id):
+        if session_id == "sess-1":
+            raise sqlite3.OperationalError("disk I/O error")
+        return read(session_id)
+
+    real_get = o.session_store.get
+    monkeypatch.setattr(db, "get_session", unreadable)
+    (session_store._SESSIONS_DIR / "sess-1.json").unlink(missing_ok=True)
+    _tick(o)
+    assert _rows(db, "SELECT * FROM agent_inbox WHERE recipient_session_id = 'sess-1'") == waiting
+    assert db.case_manager_session_id(cid) == "sess-1"
+
+    monkeypatch.setattr(db, "get_session", read)
+    assert real_get("sess-1").session_id == copy.session_id
+    _tick(o)
+    assert len(_wakes(db)) == 1
+
+
+def test_turn_for_an_unreadable_session_stays_queued(tmp_path, monkeypatch):
+    """#435: without its session a turn would lose its node pin and conversation."""
+    db, o = _env(tmp_path, monkeypatch)
+    turn = _submit(o, description="hello", operation_id="op-1")
+    read = db.get_session
+
+    def unreadable(_session_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(db, "get_session", unreadable)
+    (session_store._SESSIONS_DIR / "sess-1.json").unlink(missing_ok=True)
+    _pass(db, o)
+    row = db.get_task(turn)
+    assert row["status"] == "queued"
+    assert "BackingStoreError" in row["blocked_reason"]  # not "no carrier for this session"
+    with pytest.raises(BackingStoreError):
+        _submit(o, description="second", operation_id="op-2")
+    monkeypatch.setattr(db, "get_session", read)

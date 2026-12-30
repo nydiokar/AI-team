@@ -5073,11 +5073,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         try:
             while self.running:
                 try:
-                    # Before the scans below: they must see what the database missed.
+                    # Before the scan: it must see what the database missed.
                     await asyncio.to_thread(self.session_store.reconcile_pending)
-                except Exception as e:  # noqa: BLE001 - retried on the next pass
-                    logger.warning("event=session_reconcile_failed err=%s", e)
-                try:
                     await self._reconcile_stale_busy_sessions_once()
                 except Exception as e:
                     logger.debug("event=stale_busy_reconcile_failed err=%s", e)

@@ -18225,11 +18225,11 @@ def get_db() -> MeshDB | None:
             db_path = Path(_cfg.mesh.db_path)
             if not db_path.is_absolute():
                 db_path = project_root / db_path
+            _db_open_failed = True
             _db_instance = MeshDB(str(db_path))
             _db_open_failed = False
             logger.info("event=mesh_db_ready path=%s", db_path)
         except Exception as e:
-            _db_open_failed = True
             logger.warning("event=mesh_db_init_failed err=%s — shadow writes disabled", e)
             return None
     return _db_instance

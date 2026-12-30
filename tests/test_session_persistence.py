@@ -16,10 +16,12 @@ import time
 import types
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import src.control.db as db_mod
@@ -287,10 +289,9 @@ def test_save_leaves_case_affiliation_alone(
     sid = _create(service).session_id
     turn = store.get(sid)
     turn.current_case_id, turn.case_role = "stale", "manager"
-    db.set_session_case(sid, "case-1", "worker")
-    store.save(turn)
+    assert store.save(turn).kept == []
     row = _row(db, sid)
-    assert (row["current_case_id"], row["case_role"]) == ("case-1", "worker")
+    assert (row["current_case_id"], row["case_role"]) == (None, None)
 
 
 # --------------------------------------------------------------------------- #
@@ -564,6 +565,9 @@ def test_file_only_mode_follows_the_same_ownership(
     stored = SessionStore().get(sid, strict=True)
     assert (stored.status, stored.keep_note, stored.model) == (SessionStatus.CLOSED, "why", "opus")
     assert stored.task_history == [{"task_id": "t1"}]
+    stored.task_history.append({"task_id": "t2"})  # a list read from the file, not a new one
+    store.save(stored)
+    assert [t["task_id"] for t in store.get(sid).task_history] == ["t1", "t2"]
     assert _pending(file_only) == [] and store.reconcile_pending() == 0
 
 
@@ -718,3 +722,124 @@ def test_startup_stores_pending_changes_before_it_judges_busy_sessions(
 
     row = _row(db, sid)
     assert (row["status"], row["last_result_summary"]) == ("awaiting_input", "done")
+
+
+def _upload_route(orch: Any, session: Session, instruction: str) -> dict[str, Any]:
+    return asyncio.run(
+        control_api._store_session_upload(
+            orch, session, "note.txt", BytesIO(b"hello"), instruction=instruction
+        )
+    )
+
+
+@pytest.fixture
+def upload(
+    db: MeshDB, store: SessionStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> types.SimpleNamespace:
+    """An unenrolled session, and an orchestrator that records what it was sent."""
+    service = SessionService(store, repo_path_validator=lambda _path: None)
+    session = service.create_session(
+        backend="claude", repo_path=str(tmp_path / "repo"), bind_chat=False
+    ).session
+    (tmp_path / "repo").mkdir()
+    submitted: list[str] = []
+
+    async def submit_instruction(**kwargs: Any) -> str:
+        submitted.append(kwargs["description"])
+        if "refuse" in kwargs["description"]:
+            raise RuntimeError("queue is full")
+        return "task-1"
+
+    async def unenrolled(_session_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(control_api, "_session_turn_queue_enrolled", unenrolled)
+    monkeypatch.setattr(control_api, "_upload_staging_root", lambda: tmp_path / "staging")
+    return types.SimpleNamespace(
+        session=session,
+        submitted=submitted,
+        orch=types.SimpleNamespace(session_service=service, submit_instruction=submit_instruction),
+        staging=tmp_path / "staging",
+    )
+
+
+@pytest.mark.parametrize("remote", [None, "worker-b"], ids=["local", "staged"])
+@pytest.mark.parametrize("instruction", ["go", "refuse"])
+def test_unenrolled_upload_saves_off_the_event_loop(
+    db: MeshDB,
+    upload: types.SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    remote: str | None,
+    instruction: str,
+) -> None:
+    monkeypatch.setattr("src.control.node_inspector.session_node", lambda _session: remote)
+    threads: list[threading.Thread] = []
+    begin = db._conn
+
+    def record() -> sqlite3.Connection:
+        threads.append(threading.current_thread())
+        return begin()
+
+    monkeypatch.setattr(db, "_conn", record)
+    if instruction == "refuse":
+        with pytest.raises(HTTPException) as refused:
+            _upload_route(upload.orch, upload.session, instruction)
+        assert refused.value.status_code == 500
+    else:
+        assert _upload_route(upload.orch, upload.session, instruction)["task_id"] == "task-1"
+
+    assert threads and threading.main_thread() not in threads
+    row = _row(db, upload.session.session_id)
+    expected = ("idle", "") if instruction == "refuse" else ("busy", "task-1")
+    assert (row["status"], row["last_task_id"]) == expected
+
+
+@pytest.mark.parametrize("remote", [None, "worker-b"], ids=["local", "staged"])
+def test_upload_submits_nothing_when_the_session_cannot_be_marked_busy(
+    db: MeshDB,
+    upload: types.SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    remote: str | None,
+) -> None:
+    monkeypatch.setattr("src.control.node_inspector.session_node", lambda _session: remote)
+    with _refused_writes(db), pytest.raises(HTTPException) as refused:
+        _upload_route(upload.orch, upload.session, "go")
+    assert refused.value.status_code == 503
+    assert refused.value.detail["reason"] == "session_store_unavailable"
+    assert upload.submitted == []
+    assert not any(upload.staging.glob("*/*"))
+
+
+def test_instruction_to_an_unreadable_session_is_503_not_404(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    orch = types.SimpleNamespace(session_service=service)
+    assert control_api._session_for_turn(orch, "nobody") is None
+    (files / f"{sid}.json").unlink()
+    _external(db, "ALTER TABLE sessions RENAME TO sessions_away")
+    with pytest.raises(HTTPException) as unreadable:
+        control_api._session_for_turn(orch, sid)
+    assert unreadable.value.status_code == 503
+
+
+def test_periodic_reconciler_stores_pending_changes(
+    db: MeshDB,
+    store: SessionStore,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid = _create(service).session_id
+    with _refused_writes(db):
+        _finish_turn(store, sid)
+
+    async def last_step() -> int:
+        orch.running = False
+        return 0
+
+    orch.running = True
+    monkeypatch.setattr(orch, "_reap_idle_warm_workers_once", last_step)
+    asyncio.run(orch._stale_busy_reconciliation_loop(0))
+
+    assert _row(db, sid)["status"] == "awaiting_input"
