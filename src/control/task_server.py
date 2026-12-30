@@ -2475,11 +2475,16 @@ async def _stale_claim_reaper_loop(interval_sec: int = 30) -> None:
     bounded synchronous sweeps, each guarded so a failure in one never starves
     the other.
     """
+    from src.control.turn_queue import BackingStoreError
+
     logger.info("event=stale_claim_reaper_started interval=%ds", interval_sec)
     try:
         while True:
             try:
                 await asyncio.to_thread(_reap_stale_claims_once)
+            except BackingStoreError as e:
+                # Not the same as "nothing stale": this tick examined no claims.
+                logger.warning("event=stale_claim_scan_unavailable err=%s", e)
             except Exception as e:
                 logger.debug("event=stale_claim_reaper_error err=%s", e)
             try:

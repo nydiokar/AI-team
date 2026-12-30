@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import threading
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
@@ -1832,7 +1833,17 @@ def build_control_api(orchestrator) -> FastAPI:
                 from src.control.db import get_db
 
                 db = get_db()
-                case = await asyncio.to_thread(db.get_flow_run, case_id) if db is not None else None
+                try:
+                    case = (
+                        await asyncio.to_thread(db.get_flow_run, case_id)
+                        if db is not None
+                        else None
+                    )
+                except sqlite3.Error as exc:
+                    # Whether the Case is protected is unknown, so nothing is let through.
+                    raise HTTPException(
+                        status_code=503, detail={"ok": False, "reason": "db_unavailable"}
+                    ) from exc
                 if (
                     case is not None
                     and case.get("protected_case")

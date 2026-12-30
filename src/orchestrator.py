@@ -2512,24 +2512,21 @@ class TaskOrchestrator(ITaskOrchestrator):
         still wakes its Case Manager exactly once instead of stranding it forever.
 
         [A104] Scoped to REQUESTED children (an agent's inbox waits on them), any
-        Case mode — no flag. Bounded: one
-        index-light ``LIMIT``-capped scan per tick, each synthesis idempotent and
+        Case mode — no flag. Bounded: one page of
+        candidates per tick, each synthesis idempotent and
         fenced against a late real result (PK + terminal-status guard). Per-item
         error containment — one bad row never starves the batch. Returns the count
-        of carriers reaped THIS tick."""
+        of carriers reaped THIS tick. A failed scan raises, so 0 always means
+        "nothing reaped"; the caller logs it and the next tick retries."""
         from src.core.turn_liveness import turn_limits
 
         # Never reap a child its LIVE carrier still reports active before the
         # shared turn hard cap: the carrier owns the no-progress decision.
         max_runtime_sec = int(turn_limits().hard_cap_sec)
-        try:
-            stale = await asyncio.to_thread(
-                db.list_stale_managed_children,
-                active_task_max_runtime_sec=max_runtime_sec,
-            )
-        except Exception as e:  # noqa: BLE001 — next tick retries
-            logger.warning("event=lost_carrier_scan_failed err=%s", e)
-            return 0
+        stale = await asyncio.to_thread(
+            db.list_stale_managed_children,
+            active_task_max_runtime_sec=max_runtime_sec,
+        )
         reaped = 0
         for row in stale:
             tid = str(row.get("id") or "")
@@ -4660,6 +4657,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         Returns ``{ok, reason?, cancelled_tasks, already, status}``.
         """
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -4696,20 +4694,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                             "manager_status": manager_status,
                         }
 
-        # Idempotency: has this Case ALREADY been killed? Any prior operator kill
-        # (a flow.interrupted whose reason is NOT the round-cap escalation) counts —
-        # a second kill, even with a different reason label, must not double-write /
-        # double-escalate. (round_cap_exhausted is the Wake-Dispatcher's own escalation
-        # and is deliberately excluded so a kill after a cap-escalation still fires.)
-        already = (
-            db.count_flow_events(
-                case_id,
-                "flow.interrupted",
-                exclude_reason="round_cap_exhausted",
-            )
-            > 0
-        )
-
         # Cancel the in-flight WORKER tasks joined to this Case. A dispatched worker
         # task is linked entity_type='task', role='task', created_by='manager' (the
         # Manager's own-turn attach is created_by='system'; the root task is
@@ -4743,20 +4727,20 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning("event=interrupt_case_approval_cancel_failed case=%s err=%s", case_id, e)
 
-        # Mark blocked (resumable) — a follow-up turn can re-enter the Case.
-        if status != "blocked":
-            try:
-                db.update_flow_run(case_id, status="blocked")
-            except Exception as e:
-                logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
+        # Mark blocked (resumable) — a follow-up turn can re-enter the Case — and record
+        # the kill. Any prior operator kill counts as ``already``: a second one, even
+        # with a different reason label, must not double-write / double-escalate.
+        try:
+            status, already = db.block_interrupted_case(
+                case_id, actor=actor, reason=reason, cancelled_tasks=cancelled
+            )
+        except (sqlite3.Error, BackingStoreError) as e:
+            logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
+            return {"ok": False, "reason": "db_unavailable", "cancelled_tasks": cancelled}
+        if status in ("closed", "cancelled"):
+            return {"ok": False, "reason": "case_closed", "status": status}
 
         if not already:
-            db.append_flow_event(
-                case_id,
-                "flow.interrupted",
-                actor,
-                payload={"reason": reason, "cancelled_tasks": cancelled},
-            )
             self._emit_event(
                 "case_interrupted",
                 None,
@@ -4850,8 +4834,17 @@ class TaskOrchestrator(ITaskOrchestrator):
         Also enforces the approval TTL (``expire_stale_approvals``) so an ignored
         proposal cannot keep wedging closes. Read/scan bounded by ``limit``; writes
         only happen when ``dry_run`` is false.
+
+        ``cleaned`` holds only Cases whose close/interrupt happened; a Case that
+        declined it is in ``refused`` and does not stop the sweep. A database failure
+        does: every later Case would wait for the same outage. The result is then
+        ``ok: false`` with ``stopped_at`` and everything done so far, because those
+        changes are committed and a retry will no longer list them. ``cancelled_tasks``
+        then holds the worker tasks already cancelled for the ``stopped_at`` Case. A
+        Case that someone else closed during the sweep counts as skipped.
         """
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -4871,6 +4864,9 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         candidates: list[dict[str, Any]] = []
         cleaned: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        stopped_at: str | None = None
+        cancelled_tasks: list[str] = []
         skipped: int = 0
         # A Manager in one of these is GONE for good ⇒ the Case is a terminal orphan.
         # PINNED_NODE_OFFLINE is deliberately NOT here: that node may return, so the
@@ -4883,91 +4879,132 @@ class TaskOrchestrator(ITaskOrchestrator):
         # is an orphan candidate but is interrupted→blocked, never force-closed.
         inactive_statuses = terminal_statuses | {SessionStatus.PINNED_NODE_OFFLINE.value}
 
-        for row in db.list_open_cases(
-            limit=scan_limit, include_protected=protected_operator is not None
-        ):
-            case_id = str(row.get("flow_run_id") or "").strip()
-            if not case_id:
-                skipped += 1
-                continue
-            status = str(row.get("status") or "").strip().lower()
+        try:
+            for row in db.list_open_cases(
+                limit=scan_limit, include_protected=protected_operator is not None
+            ):
+                case_id = str(row.get("flow_run_id") or "").strip()
+                if not case_id:
+                    skipped += 1
+                    continue
+                stopped_at = case_id
+                cancelled_tasks = []
+                status = str(row.get("status") or "").strip().lower()
 
-            manager_session_id = db.case_manager_session_id(case_id)
-            orphan_reason: str | None = None
-            manager_status: str | None = None
-            if not manager_session_id:
-                orphan_reason = "missing_manager_link"
-            else:
-                session = self.session_store.get(manager_session_id)
-                if session is None:
-                    orphan_reason = "manager_session_missing"
+                manager_session_id = db.case_manager_session_id(case_id)
+                orphan_reason: str | None = None
+                manager_status: str | None = None
+                if not manager_session_id:
+                    orphan_reason = "missing_manager_link"
                 else:
-                    raw_status = getattr(session, "status", "")
-                    manager_status = (
-                        raw_status.value
-                        if isinstance(raw_status, SessionStatus)
-                        else str(raw_status)
+                    session = self.session_store.get(manager_session_id)
+                    if session is None:
+                        orphan_reason = "manager_session_missing"
+                    else:
+                        raw_status = getattr(session, "status", "")
+                        manager_status = (
+                            raw_status.value
+                            if isinstance(raw_status, SessionStatus)
+                            else str(raw_status)
+                        )
+                        if manager_status in inactive_statuses:
+                            orphan_reason = f"manager_session_{manager_status}"
+
+                if orphan_reason is None:
+                    skipped += 1
+                    continue
+
+                # Terminal = the Manager session EXISTS and is CLOSED/CANCELLED — gone
+                # for good. A missing link/session is left on the conservative interrupt
+                # path (could be a transient/malformed link); pinned-offline is resumable.
+                is_terminal_orphan = manager_status in terminal_statuses
+                disposition = (
+                    "force_close"
+                    if (is_terminal_orphan and close_terminal_orphans)
+                    else "interrupt"
+                )
+                # A resumable Case already 'blocked' needs no further action this sweep.
+                if disposition == "interrupt" and status == "blocked":
+                    skipped += 1
+                    continue
+
+                candidate = {
+                    "case_id": case_id,
+                    "manager_session_id": manager_session_id,
+                    "manager_status": manager_status,
+                    "reason": orphan_reason,
+                    "disposition": disposition,
+                }
+                candidates.append(candidate)
+                if dry_run:
+                    continue
+
+                actor: str = (
+                    (protected_operator or "operator") if row["protected_case"] else "operator"
+                )
+                if disposition == "force_close":
+                    # Cancel any in-flight worker tasks first (best-effort), then force
+                    # the criteria-gated close: no agent remains to satisfy the gates.
+                    try:
+                        for link in db.list_flow_links(
+                            flow_run_id=case_id,
+                            entity_type="task",
+                            role="task",
+                            created_by="manager",
+                            limit=1000,
+                        ):
+                            tid = str(link.get("entity_id") or "").strip()
+                            if tid and self.cancel_task(tid):
+                                cancelled_tasks.append(tid)
+                    except Exception as e:
+                        logger.warning(
+                            "event=sweep_worker_cancel_failed case=%s err=%s", case_id, e
+                        )
+                    result = self.close_case(
+                        case_id,
+                        outcome="cancelled",
+                        actor=actor,
+                        force=True,
                     )
-                    if manager_status in inactive_statuses:
-                        orphan_reason = f"manager_session_{manager_status}"
-
-            if orphan_reason is None:
-                skipped += 1
-                continue
-
-            # Terminal = the Manager session EXISTS and is CLOSED/CANCELLED — gone
-            # for good. A missing link/session is left on the conservative interrupt
-            # path (could be a transient/malformed link); pinned-offline is resumable.
-            is_terminal_orphan = manager_status in terminal_statuses
-            disposition = (
-                "force_close" if (is_terminal_orphan and close_terminal_orphans) else "interrupt"
+                else:
+                    result = await self.interrupt_case(
+                        case_id,
+                        actor=actor,
+                        reason=cleanup_reason,
+                    )
+                    cancelled_tasks = list(result.get("cancelled_tasks") or [])
+                if result.get("reason") == "db_unavailable":
+                    raise BackingStoreError("Case store unavailable during the orphan sweep")
+                already_closed = result.get("ok") and result.get("closed") is False
+                if already_closed or result.get("reason") == "case_closed":
+                    skipped += 1
+                    continue
+                (cleaned if result.get("ok") else refused).append({**candidate, "result": result})
+        except (sqlite3.Error, TimeoutError, BackingStoreError) as e:
+            logger.warning(
+                "event=orphan_sweep_stopped case=%s cleaned=%d err=%s", stopped_at, len(cleaned), e
             )
-            # A resumable Case already 'blocked' needs no further action this sweep.
-            if disposition == "interrupt" and status == "blocked":
-                skipped += 1
-                continue
-
-            candidate = {
-                "case_id": case_id,
-                "manager_session_id": manager_session_id,
-                "manager_status": manager_status,
-                "reason": orphan_reason,
-                "disposition": disposition,
+            done = "1 Case was" if len(cleaned) == 1 else f"{len(cleaned)} Cases were"
+            message = f"Database unavailable. {done} cleaned before the sweep stopped."
+            if cancelled_tasks:
+                count = len(cancelled_tasks)
+                tasks = "1 worker task" if count == 1 else f"{count} worker tasks"
+                verb = "was" if count == 1 else "were"
+                message += f" {tasks} of the next Case {verb} already cancelled."
+            return {
+                "ok": False,
+                "reason": "db_unavailable",
+                "message": message,
+                "dry_run": dry_run,
+                "scanned": scan_limit,
+                "candidates": candidates,
+                "cleaned": cleaned,
+                "refused": refused,
+                "skipped": skipped,
+                "expired_approvals": expired_approvals,
+                "stopped_at": stopped_at,
+                "cancelled_tasks": cancelled_tasks,
             }
-            candidates.append(candidate)
-            if dry_run:
-                continue
-
-            actor: str = (protected_operator or "operator") if row["protected_case"] else "operator"
-            if disposition == "force_close":
-                # Cancel any in-flight worker tasks first (best-effort), then force
-                # the criteria-gated close: no agent remains to satisfy the gates.
-                try:
-                    for link in db.list_flow_links(
-                        flow_run_id=case_id,
-                        entity_type="task",
-                        role="task",
-                        created_by="manager",
-                        limit=1000,
-                    ):
-                        tid = str(link.get("entity_id") or "").strip()
-                        if tid:
-                            self.cancel_task(tid)
-                except Exception as e:
-                    logger.warning("event=sweep_worker_cancel_failed case=%s err=%s", case_id, e)
-                result = self.close_case(
-                    case_id,
-                    outcome="cancelled",
-                    actor=actor,
-                    force=True,
-                )
-            else:
-                result = await self.interrupt_case(
-                    case_id,
-                    actor=actor,
-                    reason=cleanup_reason,
-                )
-            cleaned.append({**candidate, "result": result})
 
         return {
             "ok": True,
@@ -4975,6 +5012,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             "scanned": scan_limit,
             "candidates": candidates,
             "cleaned": cleaned,
+            "refused": refused,
             "skipped": skipped,
             "expired_approvals": expired_approvals,
         }
@@ -7211,6 +7249,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         callers that genuinely want it; it stays OFF by default.
         """
         from src.control.db import CaseCloseBlocked, get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -7237,6 +7276,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except CaseCloseBlocked as e:
             return {"ok": False, "closed": False, "reason": e.reason}
+        except BackingStoreError as e:
+            # Rolled back: the Case is still open. Unknown is not a clear gate.
+            logger.warning(
+                "event=case_close_unavailable flow_run_id=%s actor=%s err=%s",
+                flow_run_id,
+                actor,
+                e,
+            )
+            return {"ok": False, "closed": False, "reason": "db_unavailable"}
         except ValueError as e:
             return {"ok": False, "closed": False, "reason": str(e)}
         if closed:
