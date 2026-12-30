@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from src.control import control_api
+from src.control import body_cap, control_api
 from src.control.routes import sessions as session_routes
 from tests.test_control_api_write import TOKEN, _StubOrchestrator
 
@@ -175,7 +175,10 @@ class Stall:
 
 
 @pytest.mark.parametrize(("route", "chunk", "most"), [("keep", 1024, 5), ("effort", 100, 3)])
-def test_chunked_oversize_flag_body_stops_at_the_cap(build, orch, tmp_path, route, chunk, most):
+def test_chunked_oversize_flag_body_stops_at_the_cap(
+    build, orch, tmp_path, monkeypatch, route, chunk, most
+):
+    monkeypatch.setattr(body_cap, "DRAIN_MAX_BYTES", 0)  # observe where the cap stops
     app = build(orch)
     sid = _session(orch, tmp_path)
     body = Body([b"x" * chunk] * 100)
@@ -190,7 +193,8 @@ def test_chunked_oversize_flag_body_stops_at_the_cap(build, orch, tmp_path, rout
 def test_chunked_oversize_upload_stops_at_the_cap(build, orch, staging, tmp_path, monkeypatch):
     from config import config
 
-    monkeypatch.setattr(config.telegram, "upload_max_mb", 1, raising=False)
+    monkeypatch.setattr(config.telegram, "upload_max_mb", 1)
+    monkeypatch.setattr(body_cap, "DRAIN_MAX_BYTES", 0)  # observe where the cap stops
     app = build(orch)
     sid = _session(orch, tmp_path)
     block: bytes = b"x" * (256 * 1024)
@@ -220,15 +224,15 @@ def test_stalled_flag_body_hits_the_read_deadline(build, orch, tmp_path, monkeyp
 
 
 def test_stalled_upload_body_hits_the_read_deadline(build, orch, staging, tmp_path, monkeypatch):
-    monkeypatch.setattr(session_routes, "_UPLOAD_IDLE_SEC", 0.05, raising=False)
-    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", threading.BoundedSemaphore(1), False)
+    monkeypatch.setattr(session_routes, "_UPLOAD_IDLE_SEC", 0.05)
+    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", threading.BoundedSemaphore(1))
     app = build(orch)
     sid = _session(orch, tmp_path)
 
     async def run() -> list[tuple[int, bytes]]:
         stalled = Body([_multipart(b"abc")[:40]], then="stall")
         first = await _upload(app, sid, stalled)
-        second = await _upload(app, "missing", Body([]))  # the slot came back
+        second = await _upload(app, "missing", Body([b""]))  # the slot came back
         return [first, second]
 
     (status, raw), (second, _) = asyncio.run(run())
@@ -239,7 +243,8 @@ def test_stalled_upload_body_hits_the_read_deadline(build, orch, staging, tmp_pa
     assert _files(staging) == []
 
 
-def test_upload_body_is_not_read_before_authentication(build, orch, tmp_path):
+def test_upload_body_is_not_read_before_authentication(build, orch, tmp_path, monkeypatch):
+    monkeypatch.setattr(body_cap, "DRAIN_MAX_BYTES", 0)  # the drain discards it afterwards
     app = build(orch)
     body = Body([_multipart(b"abc")])
 
@@ -247,6 +252,40 @@ def test_upload_body_is_not_read_before_authentication(build, orch, tmp_path):
 
     assert status == 401
     assert body.pulled == 0
+
+
+# --- the unread rest of a refused body ---------------------------------------
+
+
+def test_drain_of_a_refused_body_is_bounded_in_bytes(build, orch, monkeypatch):
+    monkeypatch.setattr(body_cap, "DRAIN_MAX_BYTES", 10 * 1024)
+    app = build(orch)
+    body = Body([b"x" * 1024] * 100)
+
+    status, _ = asyncio.run(_upload(app, "missing", body))
+
+    assert (status, body.pulled) == (404, 10)
+
+
+def test_drain_of_a_refused_body_is_bounded_in_time_and_holds_no_slot(
+    build, orch, tmp_path, monkeypatch
+):
+    from config import config
+
+    monkeypatch.setattr(config.telegram, "upload_max_mb", 1)
+    monkeypatch.setattr(body_cap, "DRAIN_MAX_SEC", 0.3)
+    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", threading.BoundedSemaphore(1))
+    app = build(orch)
+    sid = _session(orch, tmp_path)
+
+    async def run() -> list[int]:
+        oversize = Body([b"x" * (4 << 20)], then="stall")
+        first = asyncio.create_task(_upload(app, sid, oversize))
+        await _until(lambda: oversize.pulled == 1)
+        other, _ = await _upload(app, "missing", Body([b""]))  # not 429
+        return [other, (await first)[0]]
+
+    assert asyncio.run(run()) == [404, 413]
 
 
 # --- malformed input keeps the structured errors -----------------------------
@@ -371,7 +410,7 @@ def test_cancelled_upload_holds_its_slot_until_the_write_finishes(
     build, orch, staging, remote, tmp_path, monkeypatch
 ):
     slots = threading.BoundedSemaphore(1)
-    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", slots, False)
+    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", slots)
     app = build(orch)
     sid = _session(orch, tmp_path)
     stall = Stall(shutil.copyfileobj)
@@ -420,7 +459,7 @@ def test_concurrent_uploads_of_one_name_stay_distinct(build, orch, staging, remo
 def test_disconnect_mid_upload_leaves_nothing_and_frees_the_slot(
     build, orch, staging, remote, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", threading.BoundedSemaphore(1), False)
+    monkeypatch.setattr(session_routes, "_UPLOAD_SLOTS", threading.BoundedSemaphore(1))
     app = build(orch)
     sid = _session(orch, tmp_path)
 

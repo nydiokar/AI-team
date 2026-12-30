@@ -803,7 +803,7 @@ def test_upload_endpoint_remote_session_resolves_via_db_when_registry_empty(
     from src.control.db import MeshDB
     from src.control.node_registry import NodeRegistry
 
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     monkeypatch.setattr(control_api, "_upload_staging_root", lambda: tmp_path / "state" / "uploads")
     db = MeshDB(str(tmp_path / "mesh.db"))
     db.upsert_node("Horse", "100.0.0.2", 9001, ["claude"], 2)
@@ -835,7 +835,7 @@ def test_upload_pinned_session_unknown_node_is_structured_409_not_500(
     from config import config
     from src.control.node_registry import NodeRegistry
 
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     blocker = tmp_path / "not_a_dir"
     blocker.write_text("x", encoding="utf-8")
     session = _pin_session(orch, "ghost", str(tmp_path))

@@ -433,6 +433,8 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
+        # These routes used to consume the body before answering.
+        drain=[r"/api/sessions/[^/]+/(keep|effort|upload)"],
     )
 
 

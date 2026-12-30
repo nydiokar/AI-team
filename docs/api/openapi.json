@@ -4400,7 +4400,7 @@
     "/api/sessions/{session_id}/keep": {
       "post": {
         "summary": "Keep Session",
-        "description": "Set the operator keep marker and searchable note.\n\nThis is not mesh affinity pinning. It only persists operator intent for\nlater retrieval and survives close because it is ordinary session metadata.\n\nService boundary checklist:\n- concurrency: single session read + save; last write wins, matching the\n  existing model/effort setters.\n- memory/request size: raw body capped at 4096 bytes; note max 4000 chars.\n- timeout: no backend/worker call, only local store/DB persistence.\n- malformed input: bad JSON/types return 422 with a stable reason.\n- backing resources: missing session returns 404; DB shadow-write failures\n  follow existing SessionStore JSON-first persistence behavior.",
+        "description": "Set the operator keep marker and searchable note.\n\nThis is not mesh affinity pinning. It only persists operator intent for\nlater retrieval and survives close because it is ordinary session metadata.\n\nService boundary checklist:\n- concurrency: store work runs off the event loop, one write at a time,\n  with at most four admitted (429 beyond); last write wins.\n- memory/request size: 4096-byte cap applied as the body streams; note max\n  4000 chars.\n- timeout: 5s body read; local store/DB persistence has no hard deadline.\n- malformed input: bad JSON/types return 422 with a stable reason.\n- backing resources: missing session returns 404; DB shadow-write failures\n  follow existing SessionStore JSON-first persistence behavior.",
         "operationId": "api_keep_session_api_sessions__session_id__keep_post",
         "security": [
           {
@@ -4561,7 +4561,7 @@
     "/api/sessions/{session_id}/upload": {
       "post": {
         "summary": "Upload File",
-        "description": "Upload a file to the session's uploads/ directory.\n\nLocal sessions write directly to session.repo_path/uploads/. Remote mesh\nsessions mirror Telegram caption semantics: staged files ride as task\nmetadata so the owning worker pulls them before backend execution.",
+        "description": "Upload a file to the session's uploads/ directory.\n\nLocal sessions write directly to session.repo_path/uploads/. Remote mesh\nsessions mirror Telegram caption semantics: staged files ride as task\nmetadata so the owning worker pulls them before backend execution.\n\nThe body is not a declared parameter so that authentication and admission\nrun before any of it is read.\n\nService boundary checklist:\n- concurrency: four uploads, held until the store work ends; 429 beyond.\n- memory: per upload, file data past 1 MiB spools to the temp directory;\n  at most four 1 MiB form fields; under 32 MiB of heap at the worst.\n- request size: upload_max_mb plus framing, counted as received; 0 means\n  unlimited, bounded then by the temp directory and the read deadline.\n- timeout: 15s without a byte or 600s in total for the body.\n- malformed input: the same 400/422 as a declared multipart body.\n- backing resources: an unwritable temp or staging directory is a 503.",
         "operationId": "api_upload_file_api_sessions__session_id__upload_post",
         "security": [
           {
@@ -4579,16 +4579,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_api_upload_file_api_sessions__session_id__upload_post"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "File staged/delivered to the session.",
@@ -4612,6 +4602,28 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -8211,32 +8223,6 @@
         },
         "type": "object",
         "title": "BindBody"
-      },
-      "Body_api_upload_file_api_sessions__session_id__upload_post": {
-        "properties": {
-          "file": {
-            "type": "string",
-            "format": "binary",
-            "contentMediaType": "application/octet-stream",
-            "title": "File"
-          },
-          "instruction": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Instruction"
-          }
-        },
-        "type": "object",
-        "required": [
-          "file"
-        ],
-        "title": "Body_api_upload_file_api_sessions__session_id__upload_post"
       },
       "BuildOut": {
         "properties": {

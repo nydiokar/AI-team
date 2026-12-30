@@ -21,6 +21,13 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
+# A refusal sent while the client is still writing is lost if the server then
+# closes the socket (``Connection: close``): the client sees a reset instead of
+# the reason. On ``drain`` routes the rest of the body is first read and thrown
+# away, one chunk at a time, up to these bounds.
+DRAIN_MAX_BYTES: int = 64 * 1024 * 1024
+DRAIN_MAX_SEC: float = 10.0
+
 _TOO_LARGE = json.dumps({"detail": {"ok": False, "reason": "payload_too_large"}}).encode()
 
 
@@ -59,18 +66,65 @@ def capped_receive(receive: Receive, cap: int, *, idle_sec: float, total_sec: fl
     return limited
 
 
+async def _call_draining(
+    app: Callable[..., Awaitable[None]], scope: Scope, receive: Receive, send: Send
+) -> None:
+    """Run ``app``, reading out an unread body before a 4xx/5xx is sent. The route
+    has returned by then, so nothing it limits is held while this waits."""
+    complete: bool = False
+    started: bool = False
+
+    async def tracked() -> Message:
+        nonlocal complete, started
+        started = True
+        message = await receive()
+        if message["type"] == "http.disconnect" or not message.get("more_body", False):
+            complete = True
+        return message
+
+    async def drain() -> None:
+        deadline: float = asyncio.get_running_loop().time() + DRAIN_MAX_SEC
+        total: int = 0
+        while not complete and total < DRAIN_MAX_BYTES:
+            remaining: float = deadline - asyncio.get_running_loop().time()
+            try:
+                message = await asyncio.wait_for(tracked(), timeout=max(0.0, remaining))
+            except TimeoutError:
+                return
+            total += len(message.get("body", b"") or b"")
+
+    # A client awaiting "100 Continue" has sent nothing yet, and reading would ask
+    # it to. A 408 means the body already stalled.
+    expects_continue: bool = any(name == b"expect" for name, _ in scope.get("headers") or [])
+
+    async def draining(message: Message) -> None:
+        if (
+            message["type"] == "http.response.start"
+            and message["status"] >= 400
+            and message["status"] != 408
+            and (started or not expects_continue)
+        ):
+            await drain()
+        await send(message)
+
+    await app(scope, tracked, draining)
+
+
 class BodyCapMiddleware:
     """``rules`` is a list of ``(path_regex, max_bytes)``; the first matching
     rule for a POST/PUT/PATCH request applies. Other requests pass through
-    untouched (streamed, unbuffered)."""
+    untouched (streamed, unbuffered). ``drain`` lists the paths whose refusals
+    wait for the body (see ``DRAIN_MAX_BYTES``), capped here or in the route."""
 
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
         rules: list[tuple[str, int] | tuple[str, int, int]],
         read_deadline_sec: float | None = None,
+        drain: list[str] | None = None,
     ) -> None:
         self.app = app
+        self.drain: list[re.Pattern[str]] = [re.compile(path) for path in drain or []]
         self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None]] = []
         for rule in rules:
             path_pattern, max_bytes = rule[:2]
@@ -98,6 +152,13 @@ class BodyCapMiddleware:
         return 0, None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path: str = scope.get("path") or ""
+        if scope.get("type") == "http" and any(rx.fullmatch(path) for rx in self.drain):
+            await _call_draining(self._capped, scope, receive, send)
+            return
+        await self._capped(scope, receive, send)
+
+    async def _capped(self, scope: Scope, receive: Receive, send: Send) -> None:
         cap, gate = self._rule_for(scope)
         if not cap:
             await self.app(scope, receive, send)
