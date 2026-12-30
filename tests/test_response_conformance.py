@@ -91,6 +91,8 @@ def _seed_world(db: MeshDB, session_id: str) -> None:
 def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: TOKEN)
+    # Sends navigation metadata. Set here: a developer .env must not decide this.
+    monkeypatch.setenv("SESSION_METADATA_ENABLED", "1")
     orchestrator = _Orchestrator(tmp_path)
     session_id: str = orchestrator.session_service.create_session(
         backend="claude", repo_path=str(tmp_path)
