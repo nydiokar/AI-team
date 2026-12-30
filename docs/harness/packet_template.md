@@ -25,7 +25,7 @@ updated_at: "<ISO timestamp>"
 **Level:** <0–3 from `docs/harness/level_rubric.md`, with the trigger in parens> · **Type:** <docs | code | audit | test-only>
 **Authored:** <date> · **Status of this packet:** ready (authored, not executed)
 **Depends on:** <— or the AGENT_N ids + their status>
-**Branch:** <`main` for docs-only; `feat/<slug>` + PR + self-merge for any `src/`/config change>
+**Branch:** <`docs/<slug>` for docs-only, `feat/<slug>` otherwise; both PR + self-merge>
 
 > **Read this first — why this packet exists.** The real-world trigger in 2–4 sentences:
 > the scar, operator request, or pending gate that makes this job necessary, and what it
@@ -42,8 +42,8 @@ request and the real goal could diverge, state both here.
    import smoke, `tsc -b`, `curl http://127.0.0.1:9003/health` — never the paid CLI).
 
 ## TYPE
-<docs | code | audit — repeat the branch rule; docs commit straight to `main`, code cuts a
-`feat/<slug>` branch + PR + self-merge at close>
+<docs | code | audit — repeat the branch rule; docs cut a `docs/<slug>` branch, code a
+`feat/<slug>` branch; both PR + self-merge at close>
 
 ## CONTEXT (reuse verbatim)
 The shared grounding, copied from the sources it cites (prior packets, `docs/` specs,

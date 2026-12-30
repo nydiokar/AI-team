@@ -7,6 +7,7 @@ spy for cancel_task — so we assert the adapter wiring without invoking any bac
 """
 
 from contextlib import nullcontext
+from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
@@ -347,7 +348,9 @@ def test_upload_local_session_writes_uploads_dir(orch, tmp_path):
         get_db(), res.session.session_id
     )  # [A82 Stage 8a] legacy branch: an unenrolled session
 
-    body = asyncio.run(control_api._store_session_upload(orch, res.session, "note.txt", b"hello"))
+    body = asyncio.run(
+        control_api._store_session_upload(orch, res.session, "note.txt", BytesIO(b"hello"))
+    )
 
     assert body["ok"] is True
     assert body["path"] == "uploads/note.txt"
@@ -373,7 +376,7 @@ def test_upload_local_session_with_instruction_references_deduped_name(orch, tmp
             orch,
             res.session,
             "note.txt",
-            b"new",
+            BytesIO(b"new"),
             instruction="read this",
         )
     )
@@ -402,7 +405,9 @@ def test_upload_remote_session_stages_without_separate_delivery_task(
     monkeypatch.setattr("src.control.node_inspector.session_node", lambda _session: "Horse")
     monkeypatch.setattr(control_api, "_upload_staging_root", lambda: tmp_path / "state" / "uploads")
 
-    body = asyncio.run(control_api._store_session_upload(orch, res.session, "spec.md", b"# spec"))
+    body = asyncio.run(
+        control_api._store_session_upload(orch, res.session, "spec.md", BytesIO(b"# spec"))
+    )
 
     assert body["ok"] is True
     assert body["path"] == "uploads/spec.md"
@@ -445,7 +450,7 @@ def test_upload_remote_session_with_instruction_attaches_file_to_single_turn(
             orch,
             res.session,
             "spec.md",
-            b"# spec",
+            BytesIO(b"# spec"),
             instruction="summarize this",
         )
     )
@@ -884,6 +889,6 @@ def test_upload_remote_staging_failure_is_structured_503(orch, monkeypatch, tmp_
     monkeypatch.setattr(control_api, "_upload_staging_root", lambda: blocker)  # mkdir under a file
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(control_api._store_session_upload(orch, res.session, "a.txt", b"x"))
+        asyncio.run(control_api._store_session_upload(orch, res.session, "a.txt", BytesIO(b"x")))
     assert exc.value.status_code == 503
     assert exc.value.detail["reason"] == "upload_staging_unavailable"

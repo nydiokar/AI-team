@@ -84,11 +84,7 @@ export function useEventStream(): StreamState {
     if (fresh.length === 0) return;
     setEvents((prev) => {
       const next = [...prev, ...fresh];
-      // Bound memory + keep the dedupe set from growing unbounded with the log.
-      if (next.length > MAX_EVENTS) {
-        const dropped = next.splice(0, next.length - MAX_EVENTS);
-        for (const d of dropped) seen.current.delete(d.rawKey);
-      }
+      if (next.length > MAX_EVENTS) next.splice(0, next.length - MAX_EVENTS);
       return next;
     });
   }, [queryClient]);

@@ -22,8 +22,18 @@ export function rawEventKey(ev: RawEvent): string {
 }
 
 /**
+ * How many identities are remembered. A reconnect (or a rotated log) replays at
+ * most the last 100 events: `read_recent_events`' default limit, which
+ * `event_stream_frames` uses for every cold read. Keys are inserted in log order,
+ * so keeping the newest 1000 covers that window tenfold. Later frames are deltas
+ * and repeat nothing.
+ */
+export const MAX_SEEN_KEYS = 1000;
+
+/**
  * Fold a batch of raw events against a running `seen` set, returning only the
- * not-yet-seen ones (in order). Mutates `seen`. This is the core of the stream
+ * not-yet-seen ones (in order). Mutates `seen`, evicting the oldest key past
+ * MAX_SEEN_KEYS whether or not the event is ever rendered. This is the core of the stream
  * hook's ingest; tested directly.
  */
 export function dedupeRawEvents(raws: RawEvent[], seen: Set<string>): RawEvent[] {
@@ -32,6 +42,8 @@ export function dedupeRawEvents(raws: RawEvent[], seen: Set<string>): RawEvent[]
     const key = rawEventKey(ev);
     if (seen.has(key)) continue;
     seen.add(key);
+    // A Set iterates in insertion order: the first value is the oldest.
+    if (seen.size > MAX_SEEN_KEYS) seen.delete(seen.values().next().value!);
     fresh.push(ev);
   }
   return fresh;

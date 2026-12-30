@@ -30,6 +30,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import socket
 import sqlite3
 import threading
@@ -37,7 +38,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from fastapi import FastAPI, HTTPException, Request, Security
 from fastapi.encoders import jsonable_encoder
@@ -402,7 +403,8 @@ def _preparse_byte_guard(app: Any) -> None:
     bytes are counted as RECEIVED (chunked included) and a structured 413 is
     returned before JSON parsing for the operator recovery route and the
     ``/api/instructions`` admission route; a stalled body read fails at the
-    deadline instead of holding the request open."""
+    deadline instead of holding the request open. The upload route is too large
+    to buffer here and applies ``capped_receive`` itself."""
     from src.control.body_cap import BodyCapMiddleware
 
     app.add_middleware(
@@ -428,9 +430,15 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
             (r"/api/agent/capacity-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
+            # No middleware gate: the handlers bound the store work, which can
+            # outlive the request.
+            (r"/api/sessions/[^/]+/keep", _KEEP_BODY_MAX_BYTES),
+            (r"/api/sessions/[^/]+/effort", _EFFORT_BODY_MAX_BYTES),
             (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
+        # These routes used to consume the body before answering.
+        drain=[r"/api/sessions/[^/]+/(keep|effort|upload)"],
     )
 
 
@@ -444,6 +452,9 @@ _URI_MAX = 2000
 _ID_STR_MAX = 128
 _KEEP_NOTE_MAX = 4000
 _KEEP_BODY_MAX_BYTES = 4096
+_EFFORT_BODY_MAX_BYTES = 256
+# Staged names are picked and reserved under this lock: uploads write in threads.
+_STAGE_NAME_LOCK = threading.Lock()
 
 
 class UploadedFileAttachment(BaseModel):
@@ -1377,11 +1388,64 @@ def _upload_error(status_code: int, reason: str, detail: str = "") -> HTTPExcept
     return HTTPException(status_code=status_code, detail=body)
 
 
+def _stage_upload(staging_root: Path, stage_id: str, name: str, content: BinaryIO) -> str:
+    """Copy ``content`` into its own staging directory and return the name used.
+    A failed write leaves nothing behind."""
+    import shutil
+
+    stage_dir = staging_root / stage_id
+    try:
+        with _STAGE_NAME_LOCK:
+            name = _unique_staged_name(staging_root, name)
+            dest = (stage_dir / name).resolve()
+            try:
+                dest.relative_to(stage_dir.resolve())
+            except ValueError:
+                raise _upload_error(400, "dangerous_extension")
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            dest.touch()
+        with dest.open("wb") as handle:
+            shutil.copyfileobj(content, handle)
+    except BaseException:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+    return name
+
+
+def _write_local_upload(upload_dir: Path, name: str, content: BinaryIO) -> str:
+    """Write ``content`` under a name not yet taken in ``upload_dir`` and return it."""
+    import shutil
+
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    root = upload_dir.resolve()
+    dest = (root / name).resolve()
+    try:
+        dest.relative_to(root)
+    except ValueError:
+        raise _upload_error(400, "dangerous_extension")
+    stem, suffix = os.path.splitext(name)
+    counter: int = 1
+    while True:
+        try:
+            handle = dest.open("xb")
+            break
+        except FileExistsError:
+            dest = root / f"{stem}_{counter}{suffix}"
+            counter += 1
+    try:
+        with handle:
+            shutil.copyfileobj(content, handle)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    return dest.name
+
+
 async def _store_session_upload(
     orchestrator: Any,
     session: Any,
     raw_name: str,
-    content: bytes,
+    content: BinaryIO,
     instruction: str | None = None,
 ) -> dict[str, Any]:
     import os as _os
@@ -1430,7 +1494,9 @@ async def _store_session_upload(
         max_mb: int = getattr(_cfg.telegram, "upload_max_mb", 0)
     except Exception:
         max_mb = 0
-    if max_mb > 0 and len(content) > max_mb * 1024 * 1024:
+    size: int = content.seek(0, _os.SEEK_END)
+    content.seek(0)
+    if max_mb > 0 and size > max_mb * 1024 * 1024:
         raise _upload_error(413, "file_too_large", f"Over the {max_mb} MB limit")
 
     safe_name: str = _re.sub(r"[^\w.\-]", "_", raw_name)[:200] or "upload"
@@ -1439,24 +1505,15 @@ async def _store_session_upload(
     file_path: str = f"uploads/{safe_name}"
     attached_instruction: str = _upload_attached_instruction(instruction or "", file_path)
 
-    remote_node = session_node(session)
+    remote_node = await asyncio.to_thread(session_node, session)
     if remote_node is not None or enrolled:
         stage_id: str = _uuid.uuid4().hex[:16]
         staging_root = _upload_staging_root()
-        # No await between this check and the write below, so concurrent uploads
-        # cannot be given the same name.
-        safe_name = _unique_staged_name(staging_root, safe_name)
-        file_path = f"uploads/{safe_name}"
-        attached_instruction = _upload_attached_instruction(instruction or "", file_path)
         stage_dir = staging_root / stage_id
-        dest = (stage_dir / safe_name).resolve()
         try:
-            dest.relative_to(stage_dir.resolve())
-        except ValueError:
-            raise _upload_error(400, "dangerous_extension")
-        try:
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(content)
+            safe_name = await asyncio.to_thread(
+                _stage_upload, staging_root, stage_id, safe_name, content
+            )
         except OSError as exc:
             logger.error(
                 "event=web_upload_stage_failed session=%s file=%s node=%s error=%s",
@@ -1470,19 +1527,21 @@ async def _store_session_upload(
                 "upload_staging_unavailable",
                 "Gateway could not stage the file for the remote worker.",
             ) from exc
+        file_path = f"uploads/{safe_name}"
+        attached_instruction = _upload_attached_instruction(instruction or "", file_path)
         staged_file_meta: dict[str, str] = {"file_id": stage_id, "filename": safe_name}
         if not attached_instruction:
             logger.info(
                 "event=web_upload_staged_pending session=%s file=%s size=%d node=%s",
                 session.session_id,
                 safe_name,
-                len(content),
+                size,
                 remote_node,
             )
             return {
                 "ok": True,
                 "filename": safe_name,
-                "size": len(content),
+                "size": size,
                 "path": file_path,
                 "delivery": "pending_instruction",
                 "staged_file": staged_file_meta,
@@ -1517,7 +1576,7 @@ async def _store_session_upload(
             return {
                 "ok": True,
                 "filename": safe_name,
-                "size": len(content),
+                "size": size,
                 "path": file_path,
                 "delivery": "attached",
                 "task_id": str(admitted),
@@ -1554,7 +1613,7 @@ async def _store_session_upload(
             "event=web_upload_attached session=%s file=%s size=%d node=%s task=%s",
             session.session_id,
             safe_name,
-            len(content),
+            size,
             remote_node,
             task_id,
         )
@@ -1563,7 +1622,7 @@ async def _store_session_upload(
         return {
             "ok": True,
             "filename": safe_name,
-            "size": len(content),
+            "size": size,
             "path": file_path,
             "delivery": "attached",
             "task_id": task_id,
@@ -1572,25 +1631,11 @@ async def _store_session_upload(
 
     upload_dir = _Path(session.repo_path) / "uploads"
     try:
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        dest = (upload_dir / safe_name).resolve()
-
-        try:
-            dest.relative_to(upload_dir.resolve())
-        except ValueError:
-            raise _upload_error(400, "dangerous_extension")
-
-        if dest.exists():
-            stem, suffix = _os.path.splitext(safe_name)
-            counter: int = 1
-            while dest.exists():
-                dest = (upload_dir / f"{stem}_{counter}{suffix}").resolve()
-                counter += 1
-            safe_name = dest.name
+        written: str = await asyncio.to_thread(_write_local_upload, upload_dir, safe_name, content)
+        if written != safe_name:
+            safe_name = written
             file_path = f"uploads/{safe_name}"
             attached_instruction = _upload_attached_instruction(instruction or "", file_path)
-
-        dest.write_bytes(content)
     except OSError as exc:
         # The session's repo is not writable from the gateway. For a session pinned
         # to a worker node this means the node is unknown to the gateway, so the
@@ -1609,9 +1654,7 @@ async def _store_session_upload(
             f"Gateway cannot write to the session repo path: {exc.strerror or exc}."
             + (" The session's node is not registered with this gateway." if pinned else ""),
         ) from exc
-    logger.info(
-        "event=web_upload session=%s file=%s size=%d", session.session_id, safe_name, len(content)
-    )
+    logger.info("event=web_upload session=%s file=%s size=%d", session.session_id, safe_name, size)
     if attached_instruction:
         orchestrator.session_service.mark_busy(
             session.session_id, last_user_message=attached_instruction
@@ -1622,7 +1665,7 @@ async def _store_session_upload(
                 description=attached_instruction,
                 session_id=session.session_id,
                 cwd=session.repo_path,
-                target_files=[str(dest)],
+                target_files=[str((upload_dir / safe_name).resolve())],
                 source="web_session",
             )
         except Exception as exc:
@@ -1639,7 +1682,7 @@ async def _store_session_upload(
         return {
             "ok": True,
             "filename": safe_name,
-            "size": len(content),
+            "size": size,
             "path": file_path,
             "delivery": "attached",
             "task_id": task_id,
@@ -1649,7 +1692,7 @@ async def _store_session_upload(
     return {
         "ok": True,
         "filename": safe_name,
-        "size": len(content),
+        "size": size,
         "path": file_path,
         "delivery": "local",
     }
