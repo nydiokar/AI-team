@@ -160,7 +160,8 @@ export function useSweepOrphanedCases() {
   >({
     mutationFn: (vars) => api.sweepCaseOrphans(token, vars),
     retry: false,
-    onSuccess: () => {
+    // Also on failure: a stopped sweep has already changed the Cases before it.
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["work-list"] });
       qc.invalidateQueries({ queryKey: ["work-detail"] });
       qc.invalidateQueries({ queryKey: ["work-timeline"] });

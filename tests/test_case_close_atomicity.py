@@ -220,6 +220,51 @@ def test_prerequisite_added_before_the_write_lock_blocks_the_close(
     _assert_open_and_usable(db, case_id)
 
 
+def test_concurrent_double_close_has_one_winner_and_one_event(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both callers saw an open Case. The loser takes the lock only after the winner
+    has committed, and brings no reconciliation: it must still read as "already
+    closed", not as a refusal, and must not touch anything."""
+    case_id = db.open_case("obj", "sess-1", completion_criteria='["tests green"]')
+    loser_db = MeshDB(str(db._path))
+    at_lock, winner_done = threading.Event(), threading.Event()
+    real_managed_write = loser_db._managed_write
+
+    @contextmanager
+    def wait_for_winner(op: str, *args: Any, **kwargs: Any) -> Any:
+        at_lock.set()
+        assert winner_done.wait(10)
+        with real_managed_write(op, *args, **kwargs) as conn:
+            yield conn
+
+    monkeypatch.setattr(loser_db, "_managed_write", wait_for_winner)
+    outcome: list[Any] = []
+
+    def close() -> None:
+        try:
+            outcome.append(loser_db.close_case(case_id, outcome="cancelled", actor="loser"))
+        except (CaseCloseBlocked, BackingStoreError) as e:
+            outcome.append(e)
+
+    loser = threading.Thread(target=close)
+    loser.start()
+    assert at_lock.wait(10)
+    met = [{"criterion": "tests green", "status": "met"}]
+    assert db.close_case(case_id, actor="winner", criteria_reconciliation=met) is True
+    winner_done.set()
+    loser.join(20)
+
+    assert outcome == [False]
+    assert db.get_flow_run(case_id)["status"] == "closed"
+    terminal = [
+        (e["event_type"], e["actor"])
+        for e in db.list_flow_events(case_id)
+        if e["event_type"] in ("flow.closed", "flow.status_changed")
+    ]
+    assert terminal == [("flow.closed", "winner")]
+
+
 # --------------------------------------------------------------------------- #
 # Unavailable is not "clear"                                                   #
 # --------------------------------------------------------------------------- #
@@ -281,15 +326,19 @@ def test_unavailable_approvals_never_reported_closed_by_api_or_mcp(
     manager = client.post(
         f"/api/cases/{case_id}/close", headers=_auth(), json={"continuation_plan": "next"}
     )
-    assert manager.status_code == 200
-    assert manager.json() == unavailable
+    assert manager.status_code == 503
+    assert manager.json()["detail"] == unavailable
 
     operator = client.post(f"/api/cases/{case_id}/operator-close", headers=_auth(), json={})
     assert operator.status_code == 503
     assert operator.json()["detail"] == unavailable
 
     def through_api(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        return client.request(method, path, headers=_auth(), json=body).json()
+        response = client.request(method, path, headers=_auth(), json=body)
+        if response.status_code >= 400:
+            # What the real _api_request raises for an HTTP error.
+            raise RuntimeError(f"HTTP {response.status_code} on {method} {path}: {response.text}")
+        return response.json()
 
     monkeypatch.setattr(mcp_manager, "_api_request", through_api)
     args = {"case_id": case_id, "continuation_plan": "next"}

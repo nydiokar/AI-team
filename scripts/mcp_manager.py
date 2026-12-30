@@ -1650,7 +1650,16 @@ def _close_case(args: dict[str, Any]) -> str:
             raise ValueError("criteria_reconciliation must be a list")
         body["criteria_reconciliation"] = reconciliation
 
-    result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/close", body)
+    try:
+        result = _api_request("POST", f"/api/cases/{urllib.parse.quote(case_id)}/close", body)
+    except RuntimeError as e:
+        if not (str(e).startswith("HTTP 503") and "db_unavailable" in str(e)):
+            raise
+        return (
+            f"Close UNAVAILABLE for Case {case_id}: the controller database could not check or "
+            f"record the close, so nothing was changed. Retry close_case; if it keeps failing, "
+            f"report the outage."
+        )
     ok = bool(result.get("ok"))
     closed = bool(result.get("closed"))
     reason = result.get("reason")
@@ -1658,12 +1667,6 @@ def _close_case(args: dict[str, Any]) -> str:
         return f"Case {case_id} CLOSED (outcome={outcome!r})."
     if ok and not closed:
         return f"Case {case_id} was already terminal — idempotent no-op."
-    if reason == "db_unavailable":
-        return (
-            f"Close UNAVAILABLE for Case {case_id}: the controller database could not check or "
-            f"record the close, so nothing was changed. Retry close_case; if it keeps failing, "
-            f"report the outage."
-        )
     return (
         f"Close REFUSED for Case {case_id}: {reason}. This is a DECISION SIGNAL, not an error — "
         f"resolve it (finish/verify the work in git, reconcile or waive-with-reason each "
