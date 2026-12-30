@@ -202,6 +202,39 @@ def test_non_canonical_legacy_timestamp_is_not_starved(
     _passes_until(db, scan, "old", max_passes=2, between=_idle)
 
 
+@pytest.mark.parametrize("prefix", [0, BATCH + 5], ids=["short_laps", "laps_over_a_page"])
+@SCANS
+def test_claims_made_after_the_process_started_are_examined(
+    db: MeshDB, scan: Scan, protocol: int, prefix: int
+) -> None:
+    """Each new lap must look at claims up to its own start, not the first one's."""
+    for i in range(prefix):
+        _seed(db, f"live-{i:03}", protocol, age=5000 - i)
+    for _ in range(3):
+        scan(db)
+    _seed(db, "later", protocol, node="ghost", claimed_at=_ago(0))
+    read = db.list_stale_managed_children if protocol else db.list_stale_claims
+    passes = 2 * math.ceil((prefix + 1) / BATCH)
+    assert any("later" in _ids(read(lease_sec=-1)) for _ in range(passes))
+
+
+@SCANS
+def test_page_that_wraps_stays_within_the_limit_and_repeats_nothing(
+    db: MeshDB, scan: Scan, protocol: int
+) -> None:
+    for i in range(10):
+        _seed(db, f"lost-{i:03}", protocol, node="ghost", age=5000 - i)
+    for _ in range(40):  # every random start of a set smaller than one page
+        db._reaper_laps.clear()
+        page = [r["id"] for r in scan(db)]
+        assert len(page) == len(set(page)) == 10
+    for i in range(10, BATCH + 10):
+        _seed(db, f"lost-{i:03}", protocol, node="ghost", age=5000 - i)
+    db._reaper_laps.clear()
+    for _ in range(8):  # several laps, so several pages span the end of one
+        assert len(scan(db)) == BATCH
+
+
 # --------------------------------------------------------------------------- #
 # Work the predicate calls live                                                #
 # --------------------------------------------------------------------------- #
@@ -291,6 +324,35 @@ def test_scan_sees_commits_from_other_connections_and_no_uncommitted_rows(
     worker.start()
     worker.join(10)
     assert from_thread == [{"u"}]
+
+
+@SCANS
+def test_claims_and_node_reports_come_from_one_snapshot(
+    db: MeshDB, scan: Scan, protocol: int
+) -> None:
+    """A worker restarts and re-claims its task between the two reads. Its old claim
+    next to its new incarnation would look orphaned, and live work would be reaped."""
+    _seed(db, "t", protocol)
+    other = sqlite3.connect(str(db._path), isolation_level=None)
+    moved: list[str] = []
+
+    def restart_worker(statement: str) -> None:
+        if "FROM nodes" in statement and not moved:
+            moved.append(statement)
+            other.execute("BEGIN IMMEDIATE")
+            other.execute("UPDATE nodes SET incarnation_id='inc-2' WHERE node_id='healthy'")
+            other.execute("UPDATE mesh_tasks SET claimer_incarnation='inc-2' WHERE id='t'")
+            other.execute("COMMIT")
+
+    try:
+        db._conn().set_trace_callback(restart_worker)
+        assert scan(db) == []
+        db._conn().set_trace_callback(None)
+        assert moved
+        assert scan(db) == []
+    finally:
+        db._conn().set_trace_callback(None)
+        other.close()
 
 
 @SCANS
