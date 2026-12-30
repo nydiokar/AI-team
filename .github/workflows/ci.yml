@@ -48,6 +48,9 @@ jobs:
       - name: Check Python types
         run: uv run --locked python scripts/quality/check_types.py
 
+      - name: Check that tests do not invent production attributes
+        run: uv run --locked python scripts/quality/check_invented_attrs.py
+
       - name: Check controller database ownership
         run: >-
           uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
