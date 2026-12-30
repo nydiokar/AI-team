@@ -21,9 +21,9 @@ sign-off" or a local branch dangling is an unfinished task here, not caution.
 - [ ] 8. Post-merge hand-off
 ```
 
-**1. Branch.** Docs-only (`.ai/**`, `docs/**`, `*.md`) commits straight to `main`. Anything
-touching `src/`, `scripts/`, `web/`, config, `compose.yaml`, `Dockerfile`, `.claude/`, or a
-migration gets one `feat/<slug>` (or `fix/<slug>`) branch off fresh `origin/main`. The live PM2
+**1. Branch.** Every change, docs included, gets one `feat/<slug>`, `fix/<slug>` or `docs/<slug>`
+branch off fresh `origin/main`. The `Main quality gate` ruleset rejects commits on `main` that have
+not passed `test` and `isolated-docker`, with no bypass. The live PM2
 `ai-team-worker-kanebra` executes `worker_main.py` from the `AI-team-worker-4f5741d` checkout
 (while its cwd is the main checkout), so do code work in a separate worktree rather than switching
 branches under either:
