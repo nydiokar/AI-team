@@ -385,6 +385,54 @@ class TestAliasedExecution(unittest.TestCase):
                 self.assertEqual((result["status"], result["violations"]), ("incomplete", []))
                 self.assertIn("unresolved indirect SQL: m.py:", result["analysis_errors"][0])
 
+    def test_constant_declared_below_the_function_is_still_resolved(self):
+        for body in (
+            "def f(c):\n    c.execute(Q)\n",
+            "def f(c):\n    e = c.execute\n    e(Q)\n",
+            "async def f(c):\n    await asyncio.to_thread(c.execute, Q)\n",
+            "class A:\n    def f(self, c):\n        c.execute(Q)\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.rules(body + self.QUERY), ["store:agent_inbox:readers"])
+
+    def test_lambda_parameter_does_not_hide_a_constant_outside_the_lambda(self):
+        for source in (
+            self.QUERY + "def f(c, xs):\n    sorted(xs, key=lambda Q: Q)\n    c.execute(Q)\n",
+            self.QUERY + "key = lambda Q: Q\ndef f(c):\n    c.execute(Q)\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.rules(source), ["store:agent_inbox:readers"])
+        inside = self.run_source(self.QUERY + "def f(c):\n    run(lambda Q: c.execute(Q))\n")
+        self.assertEqual(len(inside["coverage"]["sql_limitations"]), 1)
+
+    def assert_listed_unresolved(self, source, lines):
+        result = self.run_source(source)
+        self.assertEqual(result["violations"], [])
+        self.assertEqual([x["line"] for x in result["coverage"]["sql_limitations"]], lines)
+
+    def test_module_constant_rebound_to_another_table_is_listed_not_dropped(self):
+        rebound = self.QUERY + 'def f(c):\n    c.execute(Q)\nQ = "SELECT * FROM other"\n'
+        self.assert_listed_unresolved(rebound, [3])
+        aliased = rebound.replace("c.execute(Q)", "e = c.execute\n    e(Q)")
+        self.assertEqual(self.run_source(aliased)["status"], "incomplete")
+
+    def test_bindings_inside_one_function_body_are_ordered(self):
+        local = '    Q = "SELECT * FROM agent_inbox"\n'
+        before = "def f(c):\n" + local + "    c.execute(Q)\n"
+        self.assertEqual(self.rules(before), ["store:agent_inbox:readers"])
+        self.assert_listed_unresolved("def f(c):\n    c.execute(Q)\n" + local, [2])
+        # A local assignment shadows the module constant for the whole body.
+        self.assert_listed_unresolved(self.QUERY + "def f(c):\n    c.execute(Q)\n" + local, [3])
+        self.assert_listed_unresolved(before + '    Q = "SELECT * FROM other"\n', [3])
+
+    def test_class_level_constant(self):
+        constant = 'class A:\n    Q = "SELECT * FROM agent_inbox"\n'
+        self.assertEqual(
+            self.rules(constant + "    conn.execute(Q)\n"), ["store:agent_inbox:readers"]
+        )
+        method = constant + "    def f(self, c):\n        c.execute(self.Q)\n"
+        self.assert_listed_unresolved(method, [4])
+
     def test_indirect_coverage_error_is_bounded(self):
         result = self.run_source("def f(c):\n" + "    register(c.execute)\n" * 200)
         self.assertEqual(result["status"], "incomplete")

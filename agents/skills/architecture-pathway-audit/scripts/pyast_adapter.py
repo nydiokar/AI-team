@@ -684,7 +684,7 @@ def _sql_scope_nodes(node: ast.AST) -> Iterable[ast.AST]:
     while stack:
         part: ast.AST = stack.pop()
         yield part
-        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         stack.extend(reversed(list(ast.iter_child_nodes(part))))
 
@@ -723,10 +723,6 @@ def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
     for part in nodes:
         if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             bind(part.name)
-        elif isinstance(part, ast.Lambda):
-            for arg in ast.iter_child_nodes(part.args):
-                if isinstance(arg, ast.arg):
-                    bind(arg.arg)
         elif isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
             bind(part.id)
         elif isinstance(part, (ast.Import, ast.ImportFrom)):
@@ -981,6 +977,37 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
     return accesses, reasons
 
 
+def _lambda_nodes(expr: ast.AST) -> Iterable[ast.AST]:
+    """Nodes of one lambda expression in source order, not entering nested lambdas."""
+    stack: list[ast.AST] = [expr]
+    while stack:
+        part: ast.AST = stack.pop()
+        yield part
+        if not isinstance(part, ast.Lambda):
+            stack.extend(reversed(list(ast.iter_child_nodes(part))))
+
+
+def _with_lambda_bodies(
+    nodes: Iterable[ast.AST], shadowed: frozenset[str] = frozenset()
+) -> Iterable[tuple[ast.AST, frozenset[str]]]:
+    """Each node with the lambda parameters hiding outer names there.
+
+    Kept apart from binding collection: a lambda parameter is not a binding of the
+    enclosing scope and must not hide its constants outside the lambda.
+    """
+    for part in nodes:
+        yield part, shadowed
+        if not isinstance(part, ast.Lambda):
+            continue
+        params: frozenset[str] = frozenset(
+            arg.arg for arg in ast.iter_child_nodes(part.args) if isinstance(arg, ast.arg)
+        )
+        for default in [*part.args.defaults, *part.args.kw_defaults]:
+            if default is not None:
+                yield from _with_lambda_bodies(_lambda_nodes(default), shadowed)
+        yield from _with_lambda_bodies(_lambda_nodes(part.body), shadowed | params)
+
+
 def sql_analysis(
     node: ast.AST,
     module_bindings: dict[str, SqlBinding],
@@ -998,35 +1025,64 @@ def sql_analysis(
     # A name bound here wins over a module-wide alias; free names (closures) inherit it.
     sinks: frozenset[str] = frozenset(n for n in module_sinks if n not in bound)
     sinks |= _sink_names(nodes, sinks)
+    scoped: list[tuple[ast.AST, frozenset[str]]] = list(_with_lambda_bodies(nodes))
     handled: set[ast.AST] = set()
     escapes: list[int] = []
-    # (call line, SQL expression, reached through an alias or a passed reference)
-    executions: list[tuple[ast.Call, ast.AST, bool]] = []
-    for part in nodes:
-        for name, value in _name_assignments(part):
-            if _is_sink(value, sinks):
+    for part, shadowed in scoped:
+        if part in direct_body:
+            _declare_sql(part, bound, bindings)
+        local: frozenset[str] = sinks - shadowed
+        for _, value in _name_assignments(part):
+            if _is_sink(value, local):
                 handled.add(value)
                 if isinstance(node, ast.ClassDef) and part in direct_body:
                     escapes.append(part.lineno)  # called as an attribute we cannot follow
         if not isinstance(part, ast.Call):
             continue
-        if _is_sink(part.func, sinks):
+        # (SQL expression, reached through an alias or a passed reference)
+        executions: list[tuple[ast.AST, bool]] = []
+        if _is_sink(part.func, local):
             handled.add(part.func)
             sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
             if sql is not None:
-                direct: bool = isinstance(part.func, ast.Attribute)
-                executions.append((part, sql, not direct))
+                executions.append((sql, not isinstance(part.func, ast.Attribute)))
         for index, argument in enumerate(part.args):
-            if _is_sink(argument, sinks):
+            if _is_sink(argument, local):
                 handled.add(argument)
                 if index + 1 < len(part.args):
-                    executions.append((part, part.args[index + 1], True))
+                    executions.append((part.args[index + 1], True))
                 else:
                     escapes.append(part.lineno)
+        # Resolved here, so only declarations walked so far apply within this scope.
+        visible: dict[str, SqlBinding] = {
+            name: value for name, value in bindings.items() if name not in shadowed
+        }
+        for sql, indirect in executions:
+            text, lines = _sql_text(sql, visible)
+            tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
+            if _SQL_DYNAMIC in text:
+                reasons.add("dynamic SQL expression")
+            unresolved: bool = indirect and text == _SQL_DYNAMIC
+            flag: dict[str, bool] = {"indirect": True} if unresolved else {}
+            limitations.extend(
+                {"line": part.lineno, "detail": reason, **flag} for reason in sorted(reasons)
+            )
+            for table, op, window in sorted(set(tables)):
+                accesses.append(
+                    {
+                        "table": table,
+                        "mode": "read" if op == "select" else "write",
+                        "op": op,
+                        "line": part.lineno,
+                        "window": window,
+                        "declaration_lines": sorted(lines),
+                        "dynamic": bool(reasons),
+                    }
+                )
     escapes.extend(
         part.lineno
-        for part in nodes
-        if isinstance(part, ast.expr) and part not in handled and _is_sink(part, sinks)
+        for part, shadowed in scoped
+        if isinstance(part, ast.expr) and part not in handled and _is_sink(part, sinks - shadowed)
     )
     if isinstance(node, ast.Module):
         used: set[str] = {
@@ -1042,38 +1098,6 @@ def sql_analysis(
         {"line": line, "detail": "execute passed on without resolvable SQL", "indirect": True}
         for line in sorted(set(escapes))
     )
-    for part in nodes:
-        if part in direct_body:
-            _declare_sql(part, bound, bindings)
-    executions.sort(key=lambda item: (item[0].lineno, item[0].col_offset))
-    for call, sql, indirect in executions:
-        # Only bindings declared before the call apply to it.
-        visible: dict[str, SqlBinding] = {
-            name: value
-            for name, value in bindings.items()
-            if not value[1] or max(value[1]) <= call.lineno
-        }
-        text, lines = _sql_text(sql, visible)
-        tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
-        if _SQL_DYNAMIC in text:
-            reasons.add("dynamic SQL expression")
-        unresolved: bool = indirect and text == _SQL_DYNAMIC
-        flag: dict[str, bool] = {"indirect": True} if unresolved else {}
-        limitations.extend(
-            {"line": call.lineno, "detail": reason, **flag} for reason in sorted(reasons)
-        )
-        for table, op, window in sorted(set(tables)):
-            accesses.append(
-                {
-                    "table": table,
-                    "mode": "read" if op == "select" else "write",
-                    "op": op,
-                    "line": call.lineno,
-                    "window": window,
-                    "declaration_lines": sorted(lines),
-                    "dynamic": bool(reasons),
-                }
-            )
     return accesses, limitations
 
 
