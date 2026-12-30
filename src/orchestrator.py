@@ -7208,6 +7208,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         callers that genuinely want it; it stays OFF by default.
         """
         from src.control.db import CaseCloseBlocked, get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -7234,6 +7235,15 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except CaseCloseBlocked as e:
             return {"ok": False, "closed": False, "reason": e.reason}
+        except BackingStoreError as e:
+            # Rolled back: the Case is still open. Unknown is not a clear gate.
+            logger.warning(
+                "event=case_close_unavailable flow_run_id=%s actor=%s err=%s",
+                flow_run_id,
+                actor,
+                e,
+            )
+            return {"ok": False, "closed": False, "reason": "db_unavailable"}
         except ValueError as e:
             return {"ok": False, "closed": False, "reason": str(e)}
         if closed:

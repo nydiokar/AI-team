@@ -10511,24 +10511,22 @@ class MeshDB:
 
         Uses the authoritative approval→case links (entity_type='approval'; written
         by the approval service) joined to the approvals row in a SINGLE indexed
-        query (no per-link fanout — CLAUDE.md §8). Read-only; swallows errors to
-        False so a lookup glitch never falsely blocks a close (the caller's other
-        guards still apply).
+        query (no per-link fanout — CLAUDE.md §8). Read-only. A failed lookup raises:
+        "unknown" must never read as "nothing pending".
 
         ``case_resume`` approvals are deliberately excluded: they are a quota-restore
         notice, not a work-correctness gate. A Case should always be closable even
         when a resume proposal is pending — the close supersedes it.
         """
-        try:
-            # An approval whose expires_at has passed no longer blocks a close: an
-            # ignored proposal must not wedge a Case forever (the expires_at column
-            # existed but nothing enforced it). NULL expiry still blocks (a genuine
-            # open-ended gate); expire_stale_approvals() flips past-due rows to
-            # 'expired' so the queue is honest, not just silently ignored here.
-            row = (
-                self._conn()
-                .execute(
-                    """
+        # An approval whose expires_at has passed no longer blocks a close: an
+        # ignored proposal must not wedge a Case forever (the expires_at column
+        # existed but nothing enforced it). NULL expiry still blocks (a genuine
+        # open-ended gate); expire_stale_approvals() flips past-due rows to
+        # 'expired' so the queue is honest, not just silently ignored here.
+        row = (
+            self._conn()
+            .execute(
+                """
                 SELECT 1 FROM flow_links fl
                 JOIN approvals a ON a.id = fl.entity_id
                 WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
@@ -10537,18 +10535,11 @@ class MeshDB:
                   AND (a.expires_at IS NULL OR a.expires_at > ?)
                 LIMIT 1
                 """,
-                    (flow_run_id, _now()),
-                )
-                .fetchone()
+                (flow_run_id, _now()),
             )
-            return row is not None
-        except Exception as e:
-            logger.warning(
-                "event=case_approval_guard_failed flow_run_id=%s err=%s",
-                flow_run_id,
-                e,
-            )
-        return False
+            .fetchone()
+        )
+        return row is not None
 
     def cancel_case_pending_approvals(
         self,
@@ -10562,41 +10553,10 @@ class MeshDB:
         (respawn/resume) moot — cancelling them is the honest resolution, and it is
         what unwedges a Case whose ignored proposal would otherwise block the
         criteria-gated close. Terminal transition only (pending → 'cancelled'); an
-        already-resolved approval is untouched. Appends one audit event per Case."""
-        now = _now()
+        already-resolved approval is untouched. Appends one audit event per Case, in
+        the same transaction."""
         with self._write() as conn:
-            ids = [
-                str(r["entity_id"])
-                for r in conn.execute(
-                    """
-                    SELECT fl.entity_id FROM flow_links fl
-                    JOIN approvals a ON a.id = fl.entity_id
-                    WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
-                      AND a.status = 'pending'
-                    """,
-                    (flow_run_id,),
-                ).fetchall()
-            ]
-            if not ids:
-                return 0
-            placeholders = ",".join("?" * len(ids))
-            conn.execute(
-                f"""
-                UPDATE approvals
-                SET status = 'cancelled', resolved_by = ?, resolved_at = ?
-                WHERE id IN ({placeholders}) AND status = 'pending'
-                """,
-                (resolved_by, now, *ids),
-            )
-        self.append_flow_event(
-            flow_run_id,
-            "approval.cancelled",
-            resolved_by,
-            entity_type="approval",
-            to_state="cancelled",
-            payload={"cancelled_ids": ids, "reason": "case_terminal"},
-        )
-        return len(ids)
+            return _cancel_pending_approvals(conn, flow_run_id, resolved_by, _now())
 
     def expire_stale_approvals(self, *, limit: int = 500) -> int:
         """Flip past-``expires_at`` pending approvals to 'expired'. Returns the count.
@@ -10658,12 +10618,20 @@ class MeshDB:
         duplicate event). ``outcome`` must be a terminal status (see
         ``_CLOSED_STATUSES``). Returns True iff this call performed the close.
         Distinct from a task ending — ``Task finished != Case completed``; a task's
-        terminal outcome NEVER reaches here."""
+        terminal outcome NEVER reaches here.
+
+        Every check, the approval cancellation, the terminal status, its event and
+        the inbox/token retirement are one transaction: a refusal or a failure
+        changes nothing. A database failure raises ``BackingStoreError``; the Case
+        is then still open and the same call can be retried."""
         if outcome not in self._CLOSED_STATUSES:
             raise ValueError(
                 f"close outcome must be terminal {self._CLOSED_STATUSES}, got {outcome!r}"
             )
-        row = self.get_flow_run(flow_run_id)
+        try:
+            row = self.get_flow_run(flow_run_id)
+        except sqlite3.Error as e:
+            raise _turn_backing_error("close_case", e, case_id=flow_run_id) from e
         if row is None:
             raise ValueError(f"unknown case: {flow_run_id}")
         if (row.get("status") or "") in self._CLOSED_STATUSES:
@@ -10677,19 +10645,55 @@ class MeshDB:
                 force=force,
             )
 
-        open_children = [
-            c
-            for c in self.list_child_flow_runs(flow_run_id)
-            if (c.get("status") or "") not in self._CLOSED_STATUSES
-        ]
+        try:
+            with self._managed_write("close_case") as conn:
+                return self._close_ordinary_case(
+                    conn,
+                    flow_run_id,
+                    outcome=outcome,
+                    actor=actor,
+                    criteria_reconciliation=criteria_reconciliation,
+                    resolve_pending_approvals=resolve_pending_approvals,
+                    force=force,
+                )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("close_case", e, case_id=flow_run_id) from e
+
+    def _close_ordinary_case(
+        self,
+        conn: sqlite3.Connection,
+        flow_run_id: str,
+        *,
+        outcome: str,
+        actor: str,
+        criteria_reconciliation: list[dict[str, Any]] | None,
+        resolve_pending_approvals: bool,
+        force: bool,
+    ) -> bool:
+        """The body of ``close_case``, inside its open write transaction.
+
+        ``conn`` is this thread's cached connection, so the ``self`` read helpers
+        used here read inside the transaction. Do not call one that writes: it
+        would wait for the write lock this thread already holds."""
+        now = _now()
+        row = self.get_flow_run(flow_run_id)
+        if row is None:
+            raise ValueError(f"unknown case: {flow_run_id}")
+        if (row.get("status") or "") in self._CLOSED_STATUSES:
+            return False
+        open_children = conn.execute(
+            "SELECT COUNT(*) FROM flow_runs WHERE parent_flow_run_id=? "
+            "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+            (flow_run_id,),
+        ).fetchone()[0]
         if open_children:
-            raise CaseCloseBlocked(f"case has {len(open_children)} open child flow(s)")
+            raise CaseCloseBlocked(f"case has {open_children} open child flow(s)")
         # An explicit operator close (or a force/orphan cleanup) supersedes a
         # dangling proposal: cancel the Case's pending approvals so the guard below
         # passes, instead of refusing on a decision nobody is going to make. The
         # guard still blocks a NON-operator (auto/Manager) close on a live approval.
         if resolve_pending_approvals or force:
-            self.cancel_case_pending_approvals(flow_run_id, resolved_by=actor)
+            _cancel_pending_approvals(conn, flow_run_id, actor, now)
         if self._case_has_unresolved_approval(flow_run_id):
             raise CaseCloseBlocked("case has an unresolved required approval")
 
@@ -10725,75 +10729,67 @@ class MeshDB:
         # blocking until a later task-scoped accept/waive resolves that review
         # cycle; a Case-level verdict cannot silently clear it (or vice versa).
         if not force:
-            scoped_review = (
-                self._conn()
-                .execute(
-                    "SELECT event_type FROM flow_events WHERE flow_run_id=? "
-                    "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
-                    f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
-                    "ORDER BY id DESC LIMIT 1",
-                    (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
-                )
-                .fetchone()
-            )
+            scoped_review = conn.execute(
+                "SELECT event_type FROM flow_events WHERE flow_run_id=? "
+                "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
+                f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
+                "ORDER BY id DESC LIMIT 1",
+                (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
+            ).fetchone()
             if (
                 scoped_review is not None
                 and scoped_review["event_type"] == "review.rework_requested"
             ):
                 raise CaseCloseBlocked("case has an unresolved task review rework request")
 
-        now = _now()
-        with self._managed_write("close_case") as conn:
-            if not force and outcome == "closed":
-                unresolved_assignment = conn.execute(
-                    "SELECT assignment_id FROM delegated_assignments a WHERE case_id=? AND ("
-                    "a.state IN ('active','waiting','continuing','unresolved') OR "
-                    "(a.state IN ('completed','failed','decision_needed') AND COALESCE(("
-                    "SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
-                    "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
-                    "AND e.event_type IN ('review.accepted','review.waived','review.rework_requested') "
-                    "ORDER BY e.id DESC LIMIT 1),'') NOT IN ('review.accepted','review.waived'))) LIMIT 1",
-                    (flow_run_id,),
-                ).fetchone()
-                if unresolved_assignment is not None:
-                    raise CaseCloseBlocked(
-                        f"assignment {unresolved_assignment['assignment_id']} needs resolution or review"
-                    )
-            changed = conn.execute(
-                "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
-                "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
-                (outcome, now, flow_run_id),
-            ).rowcount
-            if not changed:
-                return False
-            conn.execute(
-                "INSERT INTO flow_events (flow_run_id,event_type,actor,to_state,payload_json,created_at) "
-                "VALUES (?,?,?,?,?,?)",
-                (
-                    flow_run_id,
-                    "flow.closed" if outcome == "closed" else "flow.status_changed",
-                    actor,
-                    outcome,
-                    json.dumps(
-                        {"outcome": outcome, "reconciliation": criteria_reconciliation or None}
-                    ),
-                    now,
-                ),
-            )
-            conn.execute(
-                "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
-                "AND state IN ('active','waiting','continuing','unresolved')",
-                (now, flow_run_id),
-            )
-            conn.execute(
-                "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, effects_state='telemetry', "
-                "error='assignment Case closed' WHERE assignment_id IN "
-                "(SELECT assignment_id FROM delegated_assignments WHERE case_id=?) "
-                "AND status IN ('queued','pending','claimed') AND started_at IS NULL",
-                (now, now, flow_run_id),
-            )
-            _agent_inbox.cancel_assignment_wakes(conn, flow_run_id, now)
-            _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
+        if not force and outcome == "closed":
+            unresolved_assignment = conn.execute(
+                "SELECT assignment_id FROM delegated_assignments a WHERE case_id=? AND ("
+                "a.state IN ('active','waiting','continuing','unresolved') OR "
+                "(a.state IN ('completed','failed','decision_needed') AND COALESCE(("
+                "SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
+                "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
+                "AND e.event_type IN ('review.accepted','review.waived','review.rework_requested') "
+                "ORDER BY e.id DESC LIMIT 1),'') NOT IN ('review.accepted','review.waived'))) LIMIT 1",
+                (flow_run_id,),
+            ).fetchone()
+            if unresolved_assignment is not None:
+                raise CaseCloseBlocked(
+                    f"assignment {unresolved_assignment['assignment_id']} needs resolution or review"
+                )
+        changed = conn.execute(
+            "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
+            "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+            (outcome, now, flow_run_id),
+        ).rowcount
+        if not changed:
+            return False
+        conn.execute(
+            "INSERT INTO flow_events (flow_run_id,event_type,actor,to_state,payload_json,created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (
+                flow_run_id,
+                "flow.closed" if outcome == "closed" else "flow.status_changed",
+                actor,
+                outcome,
+                json.dumps({"outcome": outcome, "reconciliation": criteria_reconciliation or None}),
+                now,
+            ),
+        )
+        conn.execute(
+            "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
+            "AND state IN ('active','waiting','continuing','unresolved')",
+            (now, flow_run_id),
+        )
+        conn.execute(
+            "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, effects_state='telemetry', "
+            "error='assignment Case closed' WHERE assignment_id IN "
+            "(SELECT assignment_id FROM delegated_assignments WHERE case_id=?) "
+            "AND status IN ('queued','pending','claimed') AND started_at IS NULL",
+            (now, now, flow_run_id),
+        )
+        _agent_inbox.cancel_assignment_wakes(conn, flow_run_id, now)
+        _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
         # [#177] Retire this Case's pending single-flight dispatch tokens
         # (cont:/respawn:/qresume:/tresume:, all riding CONTINUATION_MACHINE_SENTINEL).
         # Once the Case is terminal these wakes are moot; left pending they linger
@@ -10801,7 +10797,7 @@ class MeshDB:
         # Claimed rows are mid-delivery and finalize/release on their own; only
         # pending tokens are swept here. The age ceiling is the backstop for any
         # stuck claimed token.
-        self._cancel_case_pending_dispatch_tokens(flow_run_id)
+        _cancel_dispatch_tokens(conn, flow_run_id, now)
         return True
 
     def _close_protected_case(
@@ -10958,27 +10954,12 @@ class MeshDB:
         return True
 
     def _cancel_case_pending_dispatch_tokens(self, flow_run_id: str) -> int:
-        """[#177] Cancel this Case's pending continuation/respawn/resume lease rows.
-
-        Scoped to rows that (a) are still ``pending``, (b) ride the reserved
-        ``CONTINUATION_MACHINE_SENTINEL`` (every case-scoped single-flight token
-        does), and (c) carry ``:<case_id>:`` in their deterministic id. Case ids
-        are hex ⇒ no LIKE wildcard escaping needed. Returns the rowcount."""
+        """[#177] Best-effort post-commit sweep for a protected close. An ordinary
+        close runs ``_cancel_dispatch_tokens`` in its own transaction."""
         now = _now()
         try:
             with self._write() as conn:
-                cur = conn.execute(
-                    """
-                    UPDATE mesh_tasks
-                    SET status = 'cancelled', error = 'case closed', completed_at = ?, updated_at = ?
-                    WHERE status = 'pending'
-                      AND COALESCE(queue_protocol, 0) = 0
-                      AND machine_id = ?
-                      AND id LIKE '%' || ? || '%'
-                    """,
-                    (now, now, CONTINUATION_MACHINE_SENTINEL, f":{flow_run_id}:"),
-                )
-                n = int(cur.rowcount or 0)
+                n = _cancel_dispatch_tokens(conn, flow_run_id, now)
                 # [A104 I4] Undelivered messages of a closed Case are dead.
                 _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
             if n:
@@ -17224,6 +17205,68 @@ def _criterion_resolved(entry: Any) -> bool:
     if waived and str(entry.get("reason") or "").strip():
         return True
     return False
+
+
+def _cancel_pending_approvals(
+    conn: sqlite3.Connection, flow_run_id: str, resolved_by: str, now: str
+) -> int:
+    """Inside an open write transaction: cancel a Case's pending approvals and record
+    one ``approval.cancelled`` event. Returns the count."""
+    ids = [
+        str(r["entity_id"])
+        for r in conn.execute(
+            """
+            SELECT fl.entity_id FROM flow_links fl
+            JOIN approvals a ON a.id = fl.entity_id
+            WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
+              AND a.status = 'pending'
+            """,
+            (flow_run_id,),
+        ).fetchall()
+    ]
+    if not ids:
+        return 0
+    conn.execute(
+        f"""
+        UPDATE approvals
+        SET status = 'cancelled', resolved_by = ?, resolved_at = ?
+        WHERE id IN ({",".join("?" * len(ids))}) AND status = 'pending'
+        """,
+        (resolved_by, now, *ids),
+    )
+    conn.execute(
+        "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, entity_type, "
+        "payload_json, created_at) VALUES (?, 'approval.cancelled', ?, 'cancelled', 'approval', ?, ?)",
+        (
+            flow_run_id,
+            resolved_by,
+            json.dumps({"cancelled_ids": ids, "reason": "case_terminal"}),
+            now,
+        ),
+    )
+    return len(ids)
+
+
+def _cancel_dispatch_tokens(conn: sqlite3.Connection, flow_run_id: str, now: str) -> int:
+    """[#177] Inside an open write transaction: cancel a Case's pending
+    continuation/respawn/resume lease rows. Returns the count.
+
+    Scoped to rows that (a) are still ``pending``, (b) ride the reserved
+    ``CONTINUATION_MACHINE_SENTINEL`` (every case-scoped single-flight token
+    does), and (c) carry ``:<case_id>:`` in their deterministic id. Case ids
+    are hex ⇒ no LIKE wildcard escaping needed."""
+    cur = conn.execute(
+        """
+        UPDATE mesh_tasks
+        SET status = 'cancelled', error = 'case closed', completed_at = ?, updated_at = ?
+        WHERE status = 'pending'
+          AND COALESCE(queue_protocol, 0) = 0
+          AND machine_id = ?
+          AND id LIKE '%' || ? || '%'
+        """,
+        (now, now, CONTINUATION_MACHINE_SENTINEL, f":{flow_run_id}:"),
+    )
+    return int(cur.rowcount or 0)
 
 
 def _unreconciled_criteria(
