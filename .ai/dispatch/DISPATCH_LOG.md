@@ -49,9 +49,11 @@ rollout; a separate investigation job does not gate starting the build.
 <a id="A127"></a>
 <a id="A128"></a>
 <a id="A129"></a>
+<a id="A130"></a>
 
 | # | Dispatch | Date | Level | Status | One-line |
 |---|---|---|---|---|---|
+| A130 | `AGENT_130_CODE_QUALITY_PROGRAMME.md` | 2026-12-30 | 3 | active | **Repair recurring code-quality failures and enforce their controls.** [#325](https://github.com/nydiokar/AI-team/issues/325) · Closes the defects still open from the P1–P6 design and lands each matching control in CI. Live task state is the ledger comment on #325. |
 | A129 | `AGENT_129_NATIVE_SESSION_INPUT.md` | 2026-12-29 | 3 | active | [#396](https://github.com/nydiokar/AI-team/issues/396) · Report native session activity and verify attributed delivery to a working agent. |
 | A128 | `AGENT_128_PRODUCTIZATION.md` | 2026-12-28 | 3 | active | **Install AI-Team and finish a first task in ten minutes.** Carries out the [productization plan](../../docs/PRODUCTIZATION_PLAN.md) with an implementation session and a VM validation session. Standalone ships first. |
 | A127 | `AGENT_127_WATCHED_JOB_DURABILITY.md` | 2026-12-27 | 3 | ready | **Make `watch_job` durable, exactly-once, fast and controllable.** [#389](https://github.com/nydiokar/AI-team/issues/389) · Jobs die with the worker, can be reported `lost` after succeeding, and wake their session slowly. Four slices; operator authorized everything except worker restarts. |
