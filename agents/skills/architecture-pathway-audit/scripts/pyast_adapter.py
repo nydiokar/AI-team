@@ -122,7 +122,8 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
         "sql_limitations": [],
     }
     bindings = sql_bindings(tree)
-    module_access, module_limits = sql_analysis(tree, bindings)
+    sinks: frozenset[str] = sql_sink_aliases(tree)
+    module_access, module_limits = sql_analysis(tree, bindings, sinks)
     facts["module_access"] = module_access
     facts["sql_limitations"].extend({"function": "<module>", **v} for v in module_limits)
     router_vars: set[str] = {
@@ -158,7 +159,7 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                 ],
             }
         )
-        acc, limitations = sql_analysis(node, bindings)
+        acc, limitations = sql_analysis(node, bindings, sinks)
         if acc:
             facts["defs"][-1]["access"] = acc
         facts["sql_limitations"].extend({"function": qual, **v} for v in limitations)
@@ -683,7 +684,7 @@ def _sql_scope_nodes(node: ast.AST) -> Iterable[ast.AST]:
     while stack:
         part: ast.AST = stack.pop()
         yield part
-        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         stack.extend(reversed(list(ast.iter_child_nodes(part))))
 
@@ -722,6 +723,10 @@ def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
     for part in nodes:
         if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             bind(part.name)
+        elif isinstance(part, ast.Lambda):
+            for arg in ast.iter_child_nodes(part.args):
+                if isinstance(arg, ast.arg):
+                    bind(arg.arg)
         elif isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
             bind(part.id)
         elif isinstance(part, (ast.Import, ast.ImportFrom)):
@@ -751,6 +756,64 @@ def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     for stmt in tree.body:
         _declare_sql(stmt, bound, bindings)
     return bindings
+
+
+def _is_sink(expr: ast.AST, aliases: frozenset[str]) -> bool:
+    """Whether the expression evaluates to an execute method or a name bound to one."""
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in _SQL_SINKS and isinstance(expr.ctx, ast.Load)
+    if isinstance(expr, ast.Name):
+        return expr.id in aliases and isinstance(expr.ctx, ast.Load)
+    if isinstance(expr, ast.IfExp):
+        return _is_sink(expr.body, aliases) or _is_sink(expr.orelse, aliases)
+    return (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "getattr"
+        and len(expr.args) > 1
+        and _const_str(expr.args[1]) in _SQL_SINKS
+    )
+
+
+def _name_assignments(node: ast.AST) -> Iterable[tuple[str, ast.expr]]:
+    """``name = value`` pairs, including annotated, walrus and unpacked forms."""
+    if isinstance(node, ast.Assign):
+        pairs: list[tuple[ast.expr, ast.expr]] = [(t, node.value) for t in node.targets]
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        pairs = [(node.target, node.value)]
+    else:
+        return
+    for target, value in pairs:
+        if isinstance(target, ast.Name):
+            yield target.id, value
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            for item, part in zip(target.elts, value.elts, strict=True):
+                if isinstance(item, ast.Name):
+                    yield item.id, part
+
+
+def _sink_names(nodes: Iterable[ast.AST], known: frozenset[str]) -> frozenset[str]:
+    """Names bound to an execute method, following ``second = first`` chains."""
+    assigned: list[tuple[str, ast.expr]] = [
+        pair for node in nodes for pair in _name_assignments(node)
+    ]
+    names: set[str] = set()
+    while True:
+        found: set[str] = {
+            name for name, value in assigned if _is_sink(value, known | frozenset(names))
+        }
+        if found <= names:
+            return frozenset(names)
+        names |= found
+
+
+def sql_sink_aliases(tree: ast.Module) -> frozenset[str]:
+    """Every name anywhere in the module that is bound to an execute method."""
+    return _sink_names(ast.walk(tree), frozenset())
 
 
 def _sql_name(token: str) -> str | None:
@@ -919,7 +982,9 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
 
 
 def sql_analysis(
-    node: ast.AST, module_bindings: dict[str, SqlBinding]
+    node: ast.AST,
+    module_bindings: dict[str, SqlBinding],
+    module_sinks: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Attribute possible table accesses to execute calls, preserving declaration lines."""
     nodes: list[ast.AST] = list(_sql_scope_nodes(node))
@@ -930,30 +995,80 @@ def sql_analysis(
     accesses: list[dict[str, Any]] = []
     limitations: list[dict[str, Any]] = []
     direct_body: set[ast.AST] = set(getattr(node, "body", []))
+    # A name bound here wins over a module-wide alias; free names (closures) inherit it.
+    sinks: frozenset[str] = frozenset(n for n in module_sinks if n not in bound)
+    sinks |= _sink_names(nodes, sinks)
+    handled: set[ast.AST] = set()
+    escapes: list[int] = []
+    # (call line, SQL expression, reached through an alias or a passed reference)
+    executions: list[tuple[ast.Call, ast.AST, bool]] = []
+    for part in nodes:
+        for name, value in _name_assignments(part):
+            if _is_sink(value, sinks):
+                handled.add(value)
+                if isinstance(node, ast.ClassDef) and part in direct_body:
+                    escapes.append(part.lineno)  # called as an attribute we cannot follow
+        if not isinstance(part, ast.Call):
+            continue
+        if _is_sink(part.func, sinks):
+            handled.add(part.func)
+            sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
+            if sql is not None:
+                direct: bool = isinstance(part.func, ast.Attribute)
+                executions.append((part, sql, not direct))
+        for index, argument in enumerate(part.args):
+            if _is_sink(argument, sinks):
+                handled.add(argument)
+                if index + 1 < len(part.args):
+                    executions.append((part, part.args[index + 1], True))
+                else:
+                    escapes.append(part.lineno)
+    escapes.extend(
+        part.lineno
+        for part in nodes
+        if isinstance(part, ast.expr) and part not in handled and _is_sink(part, sinks)
+    )
+    if isinstance(node, ast.Module):
+        used: set[str] = {
+            n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        }
+        escapes.extend(
+            stmt.lineno
+            for stmt in node.body
+            for name, value in _name_assignments(stmt)
+            if name not in used and _is_sink(value, sinks)
+        )
+    limitations.extend(
+        {"line": line, "detail": "execute passed on without resolvable SQL", "indirect": True}
+        for line in sorted(set(escapes))
+    )
     for part in nodes:
         if part in direct_body:
             _declare_sql(part, bound, bindings)
-        if (
-            not isinstance(part, ast.Call)
-            or not isinstance(part.func, ast.Attribute)
-            or part.func.attr not in _SQL_SINKS
-        ):
-            continue
-        sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
-        if sql is None:
-            continue
-        text, lines = _sql_text(sql, bindings)
+    executions.sort(key=lambda item: (item[0].lineno, item[0].col_offset))
+    for call, sql, indirect in executions:
+        # Only bindings declared before the call apply to it.
+        visible: dict[str, SqlBinding] = {
+            name: value
+            for name, value in bindings.items()
+            if not value[1] or max(value[1]) <= call.lineno
+        }
+        text, lines = _sql_text(sql, visible)
         tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
         if _SQL_DYNAMIC in text:
             reasons.add("dynamic SQL expression")
-        limitations.extend({"line": part.lineno, "detail": reason} for reason in sorted(reasons))
+        unresolved: bool = indirect and text == _SQL_DYNAMIC
+        flag: dict[str, bool] = {"indirect": True} if unresolved else {}
+        limitations.extend(
+            {"line": call.lineno, "detail": reason, **flag} for reason in sorted(reasons)
+        )
         for table, op, window in sorted(set(tables)):
             accesses.append(
                 {
                     "table": table,
                     "mode": "read" if op == "select" else "write",
                     "op": op,
-                    "line": part.lineno,
+                    "line": call.lineno,
                     "window": window,
                     "declaration_lines": sorted(lines),
                     "dynamic": bool(reasons),
