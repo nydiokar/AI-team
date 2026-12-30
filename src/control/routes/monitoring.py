@@ -209,8 +209,11 @@ class TurnDiagnosticsOut(BaseModel):
 
 
 class TurnGraphOut(BaseModel):
+    turn_id: str
     nodes: list[dict]
     edges: list[dict]
+    coverage: dict
+    data_quality: list
 
 
 class TurnEventsOut(BaseModel):

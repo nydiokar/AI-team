@@ -29,10 +29,10 @@ async def test_resume_pending_task(tmp_path, monkeypatch):
         d.mkdir(parents=True, exist_ok=True)
 
     # Monkeypatch config paths
-    monkeypatch.setattr(config.system, "tasks_dir", str(tasks_dir), raising=False)
-    monkeypatch.setattr(config.system, "results_dir", str(results_dir), raising=False)
-    monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir), raising=False)
-    monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
+    monkeypatch.setattr(config.system, "tasks_dir", str(tasks_dir))
+    monkeypatch.setattr(config.system, "results_dir", str(results_dir))
+    monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir))
+    monkeypatch.setattr(config.system, "logs_dir", str(logs_dir))
 
     # Create a pending task file
     task_id = "resume_smoke"

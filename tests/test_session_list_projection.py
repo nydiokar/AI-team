@@ -155,7 +155,7 @@ def test_json_fallback_equals_legacy_and_filters_before_limit(
             raise sqlite3.OperationalError("offline")
 
         monkeypatch.setattr(db, "list_sessions", unavailable)
-        monkeypatch.setattr(db, "list_session_summaries", unavailable, raising=False)
+        monkeypatch.setattr(db, "list_session_summaries", unavailable)
     expected = [
         SessionView.from_session(s).to_dict() for s in store.list_all(limit=1, keep_pinned=True)
     ]
@@ -292,7 +292,7 @@ async def test_sessions_gate_bounds_100_calls_through_serialization(store_db, mo
 
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: "projection-token")
     slots = threading.BoundedSemaphore(4)
-    monkeypatch.setattr(routes, "_SESSIONS_READ_SLOTS", slots, raising=False)
+    monkeypatch.setattr(routes, "_SESSIONS_READ_SLOTS", slots)
     entered, release = threading.Event(), threading.Event()
     lock = threading.Lock()
     calls = 0

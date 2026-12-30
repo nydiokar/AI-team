@@ -31,8 +31,8 @@ def _clean(monkeypatch):
     for name in _KNOBS:
         monkeypatch.delenv(name, raising=False)
     # The env/default layer of the governor is the A53 config parse.
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", None, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", None, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", None)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", None)
     controller_state.uninstall()
     yield
     controller_state.uninstall()
@@ -171,8 +171,8 @@ def test_governor_knobs_listed_with_type_value_and_source(client, monkeypatch):
 def test_put_reflected_in_health_null_wins_delete_falls_back(client, monkeypatch):
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 25, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 2.5, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 25)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 2.5)
     assert client.get("/health").json()["governor"] == {
         "sdk_max_turns": 25,
         "sdk_max_budget_usd": 2.5,
@@ -245,7 +245,7 @@ def test_non_positive_registry_row_is_ignored_not_unlimited(monkeypatch, raw):
     # fall back to env rather than read it as "no cap".
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 5.0, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 5.0)
     with db_mod.get_db()._write() as conn:
         conn.execute(
             "INSERT INTO runtime_flags(flag_name, value, source, set_at, set_by) VALUES (?, ?, ?, ?, ?)",
@@ -361,7 +361,7 @@ def _boot_driver_session(monkeypatch):
 def test_driver_passes_registry_ceiling_on_worker(monkeypatch):
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 12, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 12)
     _install_worker_snapshot(CLAUDE_SDK_MAX_TURNS="40")
     sess = _boot_driver_session(monkeypatch)
     assert sess.kwargs["max_turns"] == 40
@@ -371,8 +371,8 @@ def test_driver_passes_registry_ceiling_on_worker(monkeypatch):
 def test_driver_without_registry_row_is_byte_identical_config_read(monkeypatch):
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 12, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 3.0, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 12)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 3.0)
     sess = _boot_driver_session(monkeypatch)
     assert (sess.kwargs["max_turns"], sess.kwargs["max_budget_usd"]) == (12, 3.0)
 

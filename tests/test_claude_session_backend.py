@@ -502,20 +502,15 @@ def test_recover_stale_busy_session_marks_error_and_notifies(monkeypatch):
         for path in (results_dir, summaries_dir, logs_dir, state_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        monkeypatch.setattr(config.system, "results_dir", str(results_dir), raising=False)
-        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir), raising=False)
-        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
+        monkeypatch.setattr(config.system, "results_dir", str(results_dir))
+        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir))
+        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir))
 
         import src.services.session_store as session_store_module
 
+        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions")
         monkeypatch.setattr(
-            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
-        )
-        monkeypatch.setattr(
-            session_store_module,
-            "_BINDINGS_FILE",
-            state_dir / "telegram" / "active_bindings.json",
-            raising=False,
+            session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json"
         )
 
         orch = TaskOrchestrator()
@@ -567,20 +562,15 @@ def test_recover_paused_pinned_hold_becomes_honest_terminal(monkeypatch):
         for path in (results_dir, summaries_dir, logs_dir, state_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        monkeypatch.setattr(config.system, "results_dir", str(results_dir), raising=False)
-        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir), raising=False)
-        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
+        monkeypatch.setattr(config.system, "results_dir", str(results_dir))
+        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir))
+        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir))
 
         import src.services.session_store as session_store_module
 
+        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions")
         monkeypatch.setattr(
-            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
-        )
-        monkeypatch.setattr(
-            session_store_module,
-            "_BINDINGS_FILE",
-            state_dir / "telegram" / "active_bindings.json",
-            raising=False,
+            session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json"
         )
 
         orch = TaskOrchestrator()
@@ -671,20 +661,15 @@ def test_write_artifacts_include_session_metadata_and_archive_copy(monkeypatch):
         for path in (results_dir, summaries_dir, logs_dir, state_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        monkeypatch.setattr(config.system, "results_dir", str(results_dir), raising=False)
-        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir), raising=False)
-        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
+        monkeypatch.setattr(config.system, "results_dir", str(results_dir))
+        monkeypatch.setattr(config.system, "summaries_dir", str(summaries_dir))
+        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir))
 
         import src.services.session_store as session_store_module
 
+        monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", state_dir / "sessions")
         monkeypatch.setattr(
-            session_store_module, "_SESSIONS_DIR", state_dir / "sessions", raising=False
-        )
-        monkeypatch.setattr(
-            session_store_module,
-            "_BINDINGS_FILE",
-            state_dir / "telegram" / "active_bindings.json",
-            raising=False,
+            session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json"
         )
 
         orch = TaskOrchestrator()
