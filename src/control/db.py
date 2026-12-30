@@ -10800,6 +10800,50 @@ class MeshDB:
         _cancel_dispatch_tokens(conn, flow_run_id, now)
         return True
 
+    def block_interrupted_case(
+        self, flow_run_id: str, *, actor: str, reason: str, cancelled_tasks: list[str]
+    ) -> tuple[str, bool]:
+        """Mark a Case blocked and record its ``flow.interrupted`` event, in one
+        transaction. Returns ``(status, already)``.
+
+        A Case closed in the meantime stays closed: its status is returned and
+        nothing is written. ``already`` means an earlier kill is on record, so no
+        second event is written; a round-cap escalation is not a kill. After a
+        failure neither change exists. A retry writes both, but its event lists only
+        the tasks the retry itself cancelled: nothing else recorded the earlier ones.
+        """
+        now = _now()
+        with self._managed_write("interrupt_case") as conn:
+            row = self.get_flow_run(flow_run_id)
+            if row is None:
+                raise ValueError(f"unknown case: {flow_run_id}")
+            status = str(row.get("status") or "")
+            if status in self._CLOSED_STATUSES:
+                return status, False
+            already = (
+                self.count_flow_events(
+                    flow_run_id, "flow.interrupted", exclude_reason="round_cap_exhausted"
+                )
+                > 0
+            )
+            if status != "blocked":
+                conn.execute(
+                    "UPDATE flow_runs SET status='blocked', updated_at=? WHERE flow_run_id=?",
+                    (now, flow_run_id),
+                )
+            if not already:
+                conn.execute(
+                    "INSERT INTO flow_events (flow_run_id, event_type, actor, payload_json, created_at) "
+                    "VALUES (?, 'flow.interrupted', ?, ?, ?)",
+                    (
+                        flow_run_id,
+                        actor,
+                        json.dumps({"reason": reason, "cancelled_tasks": cancelled_tasks}),
+                        now,
+                    ),
+                )
+            return "blocked", already
+
     def _close_protected_case(
         self,
         case_id: str,

@@ -4657,6 +4657,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         Returns ``{ok, reason?, cancelled_tasks, already, status}``.
         """
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -4693,20 +4694,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                             "manager_status": manager_status,
                         }
 
-        # Idempotency: has this Case ALREADY been killed? Any prior operator kill
-        # (a flow.interrupted whose reason is NOT the round-cap escalation) counts —
-        # a second kill, even with a different reason label, must not double-write /
-        # double-escalate. (round_cap_exhausted is the Wake-Dispatcher's own escalation
-        # and is deliberately excluded so a kill after a cap-escalation still fires.)
-        already = (
-            db.count_flow_events(
-                case_id,
-                "flow.interrupted",
-                exclude_reason="round_cap_exhausted",
-            )
-            > 0
-        )
-
         # Cancel the in-flight WORKER tasks joined to this Case. A dispatched worker
         # task is linked entity_type='task', role='task', created_by='manager' (the
         # Manager's own-turn attach is created_by='system'; the root task is
@@ -4740,22 +4727,20 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception as e:
             logger.warning("event=interrupt_case_approval_cancel_failed case=%s err=%s", case_id, e)
 
-        # Mark blocked (resumable) — a follow-up turn can re-enter the Case.
-        if status != "blocked":
-            try:
-                db.update_flow_run(case_id, status="blocked")
-            except sqlite3.Error as e:
-                # The Case is still open. A retry finishes the kill and records it.
-                logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
-                return {"ok": False, "reason": "db_unavailable", "cancelled_tasks": cancelled}
+        # Mark blocked (resumable) — a follow-up turn can re-enter the Case — and record
+        # the kill. Any prior operator kill counts as ``already``: a second one, even
+        # with a different reason label, must not double-write / double-escalate.
+        try:
+            status, already = db.block_interrupted_case(
+                case_id, actor=actor, reason=reason, cancelled_tasks=cancelled
+            )
+        except (sqlite3.Error, BackingStoreError) as e:
+            logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
+            return {"ok": False, "reason": "db_unavailable", "cancelled_tasks": cancelled}
+        if status in ("closed", "cancelled"):
+            return {"ok": False, "reason": "case_closed", "status": status}
 
         if not already:
-            db.append_flow_event(
-                case_id,
-                "flow.interrupted",
-                actor,
-                payload={"reason": reason, "cancelled_tasks": cancelled},
-            )
             self._emit_event(
                 "case_interrupted",
                 None,
@@ -4854,7 +4839,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         declined it is in ``refused`` and does not stop the sweep. A database failure
         does: every later Case would wait for the same outage. The result is then
         ``ok: false`` with ``stopped_at`` and everything done so far, because those
-        changes are committed and a retry will no longer list them.
+        changes are committed and a retry will no longer list them. ``cancelled_tasks``
+        then holds the worker tasks already cancelled for the ``stopped_at`` Case. A
+        Case that someone else closed during the sweep counts as skipped.
         """
         from src.control.db import get_db
         from src.control.turn_queue import BackingStoreError
@@ -4879,6 +4866,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         cleaned: list[dict[str, Any]] = []
         refused: list[dict[str, Any]] = []
         stopped_at: str | None = None
+        cancelled_tasks: list[str] = []
         skipped: int = 0
         # A Manager in one of these is GONE for good ⇒ the Case is a terminal orphan.
         # PINNED_NODE_OFFLINE is deliberately NOT here: that node may return, so the
@@ -4900,6 +4888,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     skipped += 1
                     continue
                 stopped_at = case_id
+                cancelled_tasks = []
                 status = str(row.get("status") or "").strip().lower()
 
                 manager_session_id = db.case_manager_session_id(case_id)
@@ -4965,8 +4954,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                             limit=1000,
                         ):
                             tid = str(link.get("entity_id") or "").strip()
-                            if tid:
-                                self.cancel_task(tid)
+                            if tid and self.cancel_task(tid):
+                                cancelled_tasks.append(tid)
                     except Exception as e:
                         logger.warning(
                             "event=sweep_worker_cancel_failed case=%s err=%s", case_id, e
@@ -4983,18 +4972,29 @@ class TaskOrchestrator(ITaskOrchestrator):
                         actor=actor,
                         reason=cleanup_reason,
                     )
+                    cancelled_tasks = list(result.get("cancelled_tasks") or [])
                 if result.get("reason") == "db_unavailable":
                     raise BackingStoreError("Case store unavailable during the orphan sweep")
+                already_closed = result.get("ok") and result.get("closed") is False
+                if already_closed or result.get("reason") == "case_closed":
+                    skipped += 1
+                    continue
                 (cleaned if result.get("ok") else refused).append({**candidate, "result": result})
         except (sqlite3.Error, TimeoutError, BackingStoreError) as e:
             logger.warning(
                 "event=orphan_sweep_stopped case=%s cleaned=%d err=%s", stopped_at, len(cleaned), e
             )
             done = "1 Case was" if len(cleaned) == 1 else f"{len(cleaned)} Cases were"
+            message = f"Database unavailable. {done} cleaned before the sweep stopped."
+            if cancelled_tasks:
+                count = len(cancelled_tasks)
+                tasks = "1 worker task" if count == 1 else f"{count} worker tasks"
+                verb = "was" if count == 1 else "were"
+                message += f" {tasks} of the next Case {verb} already cancelled."
             return {
                 "ok": False,
                 "reason": "db_unavailable",
-                "message": f"Database unavailable. {done} cleaned before the sweep stopped.",
+                "message": message,
                 "dry_run": dry_run,
                 "scanned": scan_limit,
                 "candidates": candidates,
@@ -5003,6 +5003,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 "skipped": skipped,
                 "expired_approvals": expired_approvals,
                 "stopped_at": stopped_at,
+                "cancelled_tasks": cancelled_tasks,
             }
 
         return {

@@ -49,8 +49,8 @@ def orch(monkeypatch: pytest.MonkeyPatch) -> TaskOrchestrator:
     orch = object.__new__(TaskOrchestrator)
     orch.session_store = _Sessions()
     orch.notifier = _Notifier()
-    monkeypatch.setattr(orch, "_emit_event", lambda *a, **k: None, raising=False)
-    monkeypatch.setattr(orch, "_clear_session_case_affiliation", lambda *a: None, raising=False)
+    monkeypatch.setattr(orch, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(orch, "_clear_session_case_affiliation", lambda *a: None)
     return orch
 
 
@@ -161,6 +161,102 @@ def test_refused_case_is_not_cleaned_and_does_not_stop_the_sweep(
     assert "open child" in body["refused"][0]["result"]["reason"]
     assert body["ok"] is True
     assert _status(db, second) is None
+
+
+DISPOSITIONS = pytest.mark.parametrize(
+    "manager_status",
+    [SessionStatus.CLOSED, SessionStatus.PINNED_NODE_OFFLINE],
+    ids=["force_close", "interrupt"],
+)
+
+
+def _interrupted(db: MeshDB, case_id: str) -> list[dict[str, Any]]:
+    return db.list_flow_events_of_types(case_id, ["flow.interrupted"])
+
+
+def test_blocked_status_and_its_event_are_written_together(
+    db: MeshDB, orch: TaskOrchestrator, client: TestClient
+) -> None:
+    (case_id,) = _orphans(db, orch, 1, SessionStatus.PINNED_NODE_OFFLINE)
+    _external(
+        db,
+        "CREATE TRIGGER outage BEFORE INSERT ON flow_events WHEN NEW.event_type='flow.interrupted' "
+        "BEGIN SELECT RAISE(ABORT, 'injected outage'); END",
+    )
+    response = _sweep(client)
+    assert response.status_code == 503
+    assert response.json()["detail"]["cleaned"] == []
+    assert _status(db, case_id) is None
+    assert db._conn().in_transaction is False
+
+    _external(db, "DROP TRIGGER outage")
+    retry = _sweep(client).json()
+    assert [c["case_id"] for c in retry["cleaned"]] == [case_id]
+    assert _status(db, case_id) == "blocked"
+    assert len(_interrupted(db, case_id)) == 1
+
+    # Repeated on the blocked Case: reported, not written again.
+    again = client.post(f"/api/cases/{case_id}/interrupt", headers=AUTH, json={}).json()
+    assert again["ok"] is True and again["already"] is True
+    assert _status(db, case_id) == "blocked"
+    assert len(_interrupted(db, case_id)) == 1
+
+
+def test_case_closed_during_an_interrupt_stays_closed(
+    db: MeshDB, orch: TaskOrchestrator, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (case_id,) = _orphans(db, orch, 1, SessionStatus.PINNED_NODE_OFFLINE)
+    db.create_flow_link(case_id, "task", "w1", "task", created_by="manager")
+    monkeypatch.setattr(orch, "cancel_task", lambda _t: db.close_case(case_id))
+    response = client.post(f"/api/cases/{case_id}/interrupt", headers=AUTH, json={})
+    assert response.status_code == 404
+    assert response.json()["detail"]["reason"] == "case_closed"
+    assert _status(db, case_id) == "closed"
+    assert _interrupted(db, case_id) == []
+
+
+@DISPOSITIONS
+def test_stopped_sweep_names_the_workers_it_already_cancelled(
+    db: MeshDB,
+    orch: TaskOrchestrator,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    manager_status: SessionStatus,
+) -> None:
+    (case_id,) = _orphans(db, orch, 1, manager_status)
+    for task_id in ("w1", "w2"):
+        db.create_flow_link(case_id, "task", task_id, "task", created_by="manager")
+    monkeypatch.setattr(orch, "cancel_task", lambda task_id: task_id == "w1")
+    _fail_writes_to(db, case_id)
+    detail = _sweep(client).json()["detail"]
+    assert detail["stopped_at"] == case_id
+    assert detail["cancelled_tasks"] == ["w1"]
+    assert "1 worker task of the next Case was already cancelled" in detail["message"]
+
+
+@DISPOSITIONS
+def test_case_closed_by_someone_else_is_skipped(
+    db: MeshDB,
+    orch: TaskOrchestrator,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    manager_status: SessionStatus,
+) -> None:
+    """It is neither cleaned by this sweep nor still open."""
+    first, second = _orphans(db, orch, 2, manager_status)
+    real = db.case_manager_session_id
+
+    def lookup(case_id: str) -> str | None:
+        if case_id == first and _status(db, first) != "closed":
+            db.close_case(first)
+        return real(case_id)
+
+    monkeypatch.setattr(db, "case_manager_session_id", lookup)
+    body = _sweep(client).json()
+    assert [c["case_id"] for c in body["cleaned"]] == [second]
+    assert body["refused"] == []
+    assert body["skipped"] == 1
+    assert _status(db, first) == "closed"
 
 
 # --------------------------------------------------------------------------- #
