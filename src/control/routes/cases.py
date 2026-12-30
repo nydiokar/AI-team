@@ -48,7 +48,7 @@ from src.control.db import (
     ScopeForbiddenError,
 )
 from src.control.routes._responses import CommandResult
-from src.control.turn_queue import TurnQueueError
+from src.control.turn_queue import BackingStoreError, TurnQueueError
 from src.control.turn_scheduler import notify_turn_queue_changed
 
 
@@ -1383,7 +1383,13 @@ def build_router(
         quota instrument degrades to an honest ``paused=false`` / ``known=false``
         answer rather than a fabricated one.
         """
-        return JSONResponse(orchestrator.case_resume_state(case_id))
+        try:
+            return JSONResponse(orchestrator.case_resume_state(case_id))
+        except BackingStoreError as exc:
+            # The Manager's session could not be read; "missing" would be a guess.
+            raise HTTPException(
+                status_code=503, detail={"ok": False, "reason": "db_unavailable"}
+            ) from exc
 
     @router.post(
         "/api/cases/{case_id}/resume",

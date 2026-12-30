@@ -390,7 +390,7 @@ def test_orphan_sweep_reports_cancellation_and_requires_operator_scope_for_prote
     )
     orchestrator = TaskOrchestrator.__new__(TaskOrchestrator)
     orchestrator.session_store = SimpleNamespace(
-        get=lambda _sid: SimpleNamespace(status=SessionStatus.CLOSED)
+        get=lambda _sid, strict=False: SimpleNamespace(status=SessionStatus.CLOSED)
     )
     with TestClient(control_api.build_control_api(orchestrator)) as client:
         legacy_sweep = client.post(

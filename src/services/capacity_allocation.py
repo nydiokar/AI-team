@@ -92,7 +92,7 @@ def request(
     known = db.find_capacity(source_id, body)
     if known is not None:
         return known
-    source = orchestrator.session_store.get(source_id)
+    source = orchestrator.session_store.get(source_id, strict=True)
     if source is None:
         raise ScopeForbiddenError("requesting session no longer exists")
     placement = resolve_placement(db, source, orchestrator._managed_carrier_node(source), body)
@@ -167,9 +167,9 @@ async def _carry_out(orchestrator: Any, db: Any, row: dict[str, Any]) -> int:
 
 def _ensure_session(orchestrator: Any, db: Any, row: dict[str, Any], owner: Any) -> None:
     """Get or create the request's one session, and prove the DB holds it exactly as
-    approved. A crash inside creation can leave the row without its model, and the
-    store's DB write is best-effort, so neither is taken on trust."""
-    from src.core.interfaces import SessionOrigin
+    approved. A crash inside creation can leave the row without its effort, so the
+    stored row is checked, not taken on trust."""
+    from src.core.interfaces import Session, SessionOrigin
 
     want = row["payload"]
     session_id = want["session_id"]
@@ -185,18 +185,20 @@ def _ensure_session(orchestrator: Any, db: Any, row: dict[str, Any], owner: Any)
             bind_chat=False,
             session_id=session_id,
         )
+        if result.reason == "session_store_unavailable":
+            raise BackingStoreError(result.detail, session_id=session_id)
         if not result.ok:
             raise MalformedTurnError(f"session refused: {result.reason}")
-        session = result.session
     elif existing["status"] in ("closed", "cancelled"):
         raise ScopeForbiddenError("the allocated session was closed before it started")
-    else:
-        session = orchestrator.session_store.get(session_id)
-    session.model = want["model"]
-    session.effort = want["effort"]
-    session.machine_id = want["node_id"]
-    session.owner_user_id = owner
-    orchestrator.session_store.save(session)
+
+    def approve(session: Session) -> None:
+        session.model = want["model"]
+        session.effort = want["effort"]
+        session.machine_id = want["node_id"]
+        session.owner_user_id = owner
+
+    orchestrator.session_store.mutate(session_id, approve)
     stored = db.get_session(session_id) or {}
     if (stored.get("model"), stored.get("effort"), stored.get("machine_id")) != (
         want["model"],

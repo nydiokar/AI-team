@@ -26,6 +26,15 @@ def test_respawn_cost_is_linked_on_both_sessions_and_session_cost_is_complete(tm
                 continued_from=parent,
             )
         )
+    case_id = db.open_case("goal", "new", role="manager")
+    db.append_flow_event(
+        case_id,
+        "case.manager_respawned",
+        "system",
+        entity_type="session",
+        entity_id="new",
+        payload={"dead_session_id": "old"},
+    )
     estimate = {"known": True, "usd": 1.0, "cache_creation_tokens": 160000}
     db.enqueue_task(
         "token",
@@ -98,6 +107,47 @@ def test_respawn_cost_is_linked_on_both_sessions_and_session_cost_is_complete(tm
         "turns": 1,
         "coverage": "complete",
     }
+
+
+def test_retry_of_a_fork_is_not_a_recovery_of_the_session_it_continues(tmp_path):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    for sid, parent in (("old", None), ("fork", "old")):
+        db.upsert_session(
+            Session(
+                session_id=sid,
+                backend="claude",
+                repo_path="/tmp",
+                status=SessionStatus.AWAITING_INPUT,
+                created_at="2026-11-16T10:00:00Z",
+                updated_at="2026-11-16T10:00:00Z",
+                continued_from=parent,
+            )
+        )
+    db.enqueue_task(
+        "token",
+        session_id=None,
+        machine_id="__local__",
+        backend="claude",
+        action="manager_quota_resume",
+        payload={},
+    )
+    db.enqueue_turn(
+        "retry",
+        session_id="fork",
+        machine_id="__local__",
+        backend="claude",
+        action="resume_session",
+        payload={},
+        operation_id="token",
+    )
+    with db._write() as conn:
+        conn.execute("UPDATE mesh_tasks SET producer_turn_id='retry' WHERE id='token'")
+        conn.execute(
+            "UPDATE mesh_tasks SET turn_kind='retry', idempotency_key='token' WHERE id='retry'"
+        )
+    assert db.session_recovery_evidence("old") == []
+    (own,) = db.session_recovery_evidence("fork")
+    assert (own["task_id"], own["prior_session_id"]) == ("retry", None)
 
 
 def test_malformed_compaction_event_cannot_break_timeline(tmp_path):

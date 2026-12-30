@@ -61,14 +61,14 @@ can still render a pin icon.
 - Request size: endpoint rejects bodies over 4096 bytes.
 - Timeout: no backend/worker calls; only local session store/DB write.
 - Malformed input: Pydantic validates types; note is normalized and clamped.
-- Backing resources: if the session is missing, return 404; DB shadow write
-  failure follows existing `SessionStore.save` behavior with JSON persistence.
+- Backing resources: if the session is missing, return 404. If the session store does
+  not accept the write, return 503 `session_store_unavailable`; nothing is changed.
 
 ## Adversarial Review
 
 - Naming collision avoided: storage does not use `pinned` alone.
 - Ordering preserved: no ORDER BY change and keep-note writes use
-  `SessionStore.save(..., touch=False)`, so marking a session kept does not move
+  `SessionStore.mutate(..., touch=False)`, which changes only the keep fields, so marking a session kept does not move
   it to the top of the store. Surfacing is done purely in the frontend as a
   separate "Kept" section, so the store stays the single ordering authority while
   the operator still gets one-glance retrieval.

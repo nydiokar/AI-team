@@ -596,14 +596,27 @@ def readdress(conn: sqlite3.Connection, from_session_id: str, to_session_id: str
     return cur.rowcount
 
 
+# True when session row ``s`` replaced the session it continues: the respawn that gave it
+# the Case's Manager seat recorded both. A fork continues a session without replacing it.
+REPLACEMENT_SQL = (
+    "EXISTS (SELECT 1 FROM flow_links l INDEXED BY idx_flow_links_entity "
+    "JOIN flow_events e INDEXED BY idx_flow_events_flow "
+    "ON e.flow_run_id = l.flow_run_id AND e.entity_id = l.entity_id "
+    "WHERE l.entity_type = 'session' AND l.entity_id = s.session_id AND l.role = 'manager' "
+    "AND e.event_type = 'case.manager_respawned' "
+    "AND json_extract(e.payload_json, '$.dead_session_id') = s.continued_from)"
+)
+
+
 def successor_of(conn: sqlite3.Connection, session_id: str, max_hops: int = 8) -> str | None:
-    """Follow recorded lineage (``sessions.continued_from``) to the newest live
-    successor of ``session_id``; None when there is none. Role-free."""
+    """Follow recorded replacements to the newest session that replaced ``session_id``;
+    None when nothing did. Role-free."""
     current, seen = session_id, {session_id}
     for _ in range(max_hops):
         row = conn.execute(
-            "SELECT session_id FROM sessions INDEXED BY idx_sessions_continued_from "
-            "WHERE continued_from = ? ORDER BY created_at DESC, session_id DESC LIMIT 1",
+            "SELECT s.session_id FROM sessions s INDEXED BY idx_sessions_continued_from "
+            f"WHERE s.continued_from = ? AND {REPLACEMENT_SQL} "
+            "ORDER BY s.created_at DESC, s.session_id DESC LIMIT 1",
             (current,),
         ).fetchone()
         if row is None or row["session_id"] in seen:

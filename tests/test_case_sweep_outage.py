@@ -28,7 +28,7 @@ class _Sessions:
     def __init__(self) -> None:
         self.rows: dict[str, Any] = {}
 
-    def get(self, session_id: str) -> Any:
+    def get(self, session_id: str, *, strict: bool = False) -> Any:
         return self.rows.get(session_id)
 
 

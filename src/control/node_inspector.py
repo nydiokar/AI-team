@@ -36,6 +36,8 @@ import time
 import uuid
 from typing import Any
 
+from src.core.session_projection import session_columns
+
 logger = logging.getLogger(__name__)
 
 # Inspection ops are fast and local on the worker. If a worker does not pick the
@@ -206,8 +208,9 @@ class NodeInspector:
         # mirrored yet the enqueue would be silently dropped. Ensure it exists
         # so remote inspection never depends on a prior shadow-write having run.
         try:
-            if getattr(session, "session_id", "") and db.get_session(session.session_id) is None:
-                db.upsert_session(session)
+            session_id = getattr(session, "session_id", "")
+            if session_id and db.get_session(session_id) is None:
+                db.write_session(session_id, lambda row: None if row else session_columns(session))
         except Exception:
             pass
 

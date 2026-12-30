@@ -94,6 +94,9 @@ _REASON_STATUS = {
     "not_closed": 409,
     # [A82 Stage 4b] managed close could not reach the turn ledger (fail closed)
     "turn_queue_unavailable": 503,
+    # The session store did not accept a command; nothing changed.
+    "session_store_unavailable": 503,
+    "session_closed": 409,
     # Move H — approvals
     "not_found": 404,
     "already_resolved": 409,
@@ -1438,6 +1441,53 @@ def _write_local_upload(upload_dir: Path, name: str, content: BinaryIO) -> str:
     return dest.name
 
 
+def _session_for_turn(orchestrator: Any, session_id: str) -> Any:
+    """The session a turn is addressed to, or None when it does not exist. A failed read
+    is a 503: a client treats "not found" as final and drops the instruction."""
+    from src.control.turn_queue import BackingStoreError
+
+    try:
+        return orchestrator.session_service.store.get(session_id, strict=True)
+    except BackingStoreError as err:
+        raise _turn_queue_http(err) from err
+
+
+async def _submit_unenrolled_upload(
+    orchestrator: Any, session: Any, instruction: str, **submit: Any
+) -> str:
+    """Submit an upload's instruction for a session outside the managed queue.
+
+    Every session save runs off the event loop. A session that cannot be marked busy
+    submits nothing. Once the task is accepted, a failed save of ``last_task_id`` is
+    kept as a pending change and does not turn the accepted task into an error."""
+    service = orchestrator.session_service
+    marked = await asyncio.to_thread(
+        service.mark_busy, session.session_id, last_user_message=instruction
+    )
+    if not marked.ok:
+        raise _upload_error(_REASON_STATUS.get(marked.reason, 409), marked.reason)
+    session = marked.session
+    try:
+        task_id: str = await orchestrator.submit_instruction(
+            description=instruction,
+            session_id=session.session_id,
+            cwd=session.repo_path,
+            source="web_session",
+            **submit,
+        )
+    except Exception as exc:
+        await asyncio.to_thread(service.mark_idle, session.session_id)
+        logger.error(
+            "event=web_upload_attached_enqueue_failed session=%s error=%s",
+            session.session_id,
+            exc,
+        )
+        raise _upload_error(500, "delivery_enqueue_failed") from exc
+    session.last_task_id = task_id
+    await asyncio.to_thread(service.store.save, session)
+    return task_id
+
+
 async def _store_session_upload(
     orchestrator: Any,
     session: Any,
@@ -1581,31 +1631,16 @@ async def _store_session_upload(
                 "staged_file": staged_file_meta,
             }
 
-        orchestrator.session_service.mark_busy(
-            session.session_id, last_user_message=attached_instruction
-        )
-        session = orchestrator.session_service.store.get(session.session_id) or session
         try:
-            task_id: str = await orchestrator.submit_instruction(
-                description=attached_instruction,
-                session_id=session.session_id,
-                cwd=session.repo_path,
-                source="web_session",
-                extra_metadata={
-                    "staged_file": staged_file_meta,
-                },
+            task_id: str = await _submit_unenrolled_upload(
+                orchestrator,
+                session,
+                attached_instruction,
+                extra_metadata={"staged_file": staged_file_meta},
             )
-        except Exception as exc:
-            orchestrator.session_service.mark_idle(session.session_id)
-            _shutil.rmtree(stage_dir, ignore_errors=True)
-            logger.error(
-                "event=web_upload_attached_enqueue_failed session=%s file=%s node=%s error=%s",
-                session.session_id,
-                safe_name,
-                remote_node,
-                exc,
-            )
-            raise _upload_error(500, "delivery_enqueue_failed") from exc
+        except HTTPException:
+            await asyncio.to_thread(_shutil.rmtree, stage_dir, ignore_errors=True)
+            raise
         logger.info(
             "event=web_upload_attached session=%s file=%s size=%d node=%s task=%s",
             session.session_id,
@@ -1614,8 +1649,6 @@ async def _store_session_upload(
             remote_node,
             task_id,
         )
-        session.last_task_id = task_id
-        orchestrator.session_service.store.save(session)
         return {
             "ok": True,
             "filename": safe_name,
@@ -1653,29 +1686,12 @@ async def _store_session_upload(
         ) from exc
     logger.info("event=web_upload session=%s file=%s size=%d", session.session_id, safe_name, size)
     if attached_instruction:
-        orchestrator.session_service.mark_busy(
-            session.session_id, last_user_message=attached_instruction
+        task_id = await _submit_unenrolled_upload(
+            orchestrator,
+            session,
+            attached_instruction,
+            target_files=[str((upload_dir / safe_name).resolve())],
         )
-        session = orchestrator.session_service.store.get(session.session_id) or session
-        try:
-            task_id = await orchestrator.submit_instruction(
-                description=attached_instruction,
-                session_id=session.session_id,
-                cwd=session.repo_path,
-                target_files=[str((upload_dir / safe_name).resolve())],
-                source="web_session",
-            )
-        except Exception as exc:
-            orchestrator.session_service.mark_idle(session.session_id)
-            logger.error(
-                "event=web_upload_attached_enqueue_failed session=%s file=%s error=%s",
-                session.session_id,
-                safe_name,
-                exc,
-            )
-            raise _upload_error(500, "delivery_enqueue_failed") from exc
-        session.last_task_id = task_id
-        orchestrator.session_service.store.save(session)
         return {
             "ok": True,
             "filename": safe_name,

@@ -1266,6 +1266,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                 marker()
         return marked
 
+    async def _store_pending_session_changes(self) -> None:
+        """Store what the database refused earlier. A failure must not stop the caller:
+        the start and the stale-busy repair matter more, and the next pass tries again."""
+        try:
+            await asyncio.to_thread(self.session_store.reconcile_pending)
+        except Exception as e:
+            logger.error("event=session_reconcile_failed err=%s", e, exc_info=True)
+
     async def _recover_stale_busy_sessions(self) -> None:
         """Recover BUSY sessions after a gateway restart.
 
@@ -1277,15 +1285,21 @@ class TaskOrchestrator(ITaskOrchestrator):
         When DB is unavailable, falls back to the original behaviour: mark all
         stale BUSY sessions as ERROR.
         """
+        # Changes the database refused before the restart. Decide on the full record.
+        await self._store_pending_session_changes()
         host = socket.gethostname()
         active_task_ids = set(self.active_tasks.keys())
         self._mark_local_claude_driver_sessions_lost_after_restart(host)
 
         db = None
         try:
-            from src.control.db import get_db
+            from src.control.db import db_open_failed, get_db
 
             db = get_db()
+            if db is None and db_open_failed():
+                # An outage is not file-only mode: the turns may still be running.
+                logger.error("event=stale_busy_recovery_skipped reason=db_unavailable")
+                return
         except Exception:
             pass
 
@@ -1729,9 +1743,15 @@ class TaskOrchestrator(ITaskOrchestrator):
         """[A82 Stage 4d] ``managed`` (ENROLLED session): idleness comes from the
         ledger (``heartbeat_eligible``; re-checked inside the admission txn),
         never from in-memory active tasks or the BUSY/IDLE display status."""
+        from src.control.turn_queue import BackingStoreError
+
         session_id = str(hb.get("session_id") or "")
         heartbeat_id = str(hb.get("id") or "")
-        session = self.session_store.get(session_id)
+        try:
+            session = self.session_store.get(session_id, strict=True)
+        except BackingStoreError as e:
+            logger.warning("event=cache_heartbeat_session_unreadable id=%s err=%s", session_id, e)
+            return False, "session_unreadable", None  # skipped this tick, not stopped
         if session is None:
             return False, "session_missing", None
         if session.backend != "claude":
@@ -2132,7 +2152,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         Gates (unchanged semantics): a closed Case kills its messages; a
         blocked / quota- / transient-paused Case waits; the round cap escalates
-        once; a dead recipient follows its recorded lineage (D4), or — when it is
+        once; a dead recipient follows its recorded replacement (D4), or — when it is
         the Case's bound Manager seat — goes through crash-respawn (A55), else
         its messages die (``recipient_gone``) with an alert; an operator-stopped
         recipient waits; at most ONE wake per (recipient, Case) is in flight.
@@ -2184,7 +2204,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             if generation > cap:
                 await self._escalate_round_cap_once(db, case_id, cap, generation)
                 return 0
-        session = self.session_store.get(recipient)
+        # Strict: a failed read must not discard the messages or replace the Manager.
+        session = self.session_store.get(recipient, strict=True)
         if session is not None and _operator_stop_held(db, recipient):
             # Operator-stopped (not dead — a stop leaves the session CANCELLED with
             # an operator hold): no wake, no respawn, no escalation; the messages
@@ -2642,14 +2663,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             return
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
-        await self._do_respawn_manager_for_case(
-            db,
-            case_id,
-            int(generation),
-            payload.get("dead_session_id"),
-        )
+        try:
+            await self._do_respawn_manager_for_case(
+                db,
+                case_id,
+                int(generation),
+                payload.get("dead_session_id"),
+            )
+        except BackingStoreError as e:
+            # The decision is stored: the next tick finds it approved and respawns.
+            logger.warning("event=approved_respawn_deferred case=%s err=%s", case_id, e)
 
     def _find_case_generation_approval(
         self,
@@ -3161,7 +3187,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         or 1-hour TTLs and may be invalidated. Fresh reconstruction also has a
         boot cost, so this is a size policy, not proof of net monetary savings.
         """
-        session = self.session_store.get(session_id) if session_id else None
+        session = self.session_store.get(session_id, strict=True) if session_id else None
         if session is None or session.status in (
             SessionStatus.CLOSED,
             SessionStatus.CANCELLED,
@@ -3568,7 +3594,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         paused_task_id = str(pause.get("paused_task_id") or "")
         session_id = str(pause.get("session_id") or "") or db.case_manager_session_id(case_id)
-        session = self.session_store.get(session_id) if session_id else None
+        session = self.session_store.get(session_id, strict=True) if session_id else None
         if session is not None and _operator_stop_held(db, session_id):
             # [A82 Stage 4b rework 2] Operator-stopped: hold the pause (it keeps
             # owning the Case); never retry into, or hand off to respawn of, a
@@ -3951,7 +3977,14 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not session_id:
             out["reason"] = "no_manager_link"
             return out
-        session = self.session_store.get(session_id)
+        from src.control.turn_queue import BackingStoreError
+
+        try:
+            session = self.session_store.get(session_id, strict=True)
+        except BackingStoreError as e:
+            logger.warning("event=quota_resume_session_unreadable case=%s err=%s", case_id, e)
+            out["reason"] = "db_unavailable"
+            return out
         # [A82 Stage 4e] An ENROLLED Manager's in-place resume is a managed turn
         # queued behind any active one (no BUSY gate). No read while nothing is
         # enrolled; an unreadable marker refuses (never a legacy resume).
@@ -4422,9 +4455,11 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         An operator-stopped (held) Manager is never replaced. Returns True iff
         a respawn is owned (done / in progress); False when not viable (the
-        caller escalates the strand; the next tick re-runs and converges)."""
+        caller escalates the strand; the next tick re-runs and converges).
+        Raises ``BackingStoreError`` when the DB could not store it: that says
+        nothing about viability, so the caller must keep the Case's messages."""
         from src.control.db import RESPAWN_ACTION, respawn_task_id
-        from src.control.turn_queue import TurnQueueError
+        from src.control.turn_queue import BackingStoreError, TurnQueueError
         from src.core.interfaces import SessionOrigin
 
         if _operator_stop_held(db, dead_session_id):
@@ -4449,7 +4484,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 backend = str(dead_row.get("backend") or "") or backend
             new_sid = hashlib.sha256(f"{token_id}\0respawn".encode()).hexdigest()[:12]
             new_session = (
-                self.session_store.get(new_sid)
+                self.session_store.get(new_sid, strict=True)
                 if await asyncio.to_thread(db.get_session, new_sid)
                 else None
             )
@@ -4462,6 +4497,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     bind_chat=False,
                     session_id=new_sid,
                 )
+                if getattr(result, "reason", "") == "session_store_unavailable":
+                    raise BackingStoreError("replacement session not stored", session_id=new_sid)
                 if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
                     logger.warning(
                         "event=managed_respawn_create_failed case=%s reason=%s",
@@ -4493,6 +4530,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     case_id=case_id,
                     coalesce_key=f"respawn:{case_id}:{int(generation)}",
                 )
+            except BackingStoreError:
+                raise
             except (TurnQueueError, HarnessAdmissionBlocked) as e:
                 logger.warning("event=managed_respawn_refused case=%s err=%s", case_id, e)
                 return False
@@ -4513,6 +4552,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     actor="respawn:manager_rebound",
                 )
             )
+        except (BackingStoreError, sqlite3.OperationalError) as e:
+            raise BackingStoreError(f"respawn not stored: {e}", case_id=case_id) from e
         except Exception as e:  # noqa: BLE001 — every step converges on re-run
             logger.warning("event=managed_respawn_failed case=%s err=%s", case_id, e)
             return False
@@ -4672,7 +4713,13 @@ class TaskOrchestrator(ITaskOrchestrator):
         if reason == "manager_session_unavailable":
             manager_session_id = db.case_manager_session_id(case_id)
             if manager_session_id:
-                manager = self.session_store.get(manager_session_id)
+                try:
+                    manager = self.session_store.get(manager_session_id, strict=True)
+                except BackingStoreError as e:
+                    logger.warning(
+                        "event=interrupt_case_session_unreadable case=%s err=%s", case_id, e
+                    )
+                    return {"ok": False, "reason": "db_unavailable"}
                 if manager is not None:
                     raw_status = getattr(manager, "status", "")
                     manager_status = (
@@ -4897,7 +4944,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if not manager_session_id:
                     orphan_reason = "missing_manager_link"
                 else:
-                    session = self.session_store.get(manager_session_id)
+                    session = self.session_store.get(manager_session_id, strict=True)
                     if session is None:
                         orphan_reason = "manager_session_missing"
                     else:
@@ -5046,6 +5093,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         logger.info("event=stale_busy_reconciler_started interval=%ds", interval_sec)
         try:
             while self.running:
+                # Before the scan: it must see what the database missed.
+                await self._store_pending_session_changes()
                 try:
                     await self._reconcile_stale_busy_sessions_once()
                 except Exception as e:
@@ -7770,7 +7819,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         if existing_invocation is not None:
             case_id = str(existing_invocation["case_id"])
             session_id = str(existing_invocation.get("manager_session_id") or "")
-            session = self.session_service.store.get(session_id) if session_id else None
+            session = (
+                self.session_service.store.get(session_id, strict=True) if session_id else None
+            )
             if session is None:
                 return {"ok": False, "reason": "protected_manager_session_unavailable"}
             if (
@@ -10773,7 +10824,7 @@ Generated from user description: {description}
         db = get_db()
         if db is None:
             raise BackingStoreError("enrollment needs the canonical mesh DB", session_id=sid)
-        if self.session_store.get(sid) is None:
+        if self.session_store.get(sid, strict=True) is None:
             raise TurnNotFoundError("session not found", session_id=sid)
         if await self._session_turn_queue_enrolled(sid):
             return False
@@ -10933,7 +10984,9 @@ Generated from user description: {description}
             # path without an Idempotency-Key); the key is still non-NULL.
             operation_id = f"task:{task.id}"
         backend = self._resolve_task_backend(task)
-        carrier, offline = self._managed_admission_carrier(self.session_store.get(sid), backend)
+        carrier, offline = self._managed_admission_carrier(
+            self.session_store.get(sid, strict=True), backend
+        )
         if (
             db is not None
             and meta.get("staged_files")
@@ -11087,7 +11140,7 @@ Generated from user description: {description}
         from src.control.db import get_db
         from src.control.turn_queue import BackingStoreError
 
-        session = self.session_store.get(sid)
+        session = self.session_store.get(sid, strict=True)
         backend = self._resolve_task_backend(task)
         carrier, _offline = self._managed_admission_carrier(session, backend)
         task.id = f"fetch-staged-{ref.file_id}"
@@ -11168,7 +11221,9 @@ Generated from user description: {description}
         kind = str(producer.get("turn_kind") or "continuation")
         task.id = str(producer["turn_id"])
         backend = self._resolve_task_backend(task)
-        carrier, offline = self._managed_admission_carrier(self.session_store.get(sid), backend)
+        carrier, offline = self._managed_admission_carrier(
+            self.session_store.get(sid, strict=True), backend
+        )
         lineage_token: str | None = uuid.uuid4().hex
         inbox_ids = [str(m) for m in (producer.get("inbox_message_ids") or [])]
         if inbox_ids:
@@ -12041,7 +12096,8 @@ Generated from user description: {description}
                 "return the useful result in your final response.\n\n"
                 f"{task.prompt}"
             )
-        session = self.session_store.get(sid) if sid else None
+        # Strict: without its session the turn would lose its pin and its conversation.
+        session = self.session_store.get(sid, strict=True) if sid else None
         # Re-resolved at activation (a repin while queued applies; a carrier
         # that deregistered makes the head back off instead of activating).
         machine_id = self._managed_carrier_assignment(session, str(row.get("backend") or ""))

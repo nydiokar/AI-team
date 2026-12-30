@@ -149,7 +149,7 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
     monkeypatch.setattr(
         orch.session_service.store,
         "get",
-        lambda session_id: session if session_id == "sess-1" else None,
+        lambda session_id, strict=False: session if session_id == "sess-1" else None,
     )
     monkeypatch.setattr(app_config.mesh, "protected_cases_enabled", True)
     monkeypatch.setattr(

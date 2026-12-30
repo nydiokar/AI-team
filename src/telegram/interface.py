@@ -169,6 +169,9 @@ _DANGEROUS_EXTENSIONS: set[str] = {
 }
 
 
+_COMMAND_NOT_STORED = "❌ Not saved: the session store did not accept the change. Try again."
+
+
 class TelegramInterface:
     """Telegram bot interface for task management and notifications"""
 
@@ -3364,7 +3367,10 @@ class TelegramInterface:
                     parse_mode="Markdown",
                 )
                 return
-            session = self.session_store.get(session.session_id) or session
+            if not result.ok:
+                await update.message.reply_text(_COMMAND_NOT_STORED)
+                return
+            session = result.session
             await update.message.reply_text(
                 f"✅ Model set to {self._effective_model_label(session)} — applies on the next turn.",
                 parse_mode="Markdown",
@@ -3408,8 +3414,11 @@ class TelegramInterface:
             except (ValueError, IndexError):
                 await query.edit_message_text("❌ Invalid model selection.")
                 return
-        self.orchestrator.session_service.set_model(session.session_id, chosen)
-        session = self.session_store.get(session.session_id) or session
+        result = self.orchestrator.session_service.set_model(session.session_id, chosen)
+        if not result.ok:
+            await query.edit_message_text(_COMMAND_NOT_STORED)
+            return
+        session = result.session
         await query.edit_message_text(
             f"✅ Model set to {self._effective_model_label(session)} — applies on the next turn.",
             parse_mode="Markdown",
@@ -3439,6 +3448,9 @@ class TelegramInterface:
             session.session_id,
             backends=getattr(self.orchestrator, "_backends", {}),
         )
+        if getattr(closed, "reason", "") == "session_store_unavailable":
+            await update.message.reply_text(_COMMAND_NOT_STORED)
+            return
         if getattr(closed, "reason", "") == "turn_queue_unavailable":
             # [A82 Stage 4b] Managed close could not reach the turn ledger.
             await update.message.reply_text("Close not recorded (turn queue unavailable) — retry.")
@@ -3472,8 +3484,11 @@ class TelegramInterface:
                     f"Session {self._session_tag(session.session_id)} is already open ({session.status.value})."
                 )
                 return
-            self.orchestrator.session_service.restore_session(session.session_id)
-            session = self.session_store.get(session.session_id) or session
+            restored = self.orchestrator.session_service.restore_session(session.session_id)
+            if not restored.ok:
+                await update.message.reply_text(_COMMAND_NOT_STORED)
+                return
+            session = restored.session
             self.session_store.bind(update.effective_chat.id, session.session_id)
             await update.message.reply_text(self._format_session_switched_message(session))
         else:
@@ -3521,8 +3536,11 @@ class TelegramInterface:
             )
             return
 
-        self.orchestrator.session_service.restore_session(session.session_id)
-        session = self.session_store.get(session.session_id) or session
+        restored = self.orchestrator.session_service.restore_session(session.session_id)
+        if not restored.ok:
+            await query.edit_message_text(_COMMAND_NOT_STORED)
+            return
+        session = restored.session
         self.session_store.bind(update.effective_chat.id, session.session_id)
         await query.edit_message_text(self._format_session_switched_message(session))
 

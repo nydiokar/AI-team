@@ -8,6 +8,7 @@ Status and cache-count parsing still reject exactly where the full parser does.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -44,6 +45,56 @@ class SessionListProjection(BaseModel):
     @classmethod
     def from_row(cls, row: dict[str, object]) -> SessionListProjection:
         return cls.model_construct(**session_values(row))
+
+
+def session_columns(session: object) -> dict[str, Any]:
+    """A session's ``sessions`` columns, as stored. The inverse of ``session_values``:
+    every value is a scalar, so two results can be compared column by column."""
+
+    def get(name: str) -> object:
+        return getattr(session, name, None)
+
+    status = get("status")
+    origin = get("origin") or SessionOrigin()
+    return {
+        "session_id": get("session_id"),
+        "backend": get("backend"),
+        "repo_path": get("repo_path"),
+        "status": status.value if isinstance(status, SessionStatus) else status,
+        "created_at": get("created_at"),
+        "updated_at": get("updated_at"),
+        "machine_id": get("machine_id") or "",
+        "backend_session_id": get("backend_session_id") or "",
+        "model": get("model") or None,
+        "effort": get("effort") or None,
+        "last_task_id": get("last_task_id") or "",
+        "last_artifact_path": get("last_artifact_path") or "",
+        "last_summary": get("last_summary") or "",
+        "last_user_message": get("last_user_message") or "",
+        "last_result_summary": get("last_result_summary") or "",
+        "last_files_modified": json.dumps(get("last_files_modified") or []),
+        "telegram_chat_id": get("telegram_chat_id"),
+        "telegram_thread_id": get("telegram_thread_id"),
+        "owner_user_id": get("owner_user_id"),
+        "task_history": json.dumps(get("task_history") or []),
+        "origin": json.dumps(
+            {
+                "channel": getattr(origin, "channel", None) or "telegram",
+                "kind": getattr(origin, "kind", None) or "user",
+            }
+        ),
+        "driver_type": get("driver_type") or "",
+        "driver_status": get("driver_status") or "",
+        "cache_health": get("cache_health") or "unknown",
+        "cache_unhealthy_count": int(str(get("cache_unhealthy_count") or 0)),
+        "previous_backend_session_ids": json.dumps(get("previous_backend_session_ids") or []),
+        "current_case_id": get("current_case_id") or None,
+        "case_role": get("case_role") or None,
+        "role_boot": get("role_boot") or None,
+        "continued_from": get("continued_from") or None,
+        "keep_pinned": 1 if get("keep_pinned") else 0,
+        "keep_note": get("keep_note") or "",
+    }
 
 
 def session_values(d: dict[str, object]) -> dict[str, object]:
