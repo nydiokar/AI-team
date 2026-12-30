@@ -577,6 +577,28 @@ def test_pending_state_based_on_a_newer_row_replaces_the_old_one(
     assert _row(db, sid)["status"] == "awaiting_input"
 
 
+@pytest.mark.parametrize("last", [SessionStatus.AWAITING_INPUT, SessionStatus.BUSY])
+def test_pending_state_counts_from_its_last_change(
+    db: MeshDB, store: SessionStore, service: SessionService, last: SessionStatus
+) -> None:
+    """The row is written between two refused saves, but not its status. The second save
+    is the newest word on it, whether it changes the pending value or repeats it."""
+    sid = _create(service).session_id
+    first, second = store.get(sid), store.get(sid)
+    first.status = SessionStatus.BUSY
+    with _refused_writes(db):
+        store.save(first)
+    db.update_session_fields(sid, last_task_id="t1")
+    second.status = last
+    if last != SessionStatus.BUSY:
+        second = first  # the same turn goes on
+        second.status = last
+    with _refused_writes(db):
+        store.save(second)
+    store.reconcile_pending()
+    assert _row(db, sid)["status"] == last.value
+
+
 def test_command_that_waited_for_the_database_includes_a_save_refused_meanwhile(
     db: MeshDB, files: Path, store: SessionStore, service: SessionService
 ) -> None:
@@ -667,6 +689,28 @@ def test_second_corrupt_record_does_not_replace_the_first(
         store.reconcile_pending()
     kept = {p.read_text(encoding="utf-8") for p in (files / "pending" / "unreadable").iterdir()}
     assert kept == {"one", "two"}
+
+
+def test_record_repaired_while_it_was_judged_is_not_set_aside(
+    db: MeshDB,
+    files: Path,
+    store: SessionStore,
+    service: SessionService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid = _pending_turns(db, store, service, 1)[0]
+    path = files / "pending" / f"{sid}.json"
+    good = path.read_bytes()
+    path.write_text("{", encoding="utf-8")
+    parse = store_mod._parse_pending
+
+    def replaced_meanwhile(body: bytes) -> Any:
+        path.write_bytes(good)
+        return parse(body)
+
+    monkeypatch.setattr(store_mod, "_parse_pending", replaced_meanwhile)
+    assert store.get(sid).status == SessionStatus.AWAITING_INPUT
+    assert path.read_bytes() == good and not (files / "pending" / "unreadable").exists()
 
 
 def _spoil(db: MeshDB, files: Path, sid: str, how: str) -> None:
@@ -1233,7 +1277,9 @@ def test_startup_leaves_busy_sessions_alone_when_the_database_cannot_be_opened(
     service.mark_busy(sid)
     monkeypatch.setattr(db_mod, "db_open_failed", lambda: True)
     asyncio.run(orch._recover_stale_busy_sessions())
-    assert _json(file_only, sid)["status"] == "busy"
+    # A change made now would be refused and wait in ``pending``, so look there too.
+    assert store.get(sid).status == SessionStatus.BUSY
+    assert _pending(file_only) == []
 
 
 @pytest.mark.parametrize("failure", ["bad_record", "reconcile"])

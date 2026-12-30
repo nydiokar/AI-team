@@ -349,6 +349,22 @@ def test_M03_messages_follow_several_respawns_past_forks(tmp_path, monkeypatch):
     assert db.inbox_successor(managers[-1]) is None
 
 
+def test_replacement_counts_only_for_the_manager_it_replaced(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    child = _continue(o, "sess-1")
+    cid = _case(db, child)
+    for dead, successor in (("other", None), ("sess-1", child)):
+        db.append_flow_event(
+            cid,
+            "case.manager_respawned",
+            "system",
+            entity_type="session",
+            entity_id=child,
+            payload={"dead_session_id": dead},
+        )
+        assert db.inbox_successor("sess-1") == successor
+
+
 @pytest.mark.parametrize("step", ["session", "link"])
 @pytest.mark.parametrize("approval", ["0", "1"])
 def test_respawn_that_could_not_be_stored_keeps_the_messages(tmp_path, monkeypatch, step, approval):
@@ -808,6 +824,22 @@ def test_unreadable_recipient_keeps_its_messages_and_its_manager(tmp_path, monke
     assert real_get("sess-1").session_id == copy.session_id
     _tick(o)
     assert len(_wakes(db)) == 1
+
+
+def test_unreadable_worker_keeps_its_messages(tmp_path, monkeypatch):
+    """#435: no respawn stands between a worker's messages and ``recipient_gone``."""
+    from tests.inbox_seed import seed_finished_child
+
+    db, o = _env(tmp_path, monkeypatch)
+    _add_session(db, "w-1")
+    seed_finished_child(db, _case(db), "task_w2", requester="w-1")
+
+    def unreadable(_session_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(db, "get_session", unreadable)
+    _tick(o)
+    assert _msg_states(db) == {"task_w2": "pending"}
 
 
 def test_turn_for_an_unreadable_session_stays_queued(tmp_path, monkeypatch):
