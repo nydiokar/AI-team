@@ -44,18 +44,27 @@ async def run_turn_mutation_async[MutationResult](
     fn: Callable[[], MutationResult],
 ) -> MutationResult:
     """Bound an operator queue mutation before scheduling its DB thread.
+    Admission uses the same permit pool inside its worker thread."""
+    return await run_bounded_async(_ADMISSION_PERMITS, "admission", fn)
+
+
+async def run_bounded_async[MutationResult](
+    permits: threading.BoundedSemaphore,
+    what: str,
+    fn: Callable[[], MutationResult],
+) -> MutationResult:
+    """Run ``fn`` in the executor under one permit of ``permits``, or refuse.
 
     The done callback owns the permit: cancelling an HTTP waiter cannot release
-    capacity while its SQLite transaction is still running in the executor.
-    Admission uses the same permit pool inside its worker thread."""
-    if not _ADMISSION_PERMITS.acquire(blocking=False):
-        raise CapacityError("admission concurrency limit reached", retry_after=1)
+    capacity while its store work is still running in the executor."""
+    if not permits.acquire(blocking=False):
+        raise CapacityError(f"{what} concurrency limit reached", retry_after=1)
     try:
         future = asyncio.get_running_loop().run_in_executor(None, fn)
     except BaseException:
-        _ADMISSION_PERMITS.release()
+        permits.release()
         raise
-    future.add_done_callback(lambda _done: _ADMISSION_PERMITS.release())
+    future.add_done_callback(lambda _done: permits.release())
     return await asyncio.shield(future)
 
 

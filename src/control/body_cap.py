@@ -13,15 +13,50 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
 Scope = dict[str, Any]
-Message = dict[str, Any]
+Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
 _TOO_LARGE = json.dumps({"detail": {"ok": False, "reason": "payload_too_large"}}).encode()
+
+
+class BodyTooLarge(Exception):
+    """A streamed body passed its byte cap."""
+
+
+class BodyReadTimeout(Exception):
+    """A streamed body stalled, or did not finish within its total deadline."""
+
+
+def capped_receive(receive: Receive, cap: int, *, idle_sec: float, total_sec: float) -> Receive:
+    """The unbuffered variant, for bodies too large to hold and replay (uploads):
+    the same byte count and read deadline, applied as the consumer reads. ``cap``
+    0 counts nothing; the deadlines still apply."""
+    deadline: float = asyncio.get_running_loop().time() + total_sec
+    total: int = 0
+    complete: bool = False
+
+    async def limited() -> Message:
+        nonlocal total, complete
+        if complete:
+            return await receive()
+        remaining: float = deadline - asyncio.get_running_loop().time()
+        try:
+            message = await asyncio.wait_for(receive(), timeout=max(0.0, min(idle_sec, remaining)))
+        except TimeoutError:
+            raise BodyReadTimeout from None
+        if message["type"] == "http.request":
+            total += len(message.get("body", b"") or b"")
+            if cap and total > cap:
+                raise BodyTooLarge
+            complete = not message.get("more_body", False)
+        return message
+
+    return limited
 
 
 class BodyCapMiddleware:
