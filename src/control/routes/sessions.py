@@ -1392,7 +1392,7 @@ def build_router(
         Service boundary checklist:
         - concurrency: four uploads, held until the store work ends; 429 beyond.
         - memory: per upload, file data past 1 MiB spools to the temp directory;
-          at most four 1 MiB form fields and a 1 MiB copy buffer.
+          at most four 1 MiB form fields; under 32 MiB of heap at the worst.
         - request size: upload_max_mb plus framing, counted as received; 0 means
           unlimited, bounded then by the temp directory and the read deadline.
         - timeout: 15s without a byte or 600s in total for the body.
