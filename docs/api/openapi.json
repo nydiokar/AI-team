@@ -8539,6 +8539,26 @@
             },
             "type": "array",
             "title": "Wait Groups"
+          },
+          "assignments": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Assignments"
+          },
+          "acceptance": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acceptance"
           }
         },
         "type": "object",
@@ -8556,7 +8576,8 @@
           "latest_review",
           "open_waits",
           "ready_waits",
-          "wait_groups"
+          "wait_groups",
+          "assignments"
         ],
         "title": "CaseBrief"
       },
@@ -8906,7 +8927,14 @@
       "CaseMeta": {
         "properties": {
           "status": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Status"
           },
           "objective_lock": {
@@ -12250,7 +12278,14 @@
             "title": "Known"
           },
           "reason": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Reason"
           },
           "tokens_total": {
@@ -13104,7 +13139,14 @@
             "title": "Available"
           },
           "reason": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Reason"
           },
           "vapid_public_key": {
@@ -13435,9 +13477,26 @@
             "title": "Window States"
           },
           "prewarm": {
-            "additionalProperties": true,
-            "type": "object",
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Prewarm"
+          },
+          "quota_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaConfigOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "codex_windows": {
             "items": {
@@ -13454,8 +13513,7 @@
           "adapters",
           "buckets",
           "latest_snapshots",
-          "window_states",
-          "prewarm"
+          "window_states"
         ],
         "title": "QuotaWindowsOut"
       },
@@ -13855,7 +13913,14 @@
       "ReviewSummary": {
         "properties": {
           "verdict": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Verdict"
           },
           "reason": {
@@ -14052,7 +14117,7 @@
           "started_epoch": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "number"
               },
               {
                 "type": "null"
@@ -15623,6 +15688,10 @@
       },
       "TurnGraphOut": {
         "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
           "nodes": {
             "items": {
               "additionalProperties": true,
@@ -15638,12 +15707,25 @@
             },
             "type": "array",
             "title": "Edges"
+          },
+          "coverage": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Coverage"
+          },
+          "data_quality": {
+            "items": {},
+            "type": "array",
+            "title": "Data Quality"
           }
         },
         "type": "object",
         "required": [
+          "turn_id",
           "nodes",
-          "edges"
+          "edges",
+          "coverage",
+          "data_quality"
         ],
         "title": "TurnGraphOut"
       },

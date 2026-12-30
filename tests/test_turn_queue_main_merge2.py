@@ -92,10 +92,10 @@ def test_reaper_passes_leave_managed_turns_and_reap_legacy(tmp_path, monkeypatch
     from src.control import task_server
 
     db = _managed_world(tmp_path)
-    monkeypatch.setattr(db_mod, "_db_instance", db, raising=False)
+    monkeypatch.setattr(db_mod, "_db_instance", db)
     monkeypatch.setattr(task_server, "get_db", lambda: db)
-    monkeypatch.setattr(cfg.mesh, "pending_reaper_grace_sec", GRACE, raising=False)
-    monkeypatch.setattr(cfg.mesh, "pending_max_age_sec", MAX_AGE, raising=False)
+    monkeypatch.setattr(cfg.mesh, "pending_reaper_grace_sec", GRACE)
+    monkeypatch.setattr(cfg.mesh, "pending_max_age_sec", MAX_AGE)
     for _ in range(3):
         task_server._reap_stale_pending_once()
     assert (_status(db, "m-head"), _status(db, "m-wait")) == ("pending", "queued")
@@ -154,9 +154,9 @@ def test_enrolled_admission_never_reaches_legacy_unknown_node_rejection(
     w.db.upsert_node(w.node, "127.0.0.1", 0, ["claude"], 2, status="offline")
     w.db.requeue_turns_on_dead_carriers()
     _backdate_all(w.db, MAX_AGE + 60)
-    monkeypatch.setattr(db_mod, "_db_instance", w.db, raising=False)
-    monkeypatch.setattr(cfg.mesh, "pending_reaper_grace_sec", GRACE, raising=False)
-    monkeypatch.setattr(cfg.mesh, "pending_max_age_sec", MAX_AGE, raising=False)
+    monkeypatch.setattr(db_mod, "_db_instance", w.db)
+    monkeypatch.setattr(cfg.mesh, "pending_reaper_grace_sec", GRACE)
+    monkeypatch.setattr(cfg.mesh, "pending_max_age_sec", MAX_AGE)
     for _ in range(3):
         task_server._reap_stale_pending_once()
     row = w.db.get_task(tid)

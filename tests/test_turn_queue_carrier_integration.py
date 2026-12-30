@@ -363,12 +363,11 @@ def test_INT02_failed_delivery_held_until_boot_replay_receipt(db, tmp_path, monk
     async def _noop(*a, **k):
         return None
 
-    monkeypatch.setattr(w2, "_reap_stale_backend_children", lambda: None, raising=False)
-    monkeypatch.setattr(w2, "_install_signal_handler", lambda: None, raising=False)
-    monkeypatch.setattr(w2, "_register_until_success", _noop, raising=False)
-    monkeypatch.setattr(w2, "_heartbeat_loop", _noop, raising=False)
-    monkeypatch.setattr(w2, "_quota_observe_loop", _noop, raising=False)
-    monkeypatch.setattr(w2, "_deregister", lambda: None, raising=False)
+    monkeypatch.setattr(w2, "_reap_stale_backend_children", lambda: None)
+    monkeypatch.setattr(w2, "_install_signal_handler", lambda: None)
+    monkeypatch.setattr(w2, "_register_until_success", _noop)
+    monkeypatch.setattr(w2, "_heartbeat_loop", _noop)
+    monkeypatch.setattr(w2, "_deregister", lambda: None)
     monkeypatch.setattr(agent_mod, "_run_nudge_listener", _noop)
 
     async def second_life():
@@ -440,11 +439,11 @@ def test_INT04_drain_releases_only_unstarted_managed_and_legacy(tmp_path, monkey
     async def _noop(*a, **k):
         return None
 
-    for name in ("_register_until_success", "_heartbeat_loop", "_quota_observe_loop"):
-        monkeypatch.setattr(w, name, _noop, raising=False)
-    monkeypatch.setattr(w, "_reap_stale_backend_children", lambda: None, raising=False)
-    monkeypatch.setattr(w, "_install_signal_handler", lambda: None, raising=False)
-    monkeypatch.setattr(w, "_deregister", lambda: None, raising=False)
+    for name in ("_register_until_success", "_heartbeat_loop"):
+        monkeypatch.setattr(w, name, _noop)
+    monkeypatch.setattr(w, "_reap_stale_backend_children", lambda: None)
+    monkeypatch.setattr(w, "_install_signal_handler", lambda: None)
+    monkeypatch.setattr(w, "_deregister", lambda: None)
     monkeypatch.setattr(agent_mod, "_run_nudge_listener", _noop)
 
     async def scenario():

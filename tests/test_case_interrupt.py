@@ -19,7 +19,7 @@ from src.orchestrator import TaskOrchestrator
 def db(tmp_path, monkeypatch):
     d = MeshDB(str(tmp_path / "mesh.db"))
     # interrupt_case resolves the DB via get_db()'s singleton — point it here.
-    monkeypatch.setattr(db_mod, "_db_instance", d, raising=False)
+    monkeypatch.setattr(db_mod, "_db_instance", d)
     return d
 
 

@@ -197,8 +197,8 @@ def _disable_file_watcher(monkeypatch):
     async def _noop_stop_async(self, *a, **k):
         return None
 
-    monkeypatch.setattr(AsyncFileWatcher, "start_async", _noop_start_async, raising=False)
-    monkeypatch.setattr(AsyncFileWatcher, "stop_async", _noop_stop_async, raising=False)
+    monkeypatch.setattr(AsyncFileWatcher, "start_async", _noop_start_async)
+    monkeypatch.setattr(AsyncFileWatcher, "stop_async", _noop_stop_async)
     yield
 
 

@@ -407,12 +407,9 @@ async def test_gateway_terminal_job_notifies_session_and_agent(tmp_path, monkeyp
 
     state_dir = tmp_path / "state"
     sessions_dir = state_dir / "sessions"
-    monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", sessions_dir, raising=False)
+    monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", sessions_dir)
     monkeypatch.setattr(
-        session_store_module,
-        "_BINDINGS_FILE",
-        state_dir / "telegram" / "active_bindings.json",
-        raising=False,
+        session_store_module, "_BINDINGS_FILE", state_dir / "telegram" / "active_bindings.json"
     )
 
     store = SessionStore()

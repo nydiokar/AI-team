@@ -1165,7 +1165,7 @@ def test_home_reads_report_database_failure_per_request(client, orch, monkeypatc
     class UnavailableCoordinator:
         read_status = unavailable
 
-    monkeypatch.setattr(orch, "quota_coordinator", UnavailableCoordinator(), raising=False)
+    monkeypatch.setattr(orch, "quota_coordinator", UnavailableCoordinator())
     assert client.get("/api/nodes?activity=true", headers=_auth()).status_code == 503
     assert client.get("/api/quota-windows", headers=_auth()).status_code == 503
 

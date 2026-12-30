@@ -122,7 +122,8 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
         "sql_limitations": [],
     }
     bindings = sql_bindings(tree)
-    module_access, module_limits = sql_analysis(tree, bindings)
+    sinks: frozenset[str] = sql_sink_aliases(tree)
+    module_access, module_limits = sql_analysis(tree, bindings, sinks)
     facts["module_access"] = module_access
     facts["sql_limitations"].extend({"function": "<module>", **v} for v in module_limits)
     router_vars: set[str] = {
@@ -158,7 +159,7 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                 ],
             }
         )
-        acc, limitations = sql_analysis(node, bindings)
+        acc, limitations = sql_analysis(node, bindings, sinks)
         if acc:
             facts["defs"][-1]["access"] = acc
         facts["sql_limitations"].extend({"function": qual, **v} for v in limitations)
@@ -753,6 +754,64 @@ def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     return bindings
 
 
+def _is_sink(expr: ast.AST, aliases: frozenset[str]) -> bool:
+    """Whether the expression evaluates to an execute method or a name bound to one."""
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in _SQL_SINKS and isinstance(expr.ctx, ast.Load)
+    if isinstance(expr, ast.Name):
+        return expr.id in aliases and isinstance(expr.ctx, ast.Load)
+    if isinstance(expr, ast.IfExp):
+        return _is_sink(expr.body, aliases) or _is_sink(expr.orelse, aliases)
+    return (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "getattr"
+        and len(expr.args) > 1
+        and _const_str(expr.args[1]) in _SQL_SINKS
+    )
+
+
+def _name_assignments(node: ast.AST) -> Iterable[tuple[str, ast.expr]]:
+    """``name = value`` pairs, including annotated, walrus and unpacked forms."""
+    if isinstance(node, ast.Assign):
+        pairs: list[tuple[ast.expr, ast.expr]] = [(t, node.value) for t in node.targets]
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        pairs = [(node.target, node.value)]
+    else:
+        return
+    for target, value in pairs:
+        if isinstance(target, ast.Name):
+            yield target.id, value
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            for item, part in zip(target.elts, value.elts, strict=True):
+                if isinstance(item, ast.Name):
+                    yield item.id, part
+
+
+def _sink_names(nodes: Iterable[ast.AST], known: frozenset[str]) -> frozenset[str]:
+    """Names bound to an execute method, following ``second = first`` chains."""
+    assigned: list[tuple[str, ast.expr]] = [
+        pair for node in nodes for pair in _name_assignments(node)
+    ]
+    names: set[str] = set()
+    while True:
+        found: set[str] = {
+            name for name, value in assigned if _is_sink(value, known | frozenset(names))
+        }
+        if found <= names:
+            return frozenset(names)
+        names |= found
+
+
+def sql_sink_aliases(tree: ast.Module) -> frozenset[str]:
+    """Every name anywhere in the module that is bound to an execute method."""
+    return _sink_names(ast.walk(tree), frozenset())
+
+
 def _sql_name(token: str) -> str | None:
     if _SQL_DYNAMIC in token:
         return None
@@ -918,8 +977,41 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
     return accesses, reasons
 
 
+def _lambda_nodes(expr: ast.AST) -> Iterable[ast.AST]:
+    """Nodes of one lambda expression in source order, not entering nested lambdas."""
+    stack: list[ast.AST] = [expr]
+    while stack:
+        part: ast.AST = stack.pop()
+        yield part
+        if not isinstance(part, ast.Lambda):
+            stack.extend(reversed(list(ast.iter_child_nodes(part))))
+
+
+def _with_lambda_bodies(
+    nodes: Iterable[ast.AST], shadowed: frozenset[str] = frozenset()
+) -> Iterable[tuple[ast.AST, frozenset[str]]]:
+    """Each node with the lambda parameters hiding outer names there.
+
+    Kept apart from binding collection: a lambda parameter is not a binding of the
+    enclosing scope and must not hide its constants outside the lambda.
+    """
+    for part in nodes:
+        yield part, shadowed
+        if not isinstance(part, ast.Lambda):
+            continue
+        params: frozenset[str] = frozenset(
+            arg.arg for arg in ast.iter_child_nodes(part.args) if isinstance(arg, ast.arg)
+        )
+        for default in [*part.args.defaults, *part.args.kw_defaults]:
+            if default is not None:
+                yield from _with_lambda_bodies(_lambda_nodes(default), shadowed)
+        yield from _with_lambda_bodies(_lambda_nodes(part.body), shadowed | params)
+
+
 def sql_analysis(
-    node: ast.AST, module_bindings: dict[str, SqlBinding]
+    node: ast.AST,
+    module_bindings: dict[str, SqlBinding],
+    module_sinks: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Attribute possible table accesses to execute calls, preserving declaration lines."""
     nodes: list[ast.AST] = list(_sql_scope_nodes(node))
@@ -930,35 +1022,82 @@ def sql_analysis(
     accesses: list[dict[str, Any]] = []
     limitations: list[dict[str, Any]] = []
     direct_body: set[ast.AST] = set(getattr(node, "body", []))
-    for part in nodes:
+    # A name bound here wins over a module-wide alias; free names (closures) inherit it.
+    sinks: frozenset[str] = frozenset(n for n in module_sinks if n not in bound)
+    sinks |= _sink_names(nodes, sinks)
+    scoped: list[tuple[ast.AST, frozenset[str]]] = list(_with_lambda_bodies(nodes))
+    handled: set[ast.AST] = set()
+    escapes: list[int] = []
+    for part, shadowed in scoped:
         if part in direct_body:
             _declare_sql(part, bound, bindings)
-        if (
-            not isinstance(part, ast.Call)
-            or not isinstance(part.func, ast.Attribute)
-            or part.func.attr not in _SQL_SINKS
-        ):
+        local: frozenset[str] = sinks - shadowed
+        for _, value in _name_assignments(part):
+            if _is_sink(value, local):
+                handled.add(value)
+                if isinstance(node, ast.ClassDef) and part in direct_body:
+                    escapes.append(part.lineno)  # called as an attribute we cannot follow
+        if not isinstance(part, ast.Call):
             continue
-        sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
-        if sql is None:
-            continue
-        text, lines = _sql_text(sql, bindings)
-        tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
-        if _SQL_DYNAMIC in text:
-            reasons.add("dynamic SQL expression")
-        limitations.extend({"line": part.lineno, "detail": reason} for reason in sorted(reasons))
-        for table, op, window in sorted(set(tables)):
-            accesses.append(
-                {
-                    "table": table,
-                    "mode": "read" if op == "select" else "write",
-                    "op": op,
-                    "line": part.lineno,
-                    "window": window,
-                    "declaration_lines": sorted(lines),
-                    "dynamic": bool(reasons),
-                }
+        # (SQL expression, reached through an alias or a passed reference)
+        executions: list[tuple[ast.AST, bool]] = []
+        if _is_sink(part.func, local):
+            handled.add(part.func)
+            sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
+            if sql is not None:
+                executions.append((sql, not isinstance(part.func, ast.Attribute)))
+        for index, argument in enumerate(part.args):
+            if _is_sink(argument, local):
+                handled.add(argument)
+                if index + 1 < len(part.args):
+                    executions.append((part.args[index + 1], True))
+                else:
+                    escapes.append(part.lineno)
+        # Resolved here, so only declarations walked so far apply within this scope.
+        visible: dict[str, SqlBinding] = {
+            name: value for name, value in bindings.items() if name not in shadowed
+        }
+        for sql, indirect in executions:
+            text, lines = _sql_text(sql, visible)
+            tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
+            if _SQL_DYNAMIC in text:
+                reasons.add("dynamic SQL expression")
+            unresolved: bool = indirect and text == _SQL_DYNAMIC
+            flag: dict[str, bool] = {"indirect": True} if unresolved else {}
+            limitations.extend(
+                {"line": part.lineno, "detail": reason, **flag} for reason in sorted(reasons)
             )
+            for table, op, window in sorted(set(tables)):
+                accesses.append(
+                    {
+                        "table": table,
+                        "mode": "read" if op == "select" else "write",
+                        "op": op,
+                        "line": part.lineno,
+                        "window": window,
+                        "declaration_lines": sorted(lines),
+                        "dynamic": bool(reasons),
+                    }
+                )
+    escapes.extend(
+        part.lineno
+        for part, shadowed in scoped
+        if isinstance(part, ast.expr) and part not in handled and _is_sink(part, sinks - shadowed)
+    )
+    if isinstance(node, ast.Module):
+        used: set[str] = {
+            n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        }
+        escapes.extend(
+            stmt.lineno
+            for stmt in node.body
+            for name, value in _name_assignments(stmt)
+            if name not in used and _is_sink(value, sinks)
+        )
+    limitations.extend(
+        {"line": line, "detail": "execute passed on without resolvable SQL", "indirect": True}
+        for line in sorted(set(escapes))
+    )
     return accesses, limitations
 
 

@@ -48,6 +48,9 @@ jobs:
       - name: Check Python types
         run: uv run --locked python scripts/quality/check_types.py
 
+      - name: Check that tests do not invent production attributes
+        run: uv run --locked python scripts/quality/check_invented_attrs.py
+
       - name: Check controller database ownership
         run: >-
           uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
@@ -63,6 +66,19 @@ jobs:
           tests/test_codex_ownership.py::test_sweep_fails_closed_when_an_app_server_environ_is_unreadable
           tests/test_install_scripts.py
           --tb=short -rs
+
+      # Web unit tests. The web type check is already part of the required
+      # isolated-docker job: the release image builds web/ with `tsc -b`.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Run web unit tests
+        working-directory: web
+        run: |
+          npm install --global "pnpm@$(node -p 'require("../deploy/agent-runtimes/package.json").dependencies.pnpm')"
+          pnpm install --frozen-lockfile
+          pnpm test
 
       - name: Run architecture skill tests
         env:

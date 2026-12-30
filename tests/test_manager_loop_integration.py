@@ -81,7 +81,7 @@ def orch(tmp_path, monkeypatch):
     # Keep artifacts off the repo — mirror the sanctioned e2e setup (test_queue_persistence).
     for name in ("tasks", "results", "summaries", "logs"):
         (tmp_path / name).mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(config.system, f"{name}_dir", str(tmp_path / name), raising=False)
+        monkeypatch.setattr(config.system, f"{name}_dir", str(tmp_path / name))
 
     # Both gates ON — the Manager Case machinery (attach / JOIN / timeline / close) lives
     # entirely behind these; OFF ⇒ byte-identical (covered by the A38 unit suite).
