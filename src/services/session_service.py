@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
+from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
 from src.services.native_session_status import native_session_views
-from src.services.session_store import SessionListRead, SessionStore
+from src.services.session_store import SessionEditRefused, SessionListRead, SessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,12 @@ class CommandResult:
     session: Session | None = None
     detail: str = ""  # optional human-facing context (e.g. why a
     # repo_path was rejected); transports may show it
+
+
+def _not_stored(err: BackingStoreError) -> CommandResult:
+    """The command did not reach the session store. Nothing was changed."""
+    logger.warning("event=session_command_not_stored err=%s", err)
+    return CommandResult(False, reason="session_store_unavailable", detail=str(err)[:300])
 
 
 class SessionService:
@@ -135,28 +142,24 @@ class SessionService:
         # A11: pass the pin into create() so the very first written row already
         # names the target node — no transient window where it says the local host.
         pin = node_id if (node_id and node_id != "__local__") else None
-        s = self.store.create(
-            backend=backend,
-            repo_path=repo_path,
-            telegram_chat_id=chat_id,
-            owner_user_id=owner_user_id,
-            machine_id=pin,
-            **({"session_id": session_id} if session_id else {}),
-        )
-        s.origin = origin or SessionOrigin()
-        if model:
-            s.model = model
-        if pin:
-            s.machine_id = pin
-        # [Worker role] Stamp the explicit opt-in role-boot signal at create time.
-        # Absent ⇒ None ⇒ tier-0 default (byte-identical). Distinct from case_role.
-        if role_boot:
-            s.role_boot = role_boot
-        # [Session-fork] Stamp session→session lineage at create time (a fork). Pure
-        # session-axis pointer; independent of Case/role. Absent ⇒ None.
-        if continued_from:
-            s.continued_from = continued_from
-        self.store.save(s)
+        # One insert carries everything fixed at creation. role_boot (the explicit opt-in
+        # role-boot signal, distinct from case_role) and continued_from (session→session
+        # lineage of a fork) are never updated later.
+        try:
+            s = self.store.create(
+                backend=backend,
+                repo_path=repo_path,
+                telegram_chat_id=chat_id,
+                owner_user_id=owner_user_id,
+                machine_id=pin,
+                session_id=session_id,
+                origin=origin or SessionOrigin(),
+                model=model,
+                role_boot=role_boot,
+                continued_from=continued_from,
+            )
+        except BackingStoreError as e:
+            return _not_stored(e)
         if bind_chat and chat_id is not None:
             self.store.bind(chat_id, s.session_id)
         return CommandResult(True, session=s)
@@ -187,7 +190,10 @@ class SessionService:
         )
 
     def bind_active(self, chat_id: int, session_id: str) -> CommandResult:
-        s = self.store.get(session_id)
+        try:
+            s = self.store.get(session_id, strict=True)
+        except BackingStoreError as e:
+            return _not_stored(e)
         if not s:
             return CommandResult(False, reason="session_not_found")
         self.store.bind(chat_id, session_id)
@@ -206,7 +212,10 @@ class SessionService:
         the active turn before dispatch; historical pinned sessions use the same
         remote control dispatcher. Native history remains available for audit.
         """
-        s = self.store.get(session_id)
+        try:
+            s = self.store.get(session_id, strict=True)
+        except BackingStoreError as e:
+            return _not_stored(e)
         if not s:
             return CommandResult(False, reason="session_not_found")
         managed_carrier: str | None = None
@@ -240,32 +249,47 @@ class SessionService:
                     return CommandResult(
                         False, reason="turn_queue_unavailable", session=s, detail=str(e)[:300]
                     )
-        if s.backend_session_id:
-            # Preserve the native (Claude Code) session id for the Info panel /
-            # audit before clearing the *active* field. Clearing stays (so no
-            # resume path picks up a closed backend session), but the value is
-            # no longer lost from the UI — SessionView.last_backend_session_id
-            # falls back to this history list.
-            prev = list(s.previous_backend_session_ids or [])
-            if s.backend_session_id and s.backend_session_id not in prev:
-                prev.append(s.backend_session_id)
-                s.previous_backend_session_ids = prev
-            s.backend_session_id = ""
-        s.status = SessionStatus.CLOSED
-        self.store.save(s)
+
+        def close(current: Session) -> None:
+            if current.backend_session_id:
+                # Preserve the native (Claude Code) session id for the Info panel /
+                # audit before clearing the *active* field. Clearing stays (so no
+                # resume path picks up a closed backend session), but the value is
+                # no longer lost from the UI — SessionView.last_backend_session_id
+                # falls back to this history list.
+                if current.backend_session_id not in current.previous_backend_session_ids:
+                    current.previous_backend_session_ids.append(current.backend_session_id)
+                current.backend_session_id = ""
+            current.status = SessionStatus.CLOSED
+
+        return self._command(session_id, close)
+
+    def _command(
+        self, session_id: str, edit: Callable[[Session], None], *, touch: bool = True
+    ) -> CommandResult:
+        """Run one operator command on the stored session and report what happened."""
+        try:
+            s = self.store.mutate(session_id, edit, touch=touch)
+        except SessionEditRefused as e:
+            return CommandResult(False, reason=e.reason, session=e.session)
+        except BackingStoreError as e:
+            return _not_stored(e)
+        if s is None:
+            return CommandResult(False, reason="session_not_found")
         return CommandResult(True, session=s)
 
     def mark_busy(self, session_id: str, *, last_user_message: str | None = None) -> CommandResult:
         """Set a session BUSY (and optionally record the user's message) before a
         send. The status write lives on the service, not the interface."""
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        if last_user_message is not None:
-            s.last_user_message = last_user_message
-        s.status = SessionStatus.BUSY
-        self.store.save(s)
-        return CommandResult(True, session=s)
+
+        def edit(s: Session) -> None:
+            if s.status == SessionStatus.CLOSED:
+                raise SessionEditRefused("session_closed", s)
+            if last_user_message is not None:
+                s.last_user_message = last_user_message
+            s.status = SessionStatus.BUSY
+
+        return self._command(session_id, edit)
 
     def mark_cancelled(self, session_id: str) -> CommandResult:
         """Set a session CANCELLED after its task cancel was requested.
@@ -273,12 +297,13 @@ class SessionService:
         The transport calls ``orchestrator.cancel_task`` (dispatch concern) and
         then this, so the status write lives on the service, not the interface.
         """
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        s.status = SessionStatus.CANCELLED
-        self.store.save(s)
-        return CommandResult(True, session=s)
+
+        def edit(s: Session) -> None:
+            if s.status == SessionStatus.CLOSED:
+                raise SessionEditRefused("session_closed", s)
+            s.status = SessionStatus.CANCELLED
+
+        return self._command(session_id, edit)
 
     def mark_idle(self, session_id: str) -> CommandResult:
         """Return a session to IDLE — the inverse of ``mark_busy``.
@@ -290,25 +315,23 @@ class SessionService:
         session that is already IDLE stays IDLE. Does not touch CLOSED/CANCELLED
         sessions — only an active BUSY/IDLE session is reset.
         """
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        if s.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED):
-            return CommandResult(False, reason="not_active", session=s)
-        s.status = SessionStatus.IDLE
-        self.store.save(s)
-        return CommandResult(True, session=s)
+
+        def edit(s: Session) -> None:
+            if s.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED):
+                raise SessionEditRefused("not_active", s)
+            s.status = SessionStatus.IDLE
+
+        return self._command(session_id, edit)
 
     def restore_session(self, session_id: str) -> CommandResult:
         """Reopen a CLOSED session (→ IDLE). Caller binds it to a chat if needed."""
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        if s.status != SessionStatus.CLOSED:
-            return CommandResult(False, reason="not_closed", session=s)
-        s.status = SessionStatus.IDLE
-        self.store.save(s)
-        return CommandResult(True, session=s)
+
+        def edit(s: Session) -> None:
+            if s.status != SessionStatus.CLOSED:
+                raise SessionEditRefused("not_closed", s)
+            s.status = SessionStatus.IDLE
+
+        return self._command(session_id, edit)
 
     def set_model(self, session_id: str, model: str | None) -> CommandResult:
         """Pin (or clear) a session's model — extraction of the Telegram /model set path.
@@ -318,35 +341,38 @@ class SessionService:
         pass the value through. A falsy ``model`` clears to default
         (None). Applies on the next turn. Picker UI / labels stay in the transport.
         """
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        if not model:
-            s.model = None
-            self.store.save(s)
-            return CommandResult(True, session=s)
         from config.models import is_advisory, validate
 
-        resolved = validate(s.backend, model)
-        if resolved is None and not is_advisory(s.backend):
-            return CommandResult(False, reason="unknown_model", session=s)
-        s.model = resolved
-        self.store.save(s)
-        return CommandResult(True, session=s)
+        resolved: str | None = None
+        if model:
+            # Validation can run a CLI to read the catalog, so it stays outside the write.
+            # A session's backend never changes.
+            try:
+                s = self.store.get(session_id, strict=True)
+            except BackingStoreError as e:
+                return _not_stored(e)
+            if not s:
+                return CommandResult(False, reason="session_not_found")
+            resolved = validate(s.backend, model)
+            if resolved is None and not is_advisory(s.backend):
+                return CommandResult(False, reason="unknown_model", session=s)
+
+        def edit(s: Session) -> None:
+            s.model = resolved
+
+        return self._command(session_id, edit)
 
     def set_effort(self, session_id: str, effort: str | None) -> CommandResult:
         """Pin or clear the backend thinking/reasoning effort for a session."""
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
         from config.models import validate_effort
 
-        resolved = validate_effort(s.backend, effort)
-        if effort and resolved is None:
-            return CommandResult(False, reason="unknown_effort", session=s)
-        s.effort = resolved
-        self.store.save(s)
-        return CommandResult(True, session=s)
+        def edit(s: Session) -> None:
+            resolved = validate_effort(s.backend, effort)
+            if effort and resolved is None:
+                raise SessionEditRefused("unknown_effort", s)
+            s.effort = resolved
+
+        return self._command(session_id, edit)
 
     def set_keep(self, session_id: str, *, keep_pinned: bool, keep_note: str = "") -> CommandResult:
         """Set the operator keep marker and note for a session.
@@ -354,14 +380,12 @@ class SessionService:
         This is intentionally separate from mesh affinity pinning (`machine_id`).
         It is a UI/operator retrieval marker only, and remains valid after close.
         """
-        s = self.store.get(session_id)
-        if not s:
-            return CommandResult(False, reason="session_not_found")
-        note: str = (keep_note or "").strip()
-        s.keep_pinned = bool(keep_pinned)
-        s.keep_note = note if s.keep_pinned else ""
-        self.store.save(s, touch=False)
-        return CommandResult(True, session=s)
+
+        def edit(s: Session) -> None:
+            s.keep_pinned = bool(keep_pinned)
+            s.keep_note = (keep_note or "").strip() if s.keep_pinned else ""
+
+        return self._command(session_id, edit, touch=False)
 
     # --- queries (read) — one read shape for every surface (Move C / M2) ---
 

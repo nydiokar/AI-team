@@ -45,7 +45,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1707,6 +1707,13 @@ CREATE INDEX IF NOT EXISTS idx_llm_turns_session
 # ---------------------------------------------------------------------------
 
 
+# Session columns no save may change: fixed when the row is inserted, or owned by
+# ``MeshDB.set_session_case``.
+SESSION_INSERT_ONLY = frozenset(
+    {"session_id", "created_at", "current_case_id", "case_role", "role_boot", "continued_from"}
+)
+
+
 class MeshDB:
     """SQLite-backed mesh database.
 
@@ -2150,7 +2157,10 @@ class MeshDB:
     # ------------------------------------------------------------------
 
     def upsert_session(self, session: Any) -> None:
-        """Mirror a Session dataclass into the sessions table."""
+        """Write a whole Session record: a bulk import, not a session save.
+
+        It overwrites every mutable column with the given values and only logs a
+        failure. ``SessionStore`` saves through ``write_session`` instead."""
         try:
             with self._write() as conn:
                 marker = conn.execute(
@@ -2283,6 +2293,56 @@ class MeshDB:
             # presence flag (only ever raised here, never lowered).
             with self._presence_lock:
                 self._any_enrolled = True
+
+    def write_session(
+        self,
+        session_id: str,
+        change: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+    ) -> bool:
+        """Change one session in one transaction. Returns whether anything was written.
+
+        ``change`` gets the current row, read under the write lock (None when there is
+        no row), and returns the columns to write: only the changed ones for an
+        existing row, all of them for a new one, or None to write nothing. An exception
+        from ``change`` rolls back and reaches the caller. A database failure raises
+        ``BackingStoreError`` after at most the managed write deadline."""
+        try:
+            with self._managed_write("write_session") as conn:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
+                columns = change(dict(row) if row is not None else None)
+                if row is not None:
+                    columns = {
+                        name: value
+                        for name, value in (columns or {}).items()
+                        if name not in SESSION_INSERT_ONLY
+                    }
+                if not columns:
+                    return False
+                names = list(columns)
+                if row is None:
+                    # [A82 Stage 8a] every session is born managed.
+                    conn.execute(
+                        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
+                        f"VALUES ({', '.join('?' for _ in names)}, 1)",
+                        [columns[name] for name in names],
+                    )
+                else:
+                    conn.execute(
+                        f"UPDATE sessions SET {', '.join(f'{name} = ?' for name in names)} "
+                        "WHERE session_id = ?",
+                        [*(columns[name] for name in names), session_id],
+                    )
+                if columns.get("status") in ("closed", "cancelled"):
+                    # [A82 Stage 5] A closed session's sender capability is revoked.
+                    _revoke_sender_caps(conn, _now(), session_id)
+        except sqlite3.Error as e:
+            raise _turn_backing_error("write_session", e, session_id=session_id) from e
+        if row is None:
+            with self._presence_lock:
+                self._any_enrolled = True
+        return True
 
     def set_session_case(
         self,
@@ -18126,7 +18186,14 @@ def _mesh_load_stats(
 # ---------------------------------------------------------------------------
 
 _db_instance: MeshDB | None = None
+_db_open_failed: bool = False
 _db_lock = threading.Lock()
+
+
+def db_open_failed() -> bool:
+    """True when a database is configured but ``get_db`` could not open it. ``get_db``
+    returns None both then and in file-only mode; a session save must tell them apart."""
+    return _db_open_failed
 
 
 def get_db() -> MeshDB | None:
@@ -18136,7 +18203,7 @@ def get_db() -> MeshDB | None:
     instance.  Returns None when mesh.shadow_write is False so callers can
     guard with a simple `if db:` check.
     """
-    global _db_instance
+    global _db_instance, _db_open_failed
     from src.control import controller_state
 
     if controller_state.active() is not None:
@@ -18152,14 +18219,17 @@ def get_db() -> MeshDB | None:
             from config import config as _cfg
 
             if not _cfg.mesh.shadow_write:
+                _db_open_failed = False
                 return None
             project_root = Path(__file__).resolve().parent.parent.parent
             db_path = Path(_cfg.mesh.db_path)
             if not db_path.is_absolute():
                 db_path = project_root / db_path
             _db_instance = MeshDB(str(db_path))
+            _db_open_failed = False
             logger.info("event=mesh_db_ready path=%s", db_path)
         except Exception as e:
+            _db_open_failed = True
             logger.warning("event=mesh_db_init_failed err=%s — shadow writes disabled", e)
             return None
     return _db_instance

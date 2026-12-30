@@ -263,6 +263,10 @@ class Session:
     keep_pinned: bool = False
     keep_note: str = ""
 
+    # The stored record this object was read from. SessionStore.save compares against
+    # it, so a save writes only what its caller changed. Never persisted or copied.
+    loaded_row: dict[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
+
     def __post_init__(self):
         if self.last_files_modified is None:
             self.last_files_modified = []
