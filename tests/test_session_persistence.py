@@ -30,6 +30,7 @@ from src.control.db import MeshDB
 from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import Session, SessionStatus
 from src.orchestrator import TaskOrchestrator
+from src.services import capacity_allocation
 from src.services import session_store as store_mod
 from src.services.session_service import CommandResult, SessionService
 from src.services.session_store import SessionStore
@@ -450,21 +451,422 @@ def test_change_added_while_reconciling_is_not_dropped(
     assert _row(db, sid)["last_result_summary"] == "later"
 
 
-def test_reconcile_stops_at_the_first_failure(
-    db: MeshDB, files: Path, store: SessionStore, service: SessionService
-) -> None:
-    sids = [_create(service).session_id for _ in range(3)]
+def _pending_turns(db: MeshDB, store: SessionStore, service: SessionService, n: int) -> list[str]:
+    """Sessions with a finished turn that the database refused, in reconcile order."""
+    sids = sorted(_create(service).session_id for _ in range(n))
     with _refused_writes(db):
         for sid in sids:
             _finish_turn(store, sid)
-        attempts: list[str] = []
-        commit = db.write_session
-        db.write_session = lambda sid, change: (attempts.append(sid), commit(sid, change))[1]
-        assert store.reconcile_pending() == 0
-        assert len(attempts) == 1
-        assert len(_pending(files)) == 3
-        db.write_session = commit
-    assert store.reconcile_pending() == 3
+    return sids
+
+
+def test_reconcile_stops_at_an_outage(
+    db: MeshDB,
+    files: Path,
+    store: SessionStore,
+    service: SessionService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pending_turns(db, store, service, 3)
+    attempts: list[str] = []
+
+    def outage(session_id: str, _change: Any) -> bool:
+        attempts.append(session_id)
+        raise BackingStoreError("database is locked") from sqlite3.OperationalError("locked")
+
+    commit = db.write_session
+    monkeypatch.setattr(db, "write_session", outage)
+    assert store.reconcile_pending() == 0
+    assert len(attempts) == 1
+    assert len(_pending(files)) == 3
+    monkeypatch.setattr(db, "write_session", commit)
+    assert store.reconcile_pending(limit=2) == 2
+    assert store.reconcile_pending() == 1
+
+
+# What the row went through while a change waited: back to the value the change was based
+# on, by the writers that own these columns.
+REWRITES: dict[str, tuple[str, str, Callable[[MeshDB, str], Any]]] = {
+    "driver": (
+        "driver_status",
+        "lost",
+        lambda db, sid: db.update_session_fields(sid, last_task_id="t2"),
+    ),
+    "status": (
+        "status",
+        "awaiting_input",
+        lambda db, sid: db.project_turn_session(
+            sid,
+            "t1",
+            entry={"task_id": "t1"},
+            summary="",
+            files_modified=[],
+            session_status="error",
+        ),
+    ),
+    "files": (
+        "last_files_modified",
+        '["old.py"]',
+        lambda db, sid: db.project_turn_session(
+            sid, "t1", entry={"task_id": "t1"}, summary="", files_modified=[]
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("shown_by", ["reconcile", "command", "save"])
+@pytest.mark.parametrize("name", REWRITES)
+def test_pending_state_does_not_replace_a_newer_one(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService, name: str, shown_by: str
+) -> None:
+    column, old, rewrite = REWRITES[name]
+    sid = _create(service).session_id
+    _external(
+        db,
+        "UPDATE sessions SET status='error', driver_status='live', driver_type='sdk', "
+        "last_task_id='t1'",
+    )
+    before = _row(db, sid)[column]
+    turn = store.get(sid)
+    turn.status = SessionStatus.AWAITING_INPUT
+    turn.driver_status = "lost"
+    turn.last_files_modified = ["old.py"]
+    turn.last_user_message = "hello"
+    with _refused_writes(db):
+        assert store.save(turn, touch=False).state == "pending"
+    assert store.get(sid).last_files_modified == ["old.py"]
+
+    rewrite(db, sid)
+
+    assert _row(db, sid)[column] == before != old
+    seen = store_mod.session_columns(store.get(sid))
+    assert seen[column] == before
+    if shown_by == "reconcile":
+        assert store.reconcile_pending() == 1
+    elif shown_by == "command":
+        assert service.set_keep(sid, keep_pinned=True).ok
+    else:
+        assert store.save(store.get(sid)).state == "saved"
+    row = _row(db, sid)
+    assert row[column] == before
+    assert row["last_user_message"] == "hello"  # nobody else writes it: not lost
+    assert _pending(files) == []
+
+
+def test_pending_state_based_on_a_newer_row_replaces_the_old_one(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    """The first change lost to a newer row. A second one, made by a writer that saw that
+    row, is the newest state and must not be tied to the first one's base."""
+    sid = _create(service).session_id
+    first = store.get(sid)
+    first.status = SessionStatus.BUSY
+    with _refused_writes(db):
+        store.save(first)
+    db.update_session_fields(sid, last_task_id="t1")
+    db.project_turn_session(
+        sid, "t1", entry={"task_id": "t1"}, summary="", files_modified=[], session_status="error"
+    )
+    second = store.get(sid)
+    assert second.status == SessionStatus.ERROR
+    second.status = SessionStatus.AWAITING_INPUT
+    with _refused_writes(db):
+        store.save(second)
+        assert store.get(sid).status == SessionStatus.AWAITING_INPUT
+    assert store.reconcile_pending() == 1
+    assert _row(db, sid)["status"] == "awaiting_input"
+
+
+def test_command_that_waited_for_the_database_includes_a_save_refused_meanwhile(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    write = db.write_session
+
+    def refuse_a_save_first(session_id: str, change: Any) -> bool:
+        db.write_session = write
+        with _refused_writes(db):
+            _finish_turn(store, sid)
+        return write(session_id, change)
+
+    db.write_session = refuse_a_save_first
+    assert service.set_keep(sid, keep_pinned=True).ok
+    row = _row(db, sid)
+    assert (row["status"], row["keep_pinned"]) == ("awaiting_input", 1)
+    assert _pending(files) == []
+
+
+def test_save_stores_and_settles_the_pending_change(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    stale = store.get(sid)
+    with _refused_writes(db):
+        _finish_turn(store, sid)
+
+    stale.last_user_message = "next"
+    outcome = store.save(stale)
+
+    row = _row(db, sid)
+    assert (outcome.state, outcome.kept) == ("saved", [])
+    assert (row["status"], row["last_result_summary"]) == ("awaiting_input", "done")
+    assert row["last_user_message"] == "next"
+    assert _pending(files) == []
+
+
+CORRUPT = {
+    "empty": "",
+    "cut_off": '{"status": {"value": "bu',
+    "list": "[]",
+    "null": "null",
+    "empty_record": "{}",
+    "not_a_change": '{"status": 1}',
+    "unknown_status": '{"status": {"value": "weird", "at": "2026"}}',
+    "unknown_column": '{"nope": {"value": "x", "at": "2026"}}',
+    "fixed_column": '{"created_at": {"value": "x", "at": "2026"}}',
+    "missing_value": '{"last_summary": {"value": null, "at": "2026"}}',
+    "bad_history": '{"task_history": {"value": "not json", "base": "[]", "at": "2026"}}',
+    "bad_history_base": '{"task_history": {"value": "[1]", "base": "not json", "at": "2026"}}',
+}
+
+
+@pytest.mark.parametrize("body", CORRUPT.values(), ids=CORRUPT)
+def test_corrupt_pending_record_is_set_aside_once(
+    db: MeshDB,
+    files: Path,
+    store: SessionStore,
+    service: SessionService,
+    caplog: pytest.LogCaptureFixture,
+    body: str,
+) -> None:
+    good = _pending_turns(db, store, service, 1)[0]
+    sid = _create(service).session_id
+    (files / "pending" / f"{sid}.json").write_text(body, encoding="utf-8")
+
+    assert store.get(sid, strict=True).status == SessionStatus.IDLE
+    assert len(store.list_all()) == 2
+    assert service.set_keep(sid, keep_pinned=True).ok
+    assert store.reconcile_pending() == 1
+    assert store.reconcile_pending() == 0
+
+    assert _row(db, good)["status"] == "awaiting_input"
+    assert _pending(files) == []
+    (aside,) = (files / "pending" / "unreadable").iterdir()
+    assert aside.name.startswith(sid) and aside.read_text(encoding="utf-8") == body
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and str(aside) in errors[0]
+
+
+def test_second_corrupt_record_does_not_replace_the_first(
+    files: Path, store: SessionStore, service: SessionService, db: MeshDB
+) -> None:
+    sid = _create(service).session_id
+    (files / "pending").mkdir()
+    for body in ("one", "two"):
+        (files / "pending" / f"{sid}.json").write_text(body, encoding="utf-8")
+        store.reconcile_pending()
+    kept = {p.read_text(encoding="utf-8") for p in (files / "pending" / "unreadable").iterdir()}
+    assert kept == {"one", "two"}
+
+
+def _spoil(db: MeshDB, files: Path, sid: str, how: str) -> None:
+    """Make the pending change of ``sid`` impossible to store."""
+    if how == "corrupt":
+        (files / "pending" / f"{sid}.json").write_text("{", encoding="utf-8")
+    elif how == "unreadable_file":
+        (files / "pending" / f"{sid}.json").unlink()
+        (files / "pending" / f"{sid}.json").mkdir()
+    elif how == "bad_json_copy":
+        _external(db, f"DELETE FROM sessions WHERE session_id='{sid}'")
+        copied = _json(files, sid) | {"status": "from_the_future"}
+        (files / f"{sid}.json").write_text(json.dumps(copied), encoding="utf-8")
+    elif how == "bad_row":
+        _external(
+            db, f"UPDATE sessions SET status='weird', task_history='{{' WHERE session_id='{sid}'"
+        )
+    else:
+        _external(
+            db,
+            f"CREATE TRIGGER refuse_{sid} BEFORE UPDATE ON sessions WHEN NEW.session_id='{sid}' "
+            "BEGIN SELECT RAISE(ABORT, 'this row only'); END",
+        )
+
+
+@pytest.mark.parametrize(
+    "how", ["corrupt", "unreadable_file", "bad_json_copy", "bad_row", "refused_row"]
+)
+def test_bad_records_do_not_hold_back_the_others(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService, how: str
+) -> None:
+    *bad, good = _pending_turns(db, store, service, 4)
+    for sid in bad:
+        _spoil(db, files, sid, how)
+    # More bad ones than one pass may store.
+    assert store.reconcile_pending(limit=2) == 1
+    assert _row(db, good)["status"] == "awaiting_input"
+    if how != "corrupt":
+        assert sorted(_pending(files)) == sorted(f"{sid}.json" for sid in bad)
+
+
+def test_unreadable_pending_file_is_neither_overwritten_nor_trusted(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _pending_turns(db, store, service, 1)[0]
+    turn = store.get(sid)
+    _spoil(db, files, sid, "unreadable_file")
+    assert store.get(sid).status == SessionStatus.IDLE
+    with pytest.raises(BackingStoreError):
+        store.get(sid, strict=True)
+    turn.last_summary = "x"
+    with _refused_writes(db):
+        assert store.save(turn).state == "failed"
+    assert (files / "pending" / f"{sid}.json").is_dir()
+
+
+def test_change_to_an_unreadable_row_is_kept(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    turn = store.get(sid)
+    turn.task_history.append({"task_id": "t1"})
+    _external(db, "UPDATE sessions SET status='weird', task_history='{'")
+    assert store.save(turn).state == "pending"
+    _external(db, "UPDATE sessions SET status='idle', task_history='[]'")
+    assert store.reconcile_pending() == 1
+    assert json.loads(_row(db, sid)["task_history"]) == [{"task_id": "t1"}]
+
+
+def test_deleted_session_leaves_no_pending_change(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _pending_turns(db, store, service, 1)[0]
+    store.delete(sid)
+    assert _pending(files) == []
+
+
+def test_pending_change_shows_when_only_the_json_copy_can_be_read(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    sid = _pending_turns(db, store, service, 1)[0]
+    _external(db, "ALTER TABLE sessions RENAME TO sessions_away")
+    assert store.get(sid).status == SessionStatus.AWAITING_INPUT
+
+
+# --------------------------------------------------------------------------- #
+# Merging
+# --------------------------------------------------------------------------- #
+
+
+def test_history_merge_adds_only_what_the_writer_appended(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    turn = store.get(sid)
+    turn.task_history = [{"task_id": f"old-{i}"} for i in range(20)]
+    store.save(turn)
+    turn = store.get(sid)
+    turn.task_history.append({"task_id": "mine"})
+    turn.task_history.append({"task_id": "both"})
+    # Meanwhile: the oldest entry aged out, and one of the two was recorded already.
+    others = [{"task_id": f"old-{i}"} for i in range(1, 20)] + [{"task_id": "both"}]
+    _external(db, f"UPDATE sessions SET task_history='{json.dumps(others)}'")
+    store.save(turn)
+
+    ids = [entry["task_id"] for entry in json.loads(_row(db, sid)["task_history"])]
+    assert ids == [f"old-{i}" for i in range(2, 20)] + ["both", "mine"]
+
+
+def test_activity_time_never_goes_back(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    turn = store.get(sid)
+    _external(db, "UPDATE sessions SET updated_at='2099-01-01T00:00:00+00:00'")
+    turn.last_summary = "x"
+    store.save(turn)
+    row = _row(db, sid)
+    assert (row["last_summary"], row["updated_at"]) == ("x", "2099-01-01T00:00:00+00:00")
+
+
+def test_second_save_of_one_object_starts_from_the_first(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    turn = store.get(sid)
+    turn.last_summary = "one"
+    store.save(turn)
+    service.mark_busy(sid)
+    turn.last_summary = "two"
+    assert store.save(turn).kept == []
+    row = _row(db, sid)
+    assert (row["last_summary"], row["status"]) == ("two", "busy")
+
+
+def test_object_that_was_not_loaded_overwrites(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    created = _create(service)
+    made = Session(
+        session_id=created.session_id,
+        backend="claude",
+        repo_path="/repo",
+        status=SessionStatus.BUSY,
+        created_at="other",
+        updated_at=created.updated_at,
+        case_role="manager",
+    )
+    assert store.save(made).kept == []
+    row = _row(db, created.session_id)
+    assert (row["status"], row["created_at"]) == ("busy", created.created_at)
+    # The database applies the same rule to any caller, not only to this store.
+    db.write_session(created.session_id, lambda _row: {"created_at": "x", "case_role": "manager"})
+    row = _row(db, created.session_id)
+    assert (row["created_at"], row["case_role"]) == (created.created_at, None)
+
+
+def test_status_kept_from_another_writer_is_not_announced(
+    db: MeshDB, store: SessionStore, service: SessionService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = _create(service).session_id
+    turn = store.get(sid)
+    _external(db, "UPDATE sessions SET status='closed'")
+    announced: list[Any] = []
+    monkeypatch.setattr(store, "_emit_status_change", announced.append)
+    turn.status = SessionStatus.BUSY
+    assert "status" in store.save(turn).kept
+    assert announced == []
+
+
+def test_pin_does_not_count_as_activity_and_restore_needs_a_closed_session(
+    db: MeshDB, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    before = _row(db, sid)["updated_at"]
+    assert service.set_keep(sid, keep_pinned=True).ok
+    assert _row(db, sid)["updated_at"] == before
+    service.mark_busy(sid)
+    assert service.restore_session(sid).reason == "not_closed"
+    assert _row(db, sid)["status"] == "busy"
+
+
+@pytest.mark.parametrize("command", ["close", "cancelled"])
+def test_ended_session_loses_its_sender_capability(
+    db: MeshDB, service: SessionService, command: str
+) -> None:
+    sid, other = _create(service).session_id, _create(service).session_id
+    for owner in (sid, other):
+        _external(
+            db,
+            "INSERT INTO mesh_sender_capabilities (token_hash, sender_session_id, case_id, role, node_id, "
+            f"incarnation_id, created_at, generation, issued_task_id, scope) VALUES ('{owner}', "
+            f"'{owner}', 'c', 'worker', 'n', 'i', '2026', 1, 't', 'mesh')",
+        )
+    assert service.set_keep(sid, keep_pinned=True).ok
+    assert STATUS_COMMANDS[command](service, sid).ok
+    live = db._conn().execute(
+        "SELECT sender_session_id FROM mesh_sender_capabilities WHERE revoked_at IS NULL"
+    )
+    assert [row[0] for row in live] == [other]
 
 
 def test_turn_save_that_cannot_be_kept_anywhere_says_so(
@@ -651,6 +1053,102 @@ def test_strict_read_separates_a_failed_read_from_a_missing_session(
         store.get(sid, strict=True)
 
 
+def test_strict_read_refuses_an_unreadable_row(
+    db: MeshDB, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    _external(db, "UPDATE sessions SET status='weird'")
+    assert store.get(sid).status == SessionStatus.IDLE  # the JSON copy
+    with pytest.raises(BackingStoreError):
+        store.get(sid, strict=True)
+
+
+def test_strict_read_refuses_an_unreadable_file(
+    file_only: Path, store: SessionStore, service: SessionService
+) -> None:
+    sid = _create(service).session_id
+    (file_only / f"{sid}.json").write_text("{", encoding="utf-8")
+    assert store.get(sid) is None
+    with pytest.raises(BackingStoreError):
+        store.get(sid, strict=True)
+
+
+def test_close_and_bind_do_not_take_an_unreadable_session_for_missing(
+    db: MeshDB, files: Path, service: SessionService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid, _case_id = _unreadable_manager(db, files, service, monkeypatch)
+    assert service.close_session(sid).reason == "session_store_unavailable"
+    assert service.bind_active(7, sid).reason == "session_store_unavailable"
+    assert service.store.get_active(7) is None
+
+
+def test_transient_pause_is_not_closed_over_an_unreadable_session(
+    db: MeshDB,
+    files: Path,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid, case_id = _unreadable_manager(db, files, service, monkeypatch)
+    db.append_flow_event(
+        case_id,
+        "flow.transient_paused",
+        "system",
+        payload={"paused_task_id": "t1", "session_id": sid, "attempt": 1},
+    )
+    with pytest.raises(BackingStoreError):
+        asyncio.run(orch._handle_transient_paused_case(db, case_id))
+    assert db.transient_pause(case_id) is not None
+
+
+@pytest.mark.parametrize("site", ["enroll", "file_delivery", "producer_turn", "capacity"])
+def test_admission_answers_unavailable_for_an_unreadable_session(
+    db: MeshDB,
+    files: Path,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    site: str,
+) -> None:
+    """Not "no such session" and not "no carrier": both make the caller give up."""
+    sid, _case_id = _unreadable_manager(db, files, service, monkeypatch)
+    task = types.SimpleNamespace(id="t", prompt="", metadata={"session_id": sid})
+    ledger = types.SimpleNamespace(
+        capacity_requester=lambda _raw: sid, find_capacity=lambda *_: None
+    )
+    monkeypatch.setattr(orch, "_resolve_task_backend", lambda _task: "claude")
+    calls: dict[str, Callable[[], Any]] = {
+        "enroll": lambda: asyncio.run(orch.enroll_session_turn_queue(sid)),
+        "file_delivery": lambda: asyncio.run(
+            orch._deliver_staged_file_control(task, sid, types.SimpleNamespace(file_id="f"))
+        ),
+        "producer_turn": lambda: asyncio.run(
+            orch._admit_managed_producer_turn(task, sid, {"turn_id": "wake"})
+        ),
+        "capacity": lambda: capacity_allocation.request(orch, ledger, "token", None),
+    }
+    with pytest.raises(BackingStoreError):
+        calls[site]()
+
+
+def test_repeated_protected_invocation_does_not_lose_an_unreadable_manager(
+    db: MeshDB,
+    files: Path,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid, case_id = _unreadable_manager(db, files, service, monkeypatch)
+    monkeypatch.setattr(
+        db,
+        "get_protected_case_invocation",
+        lambda *_a, **_k: {"case_id": case_id, "manager_session_id": sid},
+    )
+    owner = dict.fromkeys(("actor_identity", "source_kind", "source_ref", "invocation_id"), "x")
+    with pytest.raises(BackingStoreError):
+        asyncio.run(orch.invoke_manager(objective="obj", repo_path="/repo", protected_owner=owner))
+
+
 def test_sweep_does_not_take_an_unreadable_manager_for_missing(
     db: MeshDB,
     files: Path,
@@ -722,6 +1220,65 @@ def test_startup_stores_pending_changes_before_it_judges_busy_sessions(
 
     row = _row(db, sid)
     assert (row["status"], row["last_result_summary"]) == ("awaiting_input", "done")
+
+
+def test_startup_leaves_busy_sessions_alone_when_the_database_cannot_be_opened(
+    file_only: Path,
+    store: SessionStore,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid = _create(service).session_id
+    service.mark_busy(sid)
+    monkeypatch.setattr(db_mod, "db_open_failed", lambda: True)
+    asyncio.run(orch._recover_stale_busy_sessions())
+    assert _json(file_only, sid)["status"] == "busy"
+
+
+@pytest.mark.parametrize("failure", ["bad_record", "reconcile"])
+def test_startup_and_repair_survive_a_failed_reconcile(
+    db: MeshDB,
+    files: Path,
+    store: SessionStore,
+    service: SessionService,
+    orch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    sid = _pending_turns(db, store, service, 1)[0]
+    if failure == "bad_record":
+        # Valid JSON, but the value is not one the store can merge.
+        _external(db, "UPDATE sessions SET task_history='[1]'")
+        body = {"task_history": {"value": "not json", "base": "[]", "at": "2026"}}
+        (files / "pending" / f"{sid}.json").write_text(json.dumps(body), encoding="utf-8")
+    else:
+
+        def fail(_limit: int = 0) -> int:
+            raise RuntimeError("reconcile failed")
+
+        monkeypatch.setattr(store, "reconcile_pending", fail)
+    judged: list[str] = []
+    monkeypatch.setattr(
+        orch, "_mark_local_claude_driver_sessions_lost_after_restart", judged.append
+    )
+    asyncio.run(orch._recover_stale_busy_sessions())
+    assert len(judged) == 1
+
+    async def repair() -> int:
+        judged.append("repair")
+        orch.running = False
+        return 0
+
+    async def nothing() -> int:
+        return 0
+
+    orch.running = True
+    monkeypatch.setattr(orch, "_reconcile_stale_busy_sessions_once", repair)
+    monkeypatch.setattr(orch, "_reap_idle_warm_workers_once", nothing)
+    monkeypatch.setattr(orch, "_detect_node_restarts_once", nothing)
+    asyncio.run(asyncio.wait_for(orch._stale_busy_reconciliation_loop(0), 10))
+    assert judged[1:] == ["repair"]
 
 
 def _upload_route(orch: Any, session: Session, instruction: str) -> dict[str, Any]:

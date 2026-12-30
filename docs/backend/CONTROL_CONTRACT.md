@@ -232,8 +232,10 @@ Authoritative state is the **mesh DB** (`src/control/db.py`), which `SessionStor
 first. The JSON in `state/sessions/` is a recovery copy, and the record only when no DB is
 configured. A turn save that the DB refused waits in `state/sessions/pending/`:
 `SessionStore` reads include it, direct `db.*` reads do not until it is stored (by the next
-write to that session, the periodic reconciler, or the next start). A surface answers "what
-is true now?" from:
+write to that session, the periodic reconciler, or the next start). A value that the DB row
+got after the refused save wins over the pending one. A pending record that makes no sense is
+moved once to `state/sessions/pending/unreadable/` and reported (`session_pending_quarantined`).
+A surface answers "what is true now?" from:
 
 | method | returns |
 |---|---|

@@ -14370,14 +14370,15 @@ class MeshDB:
         }
 
     def session_recovery_evidence(self, session_id: str) -> list[dict[str, Any]]:
-        """One bounded join links old/new sessions, durable estimates and actual turns."""
+        """One bounded join links old/new sessions, durable estimates and actual turns.
+        A fork is not a recovery of the session it continues, so it is left out."""
         rows = (
             self._conn()
             .execute(
-                """WITH related(session_id) AS MATERIALIZED (
+                f"""WITH related(session_id) AS MATERIALIZED (
                    SELECT ? UNION SELECT session_id FROM (
-                       SELECT session_id FROM sessions INDEXED BY idx_sessions_continued_from
-                       WHERE continued_from = ? AND continued_from IS NOT NULL LIMIT 100
+                       SELECT s.session_id FROM sessions s INDEXED BY idx_sessions_continued_from
+                       WHERE s.continued_from = ? AND {_agent_inbox.REPLACEMENT_SQL} LIMIT 100
                    )
                ), recent AS MATERIALIZED (
                    SELECT turn.* FROM related r
@@ -14387,7 +14388,8 @@ class MeshDB:
                )
                SELECT token.id AS token_id, token.payload, turn.id AS task_id,
                       turn.session_id, turn.turn_kind, turn.status,
-                      s.continued_from AS prior_session_id,
+                      CASE WHEN {_agent_inbox.REPLACEMENT_SQL}
+                           THEN s.continued_from END AS prior_session_id,
                       t.metrics_json, t.coverage_json, t.observed_models, t.requested_model,
                       t.final_status, t.backend, t.projection_version
                FROM recent turn

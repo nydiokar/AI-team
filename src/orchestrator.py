@@ -1266,6 +1266,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                 marker()
         return marked
 
+    async def _store_pending_session_changes(self) -> None:
+        """Store what the database refused earlier. A failure must not stop the caller:
+        the start and the stale-busy repair matter more, and the next pass tries again."""
+        try:
+            await asyncio.to_thread(self.session_store.reconcile_pending)
+        except Exception as e:
+            logger.error("event=session_reconcile_failed err=%s", e, exc_info=True)
+
     async def _recover_stale_busy_sessions(self) -> None:
         """Recover BUSY sessions after a gateway restart.
 
@@ -1278,7 +1286,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         stale BUSY sessions as ERROR.
         """
         # Changes the database refused before the restart. Decide on the full record.
-        await asyncio.to_thread(self.session_store.reconcile_pending)
+        await self._store_pending_session_changes()
         host = socket.gethostname()
         active_task_ids = set(self.active_tasks.keys())
         self._mark_local_claude_driver_sessions_lost_after_restart(host)
@@ -2144,7 +2152,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         Gates (unchanged semantics): a closed Case kills its messages; a
         blocked / quota- / transient-paused Case waits; the round cap escalates
-        once; a dead recipient follows its recorded lineage (D4), or — when it is
+        once; a dead recipient follows its recorded replacement (D4), or — when it is
         the Case's bound Manager seat — goes through crash-respawn (A55), else
         its messages die (``recipient_gone``) with an alert; an operator-stopped
         recipient waits; at most ONE wake per (recipient, Case) is in flight.
@@ -2655,14 +2663,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             return
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
-        await self._do_respawn_manager_for_case(
-            db,
-            case_id,
-            int(generation),
-            payload.get("dead_session_id"),
-        )
+        try:
+            await self._do_respawn_manager_for_case(
+                db,
+                case_id,
+                int(generation),
+                payload.get("dead_session_id"),
+            )
+        except BackingStoreError as e:
+            # The decision is stored: the next tick finds it approved and respawns.
+            logger.warning("event=approved_respawn_deferred case=%s err=%s", case_id, e)
 
     def _find_case_generation_approval(
         self,
@@ -4442,9 +4455,11 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         An operator-stopped (held) Manager is never replaced. Returns True iff
         a respawn is owned (done / in progress); False when not viable (the
-        caller escalates the strand; the next tick re-runs and converges)."""
+        caller escalates the strand; the next tick re-runs and converges).
+        Raises ``BackingStoreError`` when the DB could not store it: that says
+        nothing about viability, so the caller must keep the Case's messages."""
         from src.control.db import RESPAWN_ACTION, respawn_task_id
-        from src.control.turn_queue import TurnQueueError
+        from src.control.turn_queue import BackingStoreError, TurnQueueError
         from src.core.interfaces import SessionOrigin
 
         if _operator_stop_held(db, dead_session_id):
@@ -4482,6 +4497,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     bind_chat=False,
                     session_id=new_sid,
                 )
+                if getattr(result, "reason", "") == "session_store_unavailable":
+                    raise BackingStoreError("replacement session not stored", session_id=new_sid)
                 if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
                     logger.warning(
                         "event=managed_respawn_create_failed case=%s reason=%s",
@@ -4513,6 +4530,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     case_id=case_id,
                     coalesce_key=f"respawn:{case_id}:{int(generation)}",
                 )
+            except BackingStoreError:
+                raise
             except (TurnQueueError, HarnessAdmissionBlocked) as e:
                 logger.warning("event=managed_respawn_refused case=%s err=%s", case_id, e)
                 return False
@@ -4533,6 +4552,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     actor="respawn:manager_rebound",
                 )
             )
+        except (BackingStoreError, sqlite3.OperationalError) as e:
+            raise BackingStoreError(f"respawn not stored: {e}", case_id=case_id) from e
         except Exception as e:  # noqa: BLE001 — every step converges on re-run
             logger.warning("event=managed_respawn_failed case=%s err=%s", case_id, e)
             return False
@@ -5072,9 +5093,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         logger.info("event=stale_busy_reconciler_started interval=%ds", interval_sec)
         try:
             while self.running:
+                # Before the scan: it must see what the database missed.
+                await self._store_pending_session_changes()
                 try:
-                    # Before the scan: it must see what the database missed.
-                    await asyncio.to_thread(self.session_store.reconcile_pending)
                     await self._reconcile_stale_busy_sessions_once()
                 except Exception as e:
                     logger.debug("event=stale_busy_reconcile_failed err=%s", e)

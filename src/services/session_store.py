@@ -6,6 +6,7 @@ Layout:
   state/telegram/active_bindings.json    — chat_id (str) -> session_id
 
   state/sessions/pending/<session_id>.json — changes the DB has not accepted yet
+  state/sessions/pending/unreadable/      — such records that make no sense, for an operator
 
 With the mesh DB configured (MESH_SHADOW_WRITE=true, the default) the DB row is the
 record and the JSON file is a recovery copy, written after the commit. Without it
@@ -15,7 +16,8 @@ No writer replaces a whole record. ``mutate`` is for commands: it reads, checks 
 changes the record in one transaction, and raises when that fails. ``save`` is for turn
 paths that must keep going: it writes only what the caller changed since it read the
 session, and keeps a change the DB refused in ``pending``. Reads show pending changes,
-and the next save of that session or ``reconcile_pending`` stores them.
+and the next save of that session or ``reconcile_pending`` stores them, unless the row
+got a newer value in the meantime.
 """
 
 import copy
@@ -48,21 +50,40 @@ _BINDINGS_FILE = _PROJECT_ROOT / "state" / "telegram" / "active_bindings.json"
 
 
 # Guards read-modify-write of the files above. The gateway has two stores (orchestrator
-# and Telegram) over the same directory, so the lock belongs to the module.
-_FILES_LOCK = threading.Lock()
+# and Telegram) over the same directory, so the lock belongs to the module. Reentrant:
+# a pending record that makes no sense is moved aside from inside a locked update.
+_FILES_LOCK = threading.RLock()
 
 _TASK_HISTORY_MAX = 20
 
 _READ_ERRORS = (BackingStoreError, sqlite3.Error, OSError)
-_BAD_RECORD = (AttributeError, KeyError, TypeError, ValueError)
+_BAD_RECORD = (AttributeError, KeyError, OverflowError, TypeError, ValueError)
+_STORE_ERRORS = (*_READ_ERRORS, *_BAD_RECORD)
 
 _APPENDED = frozenset({"task_history", "previous_backend_session_ids"})
 
+# Written directly in the DB too (turn completion, driver loss, stop, close), with values
+# that come back. "Still the value I changed" does not prove that nobody wrote them since.
+_REWRITTEN = frozenset(
+    {
+        "status",
+        "driver_type",
+        "driver_status",
+        "cache_health",
+        "cache_unhealthy_count",
+        "last_summary",
+        "last_result_summary",
+        "last_files_modified",
+        "last_artifact_path",
+    }
+)
+
 
 class FieldChange(BaseModel):
-    """One column a writer changed, and the value it changed it from."""
+    """One column a writer changed, when, and the value it changed it from."""
 
     value: str | int | None
+    at: str
     base: str | int | None = None
     known_base: bool = True
 
@@ -85,10 +106,14 @@ class SessionEditRefused(Exception):
         self.session = session
 
 
+def _normalized(row: dict[str, Any]) -> dict[str, Any]:
+    return session_columns(SimpleNamespace(**session_values(row)))
+
+
 def _columns_of(row: dict[str, Any]) -> dict[str, Any]:
     """The columns of a stored record in comparable form, limited to those it has."""
     try:
-        columns = session_columns(SimpleNamespace(**session_values(row)))
+        columns = _normalized(row)
     except _BAD_RECORD:
         return dict(row)  # unreadable, e.g. an unknown status: compare it as it is
     return {name: value for name, value in columns.items() if name in row}
@@ -99,8 +124,9 @@ def _changes_of(session: Session) -> dict[str, FieldChange]:
     from the store has no base, so all of it counts as changed."""
     columns = session_columns(session)
     base = _columns_of(session.loaded_row) if session.loaded_row is not None else {}
+    at = now_iso()
     return {
-        name: FieldChange(value=value, base=base.get(name), known_base=name in base)
+        name: FieldChange(value=value, at=at, base=base.get(name), known_base=name in base)
         for name, value in columns.items()
         if name not in SESSION_INSERT_ONLY and (name not in base or base[name] != value)
     }
@@ -118,17 +144,45 @@ def _append_new(current: str, change: FieldChange) -> str:
     return json.dumps(merged)
 
 
+def _parse_pending(body: bytes) -> dict[str, FieldChange]:
+    """Read a pending record. Raises one of ``_BAD_RECORD`` unless every value is one that
+    ``save`` could have written, so that a damaged record fails here and nowhere else."""
+    record = {name: FieldChange(**change) for name, change in json.loads(body).items()}
+    if not record:
+        raise ValueError("empty record")
+    blank = dict.fromkeys(("session_id", "backend", "repo_path", "created_at", "updated_at"), "")
+    default = _normalized({**blank, "status": "idle"})
+    values = {name: change.value for name, change in record.items()}
+    bases = {n: c.base for n, c in record.items() if n in _APPENDED and c.known_base}
+    for columns in (values, bases):
+        normal = _normalized({**default, **columns})
+        for name, value in columns.items():
+            if (
+                name not in default
+                or name in SESSION_INSERT_ONLY
+                or normal[name] != value
+                or (value is None and default[name] is not None)
+            ):
+                raise ValueError(f"unusable value for {name}")
+    return record
+
+
 def _merge(
-    current: dict[str, Any], changes: dict[str, FieldChange]
+    current: dict[str, Any], changes: dict[str, FieldChange], *, replay: bool = False
 ) -> tuple[dict[str, Any], list[str]]:
     """Columns to write so that ``changes`` hold on top of ``current``, and the columns
-    left alone because ``current`` already has another writer's newer value."""
+    left alone because ``current`` already has another writer's newer value.
+
+    ``replay``: the changes were made earlier. A ``_REWRITTEN`` field then also stays as
+    it is when the row was written after the change."""
     updates: dict[str, Any] = {}
     kept: list[str] = []
     for name, change in changes.items():
         if name not in current or current[name] == change.value:
             continue
-        if not change.known_base or current[name] == change.base:
+        if replay and name in _REWRITTEN and str(current.get("updated_at") or "") > change.at:
+            kept.append(name)
+        elif not change.known_base or current[name] == change.base:
             updates[name] = change.value
         elif name in _APPENDED:
             merged = _append_new(current[name], change)
@@ -243,7 +297,14 @@ class SessionStore:
         discards something because a session is missing or finished must pass
         ``strict=True``: any failed read then raises ``BackingStoreError``.
         """
-        pending = self._read_pending(session_id)
+        try:
+            pending = self._read_pending(session_id)
+        except OSError as e:
+            if strict:
+                raise BackingStoreError(
+                    f"pending changes unreadable: {e}", session_id=session_id
+                ) from e
+            pending = {}
         try:
             db = self._database()
             row = db.get_session(session_id) if db is not None else None
@@ -291,11 +352,14 @@ class SessionStore:
         when there is none. Raises ``BackingStoreError`` when it could not be stored;
         nothing is then written or kept for later.
         """
-        pending = self._read_pending(session_id)
+        pending: dict[str, FieldChange] = {}
 
         def change(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            nonlocal pending
             if row is None:
                 return None
+            # Read under the write lock: a save refused while this waited belongs here.
+            pending = self._pending_or_empty(session_id)
             session = self._from_row(row, pending)
             edit(session)
             if touch:
@@ -339,14 +403,16 @@ class SessionStore:
         session_id = session.session_id
         columns = session_columns(session)
         changes = _changes_of(session)
-        pending = self._read_pending(session_id)
+        pending: dict[str, FieldChange] = {}
         kept: list[str] = []
 
         def change(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            nonlocal pending
             if row is None:
                 return columns
+            pending = self._pending_or_empty(session_id)
             current = _columns_of(row)
-            replayed, _ = _merge(current, pending)
+            replayed, _ = _merge(current, pending, replay=True)
             updates, newer = _merge({**current, **replayed}, changes)
             kept[:] = newer
             return {**replayed, **updates}
@@ -355,8 +421,8 @@ class SessionStore:
         try:
             self._commit(session_id, change)
             self._settle_pending(session_id, pending)
-        except (BackingStoreError, sqlite3.Error, OSError, ValueError) as e:
-            state = self._keep_pending(session_id, changes)
+        except _STORE_ERRORS as e:
+            state = self._keep_pending(session_id, changes, session.loaded_row)
             logger.warning(
                 "event=session_save_degraded session_id=%s state=%s fields=%s err=%s",
                 session_id,
@@ -380,36 +446,49 @@ class SessionStore:
         return SaveOutcome(state=state, kept=kept)
 
     def reconcile_pending(self, limit: int = 100) -> int:
-        """Store pending changes. Returns how many sessions were settled.
+        """Store pending changes, for at most ``limit`` sessions. Returns how many.
 
-        A field changed by someone else since then keeps the newer value. Stops at the
-        first failure: the remaining records would wait for the same outage.
+        A field changed by someone else since then keeps the newer value. A record that
+        cannot be stored is skipped and takes no part of the limit. A database outage
+        ends the pass: the remaining records would wait for it one by one.
         """
         settled = 0
-        for session_id in self._pending_ids()[:limit]:
-            pending = self._read_pending(session_id)
-            if not pending:
-                continue
-
-            def change(
-                row: dict[str, Any] | None, pending: dict[str, FieldChange] = pending
-            ) -> dict[str, Any] | None:
-                return _merge(_columns_of(row), pending)[0] if row is not None else None
-
-            try:
-                row, _ = self._commit(session_id, change)
-                self._settle_pending(session_id, pending)
-            except (BackingStoreError, sqlite3.Error, OSError) as e:
-                logger.warning("event=session_reconcile_stopped id=%s err=%s", session_id, e)
+        for session_id in self._pending_ids():
+            if settled >= limit:
                 break
-            settled += 1
-            logger.info(
-                "event=session_reconciled id=%s fields=%s found=%s",
-                session_id,
-                ",".join(pending),
-                row is not None,
-            )
+            try:
+                settled += self._reconcile_one(session_id)
+            except _STORE_ERRORS as e:
+                # Refused data is about this row; every other DB error is an outage.
+                outage = isinstance(e, (BackingStoreError, sqlite3.Error)) and not isinstance(
+                    e.__cause__ or e, (sqlite3.IntegrityError, sqlite3.DataError)
+                )
+                logger.warning(
+                    "event=session_reconcile_%s id=%s err=%s",
+                    "stopped" if outage else "skipped",
+                    session_id,
+                    e,
+                )
+                if outage:
+                    break
         return settled
+
+    def _reconcile_one(self, session_id: str) -> bool:
+        pending = self._read_pending(session_id)
+        if not pending:
+            return False
+        row, _ = self._commit(
+            session_id,
+            lambda row: _merge(_columns_of(row), pending, replay=True)[0] if row else None,
+        )
+        self._settle_pending(session_id, pending)
+        logger.info(
+            "event=session_reconciled id=%s fields=%s found=%s",
+            session_id,
+            ",".join(pending),
+            row is not None,
+        )
+        return True
 
     def _emit_status_change(self, session: Session) -> None:
         """Push a `session_status_changed` SSE event when (and only when) the
@@ -713,33 +792,64 @@ class SessionStore:
 
     def _pending_for(self, row: dict[str, Any], waiting: set[str]) -> dict[str, FieldChange]:
         session_id = str(row.get("session_id") or "")
-        return self._read_pending(session_id) if session_id in waiting else {}
+        return self._pending_or_empty(session_id) if session_id in waiting else {}
+
+    def _pending_or_empty(self, session_id: str) -> dict[str, FieldChange]:
+        try:
+            return self._read_pending(session_id)
+        except OSError:
+            return {}  # logged; the record stays for a later pass
 
     def _read_pending(self, session_id: str) -> dict[str, FieldChange]:
+        """The pending changes of a session. A record that makes no sense is moved aside.
+        Raises ``OSError`` when the record cannot be read or moved."""
         path = self._pending_path(session_id)
         try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-            return {name: FieldChange(**change) for name, change in stored.items()}
+            body = path.read_bytes()
+            try:
+                return _parse_pending(body)
+            except _BAD_RECORD as e:
+                reason = repr(e)
+            with _FILES_LOCK:
+                if path.read_bytes() != body:
+                    return self._read_pending(session_id)
+                aside = path.parent / "unreadable" / f"{session_id}.{uuid.uuid4().hex[:8]}.json"
+                aside.parent.mkdir(exist_ok=True)
+                path.replace(aside)
         except FileNotFoundError:
             return {}
-        except (OSError, *_BAD_RECORD) as e:
+        except OSError as e:
             logger.error("event=session_pending_unreadable id=%s err=%s", session_id, e)
-            return {}
+            raise
+        logger.error(
+            "event=session_pending_quarantined id=%s file=%s err=%s", session_id, aside, reason
+        )
+        from src.core.observability import emit_event
+
+        emit_event("session_pending_quarantined", session_id=session_id, file=str(aside))
+        return {}
 
     def _keep_pending(
-        self, session_id: str, changes: dict[str, FieldChange]
+        self,
+        session_id: str,
+        changes: dict[str, FieldChange],
+        loaded_row: dict[str, Any] | None,
     ) -> Literal["pending", "failed"]:
         """Add ``changes`` to the pending record. Each field keeps the base of its first
-        pending change: that is the value the DB still has."""
+        pending change: that is the value the DB still has. The exception is a writer who
+        read a row that was already newer than that change."""
+        seen = str((loaded_row or {}).get("updated_at") or "")
         try:
             with _FILES_LOCK:
                 record = self._read_pending(session_id)
                 updates, _ = _merge({name: c.value for name, c in record.items()}, changes)
                 for name, change in changes.items():
-                    if name not in record:
+                    held = record.get(name)
+                    if held is None or (name in _REWRITTEN and seen > held.at):
                         record[name] = change
-                    elif name in updates:
-                        record[name] = record[name].model_copy(update={"value": updates[name]})
+                    elif name in updates or held.value == change.value:
+                        value = updates.get(name, held.value)
+                        record[name] = held.model_copy(update={"value": value, "at": change.at})
                 self._write_pending(session_id, record)
             return "pending"
         except OSError as e:
@@ -774,7 +884,9 @@ class SessionStore:
         _write_file(path, text, sync=True)
 
     def _overlay(self, row: dict[str, Any], pending: dict[str, FieldChange]) -> dict[str, Any]:
-        return {**row, **_merge(_columns_of(row), pending)[0]} if pending else row
+        if not pending:
+            return row
+        return {**row, **_merge(_columns_of(row), pending, replay=True)[0]}
 
     def _from_row(
         self, row: dict[str, Any], pending: dict[str, FieldChange] | None = None

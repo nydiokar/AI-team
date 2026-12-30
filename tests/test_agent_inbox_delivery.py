@@ -258,32 +258,131 @@ def test_M02_busy_recipient_gets_one_wake_queued_behind_the_operator_turn(tmp_pa
     assert _msg_states(db) == {"task_w1": "acked"}
 
 
-def test_M03_dead_recipient_follows_recorded_lineage_to_its_successor(tmp_path, monkeypatch):
+def _drive_managers(db, o, rounds=8):
+    """``_drive``, and the respawn turns run too: a wake waits behind them."""
+    for _ in range(rounds):
+        _tick(o)
+        _pass(db, o)
+        for turn in _rows(
+            db,
+            "SELECT id FROM mesh_tasks WHERE queue_protocol = 1 AND status = 'pending' "
+            "AND turn_kind IN ('continuation', 'respawn')",
+        ):
+            _complete(db, turn["id"])
+
+
+def _continue(o, sid):
+    """A user fork, made the way every surface makes one."""
+    result = o.session_service.create_session(
+        backend="claude",
+        repo_path="/tmp/repo",
+        node_id="worker-a",
+        bind_chat=False,
+        continued_from=sid,
+    )
+    assert result.ok
+    assert o.session_store.get(result.session.session_id).continued_from == sid
+    return result.session.session_id
+
+
+def _end(db, sid, how):
+    status, driver = {"closed": ("closed", "live"), "lost": ("error", "lost")}[how]
+    with db._write() as conn:
+        conn.execute(
+            "UPDATE sessions SET status = ?, driver_status = ? WHERE session_id = ?",
+            (status, driver, sid),
+        )
+
+
+@pytest.mark.parametrize("dead", ["closed", "lost"])
+@pytest.mark.parametrize("fork", [None, "open", "closed"])
+def test_M03_dead_manager_is_respawned_whether_or_not_it_was_forked(
+    tmp_path, monkeypatch, dead, fork
+):
+    """#435: a fork continues a conversation, it does not take over the Manager's work.
+    The respawn takes over, also for messages that belong to no Case."""
+    from tests.inbox_seed import seed_finished_child
+
     db, o = _env(tmp_path, monkeypatch)
     cid = _case(db)
     seed_finished_child(db, cid, "task_w1", requester="sess-1")
-    # sess-1 dies; it was continued as sess-2 (recorded lineage).
-    _close(o, "sess-1")
-    db.upsert_session(
-        Session(
-            session_id="sess-2",
-            backend="claude",
-            repo_path="/tmp/repo",
-            status=SS.AWAITING_INPUT,
-            created_at=NOW,
-            updated_at=NOW,
-            machine_id="worker-a",
-            continued_from="sess-1",
-        )
-    )
-    db.enroll_session("sess-2")
-    ran = _drive(db, o)
-    assert _admitted(db) == 1 and len(ran) == 1
-    (wake,) = _wakes(db)
-    assert wake["session_id"] == "sess-2"
-    assert _rows(db, "SELECT recipient_session_id, state FROM agent_inbox") == [
-        {"recipient_session_id": "sess-2", "state": "acked"}
+    seed_finished_child(db, None, "task_solo", requester="sess-1")
+    forked = _continue(o, "sess-1") if fork else None
+    if fork == "closed":
+        _close(o, forked)
+    _end(db, "sess-1", dead)
+
+    _drive_managers(db, o)
+
+    replacement = db.case_manager_session_id(cid)
+    assert replacement not in ("sess-1", forked)
+    assert db.get_session(replacement)["continued_from"] == "sess-1"
+    assert _rows(
+        db, "SELECT about_task_id, recipient_session_id, state FROM agent_inbox ORDER BY 1"
+    ) == [
+        {"about_task_id": t, "recipient_session_id": replacement, "state": "acked"}
+        for t in ("task_solo", "task_w1")
     ]
+    assert {w["session_id"] for w in _wakes(db)} == {replacement}
+
+
+def test_M03_messages_follow_several_respawns_past_forks(tmp_path, monkeypatch):
+    from tests.inbox_seed import seed_finished_child
+
+    db, o = _env(tmp_path, monkeypatch)
+    cid = _case(db)
+    managers = ["sess-1"]
+    for round_ in range(3):
+        _continue(o, managers[-1])
+        seed_finished_child(db, cid, f"task_{round_}", requester=managers[-1])
+        _end(db, managers[-1], "closed")
+        _drive_managers(db, o)
+        managers.append(db.case_manager_session_id(cid))
+        _continue(o, managers[-2])  # newer than the replacement
+    assert len(set(managers)) == 4
+    # A late message for the first Manager reaches the one that holds the seat now.
+    seed_finished_child(db, None, "task_late", requester="sess-1")
+    _drive_managers(db, o)
+    (late,) = _rows(db, "SELECT * FROM agent_inbox WHERE about_task_id = 'task_late'")
+    assert (late["recipient_session_id"], late["state"]) == (managers[-1], "acked")
+    assert db.inbox_successor("sess-1") == managers[-1]
+    assert db.inbox_successor(managers[-1]) is None
+
+
+@pytest.mark.parametrize("step", ["session", "link"])
+@pytest.mark.parametrize("approval", ["0", "1"])
+def test_respawn_that_could_not_be_stored_keeps_the_messages(tmp_path, monkeypatch, step, approval):
+    """#435: a database failure during the respawn says nothing about the Case. The
+    messages wait, and the next tick finishes the respawn."""
+    from tests.inbox_seed import seed_finished_child
+
+    db, o = _env(tmp_path, monkeypatch)
+    cid = _case(db)
+    seed_finished_child(db, cid, "task_w1", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    if approval == "1":
+        monkeypatch.setenv("CASE_RESPAWN_REQUIRES_APPROVAL", "1")
+        o.approval_service = None
+        _tick(o)
+        (request,) = db.list_approvals(status="pending")
+    table = {"session": "sessions", "link": "flow_links"}[step]
+    with db._write() as conn:
+        conn.execute(
+            f"CREATE TRIGGER outage BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    if approval == "1":
+        assert asyncio.run(o.approval_service.resolve(request["id"], "approved")).ok
+    _tick(o)
+    assert _msg_states(db) == {"task_w1": "pending"}
+    assert db.case_manager_session_id(cid) == "sess-1"
+
+    with db._write() as conn:
+        conn.execute("DROP TRIGGER outage")
+    _drive_managers(db, o)
+    replacement = db.case_manager_session_id(cid)
+    assert replacement != "sess-1"
+    assert _msg_states(db) == {"task_w1": "acked"}
+    assert len(_rows(db, "SELECT 1 FROM sessions WHERE continued_from = 'sess-1'")) == 1
 
 
 def test_M03b_dead_recipient_without_successor_dies_with_one_alert(tmp_path, monkeypatch):
