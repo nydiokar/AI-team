@@ -320,6 +320,21 @@ _WRITE_BEGIN_MAX_ATTEMPTS = 4
 _WRITE_BEGIN_BACKOFF_SEC = 0.1
 _BUSY_TIMEOUT_MS = 15000
 
+# Reaper reads (``MeshDB._stale_claim_page``). One pass examines at most
+# ``_REAPER_SCAN_BATCH`` claims and loads at most one node report per claim, each
+# no larger than ``_REAPER_LIVE_STATE_MAX_BYTES``.
+_REAPER_SCAN_BATCH = 25
+_REAPER_LIVE_STATE_MAX_BYTES = 256 * 1024
+# Scan order. New claims are stamped with the current time, so they always sort
+# last. Rows from the old writer that did not pad its timestamps would sort after
+# every new claim; they go first instead.
+_REAPER_CLAIM_ORDER = (
+    "CASE WHEN t.claimed_at GLOB "
+    "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]?[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*' "
+    "THEN t.claimed_at ELSE '' END"
+)
+_REAPER_LAP_START = ("", "")
+
 # A65 cost read-model. Usage sources that record ``input_token_semantics =
 # 'includes_cache'`` — ``input_tokens`` ALREADY CONTAINS the cached-input portion
 # (codex ``last_token_usage`` / codex ``turn.completed`` aggregates), so the cost
@@ -1712,6 +1727,8 @@ class MeshDB:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.Lock()
         self._local = threading.local()  # per-thread connection cache
+        # Reaper scan name → (last examined key, newest claim time of this lap).
+        self._reaper_laps: dict[str, tuple[tuple[str, str], str]] = {}
         self._init_schema()
         # [A82 Stage 4a rework] Process-level "any session enrolled" presence so
         # the legacy path does no enrollment-marker read while none exists.
@@ -2937,7 +2954,7 @@ class MeshDB:
     @classmethod
     def _stale_online_claim_reason(
         cls,
-        row: sqlite3.Row,
+        row: sqlite3.Row | dict[str, Any],
         now: datetime,
         live_state_max_age_sec: int,
         active_task_max_runtime_sec: int,
@@ -2991,7 +3008,7 @@ class MeshDB:
     @classmethod
     def _claim_staleness_reason(
         cls,
-        r: sqlite3.Row,
+        r: sqlite3.Row | dict[str, Any],
         now: datetime,
         lease_sec: int,
         live_state_max_age_sec: int,
@@ -3031,14 +3048,134 @@ class MeshDB:
             )
         return None
 
+    def _stale_claim_page(
+        self,
+        scan: str,
+        candidates_sql: str,
+        params: tuple[Any, ...],
+        *,
+        lease_sec: int,
+        live_state_max_age_sec: int,
+        active_task_max_runtime_sec: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Examine the next ``limit`` candidates of ``scan`` and return the stale ones.
+
+        The staleness predicate runs in Python, so ``LIMIT`` bounds the rows it
+        examines, not the rows it accepts. Each pass therefore continues after the
+        last examined claim, in ``(claimed_at, id)`` order, and wraps at the end.
+        A lap ignores claims made after it began, so arrivals cannot prolong it.
+
+        Bound: N candidates are all examined within ``ceil(N/limit)`` passes of a
+        process start, and within ``2 * ceil(N/limit)`` passes of any other moment
+        (finish the current lap, then one more), whatever arrives meanwhile.
+        A pass runs at most four SELECTs and returns no payload or result column.
+        SQLite still visits the index entries of all live claims to order them.
+
+        The place is held in memory. A new process starts after a random candidate,
+        so one that keeps restarting does not re-examine the same prefix each time.
+        A failed pass raises and keeps its place.
+        """
+        size = max(1, int(limit))
+        columns = (
+            "t.id, t.session_id, t.flow_run_id, t.claimed_by, t.claimed_at, t.claimer_incarnation"
+        )
+
+        def page(after: tuple[str, str], ceiling: str, count: int, *bounds: str) -> list[Any]:
+            through = f"AND ({_REAPER_CLAIM_ORDER}, t.id) <= (?, ?) " if bounds else ""
+            return conn.execute(
+                f"SELECT {columns}, {_REAPER_CLAIM_ORDER} AS claim_order {candidates_sql} "
+                f"AND ({_REAPER_CLAIM_ORDER}, t.id) > (?, ?) AND {_REAPER_CLAIM_ORDER} <= ? "
+                f"{through}ORDER BY claim_order, t.id LIMIT ?",
+                (*params, *after, ceiling, *bounds, count),
+            ).fetchall()
+
+        with self.read_snapshot():
+            conn = self._conn()
+            now_text = _now()
+            lap = self._reaper_laps.get(scan)
+            if lap is None:
+                start = conn.execute(
+                    f"SELECT {_REAPER_CLAIM_ORDER}, t.id {candidates_sql} ORDER BY random() LIMIT 1",
+                    params,
+                ).fetchone()
+                lap = ((start[0], start[1]) if start else _REAPER_LAP_START, now_text)
+            after, ceiling = lap
+            if after == _REAPER_LAP_START:
+                ceiling = now_text
+            rows = page(after, ceiling, size)
+            if len(rows) < size and after != _REAPER_LAP_START:
+                # End of the lap: fill the page from the start of the next one, up to
+                # where this pass began.
+                ceiling = now_text
+                rows += page(_REAPER_LAP_START, ceiling, size - len(rows), *after)
+            node_ids = sorted({str(r["claimed_by"]) for r in rows if r["claimed_by"] is not None})
+            nodes = {
+                n["node_id"]: n
+                for n in conn.execute(
+                    "SELECT node_id, status, incarnation_id, live_state_updated_at, "
+                    "CASE WHEN length(CAST(live_state AS BLOB)) <= ? THEN live_state END AS live_state, "
+                    "length(CAST(live_state AS BLOB)) AS live_state_bytes "
+                    f"FROM nodes WHERE node_id IN ({','.join('?' * len(node_ids))})",
+                    (_REAPER_LIVE_STATE_MAX_BYTES, *node_ids),
+                ).fetchall()
+            }
+        position = (
+            (rows[-1]["claim_order"], rows[-1]["id"]) if len(rows) == size else _REAPER_LAP_START
+        )
+        self._reaper_laps[scan] = (position, ceiling)
+
+        for node in nodes.values():
+            if (node["live_state_bytes"] or 0) > _REAPER_LIVE_STATE_MAX_BYTES:
+                # Without its report an online node's claims count as live.
+                logger.warning(
+                    "event=reaper_live_state_oversized scan=%s node_id=%s bytes=%d",
+                    scan,
+                    node["node_id"],
+                    node["live_state_bytes"],
+                )
+        # The legacy parser returns naive UTC for subtraction.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stale: list[dict[str, Any]] = []
+        for row in rows:
+            claim = dict(row)
+            del claim["claim_order"]
+            node = nodes.get(claim["claimed_by"])
+            try:
+                reason = self._claim_staleness_reason(
+                    {
+                        **claim,
+                        "node_status": node["status"] if node else None,
+                        "node_incarnation_id": node["incarnation_id"] if node else None,
+                        "live_state": node["live_state"] if node else None,
+                        "live_state_updated_at": node["live_state_updated_at"] if node else None,
+                    },
+                    now,
+                    lease_sec,
+                    live_state_max_age_sec,
+                    active_task_max_runtime_sec,
+                )
+            except (TypeError, ValueError, OverflowError) as e:
+                # One malformed node report must not block the other candidates.
+                logger.warning(
+                    "event=reaper_claim_unreadable scan=%s task_id=%s err=%s", scan, claim["id"], e
+                )
+                continue
+            if reason:
+                stale.append({**claim, "_stale_reason": reason})
+        return stale
+
     def list_stale_claims(
         self,
         lease_sec: int = 300,
         *,
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
+        limit: int = _REAPER_SCAN_BATCH,
     ) -> list[dict[str, Any]]:
-        """Return claimed tasks whose claim has expired.
+        """Return claimed tasks whose claim has expired, from the next bounded page
+        of candidates (see :meth:`_stale_claim_page`). Raises ``BackingStoreError``
+        when the scan fails; an empty list always means "nothing stale in this page".
 
         A claim is stale when:
         - `claimed_at` is older than `lease_sec` seconds ago, AND one of:
@@ -3059,45 +3196,18 @@ class MeshDB:
         becomes offline → was stuck forever before this fix.
         """
         try:
-            # Open a fresh connection for stale-claim queries to avoid potential
-            # stale cache issues when SQLite connections are reused across tests.
-            import sqlite3 as _sqlite3
-
-            conn = _sqlite3.connect(str(self._path))
-            conn.row_factory = _sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT t.*, n.status AS node_status, n.incarnation_id AS node_incarnation_id,
-                       n.live_state, n.live_state_updated_at
-                FROM mesh_tasks t
-                LEFT JOIN nodes n ON t.claimed_by = n.node_id
-                WHERE t.status = 'claimed'
-                  AND t.claimed_at IS NOT NULL
-                  AND COALESCE(t.queue_protocol, 0) = 0
-                  AND t.action <> 'quota_operation'
-                """,
-            ).fetchall()
-            conn.close()
-            # The legacy parser returns naive UTC for subtraction.
-            now = datetime.now(UTC).replace(tzinfo=None)
-            result = []
-            for r in rows:
-                reason = self._claim_staleness_reason(
-                    r,
-                    now,
-                    lease_sec,
-                    live_state_max_age_sec,
-                    active_task_max_runtime_sec,
-                )
-                if reason:
-                    d = dict(r)
-                    d.pop("node_status", None)
-                    d["_stale_reason"] = reason
-                    result.append(d)
-            return result
-        except Exception as e:
-            logger.warning("event=db_list_stale_claims_failed err=%s", e)
-            return []
+            return self._stale_claim_page(
+                "claims",
+                "FROM mesh_tasks t WHERE t.status = 'claimed' AND t.claimed_at IS NOT NULL "
+                "AND COALESCE(t.queue_protocol, 0) = 0 AND t.action <> 'quota_operation'",
+                (),
+                lease_sec=lease_sec,
+                live_state_max_age_sec=live_state_max_age_sec,
+                active_task_max_runtime_sec=active_task_max_runtime_sec,
+                limit=limit,
+            )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("list_stale_claims", e) from e
 
     def list_stale_managed_children(
         self,
@@ -3105,7 +3215,7 @@ class MeshDB:
         *,
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
-        limit: int = 25,
+        limit: int = _REAPER_SCAN_BATCH,
     ) -> list[dict[str, Any]]:
         """[A84 TASK 6 — lost-carrier reaper] The protocol-1 analog of
         :func:`list_stale_claims`: managed Case worker children of an **open,
@@ -3119,27 +3229,20 @@ class MeshDB:
         Started OpenCode attempts enter recovery with their session slot held.
         Missing carrier telemetry is not a native stop observation.
 
-        Bounded by ``limit`` (§7 request-size: the coalesce fan-in and the per-tick
-        synthesis batch are capped; the count of concurrently-claimed managed
-        children is already small, bounded by live workers). Scopes to
+        Bounded by ``limit`` candidates per pass, which continues where the last one
+        stopped (see :meth:`_stale_claim_page`). A failed scan raises
+        ``BackingStoreError``; it is never an empty result. Scopes to
         [A104] REQUESTED children (``sender_session_id`` set — someone's inbox is
         waiting on them) of a non-terminal Case; closed Cases are never touched. Returns ``{id, flow_run_id,
         _stale_reason}`` dicts (ids + reason only — no large result bodies loaded).
         """
+        placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
         try:
-            import sqlite3 as _sqlite3
-
-            placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
-            conn = _sqlite3.connect(str(self._path))
-            conn.row_factory = _sqlite3.Row
-            rows = conn.execute(
+            stale = self._stale_claim_page(
+                "managed_children",
                 f"""
-                SELECT t.id, t.flow_run_id, t.session_id, t.claimed_at, t.claimer_incarnation,
-                       n.status AS node_status, n.incarnation_id AS node_incarnation_id,
-                       n.live_state, n.live_state_updated_at
                 FROM mesh_tasks t
                 LEFT JOIN flow_runs f ON f.flow_run_id = t.flow_run_id
-                LEFT JOIN nodes n ON t.claimed_by = n.node_id
                 WHERE t.queue_protocol = 1
                   AND t.status IN ('claimed', 'running', 'recovery_required')
                   AND t.claimed_at IS NOT NULL
@@ -3151,36 +3254,19 @@ class MeshDB:
                       AND COALESCE(f.status, '') NOT IN ({placeholders})
                     )
                   )
-                ORDER BY t.claimed_at ASC
-                LIMIT ?
                 """,
-                (*self._CLOSED_STATUSES, int(limit)),
-            ).fetchall()
-            conn.close()
-            # The legacy parser returns naive UTC for subtraction.
-            now = datetime.now(UTC).replace(tzinfo=None)
-            result: list[dict[str, Any]] = []
-            for r in rows:
-                reason = self._claim_staleness_reason(
-                    r,
-                    now,
-                    lease_sec,
-                    live_state_max_age_sec,
-                    active_task_max_runtime_sec,
-                )
-                if reason:
-                    result.append(
-                        {
-                            "id": r["id"],
-                            "flow_run_id": r["flow_run_id"],
-                            "session_id": r["session_id"],
-                            "_stale_reason": reason,
-                        }
-                    )
-            return result
-        except Exception as e:
-            logger.warning("event=db_list_stale_managed_children_failed err=%s", e)
-            return []
+                tuple(self._CLOSED_STATUSES),
+                lease_sec=lease_sec,
+                live_state_max_age_sec=live_state_max_age_sec,
+                active_task_max_runtime_sec=active_task_max_runtime_sec,
+                limit=limit,
+            )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("list_stale_managed_children", e) from e
+        return [
+            {key: row[key] for key in ("id", "flow_run_id", "session_id", "_stale_reason")}
+            for row in stale
+        ]
 
     def synthesize_managed_terminal(
         self,

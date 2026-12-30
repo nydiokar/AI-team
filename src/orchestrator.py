@@ -2512,24 +2512,21 @@ class TaskOrchestrator(ITaskOrchestrator):
         still wakes its Case Manager exactly once instead of stranding it forever.
 
         [A104] Scoped to REQUESTED children (an agent's inbox waits on them), any
-        Case mode — no flag. Bounded: one
-        index-light ``LIMIT``-capped scan per tick, each synthesis idempotent and
+        Case mode — no flag. Bounded: one page of
+        candidates per tick, each synthesis idempotent and
         fenced against a late real result (PK + terminal-status guard). Per-item
         error containment — one bad row never starves the batch. Returns the count
-        of carriers reaped THIS tick."""
+        of carriers reaped THIS tick. A failed scan raises, so 0 always means
+        "nothing reaped"; the caller logs it and the next tick retries."""
         from src.core.turn_liveness import turn_limits
 
         # Never reap a child its LIVE carrier still reports active before the
         # shared turn hard cap: the carrier owns the no-progress decision.
         max_runtime_sec = int(turn_limits().hard_cap_sec)
-        try:
-            stale = await asyncio.to_thread(
-                db.list_stale_managed_children,
-                active_task_max_runtime_sec=max_runtime_sec,
-            )
-        except Exception as e:  # noqa: BLE001 — next tick retries
-            logger.warning("event=lost_carrier_scan_failed err=%s", e)
-            return 0
+        stale = await asyncio.to_thread(
+            db.list_stale_managed_children,
+            active_task_max_runtime_sec=max_runtime_sec,
+        )
         reaped = 0
         for row in stale:
             tid = str(row.get("id") or "")
