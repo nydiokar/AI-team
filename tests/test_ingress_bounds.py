@@ -163,7 +163,8 @@ class Stall:
             self.started += 1
             self.peak = max(self.peak, self.running)
         try:
-            self.release.wait(3)  # bounded: a call on the event loop must not hang
+            if not self.release.wait(3):  # a call on the event loop must not hang
+                self.release.set()  # and must not stall every later call too
             return self.then(*args, **kwargs)
         finally:
             with self.lock:
