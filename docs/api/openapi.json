@@ -5378,7 +5378,7 @@
     "/api/cases/{case_id}/close": {
       "post": {
         "summary": "Close Case",
-        "description": "[A38] Authoritative Case closure (A37 ``close_case``) \u2014 the Manager's\nDecision surface. Returns the structured ``{ok, closed, reason}``: a\nREFUSAL (``ok:false`` with a human ``reason`` \u2014 unmet criteria, open child\nwork, pending approval, unknown case) is a normal 200 decision signal the\nManager must act on, NOT an HTTP error. ``close_case`` never raises.",
+        "description": "[A38] Authoritative Case closure (A37 ``close_case``) \u2014 the Manager's\nDecision surface. Returns the structured ``{ok, closed, reason}``: a\nREFUSAL (``ok:false`` with a human ``reason`` \u2014 unmet criteria, open child\nwork, pending approval, unknown case) is a normal 200 decision signal the\nManager must act on, NOT an HTTP error. An unavailable database is one: 503\nwith ``reason: db_unavailable``, and the Case was not closed.",
         "operationId": "api_close_case_api_cases__case_id__close_post",
         "security": [
           {
@@ -12677,6 +12677,13 @@
             "type": "array",
             "title": "Cleaned"
           },
+          "refused": {
+            "items": {
+              "$ref": "#/components/schemas/OrphanCleaned"
+            },
+            "type": "array",
+            "title": "Refused"
+          },
           "skipped": {
             "type": "integer",
             "title": "Skipped"
@@ -12693,6 +12700,7 @@
           "scanned",
           "candidates",
           "cleaned",
+          "refused",
           "skipped",
           "expired_approvals"
         ],

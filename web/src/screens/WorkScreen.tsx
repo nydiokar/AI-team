@@ -78,6 +78,7 @@ export function WorkScreen() {
   const empty = !isLoading && !error && (data?.cases.length ?? 0) === 0;
   const sweepCandidates = sweepResult?.candidates ?? [];
   const cleanedCount = sweepResult?.cleaned?.length ?? 0;
+  const refusedCount = sweepResult?.refused?.length ?? 0;
 
   const runSweep = async (dryRun: boolean) => {
     try {
@@ -143,7 +144,7 @@ export function WorkScreen() {
                         ? "Not scanned"
                         : sweepResult.dry_run
                           ? `${sweepCandidates.length} candidate${sweepCandidates.length === 1 ? "" : "s"}`
-                          : `${cleanedCount} blocked`}
+                          : `${cleanedCount} blocked${refusedCount > 0 ? `, ${refusedCount} still open` : ""}`}
                 </p>
               </div>
               <button
