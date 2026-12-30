@@ -495,9 +495,9 @@ def check(
         {f"{x['file']}:{x['line']}" for x in cov["sql_limitations"] if x.get("indirect")}
     )
     if contract.stores and indirect:
-        run.errors.append(
-            RunError(stage="coverage", detail=f"unresolved indirect SQL: {', '.join(indirect)}")
-        )
+        more: str = f" +{len(indirect) - 25} more" if len(indirect) > 25 else ""
+        detail: str = f"unresolved indirect SQL: {', '.join(indirect[:25])}{more}"
+        run.errors.append(RunError(stage="coverage", detail=detail))
     run.status = "incomplete" if run.errors else "completed"
     run.stage = "coverage" if run.errors else "assertions"
     status = "incomplete" if run.errors else ("violations" if violations else "pass")

@@ -385,6 +385,13 @@ class TestAliasedExecution(unittest.TestCase):
                 self.assertEqual((result["status"], result["violations"]), ("incomplete", []))
                 self.assertIn("unresolved indirect SQL: m.py:", result["analysis_errors"][0])
 
+    def test_indirect_coverage_error_is_bounded(self):
+        result = self.run_source("def f(c):\n" + "    register(c.execute)\n" * 200)
+        self.assertEqual(result["status"], "incomplete")
+        (error,) = result["analysis_errors"]
+        self.assertEqual(error.count("m.py:"), 25)
+        self.assertTrue(error.endswith(" +175 more"))
+
     def test_direct_dynamic_sql_stays_listed_without_failing(self):
         result = self.run_source("def f(c, q):\n    c.execute(q)\n")
         self.assertEqual(result["status"], "pass")
