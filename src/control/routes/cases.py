@@ -156,7 +156,7 @@ class WatchedJobWait(BaseModel):
 
 
 class ReviewSummary(BaseModel):
-    verdict: str
+    verdict: str | None
     reason: str | None
     event_type: str
 
@@ -264,6 +264,9 @@ class CaseBrief(BaseModel):
     open_waits: list[str]
     ready_waits: list[str]
     wait_groups: list[WaitGroupBrief]
+    assignments: list[dict]
+    # Present only for a protected Case.
+    acceptance: dict | None = None
 
 
 class CaseBriefOut(CommandResult):

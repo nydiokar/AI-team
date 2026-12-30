@@ -35,8 +35,8 @@ def gateway(monkeypatch):
 
     for name in ("CLAUDE_SDK_MAX_TURNS", "CLAUDE_SDK_MAX_BUDGET_USD"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", None, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", None, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", None)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", None)
     monkeypatch.setattr(control_api, "_dashboard_token", lambda: TOKEN)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -90,7 +90,7 @@ def test_migrate_leaves_null_governor_unpinned_and_round_trips_values(gateway, m
     # The point of not pinning: a cap set in env later still takes effect.
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 30, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 30)
     assert db_mod.sdk_governor_ceilings()["sdk_max_turns"] == 30
 
 

@@ -41,7 +41,7 @@ class ModelSpend(BaseModel):
     model: str
     usd_total: float
     known: bool
-    reason: str
+    reason: str | None
     tokens_total: int
 
 
@@ -79,7 +79,7 @@ class CostExplorerOut(BaseModel):
 
 
 class CaseMeta(BaseModel):
-    status: str
+    status: str | None
     objective_lock: str | None = None
     created_at: str | None = None
 
@@ -239,7 +239,10 @@ class QuotaWindowsOut(BaseModel):
     buckets: list[dict]
     latest_snapshots: list[dict]
     window_states: list[dict]
-    prewarm: dict
+    # Absent when no quota coordinator is configured (degraded response).
+    prewarm: dict | None = None
+    # Present only when the unified scheduler is running.
+    quota_policy: QuotaConfigOut | None = None
     codex_windows: list[CurrentCodexWindow] = Field(default_factory=list)
 
 

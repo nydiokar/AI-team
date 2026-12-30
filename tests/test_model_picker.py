@@ -210,7 +210,7 @@ def _clear_config_defaults(monkeypatch):
     from config import config as _cfg
 
     for backend_cfg in (_cfg.claude, _cfg.codex):
-        monkeypatch.setattr(backend_cfg, "default_model", None, raising=False)
+        monkeypatch.setattr(backend_cfg, "default_model", None)
 
 
 def test_resolve_falls_back_to_catalog_default_when_unpinned(monkeypatch):

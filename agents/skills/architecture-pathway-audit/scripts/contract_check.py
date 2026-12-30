@@ -38,7 +38,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pyast_adapter import sql_analysis, sql_bindings  # noqa: E402
+from pyast_adapter import sql_analysis, sql_bindings, sql_sink_aliases  # noqa: E402
 from run_result import AuditRun, RunError, atomic_json  # noqa: E402
 
 TOKEN: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -188,9 +188,10 @@ def _accesses(
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     bindings = sql_bindings(tree)
+    sinks = sql_sink_aliases(tree)
 
     def visit(node: ast.AST, qual: str) -> None:
-        accesses, limits = sql_analysis(node, bindings)
+        accesses, limits = sql_analysis(node, bindings, sinks)
         for access in accesses:
             out.append({"where": f"{rel}::{qual}", "file": rel, **access})
         if sql_limits is not None:
@@ -487,6 +488,16 @@ def check(
             waived.append({**h, "reason": w.reason})
         else:
             violations.append(h)
+    # Direct dynamic SQL is common and stays listed, not failing. An execute method that
+    # is aliased or passed on with SQL we cannot read would let any access through, so a
+    # contract that governs stores cannot be certified over it.
+    indirect: list[str] = sorted(
+        {f"{x['file']}:{x['line']}" for x in cov["sql_limitations"] if x.get("indirect")}
+    )
+    if contract.stores and indirect:
+        more: str = f" +{len(indirect) - 25} more" if len(indirect) > 25 else ""
+        detail: str = f"unresolved indirect SQL: {', '.join(indirect[:25])}{more}"
+        run.errors.append(RunError(stage="coverage", detail=detail))
     run.status = "incomplete" if run.errors else "completed"
     run.stage = "coverage" if run.errors else "assertions"
     status = "incomplete" if run.errors else ("violations" if violations else "pass")
@@ -512,6 +523,23 @@ def check(
     }
 
 
+def _unresolved_lines(limitations: list[dict[str, Any]], per_rule: int) -> list[str]:
+    """SQL the store rules did not check, so a pass is not read as covering it."""
+    if not limitations:
+        return []
+    by_file: dict[str, set[int]] = {}
+    for item in limitations:
+        by_file.setdefault(item["file"], set()).add(item["line"])
+    lines: list[str] = ["", "unresolved SQL sites (table access not fully checked):"]
+    for file, numbers in sorted(by_file.items())[:per_rule]:
+        shown: str = ",".join(str(n) for n in sorted(numbers)[:per_rule])
+        more: str = f" +{len(numbers) - per_rule} more" if len(numbers) > per_rule else ""
+        lines.append(f"  {file}:{shown}{more}")
+    if len(by_file) > per_rule:
+        lines.append(f"  ... +{len(by_file) - per_rule} more files (see --json)")
+    return lines
+
+
 def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
     cov: dict[str, Any] = r["coverage"]
     lines: list[str] = [
@@ -519,7 +547,7 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
         f"revision: {r['rev_sha']}",
         f"scanned:  {cov['files']} files ({cov['python']} python, {cov['text']} text); "
         f"skipped {len(cov['skipped'])} unsupported input; {len(cov['parse_errors'])} Python parse errors; "
-        f"{len(cov['sql_limitations'])} unresolved SQL sites (see --json)",
+        f"{len(cov['sql_limitations'])} unresolved SQL sites",
         "",
         (
             "REQUIRED ANALYSIS INCOMPLETE"
@@ -531,6 +559,7 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
         + f"; {len(r['waived'])} waived; {len(r['notes'])} docstring note(s)",
     ]
     lines += [f"  {error['stage']}: {error['detail']}" for error in r["run"]["errors"]]
+    lines += _unresolved_lines(cov["sql_limitations"], per_rule)
     by_rule: dict[str, list[dict[str, Any]]] = {}
     for v in r["violations"]:
         by_rule.setdefault(v["rule"], []).append(v)

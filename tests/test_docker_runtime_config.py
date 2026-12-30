@@ -16,7 +16,7 @@ def test_control_api_bind_host_overrides_external_host_policy() -> None:
 async def test_controller_without_local_execution_rejects_unpinned_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(config.system, "local_execution_enabled", False, raising=False)
+    monkeypatch.setattr(config.system, "local_execution_enabled", False)
     orchestrator = TaskOrchestrator()
     task = orchestrator._make_task("Inspect the repository.", source="test")
 

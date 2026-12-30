@@ -221,8 +221,8 @@ def isolated_session_store(monkeypatch):
     base = Path.cwd() / ".test_session_store" / uuid.uuid4().hex[:8]
     sessions_dir = base / "state" / "sessions"
     bindings_file = base / "state" / "telegram" / "active_bindings.json"
-    monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", sessions_dir, raising=False)
-    monkeypatch.setattr(session_store_module, "_BINDINGS_FILE", bindings_file, raising=False)
+    monkeypatch.setattr(session_store_module, "_SESSIONS_DIR", sessions_dir)
+    monkeypatch.setattr(session_store_module, "_BINDINGS_FILE", bindings_file)
     yield
     shutil.rmtree(base, ignore_errors=True)
 
@@ -231,8 +231,8 @@ def isolated_session_store(monkeypatch):
 async def test_session_new_rejects_bad_path_with_suggestion(monkeypatch, isolated_session_store):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
 
         update = _DummyUpdate()
@@ -317,8 +317,8 @@ async def test_session_new_creates_session_and_guides_next_step(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
 
         update = _DummyUpdate()
@@ -343,8 +343,8 @@ async def test_session_new_repo_callback_creates_session(monkeypatch, isolated_s
         repo_alpha = workspace / "repo-alpha"
         (repo_alpha / ".git").mkdir(exist_ok=True)
 
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         monkeypatch.setattr(bot, "_mesh_online_nodes", lambda: [])
 
@@ -366,8 +366,8 @@ async def test_session_new_repo_callback_creates_session(monkeypatch, isolated_s
 async def test_run_routes_to_active_session_with_bound_cwd(monkeypatch, isolated_session_store):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         orchestrator = _DummyOrchestrator()
         bot = TelegramInterface("", orchestrator, allowed_users=[1])
 
@@ -399,8 +399,8 @@ async def test_run_routes_to_active_session_with_bound_cwd(monkeypatch, isolated
 async def test_help_lists_current_command_set(monkeypatch, isolated_session_store):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
 
         update = _DummyUpdate()
@@ -604,8 +604,8 @@ async def test_session_list_compact_shows_open_and_collapsed_closed(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
 
@@ -656,8 +656,8 @@ async def test_session_list_compact_shows_open_and_collapsed_closed(
 async def test_session_restore_lists_closed_sessions(monkeypatch, isolated_session_store):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
 
@@ -694,8 +694,8 @@ async def test_session_picker_callback_uses_compact_switch_message(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
         session = store.create(
@@ -727,8 +727,8 @@ async def test_session_completion_notification_has_searchable_ref(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
         session = store.create(
@@ -771,8 +771,8 @@ async def test_git_status_uses_active_session_repo(monkeypatch, isolated_session
     workspace = _make_workspace()
     try:
         repo_path = str((workspace / "repo-alpha").resolve())
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
         session = store.create("claude", repo_path, telegram_chat_id=100, owner_user_id=1)
@@ -823,8 +823,8 @@ async def test_commit_uses_active_session_context_not_task_id(monkeypatch, isola
     workspace = _make_workspace()
     try:
         repo_path = str((workspace / "repo-alpha").resolve())
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
         session = store.create("claude", repo_path, telegram_chat_id=100, owner_user_id=1)
@@ -877,8 +877,8 @@ async def test_cancel_without_args_uses_active_session_last_task(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         orchestrator = _DummyOrchestrator()
         bot = TelegramInterface("", orchestrator, allowed_users=[1])
         store = SessionStore()
@@ -908,11 +908,11 @@ async def test_progress_without_args_uses_active_session_last_task(
 ):
     workspace = _make_workspace()
     try:
-        monkeypatch.setattr(config.claude, "base_cwd", str(workspace), raising=False)
-        monkeypatch.setattr(config.claude, "allowed_root", str(workspace), raising=False)
+        monkeypatch.setattr(config.claude, "base_cwd", str(workspace))
+        monkeypatch.setattr(config.claude, "allowed_root", str(workspace))
         logs_dir = Path.cwd() / ".test_telegram_logs" / uuid.uuid4().hex[:8]
         logs_dir.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir), raising=False)
+        monkeypatch.setattr(config.system, "logs_dir", str(logs_dir))
         bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
         store = SessionStore()
         session = store.create(

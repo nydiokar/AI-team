@@ -10,5 +10,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    // Playwright specs under e2e/ use their own runner and fail to load here.
+    include: ["src/**/*.{test,spec}.{ts,tsx}"],
   },
 });

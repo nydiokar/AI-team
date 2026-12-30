@@ -24,7 +24,7 @@ TOKEN = "jobs-read-test"
 
 @pytest.fixture
 def controller(monkeypatch) -> TaskOrchestrator:
-    monkeypatch.setattr(config.mesh, "jobs_read_mode", "controller", raising=False)
+    monkeypatch.setattr(config.mesh, "jobs_read_mode", "controller")
     orch = TaskOrchestrator.__new__(TaskOrchestrator)
     orch.session_store = SimpleNamespace(get=Mock(side_effect=AssertionError("session load")))
     orch._cached_remote_watched_jobs = Mock(side_effect=AssertionError("remote read"))
@@ -209,7 +209,7 @@ def test_jobs_api_bound_holds_through_serialization_and_releases(controller, mon
 
     client = _client(monkeypatch, controller)
     slots = threading.BoundedSemaphore(4)
-    monkeypatch.setattr(monitoring, "_JOBS_READ_SLOTS", slots, raising=False)
+    monkeypatch.setattr(monitoring, "_JOBS_READ_SLOTS", slots)
     entered = threading.Event()
     release = threading.Event()
     lock = threading.Lock()
