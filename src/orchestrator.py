@@ -1608,7 +1608,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.db import cache_heartbeat_active_enabled, get_db
         from src.control.turn_queue import BackingStoreError
 
-        heartbeat_active = cache_heartbeat_active_enabled()
+        heartbeat_active = await asyncio.to_thread(cache_heartbeat_active_enabled)
         try:
             db = get_db()
         except Exception:
@@ -2482,7 +2482,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                 "generation": generation,
             }
 
-        if not await _run_whole_step(lambda: db.append_flow_event_if(case_id, decide)):
+        def escalate() -> str | None:
+            # A capped Case comes back every tick: no write lock once it is recorded.
+            if db.has_flow_event(case_id, "flow.interrupted", "round_cap_exhausted"):
+                return None
+            return db.append_flow_event_if(case_id, decide)
+
+        if not await _run_whole_step(escalate):
             return
         self._emit_event(
             "case_continuation_interrupted",
@@ -2972,6 +2978,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             db = get_db()
             if db is None:
                 return
+            # Read-only early exits (no write lock); re-checked in the transaction.
+            if db.case_manager_session_id(case_id) != session_id:
+                return
+            if db.case_quota_pause(case_id) is not None:
+                return
             quota = self.quota_window_state(str(getattr(result, "backend", "") or "claude"))
             reason = self._short_failure_reason(result)[:256]
             # THREE INDEPENDENT SOURCES NAME THE SAME INSTANT. Take whichever is
@@ -3083,6 +3094,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return
             db = get_db()
             if db is None:
+                return
+            # Read-only early exit (no write lock); re-checked in the transaction.
+            if db.case_manager_session_id(case_id) != session_id:
                 return
             now = datetime.now(UTC)
             since_iso = (now - timedelta(seconds=TRANSIENT_PAUSE_WINDOW_SEC)).isoformat()
@@ -3541,7 +3555,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 paused_at=pause.get("paused_at"),
                 case_id=case_id,
             )
-            ceiling = case_quota_resume_auto_max_usd()
+            auto, ceiling = await asyncio.to_thread(
+                lambda: (case_quota_resume_auto(), case_quota_resume_auto_max_usd())
+            )
             usd = estimate.get("usd")
             under_ceiling = ceiling <= 0 or (
                 mode == "in_place"
@@ -3549,7 +3565,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 and isinstance(usd, (int, float))
                 and usd <= ceiling
             )
-            if case_quota_resume_auto() and under_ceiling:
+            if auto and under_ceiling:
                 await self.resume_case(
                     case_id,
                     mode=mode,
@@ -4551,7 +4567,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.db import case_respawn_requires_approval
         from src.control.turn_queue import BackingStoreError
 
-        if not case_respawn_requires_approval():
+        if not await asyncio.to_thread(case_respawn_requires_approval):
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
         action = CASE_RESPAWN_APPROVAL_ACTION
         self._ensure_approval_service(db)
