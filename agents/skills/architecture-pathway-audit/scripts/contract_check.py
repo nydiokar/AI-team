@@ -17,7 +17,8 @@ A job (dispatch packet, design doc) states its intended end state as a fenced ``
       owners: [{at: 'src/db.py::Store._conn', store: controller, reason: 'the pooled connection'}]
     fields:                          # who may write a column
       jobs: {any_column: ['src/db.py::Store.insert'], columns: {status: ['src/db.py::Store.finish']}}
-    callers: {insert_raw: [src/db.py]}   # who may name a function: call, alias, import or string
+    callers: {insert_raw: ['src/db.py::Store.insert']}   # who may name a function: call, alias, import or string
+    named_in: ['scripts/lint/*.py']  # may hold a `callers` name as a string, but not reference it
     dynamic_sql: dynamic_sql.jsonl   # reviewed list of SQL this check cannot read; others fail
     enforce: true                    # policy_gate.py checks this packet on every pull request
     waivers:                         # explicit, reasoned exceptions; always printed
@@ -46,22 +47,38 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from connection_sites import connection_sites, may_open  # noqa: E402
 from pyast_adapter import (  # noqa: E402
     ANY_COLUMN,
     SQL_ATTACH,
+    child_nodes,
+    class_sql_bindings,
     sql_analysis,
     sql_bindings,
     sql_rebound_names,
     sql_sink_aliases,
     sql_wrappers,
+    walk,
 )
 from run_result import AuditRun, RunError, atomic_json  # noqa: E402
 
 TOKEN: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# SQL names ignore case, so a contract spells each one way.
+SQL_NAME: re.Pattern[str] = re.compile(r"[a-z_][a-z0-9_]*|\*")
+CHANGE_HELP: str = (
+    "What to do: fix the code, or follow "
+    'agents/skills/architecture-pathway-audit/README.md, "Change a rule".'
+)
 BLOCK: re.Pattern[str] = re.compile(r"^```arch-contract[ \t]*\n(.*?)^```", re.M | re.S)
 MAX_BYTES: int = 2_000_000
 # Exit 2. Anything that escapes would end Python with status 1, which means "violations".
@@ -80,6 +97,23 @@ LIMITS: list[str] = [
     "SQL checks cover supported static statements at execution sites; unresolved forms are listed in coverage.",
     "Python comments are ignored; docstring mentions are listed as notes, not violations.",
 ]
+
+
+def _named(names: Iterable[str], allowed: re.Pattern[str]) -> Any:
+    for name in names:
+        if not allowed.fullmatch(name):
+            raise ValueError(f"{name!r} is not a usable name here: expected {allowed.pattern}")
+    return names
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys without a word. A contract may not rely on that."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        keys: list[Any] = [key.value for key, _ in node.value]
+        if twice := sorted({str(key) for key in keys if keys.count(key) > 1}):
+            raise ValueError(f"line {node.start_mark.line + 1}: key given twice: {twice}")
+        return super().construct_mapping(node, deep=deep)
 
 
 class StoreRule(BaseModel):
@@ -157,6 +191,7 @@ class Contract(BaseModel):
     connections: ConnectionRule | None = None
     fields: dict[str, FieldRule] = {}
     callers: dict[str, list[str]] = {}
+    named_in: list[str] = []
     dynamic_sql: str | None = None
     waivers: list[Waiver] = []
     enforce: bool = False
@@ -167,6 +202,22 @@ class Contract(BaseModel):
         if not paths or any(not path.strip() for path in paths):
             raise ValueError("scope must declare at least one non-empty path")
         return paths
+
+    @field_validator("retired")
+    @classmethod
+    def _identifiers(cls, names: list[str]) -> list[str]:
+        return _named(names, TOKEN)
+
+    @field_validator("stores", "fields", "callers")
+    @classmethod
+    def _names(cls, rules: dict[str, Any], info: ValidationInfo) -> dict[str, Any]:
+        """A name the check would never match protects nothing, so it is refused."""
+        _named(rules, TOKEN if info.field_name == "callers" else SQL_NAME)
+        if info.field_name == "fields" and "*" in rules:
+            raise ValueError("fields has no '*' entry: name each table")
+        for rule in rules.values() if info.field_name == "fields" else ():
+            _named(rule.columns, SQL_NAME)
+        return rules
 
     @field_validator("retired_patterns")
     @classmethod
@@ -203,6 +254,15 @@ class Contract(BaseModel):
             )
         return self
 
+    def store_owners(self, table: str, role: str) -> list[str] | None:
+        """Who may read or write a table; None is anybody. A table's own entry replaces ``*``."""
+        return getattr(self.stores.get(table, self.stores.get("*")), role, None)
+
+    def column_owners(self, table: str, column: str) -> list[str] | None:
+        """Who may write one column, besides the table's ``any_column``; None is anybody."""
+        rule: FieldRule | None = self.fields.get(table)
+        return rule.columns.get(column, rule.columns.get("*")) if rule else None
+
 
 def load_contract(path: Path) -> Contract:
     """Contract from a .md packet (its single ```arch-contract block) or a plain YAML file."""
@@ -218,7 +278,7 @@ def parse_contract(path: Path, data: bytes) -> Contract:
                 f"{path}: expected exactly one ```arch-contract block, found {len(blocks)}"
             )
         text = blocks[0]
-    return Contract.model_validate(yaml.safe_load(text) or {})
+    return Contract.model_validate(yaml.load(text, Loader=_Loader) or {})
 
 
 type SqlSite = tuple[str, str, str, str]  # file, function, what is unresolved, statement identity
@@ -257,7 +317,7 @@ def scan_text(text: str, rel: str) -> list[dict[str, Any]]:
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
     out: set[int] = set()
-    for n in ast.walk(tree):
+    for n in walk(tree):
         if (
             isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
             and n.body
@@ -280,9 +340,12 @@ def _accesses(
     sinks = sql_sink_aliases(tree)
     wrappers = sql_wrappers(tree)
     rebound = sql_rebound_names(tree)
+    attributes = class_sql_bindings(tree)
 
     def visit(node: ast.AST, qual: str) -> None:
-        accesses, limits = sql_analysis(node, bindings, sinks, wrappers, rebound)
+        accesses, limits = sql_analysis(
+            node, bindings, sinks, wrappers, rebound, attributes.get(node)
+        )
         for access in accesses:
             out.append({"where": f"{rel}::{qual}", "file": rel, **access})
         if sql_limits is not None:
@@ -297,13 +360,13 @@ def _accesses(
 def _child_defs(node: ast.AST) -> list[ast.AST]:
     """Defs directly owned by node (through any non-def statements, not through nested defs)."""
     found: list[ast.AST] = []
-    stack: list[ast.AST] = list(ast.iter_child_nodes(node))
+    stack: list[ast.AST] = list(child_nodes(node))
     while stack:
         n: ast.AST = stack.pop()
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             found.append(n)
         else:
-            stack.extend(ast.iter_child_nodes(n))
+            stack.extend(child_nodes(n))
     return sorted(found, key=lambda d: d.lineno)
 
 
@@ -330,11 +393,15 @@ def _sql_facts(
     return _accesses(tree, rel, sql_limits) if "execute" in source else []
 
 
+_LOOKUPS: frozenset[str] = frozenset({"getattr", "attrgetter", "methodcaller", "__getattribute__"})
+
+
 def _tokens(
     tree: ast.Module, rel: str, wanted: Callable[[str], bool] = lambda token: True
 ) -> tuple[list[dict[str, Any]], frozenset[str]]:
     """Identifier tokens a contract asks about, and every 'path::qualname' in the file."""
     docs: set[int] = _docstring_ids(tree)
+    looked_up: set[int] = set()  # names a call such as getattr(x, "name") turns into a reference
     uniq: dict[tuple[str, str, int], dict[str, Any]] = {}
     quals: set[str] = {f"{rel}::<module>"}
     stack: list[tuple[ast.AST, str]] = [(tree, "<module>")]
@@ -343,7 +410,7 @@ def _tokens(
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             qual = n.name if qual == "<module>" else f"{qual}.{n.name}"
             quals.add(f"{rel}::{qual}")
-        stack.extend((child, qual) for child in ast.iter_child_nodes(n))
+        stack.extend((child, qual) for child in child_nodes(n))
         found: list[tuple[str, str]] = []
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             found = [(n.name, "def")]
@@ -360,8 +427,11 @@ def _tokens(
                 x for a in n.names for x in (a.name, a.asname or "")
             ]
             found = [(t, "import") for m in mods for t in TOKEN.findall(m)]
+        elif isinstance(n, ast.Call):
+            called: str = getattr(n.func, "attr", getattr(n.func, "id", ""))
+            looked_up |= {id(arg) for arg in n.args} if called in _LOOKUPS else set()
         elif isinstance(n, ast.Constant) and isinstance(n.value, str):
-            kind: str = "doc" if id(n) in docs else "string"
+            kind: str = "doc" if id(n) in docs else "ref" if id(n) in looked_up else "string"
             found = [(t, kind) for t in TOKEN.findall(n.value)]
         line: int = getattr(n, "lineno", 0)
         for token, kind in found:
@@ -558,17 +628,16 @@ class Ownership:
     def __init__(self, contract: Contract) -> None:
         self.contract: Contract = contract
         self.unused: set[tuple[str, str]] = set()
-        self.stores: dict[str, StoreRule] = {k.lower(): v for k, v in contract.stores.items()}
-        self.fields: dict[str, FieldRule] = {k.lower(): v for k, v in contract.fields.items()}
-        for name, rule in self.stores.items():
+        for name, rule in contract.stores.items():
             self._declare(f"store:{name}:writers", rule.writers)
             self._declare(f"store:{name}:readers", rule.readers)
-        for name, field in self.fields.items():
+        for name, field in contract.fields.items():
             self._declare(f"field:{name}.*", field.any_column)
             for column, writers in field.columns.items():
-                self._declare(f"field:{name}.{column.lower()}", writers)
+                self._declare(f"field:{name}.{column}", writers)
         for name, owners in contract.callers.items():
             self._declare(f"caller:{name}", owners)
+        self._declare("named_in", contract.named_in)
         if contract.connections:
             self._declare("connection", [o.at for o in contract.connections.owners])
             self._declare("connection:read_only", contract.connections.read_only)
@@ -584,23 +653,22 @@ class Ownership:
     def access(self, a: dict[str, Any]) -> list[dict[str, Any]]:
         hits: list[dict[str, Any]] = []
         role: str = "writers" if a["mode"] == "write" else "readers"
-        key: str = a["table"] if a["table"] in self.stores else "*"
-        store: StoreRule | None = self.stores.get(key)
-        globs: list[str] | None = getattr(store, role) if store else None
+        key: str = a["table"] if a["table"] in self.contract.stores else "*"
+        globs: list[str] | None = self.contract.store_owners(a["table"], role)
         if globs is not None and not self._permits(f"store:{key}:{role}", globs, a):
             hits.append(_violation(f"store:{a['table']}:{role}", a["table"], a["mode"], a))
-        field: FieldRule | None = self.fields.get(a["table"])
+        field: FieldRule | None = self.contract.fields.get(a["table"])
         if field is None or a["mode"] != "write":
             return hits
         if self._permits(f"field:{a['table']}.*", field.any_column, a):
             return hits
-        columns: dict[str, list[str]] = {k.lower(): v for k, v in field.columns.items()}
         for column in a.get("columns") or [ANY_COLUMN]:
             rule: str = f"field:{a['table']}.{column}"
-            key = column if column in columns else ANY_COLUMN
+            key = column if column in field.columns else ANY_COLUMN
+            globs = self.contract.column_owners(a["table"], column)
             if column == ANY_COLUMN:  # any_column decided this above
-                hits.append(_violation(f"{rule}", "any column", a["op"], a))
-            elif key in columns and not self._permits(f"field:{a['table']}.{key}", columns[key], a):
+                hits.append(_violation(rule, "any column", a["op"], a))
+            elif globs is not None and not self._permits(f"field:{a['table']}.{key}", globs, a):
                 hits.append(_violation(rule, column, a["op"], a))
         return hits
 
@@ -608,6 +676,8 @@ class Ownership:
         owners: list[str] | None = self.contract.callers.get(o["token"])
         rule: str = f"caller:{o['token']}"
         if owners is None or o["kind"] == "doc" or self._permits(rule, owners, o):
+            return []
+        if o["kind"] == "string" and self._permits("named_in", self.contract.named_in, o):
             return []
         return [{"rule": rule, **o}]
 
@@ -624,6 +694,11 @@ class Ownership:
 def sql_sites(limitations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per execution. Further reasons for the same execution carry no identity."""
     return [x for x in limitations if "sql" in x]
+
+
+def may_move(sql: str) -> bool:
+    """Whether a listed site may appear elsewhere: only when the tables it touches are known."""
+    return " <- " in sql and not sql.startswith("unknown table")
 
 
 def _sql_site_key(item: dict[str, Any]) -> SqlSite:
@@ -650,7 +725,7 @@ def _dynamic_sql(
     moved: list[dict[str, Any]] = []
     for item in unmatched:
         former: SqlSite | None = None
-        if " <- " in item["sql"] and not item["sql"].startswith("unknown table"):
+        if may_move(item["sql"]):
             former = next((e for e in left if e[2:] == (item["detail"], item["sql"])), None)
         if former is None:
             new.append(item)
@@ -658,6 +733,22 @@ def _dynamic_sql(
             left = left - Counter([former])
             moved.append({**item, "from": f"{former[0]}::{former[1]}"})
     return new, moved, left
+
+
+def relist(
+    limitations: list[dict[str, Any]], baseline: Counter[SqlSite], how: str
+) -> Counter[SqlSite]:
+    """``add`` lists what is missing and keeps the rest, so the list fits the code before and
+    after a change. ``prune`` drops what no code uses and adds nothing."""
+    new, moved, unused = _dynamic_sql(limitations, baseline)
+    if how == "add":
+        return baseline + Counter(map(_sql_site_key, new))
+    kept: Counter[SqlSite] = baseline - unused
+    for item in moved:
+        file, function = item["from"].split("::", 1)
+        kept[(file, function, item["detail"], item["sql"])] -= 1
+        kept[_sql_site_key(item)] += 1
+    return +kept
 
 
 def check(
@@ -706,7 +797,8 @@ def check(
             continue
         digest: bytes = hashlib.sha256(blob).digest()
         source.update(json.dumps(path).encode() + b"\0" + digest)
-        if len(blob) > MAX_BYTES or b"\0" in blob:
+        # A name with '::' could pass for the 'path::qualname' of an owner.
+        if len(blob) > MAX_BYTES or b"\0" in blob or "::" in path:
             cov["skipped"].append(path)
             continue
         try:
@@ -779,16 +871,17 @@ def check(
         )
     moved: list[dict[str, Any]] = []
     unused_sql: Counter[SqlSite] = Counter()
+    unlisted: list[dict[str, Any]] = []
     if contract.dynamic_sql:
         if sql_baseline is None:
             raise ValueError(f"dynamic SQL baseline {contract.dynamic_sql} was not loaded")
-        new, moved, unused_sql = _dynamic_sql(cov["sql_limitations"], sql_baseline)
+        unlisted, moved, unused_sql = _dynamic_sql(cov["sql_limitations"], sql_baseline)
         hits += [
             {
                 **_violation("dynamic_sql", x["sql"] or x["detail"], "new", x),
                 "where": f"{x['file']}::{x['function']}",
             }
-            for x in new
+            for x in unlisted
         ]
 
     violations: list[dict[str, Any]] = []
@@ -918,6 +1011,8 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
     stale: list[str] = r["unused_allowances"] + [
         f"dynamic_sql -> {x}" for x in r["dynamic_sql"]["unused"]
     ]
+    if r["violations"]:
+        lines += ["", CHANGE_HELP]
     if stale:
         lines += ["", "allowed but not used (remove when the code is gone for good):"]
         lines += [f"  {x}" for x in stale[:per_rule]]
@@ -937,9 +1032,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rev", default=None, help="git revision to check (default: working tree)")
     ap.add_argument("--json", default=None, help="write the full result as JSON here")
     ap.add_argument(
-        "--write-sql-baseline",
-        action="store_true",
-        help="rewrite the contract's dynamic SQL list from the checked source",
+        "--sql-list",
+        choices=["add", "prune"],
+        help="update the contract's dynamic SQL list: add unlisted statements, or drop unused ones",
     )
     ap.add_argument("--per-rule", type=int, default=25, help="max occurrences printed per rule")
     args = ap.parse_args(argv)
@@ -969,20 +1064,23 @@ def main(argv: list[str] | None = None) -> int:
             if revision is None and output and output.resolve().is_relative_to(repo)
             else None
         )
-        if args.write_sql_baseline and not contract.dynamic_sql:
+        if args.sql_list and not contract.dynamic_sql:
             raise ValueError("the contract declares no dynamic_sql list")
         sql_list: Path = contract_path.parent / (contract.dynamic_sql or "")
-        if args.write_sql_baseline:
-            draft = check(contract, repo, revision, sql_baseline=Counter())
-            sites = Counter(map(_sql_site_key, sql_sites(draft["coverage"]["sql_limitations"])))
-            sql_list.write_text(dump_sql_baseline(sites), encoding="utf-8")
+        listed: Counter[SqlSite] | None = (
+            load_sql_baseline(sql_list.read_bytes()) if contract.dynamic_sql else None
+        )
+        if args.sql_list and listed is not None:
+            found = check(contract, repo, revision, sql_baseline=listed)
+            listed = relist(found["coverage"]["sql_limitations"], listed, args.sql_list)
+            sql_list.write_text(dump_sql_baseline(listed), encoding="utf-8")
         r: dict[str, Any] = check(
             contract,
             repo,
             revision,
             run=run,
             generated_report=generated,
-            sql_baseline=load_sql_baseline(sql_list.read_bytes()) if contract.dynamic_sql else None,
+            sql_baseline=listed,
         )
         r["contract_sha256"] = hashlib.sha256(contract_bytes).hexdigest()
         r["rev"] = args.rev

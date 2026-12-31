@@ -12,6 +12,8 @@ import ast
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from pyast_adapter import child_nodes, walk
+
 BUILT_IN: tuple[str, ...] = (
     "sqlite3.connect",
     "sqlite3.Connection",
@@ -116,7 +118,7 @@ def _read_only(call: ast.AST | None, opener: ast.AST) -> bool:
         k.arg == "uri" and isinstance(k.value, ast.Constant) and k.value.value is True
         for k in call.keywords
     )
-    text: str = "".join(_text(part) for part in ast.walk(call.args[0]))
+    text: str = "".join(_text(part) for part in walk(call.args[0]))
     return uri and "mode=ro" in text and "mode=rw" not in text
 
 
@@ -125,7 +127,7 @@ def _owned_nodes(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
     while stack:
         node, qual = stack.pop()
         yield node, qual
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             inner: str = qual
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 inner = child.name if qual == "<module>" else f"{qual}.{child.name}"
@@ -148,7 +150,7 @@ def connection_sites(
     owned: list[tuple[ast.AST, str]] = list(_owned_nodes(tree))
     names = _Names([node for node, _ in owned], classes)
     parents: dict[int, ast.AST] = {
-        id(child): node for node, _ in owned for child in ast.iter_child_nodes(node)
+        id(child): node for node, _ in owned for child in child_nodes(node)
     }
     sites: list[dict[str, Any]] = []
     limits: list[dict[str, Any]] = []

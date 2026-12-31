@@ -32,15 +32,16 @@ from pydantic import BaseModel, ConfigDict
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from contract_check import (  # noqa: E402
     BLOCK,
+    CHANGE_HELP,
     INPUT_ERRORS,
     Contract,
     FactCache,
     SqlSite,
-    _excluded,
     _files,
     _git,
     check,
     load_sql_baseline,
+    may_move,
     parse_contract,
     violation_lines,
 )
@@ -98,71 +99,128 @@ def load_policy(repo: Path, rev: str | None) -> Policy:
     return policy
 
 
-def _rules(c: Contract) -> set[str]:
-    """What the contract demands, one string per demand."""
+# What `loosened` compares. Everything else in a contract, including a key added to the
+# model later, counts as loosened as soon as it differs.
+COMPARED: dict[str, Any] = {
+    **dict.fromkeys(("scope", "exclude", "retired", "retired_patterns", "forbidden_in"), True),
+    **dict.fromkeys(("callers", "named_in", "waivers", "dynamic_sql"), True),
+    "enforce": True,  # load_policy has already decided which contracts bind
+    "stores": {"__all__": {"writers", "readers"}},
+    "fields": {"__all__": {"any_column", "columns"}},
+    "connections": {
+        "constructors": True,
+        "read_only": True,
+        "owners": {"__all__": {"at", "store", "reason"}},  # `at` decides, the others explain
+    },
+}
+
+
+def _uncompared(value: Any, path: str = "") -> set[str]:
+    """Every leaf below ``value`` with its path."""
+    if isinstance(value, dict):
+        return {x for k, v in value.items() for x in _uncompared(v, f"{path}.{k}")}
+    if isinstance(value, list):
+        return {x for i, v in enumerate(value) for x in _uncompared(v, f"{path}[{i}]")}
+    return {f"{path.lstrip('.')} = {value!r}"}
+
+
+def _demands(c: Contract) -> set[str]:
+    """What must hold, one line per demand. Demanding more is never looser."""
     return (
-        {f"scope {x}" for x in c.scope}
-        | {f"retired {x}" for x in [*c.retired, *c.retired_patterns]}
+        {f"retired {x}" for x in c.retired}
+        | {f"retired pattern {x}" for x in c.retired_patterns}
         | {
-            f"forbidden_in {area}: {rule.pattern} as {kind}"
+            f"forbidden_in {area}: {rule.model_dump(exclude={'kinds'})} as {kind}"
             for area, rules in c.forbidden_in.items()
             for rule in rules
             for kind in rule.kinds
         }
         | ({f"constructor {x}" for x in c.connections.constructors} if c.connections else set())
-        | ({"dynamic_sql list"} if c.dynamic_sql else set())
+        | ({"a dynamic SQL list"} if c.dynamic_sql else set())
     )
 
 
 def _exceptions(c: Contract) -> set[str]:
+    """What is let through without an owner. Letting less through is never looser."""
     return {f"exclude {x}" for x in c.exclude} | {
-        f"waiver {w.match} in {w.path}" for w in c.waivers
+        f"waiver {w.model_dump(exclude={'reason'})}" for w in c.waivers
     }
 
 
-def _allowances(c: Contract) -> dict[str, frozenset[str]]:
-    """Who each rule allows. A missing key means the rule does not exist."""
-    out: dict[str, frozenset[str]] = {f"caller {k}": frozenset(v) for k, v in c.callers.items()}
-    for table, store in c.stores.items():
-        for role, globs in (("writers", store.writers), ("readers", store.readers)):
-            if globs is not None:
-                out[f"store {role} {table}"] = frozenset(globs)
-    for table, field in c.fields.items():
-        out[f"field any_column {table}"] = frozenset(field.any_column)
-        for column, globs in field.columns.items():
-            out[f"field {table} {column}"] = frozenset(globs)
-    if c.connections:
-        out["connection owners"] = frozenset(owner.at for owner in c.connections.owners)
-        out["connection read_only"] = frozenset(c.connections.read_only)
+type Owners = dict[str, tuple[list[str] | None, list[str]]]
+
+
+def _owners(c: Contract, tables: set[str], columns: set[str], names: set[str]) -> Owners:
+    """Rule -> (who it allows, who a wider rule allows anyway). None is anybody.
+
+    ``*`` stands for every table or column that neither contract names. Lookups are the ones
+    the check itself uses.
+    """
+    out: Owners = {f"caller {name}": (c.callers.get(name), []) for name in names}
+    out["named_in"] = (c.named_in, [])
+    for table in tables:
+        for role in ("writers", "readers"):
+            out[f"store {table} {role}"] = (c.store_owners(table, role), [])
+        rule = c.fields.get(table)
+        whole: list[str] | None = rule.any_column if rule else None
+        out[f"field {table} any column"] = (whole, [])
+        for column in columns:
+            out[f"field {table}.{column}"] = (c.column_owners(table, column), whole or [])
+    rules = c.connections
+    any_mode: list[str] | None = [owner.at for owner in rules.owners] if rules else None
+    out["connection owners"] = (any_mode, [])
+    out["connection read_only"] = (rules.read_only if rules else None, any_mode or [])
     return out
 
 
-def _effective(allowed: dict[str, frozenset[str]], key: str) -> frozenset[str] | None:
-    """Owners for a key, falling back to the rule's ``*`` entry."""
-    return allowed.get(key, allowed.get(f"{key.rsplit(' ', 1)[0]} *"))
+def _covered(glob: str, owner: str) -> bool:
+    """Whether everything ``glob`` allows is proven to be allowed by ``owner`` already."""
+    fixed: str = re.split(r"[*?\[]", glob, maxsplit=1)[0]
+    if glob == owner or (fixed == glob and fnmatch(glob, owner)):
+        return True
+    if owner.endswith("*") and not re.search(r"[*?\[]", owner[:-1]):
+        return fixed.startswith(owner[:-1])
+    file, inside, _ = glob.partition("::")
+    return bool(inside) and fixed.startswith(f"{file}::") and fnmatch(file, owner)
+
+
+def _inside(path: str, areas: list[str]) -> bool:
+    return any(a == "." or path == a or path.startswith(f"{a.rstrip('/')}/") for a in areas)
 
 
 def loosened(base: Contract, head: Contract) -> list[str]:
-    """What ``head`` stops demanding or newly allows."""
-    out: list[str] = [f"removed: {x}" for x in sorted(_rules(base) - _rules(head))]
+    """Every difference that is not proven to demand as much as before."""
+    out: list[str] = [f"removed: scope {x}" for x in base.scope if not _inside(x, head.scope)]
+    out += [f"removed: {x}" for x in sorted(_demands(base) - _demands(head))]
     out += [f"added: {x}" for x in sorted(_exceptions(head) - _exceptions(base))]
-    before: dict[str, frozenset[str]] = _allowances(base)
-    after: dict[str, frozenset[str]] = _allowances(head)
-    for key in sorted(before.keys() | after.keys()):
-        old: frozenset[str] | None = _effective(before, key)
-        new: frozenset[str] | None = _effective(after, key)
+    tables: set[str] = {"*", *base.stores, *head.stores, *base.fields, *head.fields}
+    columns: set[str] = {"*"} | {
+        column for c in (base, head) for rule in c.fields.values() for column in rule.columns
+    }
+    names: set[str] = {*base.callers, *head.callers}
+    after: Owners = _owners(head, tables, columns, names)
+    for rule, (old, wider) in sorted(_owners(base, tables, columns, names).items()):
+        new: list[str] | None = after[rule][0]
         if old is not None and new is None:
-            out.append(f"removed: {key}")
+            out.append(f"removed: {rule}")
         elif old is not None and new is not None:
-            out += [f"added: {key} -> {glob}" for glob in sorted(new - old)]
-    return out
+            out += [
+                f"added: {rule} -> {glob}"
+                for glob in sorted(set(new))
+                if not any(_covered(glob, owner) for owner in [*old, *wider])
+            ]
+    rest: list[set[str]] = [
+        _uncompared(c.model_dump(mode="json", exclude=COMPARED, exclude_defaults=True))
+        for c in (base, head)
+    ]
+    return out + [f"changed: {x}" for x in sorted(rest[0] ^ rest[1])]
 
 
 def _new_entries(base: Counter[SqlSite], head: Counter[SqlSite]) -> list[str]:
     """Added list entries. An entry that only moved to another function is not an addition."""
     gone: Counter[tuple[str, str]] = Counter()
     for (_, _, detail, sql), count in (base - head).items():
-        if not sql.startswith("unknown table"):
+        if may_move(sql):
             gone[(detail, sql)] += count
     added: list[str] = []
     for file, function, detail, sql in sorted((head - base).elements()):
@@ -174,15 +232,18 @@ def _new_entries(base: Counter[SqlSite], head: Counter[SqlSite]) -> list[str]:
 
 
 def policy_changes(base: Policy, head: Policy) -> list[str]:
-    """Every loosening between two policies, one line each."""
+    """Every difference between two policies that is not proven harmless, one line each."""
     out: list[str] = []
     for path, contract in sorted(base.contracts.items()):
-        if path in head.contracts:
-            out += [f"{path}: {x}" for x in loosened(contract, head.contracts[path])]
-        elif contract not in head.contracts.values():
+        same: list[str] = [p for p, c in head.contracts.items() if c == contract]
+        heir: str | None = path if path in head.contracts else min(same, default=None)
+        if heir is None:
             out.append(f"{path}: removed or no longer binding")
-    for path, sites in sorted(base.sql_lists.items()):
-        out += [f"{path}: {x}" for x in _new_entries(sites, head.sql_lists.get(path, Counter()))]
+            continue
+        out += [f"{path}: {x}" for x in loosened(contract, head.contracts[heir])]
+        listed, now = base.sql_list(path), head.sql_list(heir)
+        if listed is not None and now is not None:
+            out += [f"{path}: {x}" for x in _new_entries(listed, now)]
     return out
 
 
@@ -203,7 +264,8 @@ def governed(policy: Policy, paths: Iterable[str]) -> list[str]:
         if path.startswith(CONTRACTS)
         for area in c.scope
     ]
-    return [p for p in paths if _excluded(p, scopes) and not p.startswith("scripts/quality/")]
+    aside: list[str] = [SKILL, PACKETS, "scripts/quality", "tests"]
+    return [p for p in paths if _inside(p, scopes) and not _inside(p, aside)]
 
 
 def _bounded(lines: list[str]) -> list[str]:
@@ -265,7 +327,12 @@ def run_gate(
         changed: list[str] = changed_files(repo, base, checked)
         watched = [p for p in changed if any(fnmatch(p, w) for w in WATCHED)]
         mixed = governed(policy, changed) if loosening else []
-    _announce("POLICY CHANGE: these rules get looser", loosening, "warning", say)
+    _announce(
+        "POLICY CHANGE: these rules get looser, or change in a way not proven harmless",
+        loosening,
+        "warning",
+        say,
+    )
     _announce("POLICY CHANGE: checker or workflow files differ", watched, "warning", say)
     _announce(
         "Rules get looser in the same change as governed code. Merge the policy change alone "
@@ -282,6 +349,8 @@ def run_gate(
         if "violations" in statuses or mixed
         else "pass"
     )
+    if status == "violations":
+        say(f"\n{CHANGE_HELP}")
     say(f"\nownership policy: {status}")
     return {
         "ok": status == "pass",

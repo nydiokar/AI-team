@@ -1,11 +1,11 @@
 {"file": "scripts/a104_seed_inbox.py", "function": "_q", "detail": "dynamic SQL expression", "sql": "unknown table <- sql"}
 {"file": "scripts/a104_seed_inbox.py", "function": "build_plan", "detail": "dynamic SQL expression", "sql": "select mesh_tasks <- ','.join('?' * len(members) or '?')"}
-{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- key_expr; t; join; _SAMPLE built#45ef2960951d"}
-{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- key_expr; t; join; _SAMPLE built#e791e0759709"}
-{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- t; join built#133c7b767384"}
-{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- t; join built#eed076ebfd73"}
+{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- key_expr; t; join; _SAMPLE built#08dba189a0a3"}
+{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- key_expr; t; join; _SAMPLE built#aff4d09e4e94"}
+{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- t; join built#4d395bcbfc1b"}
+{"file": "scripts/db_authority_report.py", "function": "_table_divergence", "detail": "dynamic SQL expression", "sql": "unknown table <- t; join built#f890e0917313"}
 {"file": "scripts/db_authority_report.py", "function": "build_report", "detail": "ATTACH opens another database", "sql": "ATTACH DATABASE ? AS w"}
-{"file": "scripts/prototypes/consequential_decision.py", "function": "PaletteConsumer.initialize", "detail": "dynamic SQL expression", "sql": "unknown table <- statement"}
+{"file": "scripts/prototypes/consequential_decision.py", "function": "PaletteConsumer.initialize", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#064512130047"}
 {"file": "src/backends/codex_ownership.py", "function": "CodexOwnership.__init__", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS affinities (key TEXT PRIMARY KEY, cwd TEXT NOT NULL)"}
 {"file": "src/backends/codex_ownership.py", "function": "CodexOwnership.__init__", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS cancellations (task_id TEXT PRIMARY KEY)"}
 {"file": "src/backends/codex_ownership.py", "function": "CodexOwnership.__init__", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS managed_turns (turn_uuid TEXT PRIMARY KEY, session_key TEXT NOT NULL, thread_id TEXT NOT NULL, native_turn_id TEXT NOT NULL, kind TEX...#6f330cd7aba9"}
@@ -25,10 +25,10 @@
 {"file": "src/control/agent_inbox.py", "function": "mesh_wake_depth", "detail": "dynamic SQL expression", "sql": "select agent_inbox, select mesh_tasks <- _placeholders(len(ids))"}
 {"file": "src/control/agent_inbox.py", "function": "waiting_for", "detail": "dynamic SQL expression", "sql": "select agent_inbox <- marks"}
 {"file": "src/control/agent_inbox.py", "function": "waiting_for", "detail": "dynamic SQL expression", "sql": "select delegated_assignments, select mesh_tasks <- marks"}
-{"file": "src/control/db.py", "function": "MeshDB._add_column_if_missing", "detail": "dynamic SQL expression", "sql": "unknown table <- table; column; declaration"}
+{"file": "src/control/db.py", "function": "MeshDB._add_column_if_missing", "detail": "dynamic SQL expression", "sql": "unknown table <- table; column; declaration built#4288067e9fa9"}
 {"file": "src/control/db.py", "function": "MeshDB._commit_completion_identity", "detail": "dynamic SQL expression", "sql": "update sessions <- ', '.join(sets)"}
-{"file": "src/control/db.py", "function": "MeshDB._ensure_merged_schema", "detail": "dynamic SQL expression", "sql": "unknown table <- statement"}
-{"file": "src/control/db.py", "function": "MeshDB._ensure_substrate_columns", "detail": "dynamic SQL expression", "sql": "unknown table <- table"}
+{"file": "src/control/db.py", "function": "MeshDB._ensure_merged_schema", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#d35f7919e51c"}
+{"file": "src/control/db.py", "function": "MeshDB._ensure_substrate_columns", "detail": "dynamic SQL expression", "sql": "unknown table <- table built#7bb2b97f8d33"}
 {"file": "src/control/db.py", "function": "MeshDB._init_schema", "detail": "unsupported SQL statement", "sql": "-- Schema version tracking CREATE TABLE IF NOT EXISTS schema_version ( version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL ); -- Gateway sessions \u2014 mirrors st...#b7ffdba567ab"}
 {"file": "src/control/db.py", "function": "MeshDB._init_schema", "detail": "unsupported SQL statement", "sql": "CREATE INDEX IF NOT EXISTS idx_llm_turns_lifecycle_repair ON llm_turns(updated_at,turn_id) WHERE projection_version<2 AND events_pruned_at IS NULL"}
 {"file": "src/control/db.py", "function": "MeshDB._init_schema", "detail": "unsupported SQL statement", "sql": "CREATE INDEX IF NOT EXISTS idx_llm_turns_lifecycle_repair_v3 ON llm_turns(updated_at,turn_id) WHERE projection_version<3 AND events_pruned_at IS NULL"}
@@ -37,42 +37,39 @@
 {"file": "src/control/db.py", "function": "MeshDB._resolve_case_evidence_refs_snapshot", "detail": "dynamic SQL expression", "sql": "select delegated_assignments, select jobs <- marks"}
 {"file": "src/control/db.py", "function": "MeshDB._resolve_case_evidence_refs_snapshot", "detail": "dynamic SQL expression", "sql": "select jobs <- _CASE_EVIDENCE_MAX_BYTES; marks"}
 {"file": "src/control/db.py", "function": "MeshDB._resolve_case_evidence_refs_snapshot", "detail": "dynamic SQL expression", "sql": "select mesh_tasks <- task_content_sql; _CASE_EVIDENCE_MAX_BYTES; marks"}
-{"file": "src/control/db.py", "function": "MeshDB._run_migrations", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#2d6b74b81cf5"}
-{"file": "src/control/db.py", "function": "MeshDB._run_migrations", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#2d6b74b81cf5"}
-{"file": "src/control/db.py", "function": "MeshDB._stale_claim_page", "detail": "dynamic SQL expression", "sql": "unknown table <- candidates_sql"}
-{"file": "src/control/db.py", "function": "MeshDB._stale_claim_page.page", "detail": "dynamic SQL expression", "sql": "unknown table <- columns; candidates_sql; through built#5d7e3f9bf479"}
+{"file": "src/control/db.py", "function": "MeshDB._run_migrations", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#778bad8a7688"}
+{"file": "src/control/db.py", "function": "MeshDB._run_migrations", "detail": "dynamic SQL expression", "sql": "unknown table <- statement built#778bad8a7688"}
+{"file": "src/control/db.py", "function": "MeshDB._stale_claim_page", "detail": "dynamic SQL expression", "sql": "unknown table <- candidates_sql built#ac32b4c2bc86"}
+{"file": "src/control/db.py", "function": "MeshDB._stale_claim_page.page", "detail": "dynamic SQL expression", "sql": "unknown table <- columns; candidates_sql; through built#e26e46591d4d"}
 {"file": "src/control/db.py", "function": "MeshDB.begin_job_effect", "detail": "dynamic SQL expression", "sql": "update job_completion_effects <- effect"}
 {"file": "src/control/db.py", "function": "MeshDB.begin_job_effect", "detail": "dynamic SQL expression", "sql": "update job_completion_effects <- effect"}
 {"file": "src/control/db.py", "function": "MeshDB.case_roster_job_page", "detail": "dynamic SQL expression", "sql": "select flow_links, select jobs, select sessions <- cursor_filter"}
 {"file": "src/control/db.py", "function": "MeshDB.cost_session_model_rows", "detail": "dynamic SQL expression", "sql": "select llm_model_requests, select llm_turns, select sessions <- ' AND '.join(where)"}
 {"file": "src/control/db.py", "function": "MeshDB.cost_unattributed", "detail": "dynamic SQL expression", "sql": "select llm_model_requests, select llm_turns <- ' AND '.join(where)"}
 {"file": "src/control/db.py", "function": "MeshDB.cost_usage_rows", "detail": "dynamic SQL expression", "sql": "select llm_model_requests, select llm_turns, select sessions <- bucket_expr; dim_expr; ' AND '.join(where)"}
-{"file": "src/control/db.py", "function": "MeshDB.count_flow_events", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#a265de2acb46"}
+{"file": "src/control/db.py", "function": "MeshDB.count_flow_events", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#abfa04682ce1"}
 {"file": "src/control/db.py", "function": "MeshDB.create_flow_run", "detail": "dynamic SQL expression", "sql": "insert flow_runs <- ', '.join(cols)"}
-{"file": "src/control/db.py", "function": "MeshDB.delete_empty_closed_sessions", "detail": "dynamic SQL expression", "sql": "select sessions <- self._EMPTY_CLOSED_SESSION_PREDICATE"}
 {"file": "src/control/db.py", "function": "MeshDB.finish_job_effect", "detail": "dynamic SQL expression", "sql": "update job_completion_effects <- effect; state_expr; error_expr"}
 {"file": "src/control/db.py", "function": "MeshDB.get_or_create_task_flow_run", "detail": "dynamic SQL expression", "sql": "insert flow_runs <- ', '.join(cols)"}
 {"file": "src/control/db.py", "function": "MeshDB.get_pending_managed_turns", "detail": "dynamic SQL expression", "sql": "select mesh_tasks <- machine_clause; backend_clause"}
 {"file": "src/control/db.py", "function": "MeshDB.get_pending_tasks", "detail": "dynamic SQL expression", "sql": "select mesh_tasks <- machine_clause; backend_clause"}
 {"file": "src/control/db.py", "function": "MeshDB.get_terminal_jobs_since", "detail": "dynamic SQL expression", "sql": "select jobs <- JOB_TERMINAL_SQL"}
-{"file": "src/control/db.py", "function": "MeshDB.has_flow_event", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#6afb670f5dd7"}
+{"file": "src/control/db.py", "function": "MeshDB.has_flow_event", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#3a47bf02a101"}
 {"file": "src/control/db.py", "function": "MeshDB.job_completion_page", "detail": "dynamic SQL expression", "sql": "select jobs <- JOB_TERMINAL_SQL"}
-{"file": "src/control/db.py", "function": "MeshDB.latest_spec_review", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#560505c352e6"}
+{"file": "src/control/db.py", "function": "MeshDB.latest_spec_review", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#c412d07dc138"}
 {"file": "src/control/db.py", "function": "MeshDB.list_approvals", "detail": "dynamic SQL expression", "sql": "select approvals <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_cache_heartbeat_owners", "detail": "dynamic SQL expression", "sql": "select session_cache_heartbeat_owners <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_cache_heartbeats", "detail": "dynamic SQL expression", "sql": "select session_cache_heartbeats <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_cost_projects", "detail": "dynamic SQL expression", "sql": "select llm_model_requests, select llm_turns, select sessions <- ' AND '.join(where)"}
-{"file": "src/control/db.py", "function": "MeshDB.list_empty_closed_sessions", "detail": "dynamic SQL expression", "sql": "select sessions <- self._EMPTY_CLOSED_SESSION_PREDICATE"}
 {"file": "src/control/db.py", "function": "MeshDB.list_flow_events_of_types", "detail": "dynamic SQL expression", "sql": "select flow_events <- scope_filter; 'DESC' if newest_first else 'ASC'"}
 {"file": "src/control/db.py", "function": "MeshDB.list_flow_links", "detail": "dynamic SQL expression", "sql": "select flow_links <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_flow_runs", "detail": "dynamic SQL expression", "sql": "select flow_runs <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_jobs", "detail": "dynamic SQL expression", "sql": "select job_completion_effects, select jobs, select sessions <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_mesh_health_samples", "detail": "dynamic SQL expression", "sql": "select mesh_health_samples <- where"}
-{"file": "src/control/db.py", "function": "MeshDB.list_session_case_links", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#edf2b5805699"}
+{"file": "src/control/db.py", "function": "MeshDB.list_session_case_links", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#92e0acaf3db6"}
 {"file": "src/control/db.py", "function": "MeshDB.list_session_summaries", "detail": "dynamic SQL expression", "sql": "select sessions <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_sessions", "detail": "dynamic SQL expression", "sql": "select sessions <- where"}
 {"file": "src/control/db.py", "function": "MeshDB.list_tasks", "detail": "dynamic SQL expression", "sql": "select mesh_tasks <- where"}
-{"file": "src/control/db.py", "function": "MeshDB.pending_turn_effects", "detail": "dynamic SQL expression", "sql": "unknown table <- self._PENDING_EFFECTS_SQL"}
 {"file": "src/control/db.py", "function": "MeshDB.project_turn_session", "detail": "dynamic SQL expression", "sql": "update sessions <- ', '.join(sets)"}
 {"file": "src/control/db.py", "function": "MeshDB.refund_job_effect", "detail": "dynamic SQL expression", "sql": "update job_completion_effects <- effect"}
 {"file": "src/control/db.py", "function": "MeshDB.requeue_turns_on_dead_carriers", "detail": "dynamic SQL expression", "sql": "select mesh_tasks, select nodes <- _MANAGED_OPEN_PREDICATE.replace('queue_protocol', 't.queue_protocol').replace('status IN', 't.status IN')"}
@@ -85,16 +82,16 @@
 {"file": "src/control/db.py", "function": "MeshDB.write_session", "detail": "dynamic SQL expression", "sql": "insert sessions <- ', '.join(names)"}
 {"file": "src/control/db.py", "function": "MeshDB.write_session", "detail": "dynamic SQL expression", "sql": "update sessions <- ', '.join((f'{name} = ?' for name in names))"}
 {"file": "src/control/telemetry_store.py", "function": "TelemetryStore.list_model_usage", "detail": "dynamic SQL expression", "sql": "select llm_model_requests, select llm_turns <- aggregate"}
-{"file": "src/control/telemetry_store.py", "function": "TelemetryStore.list_turns", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#48f1be7c3149"}
+{"file": "src/control/telemetry_store.py", "function": "TelemetryStore.list_turns", "detail": "dynamic SQL expression", "sql": "unknown table <- sql built#b3cee31fbe42"}
 {"file": "src/control/telemetry_store.py", "function": "TelemetryStore.reconcile", "detail": "dynamic SQL expression", "sql": "select llm_events, select llm_turns <- events_where; ' AND '.join(where)"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaArchive._write", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS snapshots_archive ( snapshot_id TEXT PRIMARY KEY, provider TEXT NOT NULL, principal_hash TEXT NOT NULL, bucket_id TEXT NOT NULL, obse...#19291fc11191"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaArchive.archive_snapshots", "detail": "dynamic SQL expression", "sql": "insert snapshots_archive <- cols"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._delete_batched", "detail": "dynamic SQL expression", "sql": "unknown table <- sql"}
-{"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._init_schema", "detail": "dynamic SQL expression", "sql": "unknown table <- POLICY_DDL"}
+{"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._init_schema", "detail": "dynamic SQL expression", "sql": "unknown table <- POLICY_DDL built#28b9f8c16a6f"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._init_schema", "detail": "unsupported SQL statement", "sql": "ALTER TABLE quota_operations ADD COLUMN mirrored INTEGER NOT NULL DEFAULT 0"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._init_schema", "detail": "unsupported SQL statement", "sql": "ALTER TABLE snapshots ADD COLUMN active_session_state TEXT"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore._init_schema", "detail": "unsupported SQL statement", "sql": "CREATE INDEX IF NOT EXISTS quota_terminal_unmirrored ON quota_operations(finished) WHERE mirrored=0 AND phase IN ('done','cancelled','uncertain')"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.prune_snapshots", "detail": "dynamic SQL expression", "sql": "delete snapshots, select snapshots <- _BOUNDARY_JITTER.total_seconds()"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.prune_snapshots", "detail": "dynamic SQL expression", "sql": "select snapshots <- _BOUNDARY_JITTER.total_seconds()"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.store_id", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"}
-{"file": "src/services/session_search.py", "function": "search_sessions", "detail": "dynamic SQL expression", "sql": "unknown table <- ', '.join(ctes) built#1dccf6f59a97"}
+{"file": "src/services/session_search.py", "function": "search_sessions", "detail": "dynamic SQL expression", "sql": "unknown table <- ', '.join(ctes) built#f2a17d7770f1"}
