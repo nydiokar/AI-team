@@ -11,4 +11,7 @@ the output and are not checked; an aliased or passed-on `execute` whose SQL cann
 contract incomplete. `dispatch_state.py --set <job> status done` runs it
 automatically for packets with an ```` ```arch-contract ```` block. Examples: `benchmark/history/*.yaml`.
 
+**Every pull request.** `python scripts/policy_gate.py` runs all binding contracts, as CI does. To change a rule,
+add an owner or list SQL the checker cannot read, follow README.md, "Change a rule".
+
 Run `scripts/pathway_explorer.py --repo . --scope src --project <project-name>`; the script owns indexing, caching, route queries, and graph visualization. Do not have an agent invent its own graph edges or assume a known defect in its query design. Analyze source-file-scope boundaries and report the explicit coverage status. Use the 2D browser explorer to progressively inspect paths and produce source-backed findings; classify suspected competing implementations only after comparing the source implementations and configuration contracts. Do not claim a clean system from incomplete graph coverage. Do not modify application code without authorization.

@@ -45,6 +45,10 @@ class TestScan(unittest.TestCase):
     def test_python_tokens_by_kind(self):
         occ, _acc = scan_python(PY, "m.py")
         self.assertEqual(kinds(occ, "old_send"), ["def", "doc", "import", "ref", "string"])
+        lookup = next(n for n, line in enumerate(PY.splitlines(), 1) if "getattr" in line)
+        self.assertEqual(
+            kinds([o for o in occ if o["line"] == lookup], "old_send"), ["ref", "string"]
+        )
         self.assertEqual(kinds(occ, "run_legacy_turn"), ["ref"])
         self.assertEqual(
             kinds(scan_python("def g(a, *, managed=None):\n    pass\n", "g.py")[0], "managed"),
@@ -431,7 +435,7 @@ class TestAliasedExecution(unittest.TestCase):
             self.rules(constant + "    conn.execute(Q)\n"), ["store:agent_inbox:readers"]
         )
         method = constant + "    def f(self, c):\n        c.execute(self.Q)\n"
-        self.assert_listed_unresolved(method, [4])
+        self.assertEqual(self.rules(method), ["store:agent_inbox:readers"])
 
     def test_indirect_coverage_error_is_bounded(self):
         result = self.run_source("def f(c):\n" + "    register(c.execute)\n" * 200)

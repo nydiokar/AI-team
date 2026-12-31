@@ -1,15 +1,16 @@
 # Architecture Pathway Audit
 
 Inspect execution paths and check whether an architectural cutover has reached its
-declared end state. Two tools serve different purposes:
+declared end state. Three tools serve different purposes:
 
 | Tool | Purpose | Output |
 |---|---|---|
-| `scripts/contract_check.py` | Retired symbols, layer boundaries, SQL store ownership at a git revision | File/line violations and exit status |
+| `scripts/contract_check.py` | Retired symbols, layer boundaries, database connection, table and column ownership at a git revision | File/line violations and exit status |
+| `scripts/policy_gate.py` | Every binding contract at once, judged by this revision's rules or the base revision's | The same, plus every change to the rules |
 | `scripts/pathway_explorer.py` | FastAPI routes, calls, shared SQL tables and competing implementations | Browser explorer, HTML snapshot and JSON report |
 
 The explorer produces structural facts and candidates. Confirm defects by reading
-the implicated implementations, callers, configuration and consumers. Neither tool
+the implicated implementations, callers, configuration and consumers. No tool here
 proves runtime correctness or deployment state.
 
 ## Requirements
@@ -77,6 +78,82 @@ In AI-Team, `scripts/dispatch/dispatch_state.py --set <job> status done` runs th
 checker against `HEAD` when the packet contains an `arch-contract` block. This is
 an opt-in check of declared assertions. Frozen examples in `benchmark/history/`
 preserve historical intent and need not match a maintained packet's later waivers.
+
+## Rules every pull request must meet
+
+The `test` CI job runs the gate twice. First the base revision's copy of the scripts and
+contracts reads the change as data, before any of its code is installed or run. Then the
+change's own copy runs.
+
+```bash
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py --policy-rev origin/main
+```
+
+Binding contracts are `contracts/*.yaml` and the `arch-contract` block of every dispatch packet
+that is `status: done` or says `enforce: true`. `contracts/controller_db.yaml` holds the rules for
+the controller database:
+
+| Key | Rule |
+|---|---|
+| `connections` | Who may open a database. Built-in drivers and the listed constructors count, also through aliases. |
+| `stores` | Who may read or write a table. `'*'` covers every table without its own entry. |
+| `fields` | Who may write a column. |
+| `callers` | Which functions may call, define or otherwise reference a function that writes for others. |
+| `named_in` | Where caller names may appear as literal data. References and direct attribute lookups still require a caller allowance. Connection and SQL checks still run there. |
+| `dynamic_sql` | The reviewed list of SQL statements the checker cannot read. |
+
+### Change a rule
+
+1. **Tightening** a rule may travel with the code that makes it true.
+2. **Loosening** a rule, or changing it in a way the checker cannot prove at least as strict, goes
+   in its own pull request first. The `POLICY CHANGE` warning identifies the differences. Use
+   `--json` for the full list if the terminal report is truncated. The code that needs the rule
+   follows in the next PR. Loosening a rule and changing governed code together fails.
+3. **SQL the checker cannot read** fails with its file and function. Prefer writing the statement
+   so it can be read, using a constant or `?` placeholders. To add or change a listed statement,
+   commit the draft SQL code on a separate local branch. Run this from a policy-only checkout with
+   access to that revision:
+
+```bash
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py \
+  --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml \
+  --rev <draft-sql-revision> --sql-list add
+```
+
+Commit only the list in the policy PR. `add` keeps the old entry, so both versions of a changed
+statement are covered during rollout. Once the list lands, update the code branch from the new
+base and submit the code PR. When the old statement is gone, run the same command with
+`--rev HEAD --sql-list prune` on a checkout containing the landed code. For a removal alone,
+land the code first and then prune the unused entry.
+
+The list matches the resolved SQL text or template, along with the unresolved parts. Entries
+with known SQL identity can move if their old occurrence is gone. Copies require their own
+entries. Entries with unknown tables or unread SQL are bound to their file and function.
+The current list has 22 such executions:
+
+- `scripts/a104_seed_inbox.py::_q`
+- `scripts/db_authority_report.py::_table_divergence` (4)
+- `scripts/prototypes/consequential_decision.py::PaletteConsumer.initialize`
+- `src/backends/opencode.py::_native_store`
+- `src/control/db.py::MeshDB` methods `_add_column_if_missing`, `_ensure_merged_schema`,
+  `_ensure_substrate_columns`, `_run_migrations` (2), `_stale_claim_page`,
+  `_stale_claim_page.page`, `count_flow_events`, `has_flow_event`, `latest_spec_review`
+  and `list_session_case_links`
+- `src/control/telemetry_store.py::TelemetryStore.list_turns`
+- `src/services/quota_window_coordinator.py::QuotaWindowStore._delete_batched` and
+  `QuotaWindowStore._init_schema`
+- `src/services/session_search.py::search_sessions`
+
+### What the gate cannot do
+
+- A pull request runs its own `ci.yml`, so it can remove the step. Edits to workflows, the scripts
+  here and `scripts/quality/` are reported, not blocked. Only repository settings can block them.
+- It does not see names computed at runtime, SQL or connections reached through a helper in another
+  module, or `sqlite3` started as a program.
+- An owner that is allowed to open a database is not checked for which file it opens.
+- Python outside `src`, `scripts`, `config` and the top-level entry points is not covered by
+  `controller_db.yaml`. Add a new code directory to its `scope`.
 
 ## Explore execution paths
 

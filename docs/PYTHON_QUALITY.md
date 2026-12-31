@@ -21,8 +21,8 @@ uv run --locked ruff check . --fix --no-unsafe-fixes
 uv run --locked ruff format .
 uv run --locked ruff format --check .
 uv run --locked python scripts/quality/check_types.py
-uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
-uv run --locked pytest --tb=short tests/test_python_quality.py agents/skills/architecture-pathway-audit/tests/test_contract.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
+uv run --locked pytest --tb=short tests/test_python_quality.py tests/test_registration_contracts.py agents/skills/architecture-pathway-audit/tests
 uv run --locked pre-commit install
 uv run --locked pre-commit run --all-files
 ```
@@ -116,9 +116,11 @@ required for the verified coverage.
 
 ## Deterministic boundaries and evidence
 
-- The architecture checker enforces inbox reader and writer ownership and
+- The architecture gate enforces who may open the controller database and who
+  may write its tables and contested columns, keeps retired names out, and
   prevents worker code from referencing or importing the controller's MeshDB
-  entry points. Tests exercise authorized ownership, prohibited access and
+  entry points. [Changing a rule](../agents/skills/architecture-pathway-audit/README.md#change-a-rule)
+  takes its own pull request. Tests exercise authorized ownership, prohibited access and
   the worker import rule using temporary repositories. Static SQL analysis
   reports unresolved sites. The existing database authority process tests
   exercise the runtime owner boundary.
