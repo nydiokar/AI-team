@@ -351,6 +351,8 @@ def _should_release_stale_claim(
 async def _lifespan(app: FastAPI):
     from config import config as _cfg
 
+    from .turn_queue import BackingStoreError
+
     get_registry().start()
     # The self-node only keeps in-process local self-claims live; with local
     # execution disabled there are none, and the row leaks as a phantom node.
@@ -358,7 +360,7 @@ async def _lifespan(app: FastAPI):
     if local_execution:
         try:
             _register_local_node()
-        except sqlite3.Error as e:
+        except (BackingStoreError, sqlite3.Error) as e:
             # The heartbeat loop below registers an unknown node again.
             logger.warning("event=local_node_registration_failed err=%s", e)
     logger.info("event=task_server_started")
@@ -893,6 +895,8 @@ def metrics() -> dict[str, Any]:
 
 @app.post("/nodes/register", dependencies=[Depends(_require_auth)])
 def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
+    from .turn_queue import BackingStoreError
+
     info = NodeInfo(
         node_id=payload.node_id,
         tailscale_ip=payload.tailscale_ip,
@@ -910,7 +914,7 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
     )
     try:
         get_registry().register(info)
-    except sqlite3.Error as e:
+    except (BackingStoreError, sqlite3.Error) as e:
         raise HTTPException(status_code=503, detail="The node could not be saved; retry") from e
     return {"status": "registered", "node_id": payload.node_id}
 

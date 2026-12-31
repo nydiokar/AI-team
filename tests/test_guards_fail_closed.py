@@ -6,6 +6,7 @@ that refuses writes. The static half is scripts/quality/check_guard_unknown.py."
 
 import asyncio
 import errno
+import socket
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -269,6 +270,59 @@ def test_restarted_worker_is_not_recorded_before_its_sessions_are_marked_lost(
     assert db.get_node("node-a")["incarnation_id"] == "before"
     registry.register(_node("after"))
     assert db.get_session("s1")["driver_status"] == "lost"
+
+
+def test_local_start_retries_registration_after_driver_write_refusal(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    host = socket.gethostname()
+    registry = NodeRegistry()
+    monkeypatch.setattr(task_server, "get_registry", lambda: registry)
+    monkeypatch.setattr(task_server, "get_db", lambda: db)
+    monkeypatch.setattr(config.system, "local_execution_enabled", True)
+    monkeypatch.delenv("GATEWAY_TURN_SIGNAL_URL", raising=False)
+    _session(db, machine_id=host)
+    task_server._register_local_node()
+    before = db.get_node(host)["incarnation_id"]
+    with db._write() as conn:
+        conn.execute("UPDATE sessions SET driver_type = 'sdk', driver_status = 'live'")
+    with _refused(db, "UPDATE", "sessions"), TestClient(task_server.app):
+        assert db.get_node(host)["incarnation_id"] == before
+        assert db.get_session("s1")["driver_status"] == "live"
+        assert "event=local_node_registration_failed" in caplog.text
+        # An unknown local node takes the heartbeat loop's re-registration path.
+        assert not registry.heartbeat(host)
+    task_server._register_local_node()
+    assert db.get_node(host)["incarnation_id"] != before
+    assert db.get_session("s1")["driver_status"] == "lost"
+
+
+def test_register_route_reports_refused_driver_update(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = NodeRegistry()
+    registry.register(_node("before"))
+    _session(db)
+    with db._write() as conn:
+        conn.execute("UPDATE sessions SET driver_type = 'sdk', driver_status = 'live'")
+    monkeypatch.setattr(task_server, "get_registry", lambda: registry)
+    monkeypatch.setattr(task_server, "_worker_token", lambda: "fixture")
+    client = TestClient(task_server.app, raise_server_exceptions=False)
+    with _refused(db, "UPDATE", "sessions"):
+        response = client.post(
+            "/nodes/register",
+            headers={"Authorization": "Bearer fixture"},
+            json={
+                "node_id": "node-a",
+                "tailscale_ip": "100.64.0.1",
+                "api_port": 9000,
+                "incarnation_id": "after",
+                "capabilities": {"backends": ["claude"]},
+            },
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"]
+    assert db.get_node("node-a")["incarnation_id"] == "before"
 
 
 def test_task_of_an_offline_node_is_reported_failed_only_when_it_is(db: MeshDB) -> None:
