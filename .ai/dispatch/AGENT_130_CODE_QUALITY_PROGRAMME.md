@@ -1,12 +1,12 @@
 ```yaml
 job_id: AGENT_130_CODE_QUALITY_PROGRAMME
 created_at: "2026-12-30T10:46:36.286848+00:00"        # CANONICAL — set once at dispatch, never derive again
-status: active              # ready | active | blocked | done | dead
-owner: manager session ae6869cb1bcc
+status: done              # ready | active | blocked | done | dead
+owner: "manager session 8cd8daab457b"
 depends_on: []
 results_ref: DISPATCH_LOG.md#A130             # -> DISPATCH_LOG.md section with the verdict prose
-evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-31T10:24:28.203091+00:00"
+evidence: [".ai/dispatch/evidence/A130_DISPOSITION.md","scripts/quality/check_async_blocking.py","scripts/quality/check_guard_unknown.py","scripts/quality/check_invented_attrs.py","scripts/quality/check_openapi.py","agents/skills/architecture-pathway-audit/contracts/controller_db.yaml"]                  # artifact paths that PROVE it ran (checked to exist)
+updated_at: "2026-12-31T22:14:39.137617+00:00"
 ```
 
 # DISPATCH — 130 · Repair recurring code-quality failures and enforce their controls (#325)
@@ -94,4 +94,37 @@ Paid or e2e test runs.
 
 ## TRAIL / EVIDENCE
 
-Filled at close.
+- [Disposition of every #325 requirement](evidence/A130_DISPOSITION.md), with limits and the final review's findings.
+- Task history, workers and probes: the ledger comment on [#325](https://github.com/nydiokar/AI-team/issues/325#issuecomment-8218417320).
+
+## Closure
+
+### A130 — SHIPPED, with recorded limits (2027-01-01)
+
+**What changed** (each package closed its defects together with a check in the required `test` job):
+
+| Package | PRs | Result |
+|---|---|---|
+| W1 | #440, #442 (#441 was the rehearsal, closed unmerged) | Tests cannot invent production attributes; responses are checked against their contract; a failing change is blocked |
+| W2, W3 | #438, #443 | Atomic Case close, typed database failures, fair reaping, field-owned session writes |
+| W4 | #439 | Body caps, upload bounds, bounded event identities |
+| W5 | #446, #448, #449 | One owner per table, field, connection and operation, judged by the base revision's rules |
+| W6 | #447 | 47 guards refuse when they cannot tell; retries converge; dead Managers recover per Case |
+| W7 | #451 | Consumer evidence for the X records, intake template, API schema check |
+| W8 | #453, #454 | Repairs of the independent final review, and `ASYNC-BLOCKING` |
+
+**Verification:** six CI checks were green on the exact head of the last code change, #454 at `a0ceca84`, and its `test` job ran
+every new check. The manager reran lint, format, debt, types, the ownership gate and the new tests on that head. The gateway runs
+`7a4080a0`; nothing merged after it changes runtime code. Not observed: a rendered browser, a second machine, a paid
+turn, and a real dead Manager or refused write in production. The native workers predate A130.
+
+**Final review findings:** M1 to M6 → fixed or corrected; the table is in the disposition document. M1 was a regression this programme
+introduced in #447 and had live for 82 minutes on 2026-12-31.
+
+**What follows / continuation plan:**
+1. [#452](https://github.com/nydiokar/AI-team/issues/452) owns every remaining limit. Start with the blocking store calls in the
+   wake dispatcher and the reapers: they run on every tick.
+2. #452 also holds four operator decisions: workflow edits in a PR, durable request keys (needs a migration), `analyze_sessions.py --apply`,
+   and the JSON session fallback.
+3. The next worker restart, when the operator chooses it, loads the bound on proactive-turn text from #453.
+4. Priority returns to the Current Focus in [`.ai/CONTEXT.md`](../CONTEXT.md): A111, then A128.
