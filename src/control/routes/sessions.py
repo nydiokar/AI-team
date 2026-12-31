@@ -20,24 +20,24 @@ from typing import Any, Literal
 from fastapi import (
     APIRouter,
     Depends,
-    File,
-    Form,
     Header,
     HTTPException,
     Path,
     Query,
     Request,
-    UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import FormData
+from starlette.datastructures import UploadFile as FormFile
 from starlette.requests import ClientDisconnect
 
 from src.control import control_api as core
+from src.control.body_cap import BodyReadTimeout, BodyTooLarge, capped_receive
 from src.control.control_api import (
     _ID_STR_MAX,
-    _KEEP_BODY_MAX_BYTES,
     _REASON_STATUS,
     PRINCIPAL_HEADER,
     BindBody,
@@ -51,7 +51,8 @@ from src.control.control_api import (
     logger,
 )
 from src.control.routes._responses import CommandResult, TokenTotals
-from src.control.turn_queue import BackingStoreError
+from src.control.turn_admission import run_bounded_async
+from src.control.turn_queue import BackingStoreError, CapacityError
 from src.core.native_session_status import NativeSessionView
 from src.services.session_metadata import display_metadata, update_metadata
 from src.services.session_metadata_provider import valid_display_text
@@ -62,9 +63,34 @@ from src.services.session_search import (
     SessionQuery,
     search_sessions,
 )
+from src.services.session_service import CommandResult as CommandResultRecord
 from src.services.session_store import SessionListRead
 
 _METADATA_WRITE_SLOTS = threading.BoundedSemaphore(4)
+# Keep and effort save the whole session: never two at once.
+_SESSION_FLAG_LOCK = threading.Lock()
+_UPLOAD_SLOTS = threading.BoundedSemaphore(4)
+_UPLOAD_IDLE_SEC: float = 15.0
+_UPLOAD_READ_TOTAL_SEC: float = 600.0
+# Multipart framing plus the instruction field, on top of the file limit.
+_UPLOAD_ENVELOPE_BYTES: int = 2 * 1024 * 1024
+_UPLOAD_OPENAPI: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {
+                        "file": {"type": "string", "format": "binary"},
+                        "instruction": {"type": "string"},
+                    },
+                }
+            }
+        },
+    }
+}
 _SESSIONS_READ_SLOTS = threading.BoundedSemaphore(4)
 _SEARCH_READ_SLOTS = threading.BoundedSemaphore(4)
 _USAGE_READ_SLOTS = threading.BoundedSemaphore(4)
@@ -264,6 +290,105 @@ class InspectOut(BaseModel):
     keys pass through untouched."""
 
     model_config = ConfigDict(extra="allow")
+
+
+async def _write_session_flag(fn: Callable[[], CommandResultRecord]) -> CommandResultRecord:
+    """Run one keep/effort store write off the event loop, in the session
+    metadata write pool. A cancelled request keeps its slot until ``fn`` returns."""
+
+    def serialized() -> CommandResultRecord:
+        with _SESSION_FLAG_LOCK:
+            return fn()
+
+    try:
+        return await run_bounded_async(_METADATA_WRITE_SLOTS, "session write", serialized)
+    except CapacityError as err:
+        raise core._turn_queue_http(err) from None
+
+
+def _upload_limit() -> tuple[int, int]:
+    """``(upload_max_mb, request body cap in bytes)``; 0 means unlimited."""
+    from config import config as cfg
+
+    max_mb: int = getattr(cfg.telegram, "upload_max_mb", 0)
+    if max_mb <= 0:
+        return 0, 0
+    return max_mb, max_mb * 1024 * 1024 + _UPLOAD_ENVELOPE_BYTES
+
+
+def _form_error(kind: str, field: str, message: str) -> RequestValidationError:
+    return RequestValidationError(
+        [{"type": kind, "loc": ("body", field), "msg": message, "input": None}]
+    )
+
+
+async def _read_upload_form(request: Request) -> FormData:
+    """Parse one file and its instruction while the bytes are counted and timed.
+    File data over 1 MiB spools to the temp directory, never to the heap."""
+    max_mb, cap = _upload_limit()
+    too_large = core._upload_error(413, "file_too_large", f"Over the {max_mb} MB limit")
+    declared: str = request.headers.get("content-length", "")
+    if cap and declared.isdigit() and int(declared) > cap:
+        raise too_large
+    media_type: str = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "multipart/form-data":
+        # Never parse anything else: the urlencoded parser buffers without limit.
+        raise _form_error("missing", "file", "Field required")
+    limited = Request(
+        request.scope,
+        capped_receive(
+            request.receive, cap, idle_sec=_UPLOAD_IDLE_SEC, total_sec=_UPLOAD_READ_TOTAL_SEC
+        ),
+    )
+    try:
+        return await limited.form(max_files=1, max_fields=4)
+    except BodyTooLarge:
+        raise too_large from None
+    except BodyReadTimeout:
+        raise core._upload_error(408, "body_read_timeout") from None
+    except OSError as exc:
+        logger.error("event=web_upload_spool_failed error=%s", exc)
+        raise core._upload_error(
+            503, "upload_staging_unavailable", "Gateway could not buffer the file."
+        ) from exc
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="There was an error parsing the body") from None
+
+
+async def _receive_upload(
+    orchestrator: Any, session_id: str, request: Request
+) -> tuple[Any, FormData, FormFile, str | None]:
+    """The session and the validated form. The caller closes the form."""
+    session = await asyncio.to_thread(core._session_for_turn, orchestrator, session_id)
+    if session is None:
+        raise core._upload_error(404, "session_not_found")
+    if not session.repo_path:
+        raise core._upload_error(400, "no_repo_path")
+    form = await _read_upload_form(request)
+    try:
+        file = form.get("file")
+        instruction = form.get("instruction")
+        if file is None:
+            raise _form_error("missing", "file", "Field required")
+        if not isinstance(file, FormFile):
+            raise _form_error("value_error", "file", "Value error, Expected UploadFile")
+        if instruction is not None and not isinstance(instruction, str):
+            raise _form_error("string_type", "instruction", "Input should be a valid string")
+    except BaseException:
+        await form.close()
+        raise
+    return session, form, file, instruction
+
+
+async def _store_then_close(
+    orchestrator: Any, session: Any, form: FormData, file: FormFile, instruction: str | None
+) -> dict[str, Any]:
+    try:
+        return await core._store_session_upload(
+            orchestrator, session, file.filename or "upload", file.file, instruction=instruction
+        )
+    finally:
+        await form.close()
 
 
 def build_router(
@@ -896,7 +1021,7 @@ def build_router(
 
             session = None
             if body.session_id:
-                session = orchestrator.session_service.store.get(body.session_id)
+                session = core._session_for_turn(orchestrator, body.session_id)
                 if session is None:
                     raise HTTPException(status_code=404, detail="session_not_found")
                 if await core._session_turn_queue_enrolled(session.session_id):
@@ -911,7 +1036,7 @@ def build_router(
                         principal,
                         protected_actor_identity=protected_actor_identity,
                     )
-                    session = orchestrator.session_service.store.get(session.session_id)
+                    session = orchestrator.session_service.store.get(session.session_id) or session
                     resp = {
                         "ok": True,
                         "task_id": str(task_id),
@@ -1178,40 +1303,28 @@ def build_router(
         later retrieval and survives close because it is ordinary session metadata.
 
         Service boundary checklist:
-        - concurrency: single session read + save; last write wins, matching the
-          existing model/effort setters.
-        - memory/request size: raw body capped at 4096 bytes; note max 4000 chars.
-        - timeout: no backend/worker call, only local store/DB persistence.
+        - concurrency: store work runs off the event loop, one write at a time,
+          with at most four admitted (429 beyond); last write wins.
+        - memory/request size: 4096-byte cap applied as the body streams; note max
+          4000 chars.
+        - timeout: 5s body read; local store/DB persistence has no hard deadline.
         - malformed input: bad JSON/types return 422 with a stable reason.
         - backing resources: missing session returns 404; DB shadow-write failures
           follow existing SessionStore JSON-first persistence behavior.
         """
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                if int(content_length) > _KEEP_BODY_MAX_BYTES:
-                    raise HTTPException(
-                        status_code=413, detail={"ok": False, "reason": "payload_too_large"}
-                    )
-            except ValueError:
-                raise HTTPException(
-                    status_code=400, detail={"ok": False, "reason": "bad_content_length"}
-                )
-        raw = await request.body()
-        if len(raw) > _KEEP_BODY_MAX_BYTES:
-            raise HTTPException(
-                status_code=413, detail={"ok": False, "reason": "payload_too_large"}
-            )
+        raw = await request.body()  # capped by BodyCapMiddleware before this point
         try:
             body = KeepSessionBody.model_validate_json(raw)
         except Exception:
             raise HTTPException(
                 status_code=422, detail={"ok": False, "reason": "invalid_keep_payload"}
             )
-        result = orchestrator.session_service.set_keep(
-            session_id,
-            keep_pinned=body.keep_pinned,
-            keep_note=body.keep_note or "",
+        result = await _write_session_flag(
+            lambda: orchestrator.session_service.set_keep(
+                session_id,
+                keep_pinned=body.keep_pinned,
+                keep_note=body.keep_note or "",
+            )
         )
         env = core._command_envelope(result)
         if not result.ok:
@@ -1244,28 +1357,14 @@ def build_router(
         },
     )
     async def api_set_effort(session_id: str, request: Request) -> JSONResponse:
-        max_bytes = 256
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                if int(content_length) > max_bytes:
-                    raise HTTPException(
-                        status_code=413, detail={"ok": False, "reason": "payload_too_large"}
-                    )
-            except ValueError:
-                raise HTTPException(
-                    status_code=400, detail={"ok": False, "reason": "bad_content_length"}
-                )
-        raw = await request.body()
-        if len(raw) > max_bytes:
-            raise HTTPException(
-                status_code=413, detail={"ok": False, "reason": "payload_too_large"}
-            )
+        raw = await request.body()  # capped by BodyCapMiddleware before this point
         try:
             body = EffortBody.model_validate_json(raw)
         except Exception:
             raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_effort"})
-        result = orchestrator.session_service.set_effort(session_id, body.effort)
+        result = await _write_session_flag(
+            lambda: orchestrator.session_service.set_effort(session_id, body.effort)
+        )
         env = core._command_envelope(result)
         if not result.ok:
             raise HTTPException(status_code=_REASON_STATUS.get(result.reason, 400), detail=env)
@@ -1278,31 +1377,50 @@ def build_router(
         responses={
             200: {"model": UploadOut, "description": "File staged/delivered to the session."}
         },
+        openapi_extra=_UPLOAD_OPENAPI,
     )
-    async def api_upload_file(
-        session_id: str,
-        file: UploadFile = File(...),
-        instruction: str | None = Form(default=None),
-    ) -> JSONResponse:
+    async def api_upload_file(session_id: str, request: Request) -> JSONResponse:
         """Upload a file to the session's uploads/ directory.
 
         Local sessions write directly to session.repo_path/uploads/. Remote mesh
         sessions mirror Telegram caption semantics: staged files ride as task
         metadata so the owning worker pulls them before backend execution.
-        """
-        session = orchestrator.session_service.store.get(session_id)
-        if session is None:
-            raise core._upload_error(404, "session_not_found")
-        if not session.repo_path:
-            raise core._upload_error(400, "no_repo_path")
 
-        raw_name = file.filename or "upload"
-        content = await file.read()
-        return JSONResponse(
-            await core._store_session_upload(
-                orchestrator, session, raw_name, content, instruction=instruction
+        The body is not a declared parameter so that authentication and admission
+        run before any of it is read.
+
+        Service boundary checklist:
+        - concurrency: four uploads, held until the store work ends; 429 beyond.
+        - memory: per upload, file data past 1 MiB spools to the temp directory;
+          at most four 1 MiB form fields; under 32 MiB of heap at the worst.
+        - request size: upload_max_mb plus framing, counted as received; 0 means
+          unlimited, bounded then by the temp directory and the read deadline.
+        - timeout: 15s without a byte or 600s in total for the body.
+        - malformed input: the same 400/422 as a declared multipart body.
+        - backing resources: an unwritable temp or staging directory is a 503.
+        """
+        if not _UPLOAD_SLOTS.acquire(blocking=False):
+            raise HTTPException(
+                status_code=429,
+                detail={"ok": False, "reason": "concurrency_limit_reached"},
+                headers={"Retry-After": "1"},
             )
-        )
+        handed_over: bool = False
+        try:
+            session, form, file, instruction = await _receive_upload(
+                orchestrator, session_id, request
+            )
+            # With the body in, the store task owns the slot: it runs to completion
+            # even if this request is cancelled, so nothing is left half-staged.
+            store = asyncio.ensure_future(
+                _store_then_close(orchestrator, session, form, file, instruction)
+            )
+            store.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
+            handed_over = True
+            return JSONResponse(await asyncio.shield(store))
+        finally:
+            if not handed_over:
+                _UPLOAD_SLOTS.release()
 
     @router.get(
         "/api/uploads/{file_id}",

@@ -178,7 +178,7 @@ class _Store:
     def __init__(self, session: Session):
         self.session = session
 
-    def get(self, session_id: str):
+    def get(self, session_id: str, *, strict=False):
         return self.session if session_id == self.session.session_id else None
 
 

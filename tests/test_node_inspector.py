@@ -48,13 +48,13 @@ def _online_node(node_id: str) -> NodeInfo:
 
 
 def test_session_node_local_when_mesh_disabled(monkeypatch):
-    monkeypatch.setattr(config.mesh, "enabled", False, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", False)
     s = _session(machine_id="some-host", repo_path="/tmp/repo")
     assert session_node(s) is None
 
 
 def test_session_node_local_when_machine_id_not_registered(monkeypatch):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     reg = NodeRegistry()
     with patch("src.control.node_registry.get_registry", return_value=reg):
         s = _session(machine_id="gateway-hostname", repo_path="/tmp/repo")
@@ -62,7 +62,7 @@ def test_session_node_local_when_machine_id_not_registered(monkeypatch):
 
 
 def test_session_node_remote_when_registered(monkeypatch):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     reg = NodeRegistry()
     reg.register(_online_node("worker-1"))
     with patch("src.control.node_registry.get_registry", return_value=reg):
@@ -77,7 +77,7 @@ def test_session_node_remote_when_registered(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_local_list_dirs_runs_here(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", False, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", False)
     (tmp_path / "alpha").mkdir()
     (tmp_path / "beta").mkdir()
     s = _session(machine_id="", repo_path=str(tmp_path))
@@ -92,7 +92,7 @@ async def test_local_list_dirs_runs_here(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_offline_node_raises_instead_of_lying(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     reg = NodeRegistry()
     node = _online_node("worker-down")
     reg.register(node)
@@ -121,7 +121,7 @@ def test_session_node_remote_from_db_when_registry_empty(monkeypatch, tmp_path):
     """Regression: gateway container has an EMPTY registry; the node exists only in
     the shared DB. Must still resolve remote (was: None -> gateway wrote the
     worker's repo path on its own read-only FS -> HTTP 500)."""
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     db = _split_topology_db(tmp_path)
     with (
         patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
@@ -132,7 +132,7 @@ def test_session_node_remote_from_db_when_registry_empty(monkeypatch, tmp_path):
 
 
 def test_session_node_remote_for_offline_db_node(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     db = _split_topology_db(tmp_path, status="offline")
     with (
         patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
@@ -142,7 +142,7 @@ def test_session_node_remote_for_offline_db_node(monkeypatch, tmp_path):
 
 
 def test_session_node_local_when_unknown_everywhere(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     db = _split_topology_db(tmp_path)
     with (
         patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
@@ -154,7 +154,7 @@ def test_session_node_local_when_unknown_everywhere(monkeypatch, tmp_path):
 def test_session_node_ignores_gateway_self_node_row(monkeypatch, tmp_path):
     import socket
 
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     host = socket.gethostname()
     db = MeshDB(str(tmp_path / "mesh.db"))
     db.upsert_node(host, "", 9003, [], 3)  # gateway self-claim plumbing, not a worker
@@ -166,7 +166,7 @@ def test_session_node_ignores_gateway_self_node_row(monkeypatch, tmp_path):
 
 
 def test_session_node_falls_back_to_registry_when_db_unavailable(monkeypatch):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     reg = NodeRegistry()
     reg.register(_online_node("worker-1"))
     with (
@@ -177,7 +177,7 @@ def test_session_node_falls_back_to_registry_when_db_unavailable(monkeypatch):
 
 
 def test_is_remote_uses_db_status_when_registry_empty(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     online = _split_topology_db(tmp_path, status="online")
     with (
         patch("src.control.node_registry.get_registry", return_value=NodeRegistry()),
@@ -200,7 +200,7 @@ def test_is_remote_uses_db_status_when_registry_empty(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_remote_inspect_round_trip(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     db = MeshDB(str(tmp_path / "mesh.db"))
     reg = NodeRegistry()
     reg.register(_online_node("worker-1"))
@@ -271,7 +271,7 @@ async def test_worker_executes_inspect_action(tmp_path):
 
 @pytest.mark.asyncio
 async def test_remote_inspect_failure_propagates(monkeypatch, tmp_path):
-    monkeypatch.setattr(config.mesh, "enabled", True, raising=False)
+    monkeypatch.setattr(config.mesh, "enabled", True)
     db = MeshDB(str(tmp_path / "mesh.db"))
     reg = NodeRegistry()
     reg.register(_online_node("worker-1"))

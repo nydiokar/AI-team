@@ -45,7 +45,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -319,6 +319,21 @@ _MANAGED_OPEN_PREDICATE = (
 _WRITE_BEGIN_MAX_ATTEMPTS = 4
 _WRITE_BEGIN_BACKOFF_SEC = 0.1
 _BUSY_TIMEOUT_MS = 15000
+
+# Reaper reads (``MeshDB._stale_claim_page``). One pass examines at most
+# ``_REAPER_SCAN_BATCH`` claims and loads at most one node report per claim, each
+# no larger than ``_REAPER_LIVE_STATE_MAX_BYTES``.
+_REAPER_SCAN_BATCH = 25
+_REAPER_LIVE_STATE_MAX_BYTES = 256 * 1024
+# Scan order. New claims are stamped with the current time, so they always sort
+# last. Rows from the old writer that did not pad its timestamps would sort after
+# every new claim; they go first instead.
+_REAPER_CLAIM_ORDER = (
+    "CASE WHEN t.claimed_at GLOB "
+    "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]?[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*' "
+    "THEN t.claimed_at ELSE '' END"
+)
+_REAPER_LAP_START = ("", "")
 
 # A65 cost read-model. Usage sources that record ``input_token_semantics =
 # 'includes_cache'`` — ``input_tokens`` ALREADY CONTAINS the cached-input portion
@@ -1692,6 +1707,13 @@ CREATE INDEX IF NOT EXISTS idx_llm_turns_session
 # ---------------------------------------------------------------------------
 
 
+# Session columns no save may change: fixed when the row is inserted, or owned by
+# ``MeshDB.set_session_case``.
+SESSION_INSERT_ONLY = frozenset(
+    {"session_id", "created_at", "current_case_id", "case_role", "role_boot", "continued_from"}
+)
+
+
 class MeshDB:
     """SQLite-backed mesh database.
 
@@ -1712,6 +1734,8 @@ class MeshDB:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.Lock()
         self._local = threading.local()  # per-thread connection cache
+        # Reaper scan name → (last examined key, newest claim time of this lap).
+        self._reaper_laps: dict[str, tuple[tuple[str, str], str]] = {}
         self._init_schema()
         # [A82 Stage 4a rework] Process-level "any session enrolled" presence so
         # the legacy path does no enrollment-marker read while none exists.
@@ -2133,7 +2157,10 @@ class MeshDB:
     # ------------------------------------------------------------------
 
     def upsert_session(self, session: Any) -> None:
-        """Mirror a Session dataclass into the sessions table."""
+        """Write a whole Session record: a bulk import, not a session save.
+
+        It overwrites every mutable column with the given values and only logs a
+        failure. ``SessionStore`` saves through ``write_session`` instead."""
         try:
             with self._write() as conn:
                 marker = conn.execute(
@@ -2266,6 +2293,56 @@ class MeshDB:
             # presence flag (only ever raised here, never lowered).
             with self._presence_lock:
                 self._any_enrolled = True
+
+    def write_session(
+        self,
+        session_id: str,
+        change: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+    ) -> bool:
+        """Change one session in one transaction. Returns whether anything was written.
+
+        ``change`` gets the current row, read under the write lock (None when there is
+        no row), and returns the columns to write: only the changed ones for an
+        existing row, all of them for a new one, or None to write nothing. An exception
+        from ``change`` rolls back and reaches the caller. A database failure raises
+        ``BackingStoreError`` after at most the managed write deadline."""
+        try:
+            with self._managed_write("write_session") as conn:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
+                columns = change(dict(row) if row is not None else None)
+                if row is not None:
+                    columns = {
+                        name: value
+                        for name, value in (columns or {}).items()
+                        if name not in SESSION_INSERT_ONLY
+                    }
+                if not columns:
+                    return False
+                names = list(columns)
+                if row is None:
+                    # [A82 Stage 8a] every session is born managed.
+                    conn.execute(
+                        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
+                        f"VALUES ({', '.join('?' for _ in names)}, 1)",
+                        [columns[name] for name in names],
+                    )
+                else:
+                    conn.execute(
+                        f"UPDATE sessions SET {', '.join(f'{name} = ?' for name in names)} "
+                        "WHERE session_id = ?",
+                        [*(columns[name] for name in names), session_id],
+                    )
+                if columns.get("status") in ("closed", "cancelled"):
+                    # [A82 Stage 5] A closed session's sender capability is revoked.
+                    _revoke_sender_caps(conn, _now(), session_id)
+        except sqlite3.Error as e:
+            raise _turn_backing_error("write_session", e, session_id=session_id) from e
+        if row is None:
+            with self._presence_lock:
+                self._any_enrolled = True
+        return True
 
     def set_session_case(
         self,
@@ -2937,7 +3014,7 @@ class MeshDB:
     @classmethod
     def _stale_online_claim_reason(
         cls,
-        row: sqlite3.Row,
+        row: sqlite3.Row | dict[str, Any],
         now: datetime,
         live_state_max_age_sec: int,
         active_task_max_runtime_sec: int,
@@ -2991,7 +3068,7 @@ class MeshDB:
     @classmethod
     def _claim_staleness_reason(
         cls,
-        r: sqlite3.Row,
+        r: sqlite3.Row | dict[str, Any],
         now: datetime,
         lease_sec: int,
         live_state_max_age_sec: int,
@@ -3031,14 +3108,134 @@ class MeshDB:
             )
         return None
 
+    def _stale_claim_page(
+        self,
+        scan: str,
+        candidates_sql: str,
+        params: tuple[Any, ...],
+        *,
+        lease_sec: int,
+        live_state_max_age_sec: int,
+        active_task_max_runtime_sec: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Examine the next ``limit`` candidates of ``scan`` and return the stale ones.
+
+        The staleness predicate runs in Python, so ``LIMIT`` bounds the rows it
+        examines, not the rows it accepts. Each pass therefore continues after the
+        last examined claim, in ``(claimed_at, id)`` order, and wraps at the end.
+        A lap ignores claims made after it began, so arrivals cannot prolong it.
+
+        Bound: N candidates are all examined within ``ceil(N/limit)`` passes of a
+        process start, and within ``2 * ceil(N/limit)`` passes of any other moment
+        (finish the current lap, then one more), whatever arrives meanwhile.
+        A pass runs at most four SELECTs and returns no payload or result column.
+        SQLite still visits the index entries of all live claims to order them.
+
+        The place is held in memory. A new process starts after a random candidate,
+        so one that keeps restarting does not re-examine the same prefix each time.
+        A failed pass raises and keeps its place.
+        """
+        size = max(1, int(limit))
+        columns = (
+            "t.id, t.session_id, t.flow_run_id, t.claimed_by, t.claimed_at, t.claimer_incarnation"
+        )
+
+        def page(after: tuple[str, str], ceiling: str, count: int, *bounds: str) -> list[Any]:
+            through = f"AND ({_REAPER_CLAIM_ORDER}, t.id) <= (?, ?) " if bounds else ""
+            return conn.execute(
+                f"SELECT {columns}, {_REAPER_CLAIM_ORDER} AS claim_order {candidates_sql} "
+                f"AND ({_REAPER_CLAIM_ORDER}, t.id) > (?, ?) AND {_REAPER_CLAIM_ORDER} <= ? "
+                f"{through}ORDER BY claim_order, t.id LIMIT ?",
+                (*params, *after, ceiling, *bounds, count),
+            ).fetchall()
+
+        with self.read_snapshot():
+            conn = self._conn()
+            now_text = _now()
+            lap = self._reaper_laps.get(scan)
+            if lap is None:
+                start = conn.execute(
+                    f"SELECT {_REAPER_CLAIM_ORDER}, t.id {candidates_sql} ORDER BY random() LIMIT 1",
+                    params,
+                ).fetchone()
+                lap = ((start[0], start[1]) if start else _REAPER_LAP_START, now_text)
+            after, ceiling = lap
+            if after == _REAPER_LAP_START:
+                ceiling = now_text
+            rows = page(after, ceiling, size)
+            if len(rows) < size and after != _REAPER_LAP_START:
+                # End of the lap: fill the page from the start of the next one, up to
+                # where this pass began.
+                ceiling = now_text
+                rows += page(_REAPER_LAP_START, ceiling, size - len(rows), *after)
+            node_ids = sorted({str(r["claimed_by"]) for r in rows if r["claimed_by"] is not None})
+            nodes = {
+                n["node_id"]: n
+                for n in conn.execute(
+                    "SELECT node_id, status, incarnation_id, live_state_updated_at, "
+                    "CASE WHEN length(CAST(live_state AS BLOB)) <= ? THEN live_state END AS live_state, "
+                    "length(CAST(live_state AS BLOB)) AS live_state_bytes "
+                    f"FROM nodes WHERE node_id IN ({','.join('?' * len(node_ids))})",
+                    (_REAPER_LIVE_STATE_MAX_BYTES, *node_ids),
+                ).fetchall()
+            }
+        position = (
+            (rows[-1]["claim_order"], rows[-1]["id"]) if len(rows) == size else _REAPER_LAP_START
+        )
+        self._reaper_laps[scan] = (position, ceiling)
+
+        for node in nodes.values():
+            if (node["live_state_bytes"] or 0) > _REAPER_LIVE_STATE_MAX_BYTES:
+                # Without its report an online node's claims count as live.
+                logger.warning(
+                    "event=reaper_live_state_oversized scan=%s node_id=%s bytes=%d",
+                    scan,
+                    node["node_id"],
+                    node["live_state_bytes"],
+                )
+        # The legacy parser returns naive UTC for subtraction.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stale: list[dict[str, Any]] = []
+        for row in rows:
+            claim = dict(row)
+            del claim["claim_order"]
+            node = nodes.get(claim["claimed_by"])
+            try:
+                reason = self._claim_staleness_reason(
+                    {
+                        **claim,
+                        "node_status": node["status"] if node else None,
+                        "node_incarnation_id": node["incarnation_id"] if node else None,
+                        "live_state": node["live_state"] if node else None,
+                        "live_state_updated_at": node["live_state_updated_at"] if node else None,
+                    },
+                    now,
+                    lease_sec,
+                    live_state_max_age_sec,
+                    active_task_max_runtime_sec,
+                )
+            except (TypeError, ValueError, OverflowError) as e:
+                # One malformed node report must not block the other candidates.
+                logger.warning(
+                    "event=reaper_claim_unreadable scan=%s task_id=%s err=%s", scan, claim["id"], e
+                )
+                continue
+            if reason:
+                stale.append({**claim, "_stale_reason": reason})
+        return stale
+
     def list_stale_claims(
         self,
         lease_sec: int = 300,
         *,
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
+        limit: int = _REAPER_SCAN_BATCH,
     ) -> list[dict[str, Any]]:
-        """Return claimed tasks whose claim has expired.
+        """Return claimed tasks whose claim has expired, from the next bounded page
+        of candidates (see :meth:`_stale_claim_page`). Raises ``BackingStoreError``
+        when the scan fails; an empty list always means "nothing stale in this page".
 
         A claim is stale when:
         - `claimed_at` is older than `lease_sec` seconds ago, AND one of:
@@ -3059,45 +3256,18 @@ class MeshDB:
         becomes offline → was stuck forever before this fix.
         """
         try:
-            # Open a fresh connection for stale-claim queries to avoid potential
-            # stale cache issues when SQLite connections are reused across tests.
-            import sqlite3 as _sqlite3
-
-            conn = _sqlite3.connect(str(self._path))
-            conn.row_factory = _sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT t.*, n.status AS node_status, n.incarnation_id AS node_incarnation_id,
-                       n.live_state, n.live_state_updated_at
-                FROM mesh_tasks t
-                LEFT JOIN nodes n ON t.claimed_by = n.node_id
-                WHERE t.status = 'claimed'
-                  AND t.claimed_at IS NOT NULL
-                  AND COALESCE(t.queue_protocol, 0) = 0
-                  AND t.action <> 'quota_operation'
-                """,
-            ).fetchall()
-            conn.close()
-            # The legacy parser returns naive UTC for subtraction.
-            now = datetime.now(UTC).replace(tzinfo=None)
-            result = []
-            for r in rows:
-                reason = self._claim_staleness_reason(
-                    r,
-                    now,
-                    lease_sec,
-                    live_state_max_age_sec,
-                    active_task_max_runtime_sec,
-                )
-                if reason:
-                    d = dict(r)
-                    d.pop("node_status", None)
-                    d["_stale_reason"] = reason
-                    result.append(d)
-            return result
-        except Exception as e:
-            logger.warning("event=db_list_stale_claims_failed err=%s", e)
-            return []
+            return self._stale_claim_page(
+                "claims",
+                "FROM mesh_tasks t WHERE t.status = 'claimed' AND t.claimed_at IS NOT NULL "
+                "AND COALESCE(t.queue_protocol, 0) = 0 AND t.action <> 'quota_operation'",
+                (),
+                lease_sec=lease_sec,
+                live_state_max_age_sec=live_state_max_age_sec,
+                active_task_max_runtime_sec=active_task_max_runtime_sec,
+                limit=limit,
+            )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("list_stale_claims", e) from e
 
     def list_stale_managed_children(
         self,
@@ -3105,7 +3275,7 @@ class MeshDB:
         *,
         live_state_max_age_sec: int = 90,
         active_task_max_runtime_sec: int = 1800,
-        limit: int = 25,
+        limit: int = _REAPER_SCAN_BATCH,
     ) -> list[dict[str, Any]]:
         """[A84 TASK 6 — lost-carrier reaper] The protocol-1 analog of
         :func:`list_stale_claims`: managed Case worker children of an **open,
@@ -3119,27 +3289,20 @@ class MeshDB:
         Started OpenCode attempts enter recovery with their session slot held.
         Missing carrier telemetry is not a native stop observation.
 
-        Bounded by ``limit`` (§7 request-size: the coalesce fan-in and the per-tick
-        synthesis batch are capped; the count of concurrently-claimed managed
-        children is already small, bounded by live workers). Scopes to
+        Bounded by ``limit`` candidates per pass, which continues where the last one
+        stopped (see :meth:`_stale_claim_page`). A failed scan raises
+        ``BackingStoreError``; it is never an empty result. Scopes to
         [A104] REQUESTED children (``sender_session_id`` set — someone's inbox is
         waiting on them) of a non-terminal Case; closed Cases are never touched. Returns ``{id, flow_run_id,
         _stale_reason}`` dicts (ids + reason only — no large result bodies loaded).
         """
+        placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
         try:
-            import sqlite3 as _sqlite3
-
-            placeholders = ",".join("?" * len(self._CLOSED_STATUSES))
-            conn = _sqlite3.connect(str(self._path))
-            conn.row_factory = _sqlite3.Row
-            rows = conn.execute(
+            stale = self._stale_claim_page(
+                "managed_children",
                 f"""
-                SELECT t.id, t.flow_run_id, t.session_id, t.claimed_at, t.claimer_incarnation,
-                       n.status AS node_status, n.incarnation_id AS node_incarnation_id,
-                       n.live_state, n.live_state_updated_at
                 FROM mesh_tasks t
                 LEFT JOIN flow_runs f ON f.flow_run_id = t.flow_run_id
-                LEFT JOIN nodes n ON t.claimed_by = n.node_id
                 WHERE t.queue_protocol = 1
                   AND t.status IN ('claimed', 'running', 'recovery_required')
                   AND t.claimed_at IS NOT NULL
@@ -3151,36 +3314,19 @@ class MeshDB:
                       AND COALESCE(f.status, '') NOT IN ({placeholders})
                     )
                   )
-                ORDER BY t.claimed_at ASC
-                LIMIT ?
                 """,
-                (*self._CLOSED_STATUSES, int(limit)),
-            ).fetchall()
-            conn.close()
-            # The legacy parser returns naive UTC for subtraction.
-            now = datetime.now(UTC).replace(tzinfo=None)
-            result: list[dict[str, Any]] = []
-            for r in rows:
-                reason = self._claim_staleness_reason(
-                    r,
-                    now,
-                    lease_sec,
-                    live_state_max_age_sec,
-                    active_task_max_runtime_sec,
-                )
-                if reason:
-                    result.append(
-                        {
-                            "id": r["id"],
-                            "flow_run_id": r["flow_run_id"],
-                            "session_id": r["session_id"],
-                            "_stale_reason": reason,
-                        }
-                    )
-            return result
-        except Exception as e:
-            logger.warning("event=db_list_stale_managed_children_failed err=%s", e)
-            return []
+                tuple(self._CLOSED_STATUSES),
+                lease_sec=lease_sec,
+                live_state_max_age_sec=live_state_max_age_sec,
+                active_task_max_runtime_sec=active_task_max_runtime_sec,
+                limit=limit,
+            )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("list_stale_managed_children", e) from e
+        return [
+            {key: row[key] for key in ("id", "flow_run_id", "session_id", "_stale_reason")}
+            for row in stale
+        ]
 
     def synthesize_managed_terminal(
         self,
@@ -10425,24 +10571,22 @@ class MeshDB:
 
         Uses the authoritative approval→case links (entity_type='approval'; written
         by the approval service) joined to the approvals row in a SINGLE indexed
-        query (no per-link fanout — CLAUDE.md §8). Read-only; swallows errors to
-        False so a lookup glitch never falsely blocks a close (the caller's other
-        guards still apply).
+        query (no per-link fanout — CLAUDE.md §8). Read-only. A failed lookup raises:
+        "unknown" must never read as "nothing pending".
 
         ``case_resume`` approvals are deliberately excluded: they are a quota-restore
         notice, not a work-correctness gate. A Case should always be closable even
         when a resume proposal is pending — the close supersedes it.
         """
-        try:
-            # An approval whose expires_at has passed no longer blocks a close: an
-            # ignored proposal must not wedge a Case forever (the expires_at column
-            # existed but nothing enforced it). NULL expiry still blocks (a genuine
-            # open-ended gate); expire_stale_approvals() flips past-due rows to
-            # 'expired' so the queue is honest, not just silently ignored here.
-            row = (
-                self._conn()
-                .execute(
-                    """
+        # An approval whose expires_at has passed no longer blocks a close: an
+        # ignored proposal must not wedge a Case forever (the expires_at column
+        # existed but nothing enforced it). NULL expiry still blocks (a genuine
+        # open-ended gate); expire_stale_approvals() flips past-due rows to
+        # 'expired' so the queue is honest, not just silently ignored here.
+        row = (
+            self._conn()
+            .execute(
+                """
                 SELECT 1 FROM flow_links fl
                 JOIN approvals a ON a.id = fl.entity_id
                 WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
@@ -10451,18 +10595,11 @@ class MeshDB:
                   AND (a.expires_at IS NULL OR a.expires_at > ?)
                 LIMIT 1
                 """,
-                    (flow_run_id, _now()),
-                )
-                .fetchone()
+                (flow_run_id, _now()),
             )
-            return row is not None
-        except Exception as e:
-            logger.warning(
-                "event=case_approval_guard_failed flow_run_id=%s err=%s",
-                flow_run_id,
-                e,
-            )
-        return False
+            .fetchone()
+        )
+        return row is not None
 
     def cancel_case_pending_approvals(
         self,
@@ -10476,41 +10613,10 @@ class MeshDB:
         (respawn/resume) moot — cancelling them is the honest resolution, and it is
         what unwedges a Case whose ignored proposal would otherwise block the
         criteria-gated close. Terminal transition only (pending → 'cancelled'); an
-        already-resolved approval is untouched. Appends one audit event per Case."""
-        now = _now()
+        already-resolved approval is untouched. Appends one audit event per Case, in
+        the same transaction."""
         with self._write() as conn:
-            ids = [
-                str(r["entity_id"])
-                for r in conn.execute(
-                    """
-                    SELECT fl.entity_id FROM flow_links fl
-                    JOIN approvals a ON a.id = fl.entity_id
-                    WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
-                      AND a.status = 'pending'
-                    """,
-                    (flow_run_id,),
-                ).fetchall()
-            ]
-            if not ids:
-                return 0
-            placeholders = ",".join("?" * len(ids))
-            conn.execute(
-                f"""
-                UPDATE approvals
-                SET status = 'cancelled', resolved_by = ?, resolved_at = ?
-                WHERE id IN ({placeholders}) AND status = 'pending'
-                """,
-                (resolved_by, now, *ids),
-            )
-        self.append_flow_event(
-            flow_run_id,
-            "approval.cancelled",
-            resolved_by,
-            entity_type="approval",
-            to_state="cancelled",
-            payload={"cancelled_ids": ids, "reason": "case_terminal"},
-        )
-        return len(ids)
+            return _cancel_pending_approvals(conn, flow_run_id, resolved_by, _now())
 
     def expire_stale_approvals(self, *, limit: int = 500) -> int:
         """Flip past-``expires_at`` pending approvals to 'expired'. Returns the count.
@@ -10572,12 +10678,20 @@ class MeshDB:
         duplicate event). ``outcome`` must be a terminal status (see
         ``_CLOSED_STATUSES``). Returns True iff this call performed the close.
         Distinct from a task ending — ``Task finished != Case completed``; a task's
-        terminal outcome NEVER reaches here."""
+        terminal outcome NEVER reaches here.
+
+        Every check, the approval cancellation, the terminal status, its event and
+        the inbox/token retirement are one transaction: a refusal or a failure
+        changes nothing. A database failure raises ``BackingStoreError``; the Case
+        is then still open and the same call can be retried."""
         if outcome not in self._CLOSED_STATUSES:
             raise ValueError(
                 f"close outcome must be terminal {self._CLOSED_STATUSES}, got {outcome!r}"
             )
-        row = self.get_flow_run(flow_run_id)
+        try:
+            row = self.get_flow_run(flow_run_id)
+        except sqlite3.Error as e:
+            raise _turn_backing_error("close_case", e, case_id=flow_run_id) from e
         if row is None:
             raise ValueError(f"unknown case: {flow_run_id}")
         if (row.get("status") or "") in self._CLOSED_STATUSES:
@@ -10591,19 +10705,55 @@ class MeshDB:
                 force=force,
             )
 
-        open_children = [
-            c
-            for c in self.list_child_flow_runs(flow_run_id)
-            if (c.get("status") or "") not in self._CLOSED_STATUSES
-        ]
+        try:
+            with self._managed_write("close_case") as conn:
+                return self._close_ordinary_case(
+                    conn,
+                    flow_run_id,
+                    outcome=outcome,
+                    actor=actor,
+                    criteria_reconciliation=criteria_reconciliation,
+                    resolve_pending_approvals=resolve_pending_approvals,
+                    force=force,
+                )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("close_case", e, case_id=flow_run_id) from e
+
+    def _close_ordinary_case(
+        self,
+        conn: sqlite3.Connection,
+        flow_run_id: str,
+        *,
+        outcome: str,
+        actor: str,
+        criteria_reconciliation: list[dict[str, Any]] | None,
+        resolve_pending_approvals: bool,
+        force: bool,
+    ) -> bool:
+        """The body of ``close_case``, inside its open write transaction.
+
+        ``conn`` is this thread's cached connection, so the ``self`` read helpers
+        used here read inside the transaction. Do not call one that writes: it
+        would wait for the write lock this thread already holds."""
+        now = _now()
+        row = self.get_flow_run(flow_run_id)
+        if row is None:
+            raise ValueError(f"unknown case: {flow_run_id}")
+        if (row.get("status") or "") in self._CLOSED_STATUSES:
+            return False
+        open_children = conn.execute(
+            "SELECT COUNT(*) FROM flow_runs WHERE parent_flow_run_id=? "
+            "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+            (flow_run_id,),
+        ).fetchone()[0]
         if open_children:
-            raise CaseCloseBlocked(f"case has {len(open_children)} open child flow(s)")
+            raise CaseCloseBlocked(f"case has {open_children} open child flow(s)")
         # An explicit operator close (or a force/orphan cleanup) supersedes a
         # dangling proposal: cancel the Case's pending approvals so the guard below
         # passes, instead of refusing on a decision nobody is going to make. The
         # guard still blocks a NON-operator (auto/Manager) close on a live approval.
         if resolve_pending_approvals or force:
-            self.cancel_case_pending_approvals(flow_run_id, resolved_by=actor)
+            _cancel_pending_approvals(conn, flow_run_id, actor, now)
         if self._case_has_unresolved_approval(flow_run_id):
             raise CaseCloseBlocked("case has an unresolved required approval")
 
@@ -10639,75 +10789,67 @@ class MeshDB:
         # blocking until a later task-scoped accept/waive resolves that review
         # cycle; a Case-level verdict cannot silently clear it (or vice versa).
         if not force:
-            scoped_review = (
-                self._conn()
-                .execute(
-                    "SELECT event_type FROM flow_events WHERE flow_run_id=? "
-                    "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
-                    f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
-                    "ORDER BY id DESC LIMIT 1",
-                    (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
-                )
-                .fetchone()
-            )
+            scoped_review = conn.execute(
+                "SELECT event_type FROM flow_events WHERE flow_run_id=? "
+                "AND entity_type IS NOT NULL AND entity_id IS NOT NULL "
+                f"AND event_type IN ({','.join('?' * len(_REVIEW_EVENT_TYPES))}) "
+                "ORDER BY id DESC LIMIT 1",
+                (flow_run_id, *sorted(_REVIEW_EVENT_TYPES)),
+            ).fetchone()
             if (
                 scoped_review is not None
                 and scoped_review["event_type"] == "review.rework_requested"
             ):
                 raise CaseCloseBlocked("case has an unresolved task review rework request")
 
-        now = _now()
-        with self._managed_write("close_case") as conn:
-            if not force and outcome == "closed":
-                unresolved_assignment = conn.execute(
-                    "SELECT assignment_id FROM delegated_assignments a WHERE case_id=? AND ("
-                    "a.state IN ('active','waiting','continuing','unresolved') OR "
-                    "(a.state IN ('completed','failed','decision_needed') AND COALESCE(("
-                    "SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
-                    "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
-                    "AND e.event_type IN ('review.accepted','review.waived','review.rework_requested') "
-                    "ORDER BY e.id DESC LIMIT 1),'') NOT IN ('review.accepted','review.waived'))) LIMIT 1",
-                    (flow_run_id,),
-                ).fetchone()
-                if unresolved_assignment is not None:
-                    raise CaseCloseBlocked(
-                        f"assignment {unresolved_assignment['assignment_id']} needs resolution or review"
-                    )
-            changed = conn.execute(
-                "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
-                "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
-                (outcome, now, flow_run_id),
-            ).rowcount
-            if not changed:
-                return False
-            conn.execute(
-                "INSERT INTO flow_events (flow_run_id,event_type,actor,to_state,payload_json,created_at) "
-                "VALUES (?,?,?,?,?,?)",
-                (
-                    flow_run_id,
-                    "flow.closed" if outcome == "closed" else "flow.status_changed",
-                    actor,
-                    outcome,
-                    json.dumps(
-                        {"outcome": outcome, "reconciliation": criteria_reconciliation or None}
-                    ),
-                    now,
-                ),
-            )
-            conn.execute(
-                "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
-                "AND state IN ('active','waiting','continuing','unresolved')",
-                (now, flow_run_id),
-            )
-            conn.execute(
-                "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, effects_state='telemetry', "
-                "error='assignment Case closed' WHERE assignment_id IN "
-                "(SELECT assignment_id FROM delegated_assignments WHERE case_id=?) "
-                "AND status IN ('queued','pending','claimed') AND started_at IS NULL",
-                (now, now, flow_run_id),
-            )
-            _agent_inbox.cancel_assignment_wakes(conn, flow_run_id, now)
-            _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
+        if not force and outcome == "closed":
+            unresolved_assignment = conn.execute(
+                "SELECT assignment_id FROM delegated_assignments a WHERE case_id=? AND ("
+                "a.state IN ('active','waiting','continuing','unresolved') OR "
+                "(a.state IN ('completed','failed','decision_needed') AND COALESCE(("
+                "SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
+                "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
+                "AND e.event_type IN ('review.accepted','review.waived','review.rework_requested') "
+                "ORDER BY e.id DESC LIMIT 1),'') NOT IN ('review.accepted','review.waived'))) LIMIT 1",
+                (flow_run_id,),
+            ).fetchone()
+            if unresolved_assignment is not None:
+                raise CaseCloseBlocked(
+                    f"assignment {unresolved_assignment['assignment_id']} needs resolution or review"
+                )
+        changed = conn.execute(
+            "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
+            "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
+            (outcome, now, flow_run_id),
+        ).rowcount
+        if not changed:
+            return False
+        conn.execute(
+            "INSERT INTO flow_events (flow_run_id,event_type,actor,to_state,payload_json,created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (
+                flow_run_id,
+                "flow.closed" if outcome == "closed" else "flow.status_changed",
+                actor,
+                outcome,
+                json.dumps({"outcome": outcome, "reconciliation": criteria_reconciliation or None}),
+                now,
+            ),
+        )
+        conn.execute(
+            "UPDATE delegated_assignments SET state='cancelled', updated_at=? WHERE case_id=? "
+            "AND state IN ('active','waiting','continuing','unresolved')",
+            (now, flow_run_id),
+        )
+        conn.execute(
+            "UPDATE mesh_tasks SET status='cancelled', completed_at=?, updated_at=?, effects_state='telemetry', "
+            "error='assignment Case closed' WHERE assignment_id IN "
+            "(SELECT assignment_id FROM delegated_assignments WHERE case_id=?) "
+            "AND status IN ('queued','pending','claimed') AND started_at IS NULL",
+            (now, now, flow_run_id),
+        )
+        _agent_inbox.cancel_assignment_wakes(conn, flow_run_id, now)
+        _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
         # [#177] Retire this Case's pending single-flight dispatch tokens
         # (cont:/respawn:/qresume:/tresume:, all riding CONTINUATION_MACHINE_SENTINEL).
         # Once the Case is terminal these wakes are moot; left pending they linger
@@ -10715,8 +10857,52 @@ class MeshDB:
         # Claimed rows are mid-delivery and finalize/release on their own; only
         # pending tokens are swept here. The age ceiling is the backstop for any
         # stuck claimed token.
-        self._cancel_case_pending_dispatch_tokens(flow_run_id)
+        _cancel_dispatch_tokens(conn, flow_run_id, now)
         return True
+
+    def block_interrupted_case(
+        self, flow_run_id: str, *, actor: str, reason: str, cancelled_tasks: list[str]
+    ) -> tuple[str, bool]:
+        """Mark a Case blocked and record its ``flow.interrupted`` event, in one
+        transaction. Returns ``(status, already)``.
+
+        A Case closed in the meantime stays closed: its status is returned and
+        nothing is written. ``already`` means an earlier kill is on record, so no
+        second event is written; a round-cap escalation is not a kill. After a
+        failure neither change exists. A retry writes both, but its event lists only
+        the tasks the retry itself cancelled: nothing else recorded the earlier ones.
+        """
+        now = _now()
+        with self._managed_write("interrupt_case") as conn:
+            row = self.get_flow_run(flow_run_id)
+            if row is None:
+                raise ValueError(f"unknown case: {flow_run_id}")
+            status = str(row.get("status") or "")
+            if status in self._CLOSED_STATUSES:
+                return status, False
+            already = (
+                self.count_flow_events(
+                    flow_run_id, "flow.interrupted", exclude_reason="round_cap_exhausted"
+                )
+                > 0
+            )
+            if status != "blocked":
+                conn.execute(
+                    "UPDATE flow_runs SET status='blocked', updated_at=? WHERE flow_run_id=?",
+                    (now, flow_run_id),
+                )
+            if not already:
+                conn.execute(
+                    "INSERT INTO flow_events (flow_run_id, event_type, actor, payload_json, created_at) "
+                    "VALUES (?, 'flow.interrupted', ?, ?, ?)",
+                    (
+                        flow_run_id,
+                        actor,
+                        json.dumps({"reason": reason, "cancelled_tasks": cancelled_tasks}),
+                        now,
+                    ),
+                )
+            return "blocked", already
 
     def _close_protected_case(
         self,
@@ -10872,27 +11058,12 @@ class MeshDB:
         return True
 
     def _cancel_case_pending_dispatch_tokens(self, flow_run_id: str) -> int:
-        """[#177] Cancel this Case's pending continuation/respawn/resume lease rows.
-
-        Scoped to rows that (a) are still ``pending``, (b) ride the reserved
-        ``CONTINUATION_MACHINE_SENTINEL`` (every case-scoped single-flight token
-        does), and (c) carry ``:<case_id>:`` in their deterministic id. Case ids
-        are hex ⇒ no LIKE wildcard escaping needed. Returns the rowcount."""
+        """[#177] Best-effort post-commit sweep for a protected close. An ordinary
+        close runs ``_cancel_dispatch_tokens`` in its own transaction."""
         now = _now()
         try:
             with self._write() as conn:
-                cur = conn.execute(
-                    """
-                    UPDATE mesh_tasks
-                    SET status = 'cancelled', error = 'case closed', completed_at = ?, updated_at = ?
-                    WHERE status = 'pending'
-                      AND COALESCE(queue_protocol, 0) = 0
-                      AND machine_id = ?
-                      AND id LIKE '%' || ? || '%'
-                    """,
-                    (now, now, CONTINUATION_MACHINE_SENTINEL, f":{flow_run_id}:"),
-                )
-                n = int(cur.rowcount or 0)
+                n = _cancel_dispatch_tokens(conn, flow_run_id, now)
                 # [A104 I4] Undelivered messages of a closed Case are dead.
                 _agent_inbox.kill_case(conn, flow_run_id, "case_closed", now)
             if n:
@@ -14199,14 +14370,15 @@ class MeshDB:
         }
 
     def session_recovery_evidence(self, session_id: str) -> list[dict[str, Any]]:
-        """One bounded join links old/new sessions, durable estimates and actual turns."""
+        """One bounded join links old/new sessions, durable estimates and actual turns.
+        A fork is not a recovery of the session it continues, so it is left out."""
         rows = (
             self._conn()
             .execute(
-                """WITH related(session_id) AS MATERIALIZED (
+                f"""WITH related(session_id) AS MATERIALIZED (
                    SELECT ? UNION SELECT session_id FROM (
-                       SELECT session_id FROM sessions INDEXED BY idx_sessions_continued_from
-                       WHERE continued_from = ? AND continued_from IS NOT NULL LIMIT 100
+                       SELECT s.session_id FROM sessions s INDEXED BY idx_sessions_continued_from
+                       WHERE s.continued_from = ? AND {_agent_inbox.REPLACEMENT_SQL} LIMIT 100
                    )
                ), recent AS MATERIALIZED (
                    SELECT turn.* FROM related r
@@ -14216,7 +14388,8 @@ class MeshDB:
                )
                SELECT token.id AS token_id, token.payload, turn.id AS task_id,
                       turn.session_id, turn.turn_kind, turn.status,
-                      s.continued_from AS prior_session_id,
+                      CASE WHEN {_agent_inbox.REPLACEMENT_SQL}
+                           THEN s.continued_from END AS prior_session_id,
                       t.metrics_json, t.coverage_json, t.observed_models, t.requested_model,
                       t.final_status, t.backend, t.projection_version
                FROM recent turn
@@ -17140,6 +17313,68 @@ def _criterion_resolved(entry: Any) -> bool:
     return False
 
 
+def _cancel_pending_approvals(
+    conn: sqlite3.Connection, flow_run_id: str, resolved_by: str, now: str
+) -> int:
+    """Inside an open write transaction: cancel a Case's pending approvals and record
+    one ``approval.cancelled`` event. Returns the count."""
+    ids = [
+        str(r["entity_id"])
+        for r in conn.execute(
+            """
+            SELECT fl.entity_id FROM flow_links fl
+            JOIN approvals a ON a.id = fl.entity_id
+            WHERE fl.flow_run_id = ? AND fl.entity_type = 'approval'
+              AND a.status = 'pending'
+            """,
+            (flow_run_id,),
+        ).fetchall()
+    ]
+    if not ids:
+        return 0
+    conn.execute(
+        f"""
+        UPDATE approvals
+        SET status = 'cancelled', resolved_by = ?, resolved_at = ?
+        WHERE id IN ({",".join("?" * len(ids))}) AND status = 'pending'
+        """,
+        (resolved_by, now, *ids),
+    )
+    conn.execute(
+        "INSERT INTO flow_events (flow_run_id, event_type, actor, to_state, entity_type, "
+        "payload_json, created_at) VALUES (?, 'approval.cancelled', ?, 'cancelled', 'approval', ?, ?)",
+        (
+            flow_run_id,
+            resolved_by,
+            json.dumps({"cancelled_ids": ids, "reason": "case_terminal"}),
+            now,
+        ),
+    )
+    return len(ids)
+
+
+def _cancel_dispatch_tokens(conn: sqlite3.Connection, flow_run_id: str, now: str) -> int:
+    """[#177] Inside an open write transaction: cancel a Case's pending
+    continuation/respawn/resume lease rows. Returns the count.
+
+    Scoped to rows that (a) are still ``pending``, (b) ride the reserved
+    ``CONTINUATION_MACHINE_SENTINEL`` (every case-scoped single-flight token
+    does), and (c) carry ``:<case_id>:`` in their deterministic id. Case ids
+    are hex ⇒ no LIKE wildcard escaping needed."""
+    cur = conn.execute(
+        """
+        UPDATE mesh_tasks
+        SET status = 'cancelled', error = 'case closed', completed_at = ?, updated_at = ?
+        WHERE status = 'pending'
+          AND COALESCE(queue_protocol, 0) = 0
+          AND machine_id = ?
+          AND id LIKE '%' || ? || '%'
+        """,
+        (now, now, CONTINUATION_MACHINE_SENTINEL, f":{flow_run_id}:"),
+    )
+    return int(cur.rowcount or 0)
+
+
 def _unreconciled_criteria(
     raw: str | None,
     reconciliation: list[dict[str, Any]] | None,
@@ -17953,7 +18188,14 @@ def _mesh_load_stats(
 # ---------------------------------------------------------------------------
 
 _db_instance: MeshDB | None = None
+_db_open_failed: bool = False
 _db_lock = threading.Lock()
+
+
+def db_open_failed() -> bool:
+    """True when a database is configured but ``get_db`` could not open it. ``get_db``
+    returns None both then and in file-only mode; a session save must tell them apart."""
+    return _db_open_failed
 
 
 def get_db() -> MeshDB | None:
@@ -17963,7 +18205,7 @@ def get_db() -> MeshDB | None:
     instance.  Returns None when mesh.shadow_write is False so callers can
     guard with a simple `if db:` check.
     """
-    global _db_instance
+    global _db_instance, _db_open_failed
     from src.control import controller_state
 
     if controller_state.active() is not None:
@@ -17979,12 +18221,15 @@ def get_db() -> MeshDB | None:
             from config import config as _cfg
 
             if not _cfg.mesh.shadow_write:
+                _db_open_failed = False
                 return None
             project_root = Path(__file__).resolve().parent.parent.parent
             db_path = Path(_cfg.mesh.db_path)
             if not db_path.is_absolute():
                 db_path = project_root / db_path
+            _db_open_failed = True
             _db_instance = MeshDB(str(db_path))
+            _db_open_failed = False
             logger.info("event=mesh_db_ready path=%s", db_path)
         except Exception as e:
             logger.warning("event=mesh_db_init_failed err=%s — shadow writes disabled", e)

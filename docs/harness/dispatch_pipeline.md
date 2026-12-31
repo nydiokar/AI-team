@@ -173,7 +173,7 @@ Pick the level first: single doc file, no Level-3 trigger fires → **Level 1**
 
 **Level:** 1 (single low-risk doc file) · **Type:** docs
 **Authored:** 2026-07-03 · **Status of this packet:** ready (authored, not executed)
-**Depends on:** — · **Branch:** `main` (docs-only)
+**Depends on:** — · **Branch:** `docs/<slug>` + PR (docs-only)
 
 > **Read this first — why this packet exists.** Operators keep grepping the codebase for
 > the gateway's health port. One copyable one-liner in the harness README removes that
@@ -191,7 +191,7 @@ live, without grepping the codebase for the port.
    the live value (`curl http://127.0.0.1:9003/health` — read-only, allowed).
 
 ## TYPE
-docs — commits straight to `main` per branch policy.
+docs — `docs/<slug>` branch + PR per branch policy.
 
 ## CONTEXT (reuse verbatim)
 - Gateway liveness rule (`AGENTS.md`): never run `python main.py status` (kills the live

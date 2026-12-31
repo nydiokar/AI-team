@@ -220,11 +220,16 @@ def test_failure_after_the_turn_committed_does_not_undo_it(w, monkeypatch):
 
 
 def test_lost_session_write_is_not_admitted(w, monkeypatch):
-    """The store's DB write is best-effort; work must not start on a session the
-    database does not hold."""
-    _decide(w, _ask(w).json()["request_id"], "approved")
-    monkeypatch.setattr(w.orch.session_store, "_shadow_write", lambda _s: None)
+    """Work must not start on a session the database does not hold."""
+    receipt = _ask(w).json()
+    _decide(w, receipt["request_id"], "approved")
+
+    def refused(session_id: str, _change: Any) -> bool:
+        raise BackingStoreError("database is locked", session_id=session_id)
+
+    monkeypatch.setattr(w.db, "write_session", refused)
     assert _sweep(w) == 0 and _capacity_turns(w) == []
+    assert _status(w).json()["state"] == "allocating"  # an outage is retried, not refused
     monkeypatch.undo()
 
 

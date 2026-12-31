@@ -71,8 +71,9 @@ When the objective is open-ended ("continue the project", "advance the work", "d
   and remove it when done.
 - **Checking the running gateway.** Use `curl http://127.0.0.1:9003/health` — a read-only
   liveness/status probe that reflects the actual running gateway.
-- **Branch policy.** Docs-only work commits straight to `main`. Any `src/` / config / migration
-  change cuts one `feat/<slug>` branch and opens a PR at close — never dangle a local branch, never
+- **Branch policy.** Every change, docs included, reaches `main` through a PR: the `Main quality gate`
+  ruleset requires the `test` and `isolated-docker` checks and has no bypass. Cut one branch per change
+  (`feat/<slug>`, `fix/<slug>` or `docs/<slug>`) and open a PR at close — never dangle a local branch, never
   carry another loop's edits. **You own the full close: commit, push, open the PR, AND merge it to
   `main` yourself. Do NOT sit on an open PR "awaiting operator sign-off" — pushing, opening, and
   merging PRs are yours, not the operator's. `--force` still stays out (§0 above), and don't carry

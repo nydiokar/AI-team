@@ -43,7 +43,7 @@ script. Never edit the yaml block with sed/regex and never hand-edit `_DISPATCH_
 6. **Ledger**: add one row at the **top** of the DISPATCH_LOG Index table, one line only:
    `| A<N> | \`AGENT_<N>_<THEME>.md\` | <YYYY-MM-DD> | <level> | ready | **<headline>.** <one-paragraph why/what> |`
 7. **CONTEXT.md**: change the short Current Focus only when the project priority changes.
-8. Commit docs-only straight to `main` (`docs(dispatch): open A<N> …`).
+8. Commit on a `docs/<slug>` branch (`docs(dispatch): open A<N> …`) and merge it through a PR.
 
 ## Update status
 

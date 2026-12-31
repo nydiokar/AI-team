@@ -280,6 +280,7 @@ are tests feeding retired environment values adversarially to prove that they
 cannot restore a legacy execution mode. No retired API definition is waived.
 
 ```arch-contract
+enforce: true  # holds since the work merged; policy_gate.py checks it on every pull request
 scope: [src, config, scripts, tests, worker_main.py, docs/harness/roles]
 retired:
   - run_managed_turn

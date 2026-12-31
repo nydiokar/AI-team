@@ -8,13 +8,46 @@ forbidden_in:
     - {pattern: '^MeshDB$|^get_db$', kinds: [import, ref]}
   worker_main.py:
     - {pattern: '^MeshDB$|^get_db$', kinds: [import, ref]}
+# Names A104 deleted when the inbox became the one source of pending work.
+retired:
+  - compute_continuation_tick
+  - continuation_watermark
+  - list_continuation_rows
+  - record_continuation_consumed
+  - reconcile_finalizers
+  - _finalize_producer_token
+  - case_continuation_mode
+  - pending_case_outbox
+  - mark_case_outbox_delivered
+  - reviewed_task_ids
+  - _mark_outbox_delivered_conn
+  - backfill_missing_task_finished
+  - case_completion_outbox_enabled
+  - _compute_outbox_tick
+  - _continue_case_managed
+  - _withdraw_rebound_continuation
+  - _reconcile_continuation_finalizers
+  - _finalize_continuation
+  - _case_has_unresolved_wait_group
+  - CASE_COMPLETION_OUTBOX_ENABLED
+  - PRODUCER_CONSUMING_STATUSES
+  - continuation_mode
+waivers:
+  - match: 'retired:continuation_mode'
+    path: 'src/control/db.py::_get_migrations'
+    reason: 'The migration that added the column; the column stays as inert history.'
+  - match: 'retired:continuation_mode'
+    path: 'scripts/a104_seed_inbox.py::build_plan'
+    reason: 'The one-time seed reads which mode an old Case used.'
 stores:
+  completion_outbox:
+    readers: [scripts/a104_seed_inbox.py]
+    writers: []
   agent_inbox:
     readers: &inbox_owners
       - src/control/agent_inbox.py
-      - src/control/db.py::_get_migrations
       - scripts/a104_seed_inbox.py
     writers: *inbox_owners
   inbox_wait_filters:
-    readers: *inbox_owners
-    writers: *inbox_owners
+    readers: [src/control/agent_inbox.py]
+    writers: [src/control/agent_inbox.py]

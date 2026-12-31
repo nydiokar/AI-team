@@ -40,11 +40,11 @@ def _no_cli_spawn(monkeypatch):
     def _boom(*_a, **_k):
         raise AssertionError("real CLI spawn attempted in an offline test")
 
-    monkeypatch.setattr(claude_driver._SDKSession, "start", _boom, raising=False)
+    monkeypatch.setattr(claude_driver._SDKSession, "start", _boom)
     try:
         import claude_agent_sdk
 
-        monkeypatch.setattr(claude_agent_sdk.ClaudeSDKClient, "connect", _boom, raising=False)
+        monkeypatch.setattr(claude_agent_sdk.ClaudeSDKClient, "connect", _boom)
     except Exception:  # noqa: BLE001
         pass
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _boom)

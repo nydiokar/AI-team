@@ -166,7 +166,7 @@ def _docker(monkeypatch, local_carrier="local-daemon"):
     from config import config
 
     monkeypatch.setattr(config.mesh, "enabled", True)
-    monkeypatch.setattr(config.system, "local_execution_enabled", False, raising=False)
+    monkeypatch.setattr(config.system, "local_execution_enabled", False)
     monkeypatch.setattr(config.mesh, "local_carrier_node_id", local_carrier)
 
 

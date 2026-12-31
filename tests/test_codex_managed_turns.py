@@ -1053,7 +1053,7 @@ def test_M1_slow_interrupt_never_kills_the_shared_app_server(h, monkeypatch):
             and all(r["native_turn_id"] for r in managed_rows(h.home))
         )
     )
-    monkeypatch.setattr(app_server_mod, "INTERRUPT_TIMEOUT", 0.3, raising=False)
+    monkeypatch.setattr(app_server_mod, "INTERRUPT_TIMEOUT", 0.3)
     h.ctl(hold=h.release_path, interrupt_delay=5.5)  # beyond the legacy 5 s interrupt deadline
     assert cancel_turn(h.backend, h.session("sess-b"), "uuid-b") is True
     th_b.join(15)

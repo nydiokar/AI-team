@@ -96,8 +96,8 @@ class _StubOrch:
 def test_health_surfaces_governor(monkeypatch):
     import config as _config_pkg
 
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 20, raising=False)
-    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 5.0, raising=False)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_turns", 20)
+    monkeypatch.setattr(_config_pkg.config.claude, "sdk_max_budget_usd", 5.0)
     client = TestClient(control_api.build_control_api(_StubOrch()))
     r = client.get("/health")
     assert r.status_code == 200

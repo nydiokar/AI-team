@@ -80,7 +80,6 @@ def _seed_session(db):
 def _patch(monkeypatch, tmp_path):
     db = _db(tmp_path)
     _seed_session(db)
-    monkeypatch.setattr(orch_mod, "get_db", lambda: db, raising=False)
     import src.control.db as db_mod
 
     monkeypatch.setattr(db_mod, "get_db", lambda: db)

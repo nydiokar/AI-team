@@ -266,6 +266,8 @@ REASON_DOC: dict[str, str] = {
     "invalid_repo_path": "The repository path is missing or outside the allowed roots.",
     "session_not_found": "No session exists with that id.",
     "not_closed": "The operation requires a different session state (e.g. the session is not closed).",
+    "session_closed": "The session is closed; restore it first.",
+    "session_store_unavailable": "The session store did not accept the command. Nothing was changed; try again.",
     "turn_queue_unavailable": "A managed close could not reach the turn ledger; the request fails closed rather than silently.",
     "not_found": "The target resource (e.g. an approval) does not exist.",
     "already_resolved": "The approval/decision has already been resolved.",

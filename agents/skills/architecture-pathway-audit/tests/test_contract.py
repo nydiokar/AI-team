@@ -1,9 +1,11 @@
 """Architecture contract checker: deterministic end-state assertions (no project names)."""
 
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -43,6 +45,10 @@ class TestScan(unittest.TestCase):
     def test_python_tokens_by_kind(self):
         occ, _acc = scan_python(PY, "m.py")
         self.assertEqual(kinds(occ, "old_send"), ["def", "doc", "import", "ref", "string"])
+        lookup = next(n for n, line in enumerate(PY.splitlines(), 1) if "getattr" in line)
+        self.assertEqual(
+            kinds([o for o in occ if o["line"] == lookup], "old_send"), ["ref", "string"]
+        )
         self.assertEqual(kinds(occ, "run_legacy_turn"), ["ref"])
         self.assertEqual(
             kinds(scan_python("def g(a, *, managed=None):\n    pass\n", "g.py")[0], "managed"),
@@ -318,6 +324,151 @@ class TestCheckOnGit(unittest.TestCase):
         self.assertEqual([v["line"] for v in result["violations"]], [3])
         self.assertEqual(result["violations"][0]["declaration_lines"], [1])
         self.assertEqual(result["coverage"]["sql_limitations"][0]["line"], 4)
+
+
+class TestAliasedExecution(unittest.TestCase):
+    """A reader ban must hold when the execute method is renamed or passed on."""
+
+    QUERY = 'Q = "SELECT * FROM agent_inbox"\n'
+
+    def run_source(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            git(repo, "init", "-q")
+            (repo / "m.py").write_text(source, encoding="utf-8")
+            contract = Contract.model_validate(
+                {"scope": ["m.py"], "stores": {"agent_inbox": {"readers": ["owner.py"]}}}
+            )
+            return check(contract, repo, None)
+
+    def rules(self, source):
+        return sorted({v["rule"] for v in self.run_source(source)["violations"]})
+
+    def test_aliased_and_passed_execute_is_rejected(self):
+        for body in (
+            "def f(c):\n    e = c.execute\n    e(Q)\n",
+            "def f(c):\n    e = c.executemany\n    again = e\n    again(Q, [])\n",
+            "def f(c):\n    c.executescript(Q)\n    e = c.executescript\n    e(Q)\n",
+            "def f(c):\n    e: object = c.execute\n    e(sql=Q)\n",
+            "def f(c):\n    (e := c.execute)(Q)\n    e(Q)\n",
+            "def f(c):\n    e, other = c.execute, 1\n    e(Q)\n",
+            "def f(c):\n    getattr(c, 'execute')(Q)\n",
+            "def f(c):\n    e = c.execute\n    def g():\n        e(Q)\n    g()\n",
+            "def f(c):\n    run(lambda: c.execute(Q))\n",
+            "async def f(c):\n    await asyncio.to_thread(c.execute, Q)\n",
+            "def f(c):\n    e = c.execute\n    partial(e, Q)()\n",
+            "import db\ne = db.conn.execute\ndef f():\n    e(Q)\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.rules(self.QUERY + body), ["store:agent_inbox:readers"])
+
+    def test_legitimate_near_matches_are_accepted(self):
+        for body in (
+            "def f(c):\n    e = c.execute\n    e('SELECT * FROM other')\n",
+            "def f(c):\n    e = c.fetchall\n    e(Q)\n",
+            "def f(c, e):\n    e(Q)\n",
+            "def f(c):\n    e = c.execute\n    e('SELECT 1')\ndef g(e):\n    e(Q)\n",
+            "def f(run):\n    run(Q)\n",
+        ):
+            with self.subTest(body=body):
+                result = self.run_source(self.QUERY + body)
+                self.assertEqual(result["status"], "pass", result["analysis_errors"])
+
+    def test_unresolved_indirect_execution_is_a_coverage_error_not_a_violation(self):
+        for body in (
+            "def f(c, q):\n    e = c.execute\n    e(q)\n",
+            "def f(c):\n    return c.execute\n",
+            "def f(c):\n    register(c.execute)\n",
+            "def f(c):\n    register(callback=c.execute)\n",
+            "def f(self, c):\n    self.run = c.execute\n",
+            "class A:\n    run = conn.execute\n",
+            "run = conn.execute\n",
+        ):
+            with self.subTest(body=body):
+                result = self.run_source(body)
+                self.assertEqual((result["status"], result["violations"]), ("incomplete", []))
+                self.assertIn("unresolved indirect SQL: m.py:", result["analysis_errors"][0])
+
+    def test_constant_declared_below_the_function_is_still_resolved(self):
+        for body in (
+            "def f(c):\n    c.execute(Q)\n",
+            "def f(c):\n    e = c.execute\n    e(Q)\n",
+            "async def f(c):\n    await asyncio.to_thread(c.execute, Q)\n",
+            "class A:\n    def f(self, c):\n        c.execute(Q)\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.rules(body + self.QUERY), ["store:agent_inbox:readers"])
+
+    def test_lambda_parameter_does_not_hide_a_constant_outside_the_lambda(self):
+        for source in (
+            self.QUERY + "def f(c, xs):\n    sorted(xs, key=lambda Q: Q)\n    c.execute(Q)\n",
+            self.QUERY + "key = lambda Q: Q\ndef f(c):\n    c.execute(Q)\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.rules(source), ["store:agent_inbox:readers"])
+        inside = self.run_source(self.QUERY + "def f(c):\n    run(lambda Q: c.execute(Q))\n")
+        self.assertEqual(len(inside["coverage"]["sql_limitations"]), 1)
+
+    def assert_listed_unresolved(self, source, lines):
+        result = self.run_source(source)
+        self.assertEqual(result["violations"], [])
+        self.assertEqual([x["line"] for x in result["coverage"]["sql_limitations"]], lines)
+
+    def test_module_constant_rebound_to_another_table_is_listed_not_dropped(self):
+        rebound = self.QUERY + 'def f(c):\n    c.execute(Q)\nQ = "SELECT * FROM other"\n'
+        self.assert_listed_unresolved(rebound, [3])
+        aliased = rebound.replace("c.execute(Q)", "e = c.execute\n    e(Q)")
+        self.assertEqual(self.run_source(aliased)["status"], "incomplete")
+
+    def test_bindings_inside_one_function_body_are_ordered(self):
+        local = '    Q = "SELECT * FROM agent_inbox"\n'
+        before = "def f(c):\n" + local + "    c.execute(Q)\n"
+        self.assertEqual(self.rules(before), ["store:agent_inbox:readers"])
+        self.assert_listed_unresolved("def f(c):\n    c.execute(Q)\n" + local, [2])
+        # A local assignment shadows the module constant for the whole body.
+        self.assert_listed_unresolved(self.QUERY + "def f(c):\n    c.execute(Q)\n" + local, [3])
+        self.assert_listed_unresolved(before + '    Q = "SELECT * FROM other"\n', [3])
+
+    def test_class_level_constant(self):
+        constant = 'class A:\n    Q = "SELECT * FROM agent_inbox"\n'
+        self.assertEqual(
+            self.rules(constant + "    conn.execute(Q)\n"), ["store:agent_inbox:readers"]
+        )
+        method = constant + "    def f(self, c):\n        c.execute(self.Q)\n"
+        self.assertEqual(self.rules(method), ["store:agent_inbox:readers"])
+
+    def test_indirect_coverage_error_is_bounded(self):
+        result = self.run_source("def f(c):\n" + "    register(c.execute)\n" * 200)
+        self.assertEqual(result["status"], "incomplete")
+        (error,) = result["analysis_errors"]
+        self.assertEqual(error.count("m.py:"), 25)
+        self.assertTrue(error.endswith(" +175 more"))
+
+    def test_direct_dynamic_sql_stays_listed_without_failing(self):
+        result = self.run_source("def f(c, q):\n    c.execute(q)\n")
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(len(result["coverage"]["sql_limitations"]), 1)
+
+    def test_oversized_source_is_a_coverage_error(self):
+        result = self.run_source("#" * 2_000_001)
+        self.assertEqual((result["status"], result["violations"]), ("incomplete", []))
+
+    def test_default_text_output_names_unresolved_sites_within_a_bound(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            git(repo, "init", "-q")
+            (repo / "m.py").write_text(
+                "def f(c, q):\n" + "    c.execute(q)\n" * 200, encoding="utf-8"
+            )
+            (repo / "c.yaml").write_text(
+                "scope: [m.py]\nstores: {agent_inbox: {readers: [owner.py]}}\n", encoding="utf-8"
+            )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["--contract", str(repo / "c.yaml"), "--repo", d, "--per-rule", "3"])
+            self.assertEqual(code, 0)
+            self.assertIn("200 unresolved SQL sites", out.getvalue())
+            self.assertIn("m.py:2,3,4 +197 more", out.getvalue())
 
 
 if __name__ == "__main__":

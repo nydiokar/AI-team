@@ -50,7 +50,7 @@ def pushes(monkeypatch):
     monkeypatch.setattr(PushService, "available", lambda self: (True, None))
     monkeypatch.setattr(PushService, "fanout", _fanout)
     monkeypatch.setattr(ns.NotificationService, "_maybe_push_outcome", lambda self, *a, **k: None)
-    monkeypatch.setattr(ns, "_utc_now", lambda: DAY, raising=False)
+    monkeypatch.setattr(ns, "_utc_now", lambda: DAY)
     return sent
 
 
@@ -136,7 +136,7 @@ def test_utc_day_rollover_resets_dedupe(monkeypatch, pushes, calls):
     _knob(monkeypatch)
     svc = _svc()
     days = iter([DAY, DAY, DAY + timedelta(days=1), DAY + timedelta(days=1)])
-    monkeypatch.setattr(ns, "_utc_now", lambda: next(days), raising=False)
+    monkeypatch.setattr(ns, "_utc_now", lambda: next(days))
     _outcomes(svc, 4)
     assert len(pushes) == 2
     assert calls[2].date() == (DAY + timedelta(days=1)).date()

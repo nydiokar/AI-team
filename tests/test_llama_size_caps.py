@@ -17,7 +17,7 @@ from src.bridges.llama_mediator import LlamaMediator
 def test_parse_truncation_logs(monkeypatch, caplog):
     lm = LlamaMediator()
     # Force a small cap via monkeypatch to exercise truncation deterministically
-    monkeypatch.setattr(config.llama, "max_parse_chars", 1000, raising=False)
+    monkeypatch.setattr(config.llama, "max_parse_chars", 1000)
 
     # Create oversized content
     content = "A" * 1500
@@ -33,7 +33,7 @@ def test_parse_truncation_logs(monkeypatch, caplog):
 
 def test_prompt_truncation_logs(monkeypatch, caplog):
     lm = LlamaMediator()
-    monkeypatch.setattr(config.llama, "max_prompt_chars", 500, raising=False)
+    monkeypatch.setattr(config.llama, "max_prompt_chars", 500)
 
     parsed = {
         "type": "analyze",

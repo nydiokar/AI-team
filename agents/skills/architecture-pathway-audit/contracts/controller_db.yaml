@@ -1,0 +1,160 @@
+# Who may open the controller database, write its tables and write its contested columns.
+# Sources: docs/backend/DATABASE_AUTHORITY.md, PR #438 (Case closure), PR #443 (session writers).
+# Changing an allowance: agents/skills/architecture-pathway-audit/README.md, "Change a rule".
+scope: [src, scripts, config, main.py, worker_main.py, server_main.py]
+
+# DB-CONNECT-OWNER
+connections:
+  constructors: [src.control.db.MeshDB]
+  read_only: ['scripts/*']
+  owners:
+    - {at: 'src/control/db.py::MeshDB._conn', store: controller, reason: 'The one per-thread controller connection, with its PRAGMAs.'}
+    - {at: 'src/control/db.py::get_db', store: controller, reason: 'Builds the process-wide MeshDB; returns None in a worker.'}
+    - {at: 'src/backends/codex_ownership.py::CodexOwnership._connect', store: private, reason: 'Host-scoped process ownership of Codex app-servers.'}
+    - {at: 'src/backends/opencode.py::_native_store', store: private, reason: 'Host-scoped OpenCode session ids.'}
+    - {at: 'src/services/quota_window_coordinator.py::QuotaWindowStore._conn', store: private, reason: 'quota_windows.db, one per process side.'}
+    - {at: 'src/services/quota_window_coordinator.py::QuotaArchive._write', store: private, reason: 'quota_archive.db, append-only history.'}
+    # Tools an operator runs by hand.
+    - {at: 'scripts/a104_seed_inbox.py::main', store: controller, reason: 'One-time inbox seed; dry run by default.'}
+    - {at: 'scripts/analyze_sessions.py::<module>', store: controller, reason: 'Legacy cleanup of a checkout-local mesh.db; deletes only with --apply.'}
+    - {at: 'scripts/backfill_conversation_turns.py::*', store: controller, reason: 'Transcript backfill and its check.'}
+    - {at: 'scripts/backfill_stale_cases.py::_connect', store: controller, reason: 'Cancels spurious per-turn Cases in one transaction.'}
+    - {at: 'scripts/db_authority_report.py::build_report', store: controller, reason: 'Read-only comparison; the ro mode is built by a helper.'}
+    - {at: 'scripts/seed_db_from_json.py::main', store: controller, reason: 'Loads JSON sessions into a new database.'}
+    - {at: 'scripts/send_system_alert_push.py::main', store: controller, reason: 'Reads push subscriptions for a host alert.'}
+    - {at: 'scripts/session_metadata/backfill.py::main', store: controller, reason: 'Session title backfill.'}
+    - {at: 'scripts/session_metadata/validate.py::*', store: copy, reason: 'Works on a copy it makes itself.'}
+    - {at: 'scripts/verify_a11_affinity.py::main', store: controller, reason: 'Reads telemetry for one acceptance check.'}
+    - {at: 'scripts/prepare_opencode_v2_store.py::prepare', store: copy, reason: 'Writes the new OpenCode store it creates.'}
+    - {at: 'scripts/prototypes/consequential_decision.py::PaletteConsumer.transaction', store: private, reason: 'Prototype with its own file.'}
+    - {at: 'scripts/test_worker_loopback.py::main', store: temporary, reason: 'Manual loopback test on a database it creates.'}
+
+# DB-SQL-OWNER
+stores:
+  '*': {writers: &db [src/control/db.py]}
+  # Controller tables whose operations live in their own module.
+  agent_inbox: {writers: [src/control/agent_inbox.py, scripts/a104_seed_inbox.py]}
+  inbox_wait_filters: {writers: [src/control/agent_inbox.py]}
+  mesh_tasks:
+    writers:
+      - src/control/db.py
+      - src/control/agent_inbox.py::cancel_assignment_wakes
+      - scripts/a104_seed_inbox.py::_apply_rows
+      - scripts/test_worker_loopback.py::main
+  approvals: {writers: [src/control/db.py, src/control/agent_capacity.py]}
+  delegated_assignments: {writers: [src/control/db.py, src/control/delegated_assignment.py]}
+  llm_events: {writers: &telemetry [src/control/telemetry_store.py]}
+  llm_invocation_processes: {writers: *telemetry}
+  llm_invocations: {writers: *telemetry}
+  llm_model_requests: {writers: *telemetry}
+  llm_processes: {writers: *telemetry}
+  llm_turns: {writers: [src/control/telemetry_store.py, scripts/a104_seed_inbox.py::_apply_rows]}
+  session_metadata: {writers: [src/services/session_metadata.py, scripts/session_metadata/backfill.py, scripts/session_metadata/validate.py]}
+  session_metadata_backfill: {writers: [scripts/session_metadata/backfill.py]}
+  # Repair tools beside the owner.
+  sessions: {writers: [src/control/db.py, scripts/analyze_sessions.py]}
+  task_events: {writers: [src/control/db.py, scripts/analyze_sessions.py]}
+  flow_runs: {writers: &cases [src/control/db.py, scripts/backfill_stale_cases.py::main]}
+  flow_events: {writers: *cases}
+  # Private stores: quota_windows.db and quota_archive.db.
+  schema_version: {writers: [src/control/db.py, src/services/quota_window_coordinator.py]}
+  adapter_status: {writers: &quota [src/services/quota_window_coordinator.py]}
+  buckets: {writers: *quota}
+  coordinator_events: {writers: *quota}
+  event_runs: {writers: *quota}
+  principals: {writers: *quota}
+  snapshots: {writers: *quota}
+  snapshots_archive: {writers: *quota}
+  store_meta: {writers: *quota}
+  quota_acceptance: {writers: [src/services/quota_acceptance.py, src/services/quota_scheduler.py]}
+  quota_attempts: {writers: &policy [src/services/quota_policy_store.py, src/services/quota_scheduler.py]}
+  quota_operations: {writers: *policy}
+  quota_policies: {writers: [src/services/quota_policy_store.py]}
+  quota_policy_meta: {writers: [src/services/quota_scheduler.py]}
+  quota_schedule: {writers: [src/services/quota_policy_store.py]}
+  # Private store: Codex process ownership on one host.
+  affinities: {writers: &codex [src/backends/codex_ownership.py]}
+  cancellations: {writers: *codex}
+  managed_turns: {writers: *codex}
+  owner_processes: {writers: *codex}
+  owners: {writers: *codex}
+  threads: {writers: *codex}
+  # Private store: native OpenCode session ids on one host.
+  native_sessions: {writers: [src/backends/opencode.py]}
+  # Private store: a prototype.
+  artifacts: {writers: &prototype [scripts/prototypes/consequential_decision.py]}
+  config: {writers: *prototype}
+  decisions: {writers: *prototype}
+  evaluations: {writers: *prototype}
+  grants: {writers: *prototype}
+  proposals: {writers: *prototype}
+
+# DB-FIELD-OWNER. any_column: the statement writes the whole row or columns chosen at runtime.
+fields:
+  sessions:
+    any_column:
+      - src/control/db.py::MeshDB.write_session  # SessionStore.mutate and save: changed fields only
+      - src/control/db.py::MeshDB.upsert_session  # whole record; its callers are limited below
+      - src/control/db.py::MeshDB.project_turn_session  # result of one managed turn, on a condition
+      - src/control/db.py::MeshDB._commit_completion_identity  # native id of one managed turn
+      - src/control/db.py::MeshDB.delete_empty_closed_sessions
+      - scripts/analyze_sessions.py::<module>
+    columns:
+      '*': []
+      updated_at: *db
+      status: &stop
+        - src/control/db.py::MeshDB.request_turn_cancel
+        - src/control/db.py::MeshDB.close_session_turns
+        - src/control/db.py::MeshDB._close_session_turns  # its body, for use inside another transaction
+        - src/control/db.py::_release_stop_hold
+      turn_queue_hold: [src/control/db.py::MeshDB.request_turn_cancel, src/control/db.py::MeshDB.close_session_turns, src/control/db.py::MeshDB._close_session_turns, src/control/db.py::_release_stop_hold, src/control/db.py::MeshDB.unenroll_session_drained]
+      turn_queue_paused: [src/control/db.py::MeshDB.set_turn_queue_paused, src/control/db.py::MeshDB.unenroll_session_drained]
+      turn_queue_enrolled: [src/control/db.py::MeshDB.enroll_session, src/control/db.py::MeshDB.enroll_session_checked, src/control/db.py::MeshDB.unenroll_session_drained]
+      config_revision: [src/control/db.py::MeshDB.set_turn_queue_paused]
+      driver_status: [src/control/db.py::MeshDB.mark_driver_sessions_lost_for_node]
+      current_case_id: &affiliation
+        - src/control/db.py::MeshDB.set_session_case
+        - src/control/db.py::MeshDB.clear_session_case_if
+        - src/control/db.py::MeshDB.open_protected_case
+        - src/control/db.py::MeshDB.record_respawn_link
+      case_role: *affiliation
+      continued_from: [src/control/db.py::MeshDB.record_respawn_link]
+  flow_runs:
+    any_column:
+      - src/control/db.py::MeshDB.create_flow_run
+      - src/control/db.py::MeshDB.get_or_create_task_flow_run
+      - src/control/db.py::MeshDB.update_flow_run  # its caller is limited below
+    columns:
+      '*': *db
+      updated_at: *cases
+      status:
+        - src/control/db.py::MeshDB._close_ordinary_case
+        - src/control/db.py::MeshDB._close_protected_case
+        - src/control/db.py::MeshDB.block_interrupted_case
+        - src/control/db.py::MeshDB.open_protected_case
+        - scripts/backfill_stale_cases.py::main
+      disposition: [src/control/db.py::MeshDB._close_protected_case]
+# Each function is named by itself and by the operations that call it. A new method that writes
+# a whole session or ends a Case needs a line here.
+callers:
+  upsert_session: ['src/control/db.py::MeshDB.upsert_session', 'scripts/seed_db_from_json.py::main', 'scripts/session_metadata/validate.py::select_case', 'scripts/test_state_separation_phase1.py::<module>']
+  write_session: ['src/control/db.py::MeshDB.write_session', 'src/services/session_store.py::SessionStore._commit', 'src/control/node_inspector.py::NodeInspector._run_remote']
+  update_flow_run: ['src/control/db.py::MeshDB.update_flow_run', 'src/orchestrator.py::TaskOrchestrator.set_case_state']
+  _close_ordinary_case: ['src/control/db.py::MeshDB._close_ordinary_case', &close 'src/control/db.py::MeshDB.close_case']
+  _close_protected_case: ['src/control/db.py::MeshDB._close_protected_case', *close]
+  block_interrupted_case: ['src/control/db.py::MeshDB.block_interrupted_case', 'src/orchestrator.py::TaskOrchestrator.interrupt_case']
+# Checkers list these functions as data. A reference or getattr there still fails.
+named_in: ['scripts/quality/*.py']
+
+# ARCH-LAYER
+forbidden_in:
+  src/backends:  # they run on workers, which never open the controller database
+    - {pattern: '^MeshDB$|^get_db$', kinds: [import, ref]}
+  src/control/routes: &no_raw_sql  # routes and Telegram call operations, not connections
+    - {pattern: '^_conn$|^_write$|^_managed_write$', kinds: [ref, string]}
+  src/telegram: *no_raw_sql
+  src/services/session_service.py:  # metadata commands change fields through mutate
+    - {pattern: '^save$|^upsert_session$|^write_session$', kinds: [ref, import]}
+
+# SQL this check cannot read. To update the list: README.md, "Change a rule".
+dynamic_sql: dynamic_sql.jsonl

@@ -408,7 +408,7 @@ def test_K02_compaction_waits_for_the_slot_and_keeps_its_bare_command(tmp_path, 
     async def inject(task):  # stands in for restart/compact context injection
         task.prompt = "<prior_context>x</prior_context>\n" + (task.prompt or "")
 
-    monkeypatch.setattr(o, "_maybe_inject_restart_recovery_context", inject, raising=False)
+    monkeypatch.setattr(o, "_maybe_inject_restart_recovery_context", inject)
     t1 = _submit(o, operation_id="a")
     _pass(db, o)
     tok = _run(db, t1)
@@ -1408,7 +1408,7 @@ def test_F03_quota_path_reads_nothing_new_when_nothing_is_enrolled(tmp_path, mon
         db, "case_manager_session_id", lambda cid: (looked.append(cid), real_mgr(cid))[1]
     )
     before = len(looked)
-    monkeypatch.setattr(auto, "resume_case", _async_noop, raising=False)
+    monkeypatch.setattr(auto, "resume_case", _async_noop)
     asyncio.run(auto._handle_quota_paused_case(db, case_id))
     assert len(looked) == before  # the hold check did not resolve the Manager
 

@@ -228,9 +228,14 @@ A Web UI passes `origin=SessionOrigin("web")`; Telegram passes nothing and gets 
 
 ## 6. Read model (the refresh / gap-recovery path)
 
-Authoritative state is the per-session JSON in `state/sessions/`; the **mesh DB**
-(`src/control/db.py`) is the canonical, queryable mirror that `SessionStore` reads
-**DB-first**. A surface answers "what is true now?" from:
+Authoritative state is the **mesh DB** (`src/control/db.py`), which `SessionStore` reads
+first. The JSON in `state/sessions/` is a recovery copy, and the record only when no DB is
+configured. A turn save that the DB refused waits in `state/sessions/pending/`:
+`SessionStore` reads include it, direct `db.*` reads do not until it is stored (by the next
+write to that session, the periodic reconciler, or the next start). A value that the DB row
+got after the refused save wins over the pending one. A pending record that makes no sense is
+moved once to `state/sessions/pending/unreadable/` and reported (`session_pending_quarantined`).
+A surface answers "what is true now?" from:
 
 | method | returns |
 |---|---|

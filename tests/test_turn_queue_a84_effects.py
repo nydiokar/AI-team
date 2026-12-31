@@ -59,7 +59,7 @@ def _no_cli_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_a: Any, **_k: Any) -> None:
         raise AssertionError("real CLI spawn attempted in an offline test")
 
-    monkeypatch.setattr(claude_driver._SDKSession, "start", _boom, raising=False)
+    monkeypatch.setattr(claude_driver._SDKSession, "start", _boom)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _boom)
     monkeypatch.setattr(ta, "ALLOWANCE", ta.SharedWaitingAllowance())
 

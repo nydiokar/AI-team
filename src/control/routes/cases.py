@@ -48,7 +48,7 @@ from src.control.db import (
     ScopeForbiddenError,
 )
 from src.control.routes._responses import CommandResult
-from src.control.turn_queue import TurnQueueError
+from src.control.turn_queue import BackingStoreError, TurnQueueError
 from src.control.turn_scheduler import notify_turn_queue_changed
 
 
@@ -59,6 +59,13 @@ from src.control.turn_scheduler import notify_turn_queue_changed
 class OpenCaseOut(BaseModel):
     ok: bool
     case_id: str
+
+
+def close_unavailable() -> HTTPException:
+    """The database could not check or record a close; the Case was not closed."""
+    return HTTPException(
+        status_code=503, detail={"ok": False, "closed": False, "reason": "db_unavailable"}
+    )
 
 
 class CloseCaseOut(BaseModel):
@@ -156,7 +163,7 @@ class WatchedJobWait(BaseModel):
 
 
 class ReviewSummary(BaseModel):
-    verdict: str
+    verdict: str | None
     reason: str | None
     event_type: str
 
@@ -264,6 +271,9 @@ class CaseBrief(BaseModel):
     open_waits: list[str]
     ready_waits: list[str]
     wait_groups: list[WaitGroupBrief]
+    assignments: list[dict]
+    # Present only for a protected Case.
+    acceptance: dict | None = None
 
 
 class CaseBriefOut(CommandResult):
@@ -293,6 +303,7 @@ class OrphanSweepOut(CommandResult):
     scanned: int
     candidates: list[OrphanCandidate]
     cleaned: list[OrphanCleaned]
+    refused: list[OrphanCleaned]
     skipped: int
     expired_approvals: int
 
@@ -581,11 +592,15 @@ def build_router(
         Decision surface. Returns the structured ``{ok, closed, reason}``: a
         REFUSAL (``ok:false`` with a human ``reason`` — unmet criteria, open child
         work, pending approval, unknown case) is a normal 200 decision signal the
-        Manager must act on, NOT an HTTP error. ``close_case`` never raises."""
+        Manager must act on, NOT an HTTP error. An unavailable database is one: 503
+        with ``reason: db_unavailable``, and the Case was not closed."""
         from src.control.db import get_db
 
         db = get_db()
-        case_row = db.get_flow_run(case_id) if db is not None else None
+        try:
+            case_row = db.get_flow_run(case_id) if db is not None else None
+        except sqlite3.Error as exc:
+            raise close_unavailable() from exc
         actor: str = "manager"
         if case_row and case_row.get("protected_case"):
             capability = require_case_capability(request, case_id, "manager", "close")
@@ -603,6 +618,8 @@ def build_router(
             continuation_plan=body.continuation_plan,
             resolve_pending_approvals=body.resolve_pending_approvals,
         )
+        if result.get("reason") == "db_unavailable":
+            raise close_unavailable()
         return JSONResponse(result)
 
     @router.post(
@@ -1366,7 +1383,13 @@ def build_router(
         quota instrument degrades to an honest ``paused=false`` / ``known=false``
         answer rather than a fabricated one.
         """
-        return JSONResponse(orchestrator.case_resume_state(case_id))
+        try:
+            return JSONResponse(orchestrator.case_resume_state(case_id))
+        except BackingStoreError as exc:
+            # The Manager's session could not be read; "missing" would be a guess.
+            raise HTTPException(
+                status_code=503, detail={"ok": False, "reason": "db_unavailable"}
+            ) from exc
 
     @router.post(
         "/api/cases/{case_id}/resume",
@@ -1430,11 +1453,11 @@ def build_router(
         reconciliation = None
         db = core._db()
         if db is None:
-            raise HTTPException(
-                status_code=503,
-                detail={"ok": False, "closed": False, "reason": "db_unavailable"},
-            )
-        case = db.get_flow_run(case_id)
+            raise close_unavailable()
+        try:
+            case = db.get_flow_run(case_id)
+        except sqlite3.Error as exc:
+            raise close_unavailable() from exc
         actor: str = "operator"
         if case is not None and case.get("protected_case"):
             capability = getattr(request.state, "case_capability", None)
@@ -1454,8 +1477,7 @@ def build_router(
                     detail="Protected Case cancellation requires operator authority",
                 )
         if body.waive_completion_criteria:
-            row = db.get_flow_run(case_id)
-            criteria = _parse_completion_criteria(row.get("completion_criteria")) if row else []
+            criteria = _parse_completion_criteria(case.get("completion_criteria")) if case else []
             if criteria:
                 reconciliation = [
                     {"criterion": c, "status": "waived", "reason": note} for c in criteria

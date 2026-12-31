@@ -47,6 +47,7 @@ A packet that replaces or retires anything carries one ```` ```arch-contract ```
 the design deletes, layering bans, store ownership (see `managing-dispatch-jobs`). `--set <job>
 status done` then runs `contract_check.py` at `HEAD` and **refuses** while the old path survives
 anywhere in scope. Waivers need a reason and are printed; never weaken the contract to pass.
+From then on (or earlier with `enforce: true`) CI checks the block on every pull request.
 
 ## What each file is (don't conflate them)
 - `<job>.md` — the BRIEF (what to do) **+** its yaml state block. Your edit surface.

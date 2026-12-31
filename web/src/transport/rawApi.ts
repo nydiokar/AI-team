@@ -962,6 +962,8 @@ export interface RawCaseOrphanSweepResponse {
   skipped: number;
   candidates: RawCaseOrphanCandidate[];
   cleaned: RawCaseOrphanCandidate[];
+  /** Cases that declined the close/interrupt; they stay open. */
+  refused: RawCaseOrphanCandidate[];
   reason?: string;
 }
 

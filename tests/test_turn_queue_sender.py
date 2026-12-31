@@ -115,7 +115,7 @@ def _mk_world(
     monkeypatch.setattr(control_api, "_worker_token", lambda: WORKER)
     from config import config
 
-    monkeypatch.setattr(config.mesh, "local_carrier_node_id", "" if pinned else node, raising=False)
+    monkeypatch.setattr(config.mesh, "local_carrier_node_id", "" if pinned else node)
     task = TestClient(ts.app)
     if register:
         _register(task, node, "inc-1")

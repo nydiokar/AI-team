@@ -21,6 +21,7 @@ These guards are set BEFORE any test imports config, so they win over .env.
 
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable
@@ -148,6 +149,13 @@ def _isolate_db():
 
     import src.control.db as db_mod
     from config import config
+    from src.services import session_store
+
+    # The JSON copies and pending changes answer for a missing or unreadable row, so
+    # one test's files must not reach the next.
+    sessions_dir = Path(tempfile.mkdtemp(prefix="test-sessions-"))
+    previous_sessions_dir = session_store._SESSIONS_DIR
+    session_store._SESSIONS_DIR = sessions_dir
 
     previous_db_path = config.mesh.db_path
     previous_shadow_write = config.mesh.shadow_write
@@ -169,6 +177,8 @@ def _isolate_db():
         if current is not None:
             current.close()
 
+        session_store._SESSIONS_DIR = previous_sessions_dir
+        shutil.rmtree(sessions_dir, ignore_errors=True)
         config.mesh.db_path = previous_db_path
         config.mesh.shadow_write = previous_shadow_write
 
@@ -197,8 +207,8 @@ def _disable_file_watcher(monkeypatch):
     async def _noop_stop_async(self, *a, **k):
         return None
 
-    monkeypatch.setattr(AsyncFileWatcher, "start_async", _noop_start_async, raising=False)
-    monkeypatch.setattr(AsyncFileWatcher, "stop_async", _noop_stop_async, raising=False)
+    monkeypatch.setattr(AsyncFileWatcher, "start_async", _noop_start_async)
+    monkeypatch.setattr(AsyncFileWatcher, "stop_async", _noop_stop_async)
     yield
 
 
