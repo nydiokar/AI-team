@@ -207,3 +207,22 @@ def test_cancelled_resume_gives_its_lease_back(tmp_path, monkeypatch, cancel_in:
     monkeypatch.setattr(db, "claim_task", real_claim)
     monkeypatch.setattr(o, "_do_respawn_manager_for_case", real_respawn)
     assert asyncio.run(o.resume_case(cid))["ok"]
+
+
+def test_proposed_mode_is_read_off_the_loop(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    cid = db.open_case("A", "sess-1", role="manager")
+    db.append_flow_event(
+        cid,
+        "flow.quota_paused",
+        "system",
+        payload={"paused_task_id": "t1", "session_id": "sess-1", "provider": "claude"},
+    )
+    monkeypatch.setattr(o, "quota_window_state", lambda _provider: {"exhausted": False})
+    monkeypatch.setattr(o, "_restore_reading_is_usable", lambda *_a: True)
+    o.approval_service = None
+    calls = _slow(monkeypatch, db, "inbox_rounds_used")
+
+    stopped, _ = asyncio.run(_loop_stop(lambda: o._handle_quota_paused_case(db, cid)))
+
+    assert calls and stopped < MAX_LOOP_STOP_SEC

@@ -4,6 +4,7 @@ Real pieces, as in test_agent_inbox_delivery: a file-backed ``MeshDB``, the real
 dispatcher tick, managed admission, scheduler pass and claim/complete seams."""
 
 import asyncio
+import json
 import sqlite3
 import time
 
@@ -730,8 +731,8 @@ def test_explicit_fresh_manager_still_refuses_a_live_replacement(
     assert (out["ok"], out["reason"]) == (False, reason)
     assert db.case_manager_session_id(cid) == first
     assert db.case_quota_pause(cid) is not None
-    # The approval callback is such a caller. Its refusal leaves the lease token
-    # pending, and the next default resume (the tick's) continues over it.
+    # An approval stored with that mode is such a caller. Its refusal leaves the lease
+    # token pending, and the next default resume (the tick's) continues over it.
     again = asyncio.run(o.resume_case(cid, actor="approval_recovery"))
     assert (again["ok"], again["mode"]) == (True, "in_place"), again
     _finish_resume_and_deliver(db, o, cid, first)
@@ -759,3 +760,40 @@ def test_manager_that_came_back_is_not_replaced_by_an_operator_resume(tmp_path, 
 
     assert not out["ok"], out
     assert db.case_manager_session_id(cid) == first
+
+
+@pytest.mark.parametrize(
+    ("seat", "recommended"),
+    [("replacement", "in_place"), ("dead", "fresh_manager"), ("unspent", "fresh_manager")],
+)
+def test_estimate_and_proposal_recommend_the_mode_a_resume_accepts(
+    tmp_path, monkeypatch, seat, recommended
+):
+    """The panel sends ``recommended_mode`` and an approval stores it, both as an explicit
+    mode: for a live replacement whose round is spent it has to be ``in_place``."""
+    if seat == "unspent":
+        db, o = _env(tmp_path, monkeypatch)
+        o.notifier = _Notifier()
+        cid = db.open_case("A", "sess-1", role="manager")
+        db.append_flow_event(
+            cid,
+            "flow.quota_paused",
+            "system",
+            payload={"paused_task_id": "t1", "session_id": "sess-1", "provider": "claude"},
+        )
+    else:
+        db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+        if seat == "dead":
+            _end(db, first, "closed")
+    monkeypatch.setattr(o, "quota_window_state", lambda _provider: {"exhausted": False})
+    monkeypatch.setattr(o, "_restore_reading_is_usable", lambda *_a: True)
+    o.approval_service = None
+
+    assert o.case_resume_state(cid)["recommended_mode"] == recommended
+    _tick(o)
+    (approval,) = db.list_approvals()
+    assert json.loads(approval["payload"])["mode"] == recommended
+
+    if seat == "replacement":  # approving it, or pressing the highlighted button, works
+        assert asyncio.run(o.approval_service.resolve(approval["id"], "approved")).ok
+        _finish_resume_and_deliver(db, o, cid, first)

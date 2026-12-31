@@ -589,6 +589,31 @@ def _token_json(raw: Any) -> dict[str, Any]:
     return out if isinstance(out, dict) else {}
 
 
+def _seat_alive(session: Any) -> bool:
+    """A Manager session that can still take a turn: not closed, cancelled, or lost."""
+    return (
+        session is not None
+        and session.status not in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
+        and not TaskOrchestrator._is_restart_dead_session(session)
+    )
+
+
+def _respawn_round(db: Any, case_id: str, session_id: str) -> tuple[int, bool]:
+    """The wake round about to run (completed rounds + 1, [A104]) and whether its
+    automatic respawn was already spent on an earlier dead session."""
+    from src.control.db import respawn_task_id
+
+    generation = int(db.inbox_rounds_used(case_id)) + 1
+    previous = db.get_task(respawn_task_id(case_id, generation))
+    payload = _token_json(previous["payload"]) if previous else {}
+    spent = (
+        previous is not None
+        and bool(previous.get("status") == "completed" or payload.get("new_session_id"))
+        and payload.get("dead_session_id") != session_id
+    )
+    return generation, spent
+
+
 def _operator_stop_held(db: Any, session_id: Any) -> bool:
     """[A82 Stage 4b rework 2] True iff ``session_id`` carries the durable
     operator-stop hold (managed stop). Case automation (wake dispatcher, crash
@@ -3222,6 +3247,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         session_id: str | None,
         *,
         paused_at: str | None = None,
+        case_id: str | None = None,
     ) -> str:
         """Which resume mode the harness would pick.
 
@@ -3233,22 +3259,26 @@ class TaskOrchestrator(ITaskOrchestrator):
         Pause age does not prove a cache hit: provider caches can have 5-minute
         or 1-hour TTLs and may be invalidated. Fresh reconstruction also has a
         boot cost, so this is a size policy, not proof of net monetary savings.
+
+        With ``case_id``, a live Manager that already is this round's replacement
+        is continued in place whatever its size: a second respawn is refused.
         """
         session = self.session_store.get(session_id, strict=True) if session_id else None
-        if session is None or session.status in (
-            SessionStatus.CLOSED,
-            SessionStatus.CANCELLED,
-            SessionStatus.ERROR,
-        ):
+        if not session_id or session is None or not _seat_alive(session):
             return "fresh_manager"
-        tokens = self.estimate_case_resume_cost(session_id).get("cache_creation_tokens")
-        if isinstance(tokens, int) and tokens > RESUME_IN_PLACE_MAX_CACHE_TOKENS:
-            return "fresh_manager"  # cold + fat ⇒ the expensive case
-        if tokens is None:
-            # Unmeasured session: assume the expensive case rather than spend on
-            # an unknown. Fresh boot cost remains unmeasured until execution.
-            return "fresh_manager"
-        return "in_place"
+        if session.status != SessionStatus.ERROR:
+            tokens = self.estimate_case_resume_cost(session_id).get("cache_creation_tokens")
+            # Cold + fat is the expensive case, and an unmeasured session is assumed
+            # to be it. Fresh boot cost remains unmeasured until execution.
+            if isinstance(tokens, int) and tokens <= RESUME_IN_PLACE_MAX_CACHE_TOKENS:
+                return "in_place"
+        if case_id:
+            from src.control.db import get_db
+
+            db = get_db()
+            if db is not None and _respawn_round(db, case_id, session_id)[1]:
+                return "in_place"
+        return "fresh_manager"
 
     def _find_case_pause_approval(
         self,
@@ -3301,6 +3331,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         state["recommended_mode"] = self._recommended_resume_mode(
             session_id,
             paused_at=(pause or {}).get("paused_at"),
+            case_id=case_id,
         )
         state["estimate"] = self.estimate_case_resume_cost(session_id)
         if pause is None:
@@ -3469,9 +3500,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return False
 
             estimate = self.estimate_case_resume_cost(pause.get("session_id"))
-            mode = self._recommended_resume_mode(
+            mode = await asyncio.to_thread(
+                self._recommended_resume_mode,
                 pause.get("session_id"),
                 paused_at=pause.get("paused_at"),
+                case_id=case_id,
             )
             ceiling = case_quota_resume_auto_max_usd()
             usd = estimate.get("usd")
@@ -3482,15 +3515,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                 and usd <= ceiling
             )
             if case_quota_resume_auto() and under_ceiling:
-                resumed = await self.resume_case(
+                await self.resume_case(
                     case_id,
-                    # A recommendation is not a caller's choice: without one,
-                    # resume_case may continue a live replacement in place.
-                    mode=None if mode == "fresh_manager" else mode,
+                    mode=mode,
                     actor="quota_restore_auto",
                     paused_task_id=paused_task_id,
                 )
-                mode = resumed.get("mode") or mode
                 # Auto spends without asking, so the operator must LEARN of it as
                 # it happens — same two channels, framed as a fait accompli.
                 try:
@@ -3988,7 +4018,6 @@ class TaskOrchestrator(ITaskOrchestrator):
             QUOTA_RESUME_ACTION,
             get_db,
             quota_resume_task_id,
-            respawn_task_id,
         )
 
         out: dict[str, Any] = {
@@ -4065,37 +4094,14 @@ class TaskOrchestrator(ITaskOrchestrator):
             out["reason"] = "manager_busy"
             return out
 
-        def seat_alive() -> bool:
-            return (
-                session is not None
-                and session.status not in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
-                and not TaskOrchestrator._is_restart_dead_session(session)
-            )
-
-        def respawn_round() -> tuple[int, bool]:
-            """The wake round about to run (completed rounds + 1, [A104]) and whether
-            its automatic respawn was already spent on an earlier dead session."""
-            generation = int(db.inbox_rounds_used(case_id)) + 1
-            previous = db.get_task(respawn_task_id(case_id, generation))
-            payload = _token_json(previous["payload"]) if previous else {}
-            spent = (
-                previous is not None
-                and bool(previous.get("status") == "completed" or payload.get("new_session_id"))
-                and payload.get("dead_session_id") != session_id
-            )
-            return generation, spent
-
         def choose() -> str:
             paused_at = (pause or {}).get("paused_at")
             requested = (mode or "").strip().lower()
-            if requested in CASE_RESUME_MODES:
-                picked = requested
-            else:
-                picked = self._recommended_resume_mode(session_id, paused_at=paused_at)
-                # Nobody asked for a new Manager and the live one already is this
-                # round's replacement: a second respawn is refused, so continue it.
-                if picked == "fresh_manager" and seat_alive() and respawn_round()[1]:
-                    picked = "in_place"
+            picked = (
+                requested
+                if requested in CASE_RESUME_MODES
+                else self._recommended_resume_mode(session_id, paused_at=paused_at, case_id=case_id)
+            )
             if picked == "in_place" and (
                 session is None or session.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
             ):
@@ -4166,10 +4172,10 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         def respawn_generation() -> int | None:
             """None = the operator's Manager is alive and this round is spent."""
-            generation, spent = respawn_round()
+            generation, spent = _respawn_round(db, case_id, session_id)
             if actor != "operator" or not spent:
                 return generation
-            if seat_alive():
+            if _seat_alive(session):
                 return None
             # The automatic attempt for this wake round is spent. The
             # dead seat's link gives explicit retries a stable identity.
