@@ -36,7 +36,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from src.control.turn_queue import BackingStoreError
+from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
 
@@ -50,9 +50,12 @@ OnApprove = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
 def _not_stored(err: Exception) -> CommandResult:
-    """The request or decision did not reach the store. Nothing was changed."""
+    """The request or decision did not reach the store. Nothing was changed, unless the
+    reason is ``outcome_unknown``: then list the approvals before asking again."""
     logger.warning("event=approval_not_stored err=%s", err)
-    return CommandResult(False, reason="approval_store_unavailable", detail=str(err)[:300])
+    unknown = isinstance(err, OutcomeUnknownError)
+    reason = err.code if unknown else "approval_store_unavailable"
+    return CommandResult(False, reason=reason, detail=str(err)[:300])
 
 
 class ApprovalService:
@@ -252,6 +255,7 @@ class ApprovalService:
             import json as _json
 
             resolved_case_id = _json.loads(existing.get("payload") or "{}").get("case_id")
+        # guard-unknown-ok: names the Case for the history line only
         except Exception:
             resolved_case_id = None
         self._record_approval_flow(
@@ -269,6 +273,7 @@ class ApprovalService:
                 result = self._on_approve(row)
                 if result is not None and hasattr(result, "__await__"):
                     await result
+            # guard-unknown-ok: the decision is stored; the answer names the failed action
             except Exception:
                 logger.exception("event=approved_action_failed approval_id=%s", approval_id)
                 return CommandResult(True, detail="action_failed")

@@ -1796,7 +1796,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 if next_due_at and parse_iso(next_due_at) > datetime.now(UTC):
                     return False, "cache_fresh", session
             except Exception:
-                pass
+                return False, "due_time_unreadable", session
         if not managed and session.status != SessionStatus.AWAITING_INPUT:
             return False, "session_not_idle", session
         machine_id = str(getattr(session, "machine_id", "") or "")
@@ -3483,6 +3483,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                             auto=True,
                             session_id=pause.get("session_id"),
                         )
+                # guard-unknown-ok: the decision is stored; only its notification failed
                 except Exception as e:
                     logger.warning("event=case_resume_notify_failed case=%s err=%s", case_id, e)
                 return True
@@ -3540,6 +3541,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                         objective=str(brief.get("objective") or ""),
                         session_id=pause.get("session_id"),
                     )
+            # guard-unknown-ok: the decision is stored; only its notification failed
             except Exception as e:
                 logger.warning("event=case_resume_notify_failed case=%s err=%s", case_id, e)
             logger.info(

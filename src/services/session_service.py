@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
-from src.control.turn_queue import BackingStoreError
+from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
 from src.services.native_session_status import native_session_views
@@ -63,9 +63,12 @@ class CommandResult:
 
 
 def _not_stored(err: BackingStoreError) -> CommandResult:
-    """The command did not reach the session store. Nothing was changed."""
+    """The command did not reach the session store. Nothing was changed, unless the
+    reason is ``outcome_unknown``: then read the session before repeating it."""
     logger.warning("event=session_command_not_stored err=%s", err)
-    return CommandResult(False, reason="session_store_unavailable", detail=str(err)[:300])
+    unknown = isinstance(err, OutcomeUnknownError)
+    reason = err.code if unknown else "session_store_unavailable"
+    return CommandResult(False, reason=reason, detail=str(err)[:300])
 
 
 class SessionService:

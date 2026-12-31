@@ -103,6 +103,8 @@ _REASON_STATUS = {
     "already_resolved": 409,
     # The approvals table could not be read or written; nothing was decided.
     "approval_store_unavailable": 503,
+    # The write itself may or may not be stored: read the state before repeating it.
+    "outcome_unknown": 503,
     "invalid_decision": 400,
     "missing_action": 400,
     # Upload
@@ -1153,6 +1155,7 @@ def _is_local_address(addr: str) -> bool:
     only to an address known to be remote."""
     try:
         return _can_bind(addr)
+    # guard-unknown-ok: text that is no address belongs to no interface
     except ValueError:
         return False
     except OSError:
@@ -1168,6 +1171,7 @@ def _can_bind(addr: str) -> bool:
         with socket.socket(family, socket.SOCK_STREAM) as sock:
             sock.bind((str(ip), 0))
         return True
+    # guard-unknown-ok: these two errors prove that the address is not here
     except OSError as e:
         if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
             return False

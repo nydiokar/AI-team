@@ -304,6 +304,7 @@ def _owner_process_gone(pid: int) -> bool:
             return False
     try:
         os.kill(pid, 0)
+    # guard-unknown-ok: the kernel says that no process has this id
     except ProcessLookupError:
         return True
     except OSError:

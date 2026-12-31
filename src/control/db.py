@@ -71,6 +71,7 @@ from .turn_queue import (
     CarrierUpgradeRequiredError,
     InvalidCredentialError,
     MalformedTurnError,
+    OutcomeUnknownError,
     OwnershipConflictError,
     ScopeForbiddenError,
     TurnNotFoundError,
@@ -1869,7 +1870,7 @@ class MeshDB:
             self._begin_immediate(conn)
             try:
                 yield conn
-                conn.execute("COMMIT;")
+                _commit(conn)
             except Exception:
                 try:
                     conn.execute("ROLLBACK;")
@@ -1912,7 +1913,7 @@ class MeshDB:
                     )
                 try:
                     yield conn
-                    conn.execute("COMMIT;")
+                    _commit(conn)
                 except BaseException as primary:
                     try:
                         conn.execute("ROLLBACK;")
@@ -2729,6 +2730,7 @@ class MeshDB:
                         completed_at,
                     ),
                 )
+        # guard-unknown-ok: a known id is this same task, queued already
         except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 # Idempotent — task already exists (e.g. duplicate dispatch on retry)
@@ -2779,6 +2781,7 @@ class MeshDB:
                         now,
                     ),
                 )
+        # guard-unknown-ok: a known id is this same turn, stored already
         except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 logger.debug("event=db_record_proactive_duplicate task_id=%s", task_id)
@@ -5771,8 +5774,9 @@ class MeshDB:
 
     def refresh_enrollment_presence(self) -> bool | None:
         """[A82 Stage 4a rework] Reload the process-level presence flag with one
-        bounded query. On failure the previous value is kept (None = unknown ⇒
-        callers treat enrollment as possibly present and fail closed)."""
+        bounded query. On failure an earlier True stays; an earlier False becomes None
+        (unknown ⇒ callers treat enrollment as possibly present and fail closed),
+        because another process may have enrolled a session since."""
         with self._presence_lock:
             generation = self._enroll_generation
         try:
@@ -5792,6 +5796,9 @@ class MeshDB:
                     self._any_enrolled = present
         except Exception as e:
             logger.warning("event=turn_queue_enrollment_presence_failed err=%s", e)
+            with self._presence_lock:
+                self._any_enrolled = self._any_enrolled or None
+                return self._any_enrolled
         return self._any_enrolled
 
     def any_session_enrolled(self) -> bool | None:
@@ -6383,6 +6390,7 @@ class MeshDB:
                     payload: dict[str, Any] = {}
                     try:
                         payload = json.loads(row["payload"]) if row["payload"] else {}
+                    # guard-unknown-ok: the payload is data and does not decide the claim
                     except Exception:
                         payload = {}
                     if row["assignment_id"]:
@@ -10667,7 +10675,8 @@ class MeshDB:
         Every check, the approval cancellation, the terminal status, its event and
         the inbox/token retirement are one transaction: a refusal or a failure
         changes nothing. A database failure raises ``BackingStoreError``; the Case
-        is then still open and the same call can be retried."""
+        is then still open, or closed as asked when it is an ``OutcomeUnknownError``.
+        The same call can be repeated either way."""
         if outcome not in self._CLOSED_STATUSES:
             raise ValueError(
                 f"close outcome must be terminal {self._CLOSED_STATUSES}, got {outcome!r}"
@@ -13311,6 +13320,7 @@ class MeshDB:
                         "VALUES (?, 'approval', ?, 'approval', ?, 'system')",
                         (flow_run_id, approval_id, now),
                     )
+        # guard-unknown-ok: a known id is this same request, stored already
         except sqlite3.Error as e:
             if "UNIQUE constraint failed: approvals.id" in str(e):
                 logger.debug("event=db_create_approval_duplicate id=%s", approval_id)
@@ -17632,13 +17642,31 @@ def _revoke_sender_caps(conn: sqlite3.Connection, now: str, session_id: str) -> 
     )
 
 
+_COMMIT_OUTCOME_UNKNOWN = "the COMMIT failed: the write may or may not be stored"
+
+
+def _commit(conn: sqlite3.Connection) -> None:
+    """COMMIT, and mark a failure that leaves the outcome open. A busy or constraint
+    error does not: the transaction is still active and the caller rolls it back."""
+    try:
+        conn.execute("COMMIT;")
+    except sqlite3.Error as e:
+        primary = getattr(e, "sqlite_errorcode", 0) & 0xFF
+        if primary not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_CONSTRAINT):
+            e.add_note(_COMMIT_OUTCOME_UNKNOWN)
+        raise
+
+
 def _turn_backing_error(op: str, err: Exception, **ctx: Any) -> BackingStoreError:
     """Wrap an unexpected DB failure inside a strict managed helper as a typed
     503 (design §6/§8: managed admission/consumption fails CLOSED). Logged once;
     the typed error is raised to the caller so no swallowed write returns as a
     silent success (the exact legacy anti-pattern the managed path avoids)."""
     logger.warning("event=db_turn_%s_failed err=%s ctx=%s", op, err, ctx)
-    return BackingStoreError(f"managed {op} failed: {err}", op=op, **ctx)
+    unknown = _COMMIT_OUTCOME_UNKNOWN in getattr(err, "__notes__", ())
+    return (OutcomeUnknownError if unknown else BackingStoreError)(
+        f"managed {op} failed: {err}", op=op, **ctx
+    )
 
 
 def _recovery_result_preview(result: dict, error: str | None) -> str:

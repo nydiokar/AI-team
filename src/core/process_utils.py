@@ -97,6 +97,7 @@ def pid_exists(pid: int) -> bool:
             return True
     try:
         os.kill(pid, 0)
+    # guard-unknown-ok: the kernel says that no process has this id
     except ProcessLookupError:
         return False
     except Exception:
@@ -430,6 +431,7 @@ def process_gone_proof(recorded: dict) -> dict | None:
         proc = psutil.Process(pid)
         ct = proc.create_time()
         cmd = list(proc.cmdline())[:8]
+    # guard-unknown-ok: psutil says that no process has this id
     except psutil.NoSuchProcess:
         return {"pid": pid, "observed": "absent"}
     except Exception:
