@@ -4,6 +4,7 @@ Real pieces, as in test_agent_inbox_delivery: a file-backed ``MeshDB``, the real
 dispatcher tick, managed admission, scheduler pass and claim/complete seams."""
 
 import asyncio
+import json
 import sqlite3
 import time
 
@@ -642,3 +643,157 @@ def test_failed_escalation_notice_does_not_repeat_the_escalation(tmp_path, monke
         _tick(o)
     assert _escalations(db, cid) == [{"entity_id": "sess-1"}] and len(tried) == 1
     assert _msg_states(db) == {"task_a": "pending"}
+
+
+def _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch):
+    """A dead Manager was replaced; the replacement lives, but its first turn was refused
+    for quota. That spends the round's respawn token and pauses the Case."""
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    _tick(o)
+    first = db.case_manager_session_id(cid)
+    _pass(db, o)
+    (boot,) = _rows(db, "SELECT id FROM mesh_tasks WHERE turn_kind = 'respawn'")
+    token = _run(db, boot["id"])
+    db.complete_turn(
+        boot["id"],
+        token,
+        {"success": False, "output": ""},
+        status="failed",
+        error="limit",
+        error_class="rate_limit",
+    )
+    asyncio.run(o._reconcile_managed_recovery(db))
+    assert db.case_quota_pause(cid) is not None
+    assert _msg_states(db) == {"task_a": "pending"}
+    return db, o, cid, first
+
+
+def _finish_resume_and_deliver(db, o, cid, first):
+    """Run the one admitted resume turn to its end, then let the report reach the seat."""
+    _pass(db, o)
+    (turn,) = _rows(db, "SELECT id, session_id FROM mesh_tasks WHERE turn_kind = 'retry'")
+    assert turn["session_id"] == first
+    token = _run(db, turn["id"])
+    db.complete_turn(turn["id"], token, {"success": True, "output": "ok"}, status="completed")
+    asyncio.run(o._reconcile_managed_recovery(db))
+    assert db.case_quota_pause(cid) is None
+    _tick(o)
+    _pass(db, o)
+    (message,) = _rows(db, "SELECT recipient_session_id, state FROM agent_inbox")
+    assert message["recipient_session_id"] == first and message["state"] != "pending"
+    assert db.case_manager_session_id(cid) == first
+    assert len(_rows(db, "SELECT 1 FROM sessions WHERE session_id != 'sess-1'")) == 1
+    assert _escalations(db, cid) == []
+
+
+@pytest.mark.parametrize("actor", ["approval_recovery", "operator", "quota_restore_auto"])
+def test_default_resume_continues_a_replacement_that_hit_its_quota(tmp_path, monkeypatch, actor):
+    db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+
+    async def twice():
+        return await asyncio.gather(
+            o.resume_case(cid, actor=actor), o.resume_case(cid, actor=actor)
+        )
+
+    outcomes = asyncio.run(twice())
+    again = asyncio.run(o.resume_case(cid, actor=actor))
+    resumed = [out for out in outcomes if out["ok"]]
+    assert resumed, outcomes
+    assert {(out["mode"], out["session_id"]) for out in resumed} == {("in_place", first)}
+    assert (again["ok"], again["reason"]) == (False, "resume_in_flight")
+    _finish_resume_and_deliver(db, o, cid, first)
+
+
+def test_auto_resume_continues_a_replacement_that_hit_its_quota(tmp_path, monkeypatch):
+    db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+    monkeypatch.setenv("CASE_QUOTA_RESUME_AUTO", "1")
+    monkeypatch.setenv("CASE_QUOTA_RESUME_AUTO_MAX_USD", "0")
+    monkeypatch.setattr(o, "quota_window_state", lambda _provider: {"exhausted": False})
+    monkeypatch.setattr(o, "_restore_reading_is_usable", lambda *_a: True)
+    o.approval_service = None
+    for _ in range(2):
+        _tick(o)
+    _finish_resume_and_deliver(db, o, cid, first)
+
+
+@pytest.mark.parametrize(
+    "actor,reason", [("operator", "manager_busy"), ("approval_recovery", "respawn_failed")]
+)
+def test_explicit_fresh_manager_still_refuses_a_live_replacement(
+    tmp_path, monkeypatch, actor, reason
+):
+    db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+    out = asyncio.run(o.resume_case(cid, mode="fresh_manager", actor=actor))
+    assert (out["ok"], out["reason"]) == (False, reason)
+    assert db.case_manager_session_id(cid) == first
+    assert db.case_quota_pause(cid) is not None
+    # An approval stored with that mode is such a caller. Its refusal leaves the lease
+    # token pending, and the next default resume (the tick's) continues over it.
+    again = asyncio.run(o.resume_case(cid, actor="approval_recovery"))
+    assert (again["ok"], again["mode"]) == (True, "in_place"), again
+    _finish_resume_and_deliver(db, o, cid, first)
+
+
+def test_manager_that_came_back_is_not_replaced_by_an_operator_resume(tmp_path, monkeypatch):
+    """The operator respawn is keyed on the dead seat (a negative generation). The link
+    transaction must refuse it when that seat is alive again by then."""
+    db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+    _end(db, first, "closed")
+    record = db.record_respawn_link
+
+    def revive_then_record(*args, **kwargs):
+        assert kwargs["generation"] < 0
+        with db._write() as conn:
+            conn.execute(
+                "UPDATE sessions SET status = 'awaiting_input', driver_status = 'live' "
+                "WHERE session_id = ?",
+                (first,),
+            )
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(db, "record_respawn_link", revive_then_record)
+    out = asyncio.run(o.resume_case(cid, mode="fresh_manager", actor="operator"))
+
+    assert not out["ok"], out
+    assert db.case_manager_session_id(cid) == first
+
+
+@pytest.mark.parametrize(
+    ("seat", "recommended"),
+    [("replacement", "in_place"), ("dead", "fresh_manager"), ("unspent", "fresh_manager")],
+)
+def test_estimate_and_proposal_recommend_the_mode_a_resume_accepts(
+    tmp_path, monkeypatch, seat, recommended
+):
+    """The panel sends ``recommended_mode`` and an approval stores it, both as an explicit
+    mode: for a live replacement whose round is spent it has to be ``in_place``."""
+    if seat == "unspent":
+        db, o = _env(tmp_path, monkeypatch)
+        o.notifier = _Notifier()
+        cid = db.open_case("A", "sess-1", role="manager")
+        db.append_flow_event(
+            cid,
+            "flow.quota_paused",
+            "system",
+            payload={"paused_task_id": "t1", "session_id": "sess-1", "provider": "claude"},
+        )
+    else:
+        db, o, cid, first = _replacement_that_hit_its_quota_on_boot(tmp_path, monkeypatch)
+        if seat == "dead":
+            _end(db, first, "closed")
+    monkeypatch.setattr(o, "quota_window_state", lambda _provider: {"exhausted": False})
+    monkeypatch.setattr(o, "_restore_reading_is_usable", lambda *_a: True)
+    o.approval_service = None
+
+    assert o.case_resume_state(cid)["recommended_mode"] == recommended
+    _tick(o)
+    (approval,) = db.list_approvals()
+    assert json.loads(approval["payload"])["mode"] == recommended
+
+    if seat == "replacement":  # approving it, or pressing the highlighted button, works
+        assert asyncio.run(o.approval_service.resolve(approval["id"], "approved")).ok
+        _finish_resume_and_deliver(db, o, cid, first)

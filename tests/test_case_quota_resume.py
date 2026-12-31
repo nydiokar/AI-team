@@ -222,11 +222,12 @@ class _Orch:
     def estimate_case_resume_cost(self, session_id):
         return TaskOrchestrator.estimate_case_resume_cost(self, session_id)
 
-    def _recommended_resume_mode(self, session_id, *, paused_at=None):
+    def _recommended_resume_mode(self, session_id, *, paused_at=None, case_id=None):
         return TaskOrchestrator._recommended_resume_mode(
             self,
             session_id,
             paused_at=paused_at,
+            case_id=case_id,
         )
 
     def _ensure_approval_service(self, db):

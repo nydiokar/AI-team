@@ -433,6 +433,8 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4),
             (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
+            (r"/api/approvals", _APPROVAL_REQUEST_BODY_MAX_BYTES),
+            (r"/api/approvals/[^/]+/resolve", _APPROVAL_RESOLVE_BODY_MAX_BYTES),
             (r"/api/agent/capacity-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             # No middleware gate: the handlers bound the store work, which can
@@ -458,6 +460,10 @@ _ID_STR_MAX = 128
 _KEEP_NOTE_MAX = 4000
 _KEEP_BODY_MAX_BYTES = 4096
 _EFFORT_BODY_MAX_BYTES = 256
+# Approval bodies are short identifiers: an action, two ids, a risk and a name.
+# The web client sends only {"decision": ...} to resolve.
+_APPROVAL_REQUEST_BODY_MAX_BYTES = 16 * 1024
+_APPROVAL_RESOLVE_BODY_MAX_BYTES = 4 * 1024
 # Staged names are picked and reserved under this lock: uploads write in threads.
 _STAGE_NAME_LOCK = threading.Lock()
 

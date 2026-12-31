@@ -978,7 +978,7 @@ def build_router(
             db = get_db()
             if db is None:
                 raise HTTPException(status_code=503, detail="Case authority store unavailable")
-            case = db.get_flow_run(body.case_id)
+            case = await asyncio.to_thread(db.get_flow_run, body.case_id)
             if case is not None and case.get("protected_case"):
                 capability = getattr(request.state, "case_capability", None)
                 if (
@@ -1001,7 +1001,9 @@ def build_router(
                     )
                 protected_actor_identity = capability.principal_id
         elif body.session_id:
-            session = orchestrator.session_service.store.get(body.session_id)
+            session = await asyncio.to_thread(
+                orchestrator.session_service.store.get, body.session_id
+            )
             authorization = request.headers.get("authorization", "")
             owner_actor = core._web_owner_actor_identity(authorization)
             if (
@@ -1021,7 +1023,9 @@ def build_router(
 
             session = None
             if body.session_id:
-                session = core._session_for_turn(orchestrator, body.session_id)
+                session = await asyncio.to_thread(
+                    core._session_for_turn, orchestrator, body.session_id
+                )
                 if session is None:
                     raise HTTPException(status_code=404, detail="session_not_found")
                 if await core._session_turn_queue_enrolled(session.session_id):
@@ -1036,7 +1040,12 @@ def build_router(
                         principal,
                         protected_actor_identity=protected_actor_identity,
                     )
-                    session = orchestrator.session_service.store.get(session.session_id) or session
+                    session = (
+                        await asyncio.to_thread(
+                            orchestrator.session_service.store.get, session.session_id
+                        )
+                        or session
+                    )
                     resp = {
                         "ok": True,
                         "task_id": str(task_id),
@@ -1220,7 +1229,7 @@ def build_router(
         responses={200: {"model": CompactOut, "description": "Context compaction run or queued."}},
     )
     async def api_compact_session(session_id: str, request: Request) -> JSONResponse:
-        session = orchestrator.session_service.store.get(session_id)
+        session = await asyncio.to_thread(orchestrator.session_service.store.get, session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
         from src.control.turn_queue import TurnQueueError

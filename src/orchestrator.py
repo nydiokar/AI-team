@@ -563,6 +563,21 @@ def _reclassify_salvaged_turn_success(result: TaskResult) -> TaskResult:
     return result
 
 
+async def _run_whole_step[T](step: Callable[[], T]) -> T:
+    """Run one consistent group of blocking calls in a thread. A cancelled caller sees
+    the cancellation only after the step has ended, so what it cleans up is settled."""
+    work: asyncio.Future[T] = asyncio.ensure_future(asyncio.to_thread(step))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()  # the cancellation outranks the step's own failure
+        raise
+
+
 def _token_json(raw: Any) -> dict[str, Any]:
     """[A82 Stage 4e] A stored JSON column as a dict ({} when absent/garbled)."""
     if isinstance(raw, dict):
@@ -572,6 +587,31 @@ def _token_json(raw: Any) -> dict[str, Any]:
     except (TypeError, ValueError, RecursionError):
         return {}
     return out if isinstance(out, dict) else {}
+
+
+def _seat_alive(session: Any) -> bool:
+    """A Manager session that can still take a turn: not closed, cancelled, or lost."""
+    return (
+        session is not None
+        and session.status not in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
+        and not TaskOrchestrator._is_restart_dead_session(session)
+    )
+
+
+def _respawn_round(db: Any, case_id: str, session_id: str) -> tuple[int, bool]:
+    """The wake round about to run (completed rounds + 1, [A104]) and whether its
+    automatic respawn was already spent on an earlier dead session."""
+    from src.control.db import respawn_task_id
+
+    generation = int(db.inbox_rounds_used(case_id)) + 1
+    previous = db.get_task(respawn_task_id(case_id, generation))
+    payload = _token_json(previous["payload"]) if previous else {}
+    spent = (
+        previous is not None
+        and bool(previous.get("status") == "completed" or payload.get("new_session_id"))
+        and payload.get("dead_session_id") != session_id
+    )
+    return generation, spent
 
 
 def _operator_stop_held(db: Any, session_id: Any) -> bool:
@@ -3207,6 +3247,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         session_id: str | None,
         *,
         paused_at: str | None = None,
+        case_id: str | None = None,
     ) -> str:
         """Which resume mode the harness would pick.
 
@@ -3218,22 +3259,26 @@ class TaskOrchestrator(ITaskOrchestrator):
         Pause age does not prove a cache hit: provider caches can have 5-minute
         or 1-hour TTLs and may be invalidated. Fresh reconstruction also has a
         boot cost, so this is a size policy, not proof of net monetary savings.
+
+        With ``case_id``, a live Manager that already is this round's replacement
+        is continued in place whatever its size: a second respawn is refused.
         """
         session = self.session_store.get(session_id, strict=True) if session_id else None
-        if session is None or session.status in (
-            SessionStatus.CLOSED,
-            SessionStatus.CANCELLED,
-            SessionStatus.ERROR,
-        ):
+        if not session_id or session is None or not _seat_alive(session):
             return "fresh_manager"
-        tokens = self.estimate_case_resume_cost(session_id).get("cache_creation_tokens")
-        if isinstance(tokens, int) and tokens > RESUME_IN_PLACE_MAX_CACHE_TOKENS:
-            return "fresh_manager"  # cold + fat ⇒ the expensive case
-        if tokens is None:
-            # Unmeasured session: assume the expensive case rather than spend on
-            # an unknown. Fresh boot cost remains unmeasured until execution.
-            return "fresh_manager"
-        return "in_place"
+        if session.status != SessionStatus.ERROR:
+            tokens = self.estimate_case_resume_cost(session_id).get("cache_creation_tokens")
+            # Cold + fat is the expensive case, and an unmeasured session is assumed
+            # to be it. Fresh boot cost remains unmeasured until execution.
+            if isinstance(tokens, int) and tokens <= RESUME_IN_PLACE_MAX_CACHE_TOKENS:
+                return "in_place"
+        if case_id:
+            from src.control.db import get_db
+
+            db = get_db()
+            if db is not None and _respawn_round(db, case_id, session_id)[1]:
+                return "in_place"
+        return "fresh_manager"
 
     def _find_case_pause_approval(
         self,
@@ -3286,6 +3331,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         state["recommended_mode"] = self._recommended_resume_mode(
             session_id,
             paused_at=(pause or {}).get("paused_at"),
+            case_id=case_id,
         )
         state["estimate"] = self.estimate_case_resume_cost(session_id)
         if pause is None:
@@ -3454,9 +3500,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return False
 
             estimate = self.estimate_case_resume_cost(pause.get("session_id"))
-            mode = self._recommended_resume_mode(
+            mode = await asyncio.to_thread(
+                self._recommended_resume_mode,
                 pause.get("session_id"),
                 paused_at=pause.get("paused_at"),
+                case_id=case_id,
             )
             ceiling = case_quota_resume_auto_max_usd()
             usd = estimate.get("usd")
@@ -3970,7 +4018,6 @@ class TaskOrchestrator(ITaskOrchestrator):
             QUOTA_RESUME_ACTION,
             get_db,
             quota_resume_task_id,
-            respawn_task_id,
         )
 
         out: dict[str, Any] = {
@@ -3984,38 +4031,53 @@ class TaskOrchestrator(ITaskOrchestrator):
         if db is None:
             out["reason"] = "db_unavailable"
             return out
-        row = db.get_flow_run(case_id)
-        if row is None:
-            out["reason"] = "case_not_found"
-            return out
-        if str(row.get("status") or "").strip().lower() in ("closed", "cancelled"):
-            out["reason"] = "case_terminal"
-            return out
-
-        # LEASE KEY. A resume of a PAUSE is keyed on the paused task — one pause,
-        # one resume, whichever entry point gets there first. A manual resume with
-        # no open pause is an ordinary operator poke and must stay repeatable
-        # later, so it is keyed on how many resumes this Case has already
-        # recorded: two rapid clicks compute the same key (one wins), while a
-        # deliberate poke after the previous resume landed gets a fresh one.
-        pause = db.case_quota_pause(case_id)
-        if not paused_task_id:
-            paused_task_id = str((pause or {}).get("paused_task_id") or "")
-        if not paused_task_id:
-            resumes = db.count_flow_events(case_id, "flow.quota_resumed")
-            paused_task_id = f"manual:{resumes}"
-        session_id = db.case_manager_session_id(case_id)
-        if not session_id:
-            out["reason"] = "no_manager_link"
-            return out
         from src.control.turn_queue import BackingStoreError
 
-        try:
-            session = self.session_store.get(session_id, strict=True)
-        except BackingStoreError as e:
-            logger.warning("event=quota_resume_session_unreadable case=%s err=%s", case_id, e)
-            out["reason"] = "db_unavailable"
+        # The store work runs off the event loop, in whole steps: what has to be
+        # read or written together is one function in one thread. Other coroutines
+        # run between steps, so the lease below is what makes a resume single-flight.
+        row: dict[str, Any] | None = None
+        pause: dict[str, Any] | None = None
+        session_id: str = ""
+        session: Any = None
+
+        def read() -> str:
+            """The Case, its pause and its Manager; a refusal reason or ""."""
+            nonlocal row, pause, paused_task_id, session_id, session
+            row = db.get_flow_run(case_id)
+            if row is None:
+                return "case_not_found"
+            if str(row.get("status") or "").strip().lower() in ("closed", "cancelled"):
+                return "case_terminal"
+            # LEASE KEY. A resume of a PAUSE is keyed on the paused task — one pause,
+            # one resume, whichever entry point gets there first. A manual resume with
+            # no open pause is an ordinary operator poke and must stay repeatable
+            # later, so it is keyed on how many resumes this Case has already
+            # recorded: two rapid clicks compute the same key (one wins), while a
+            # deliberate poke after the previous resume landed gets a fresh one.
+            pause = db.case_quota_pause(case_id)
+            if not paused_task_id:
+                paused_task_id = str((pause or {}).get("paused_task_id") or "")
+            if not paused_task_id:
+                resumes = db.count_flow_events(case_id, "flow.quota_resumed")
+                paused_task_id = f"manual:{resumes}"
+            session_id = db.case_manager_session_id(case_id) or ""
+            if not session_id:
+                return "no_manager_link"
+            try:
+                session = self.session_store.get(session_id, strict=True)
+            except BackingStoreError as e:
+                logger.warning("event=quota_resume_session_unreadable case=%s err=%s", case_id, e)
+                return "db_unavailable"
+            return ""
+
+        refusal: str = await _run_whole_step(read)
+        if refusal:
+            out["reason"] = refusal
             return out
+        assert row is not None  # read() refuses a missing Case
+        case_row: dict[str, Any] = row
+        pause_key: str = str(paused_task_id)
         # [A82 Stage 4e] An ENROLLED Manager's in-place resume is a managed turn
         # queued behind any active one (no BUSY gate). No read while nothing is
         # enrolled; an unreadable marker refuses (never a legacy resume).
@@ -4032,25 +4094,29 @@ class TaskOrchestrator(ITaskOrchestrator):
             out["reason"] = "manager_busy"
             return out
 
-        paused_at = (pause or {}).get("paused_at")
-        chosen = (mode or "").strip().lower() or self._recommended_resume_mode(
-            session_id,
-            paused_at=paused_at,
-        )
-        if chosen not in CASE_RESUME_MODES:
-            chosen = self._recommended_resume_mode(session_id, paused_at=paused_at)
-        if chosen == "in_place" and (
-            session is None or session.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
-        ):
-            chosen = "fresh_manager"
+        def choose() -> str:
+            paused_at = (pause or {}).get("paused_at")
+            requested = (mode or "").strip().lower()
+            picked = (
+                requested
+                if requested in CASE_RESUME_MODES
+                else self._recommended_resume_mode(session_id, paused_at=paused_at, case_id=case_id)
+            )
+            if picked == "in_place" and (
+                session is None or session.status in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
+            ):
+                picked = "fresh_manager"
+            return picked
+
+        chosen: str = await _run_whole_step(choose)
         out["mode"] = chosen
         if enrolled and chosen == "in_place":
             return await self._quota_resume_managed(
                 db,
                 case_id,
-                row,
+                case_row,
                 pause,
-                paused_task_id,
+                pause_key,
                 session,
                 actor,
                 out,
@@ -4059,8 +4125,13 @@ class TaskOrchestrator(ITaskOrchestrator):
         # SINGLE-FLIGHT: the same atomic claim the continuation/respawn leases
         # use. This is what makes "operator pressed Resume" and "quota came back"
         # unable to start two Managers on one Case — whoever claims first owns it.
-        resume_id = quota_resume_task_id(case_id, paused_task_id)
-        try:
+        resume_id = quota_resume_task_id(case_id, pause_key)
+        host = socket.gethostname()
+        held = False
+        recorded = False
+
+        def claim() -> bool:
+            nonlocal held
             db.enqueue_task(
                 resume_id,
                 session_id=None,
@@ -4074,73 +4145,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "actor": actor,
                 },
             )
-            claimed = db.claim_task(resume_id, socket.gethostname())
-        except BackingStoreError:
-            out["reason"] = "db_unavailable"
-            return out
-        if not claimed:
-            out["reason"] = "resume_in_flight"
-            return out
+            held = db.claim_task(resume_id, host)
+            return held
 
-        try:
-            if chosen == "fresh_manager":
-                # [A104] the round about to run = completed wake rounds + 1.
-                generation = int(db.inbox_rounds_used(case_id)) + 1
-                previous = db.get_task(respawn_task_id(case_id, generation))
-                previous_payload = _token_json(previous["payload"]) if previous else {}
-                if (
-                    actor == "operator"
-                    and previous is not None
-                    and (
-                        previous.get("status") == "completed"
-                        or previous_payload.get("new_session_id")
-                    )
-                    and previous_payload.get("dead_session_id") != session_id
-                ):
-                    if (
-                        session is not None
-                        and session.status not in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
-                        and not TaskOrchestrator._is_restart_dead_session(session)
-                    ):
-                        db.release_task(resume_id, socket.gethostname())
-                        out["reason"] = "manager_busy"
-                        return out
-                    # The automatic attempt for this wake round is spent. The
-                    # dead seat's link gives explicit retries a stable identity.
-                    (seat,) = db.list_flow_links(case_id, "session", session_id, "manager", limit=1)
-                    generation = -int(seat["id"])
-                spawned = await self._do_respawn_manager_for_case(
-                    db,
-                    case_id,
-                    generation,
-                    session_id,
-                )
-                replacement = db.case_manager_session_id(case_id) if spawned else None
-                if not replacement or replacement == session_id:
-                    db.release_task(resume_id, socket.gethostname())
-                    out["reason"] = "respawn_failed"
-                    return out
-                out["session_id"] = replacement
-            else:
-                # In place: the session is alive and idle. A resume turn is an
-                # ordinary instruction — the SAME conversation, not a fork.
-                if session is not None and session.status == SessionStatus.ERROR:
-                    session.status = SessionStatus.AWAITING_INPUT
-                    self.session_store.save(session)
-                try:
-                    await self.submit_instruction(
-                        description=self._render_quota_resume_turn(case_id, row),
-                        session_id=session_id,
-                        cwd=getattr(session, "repo_path", None),
-                        source="manager_quota_resume",
-                    )
-                except Exception as e:
-                    logger.warning("event=quota_resume_deliver_failed case=%s err=%s", case_id, e)
-                    db.release_task(resume_id, socket.gethostname())
-                    out["reason"] = "deliver_failed"
-                    return out
-                out["session_id"] = session_id
+        def release() -> None:
+            with contextlib.suppress(BackingStoreError, sqlite3.Error):
+                db.release_task(resume_id, host)
 
+        def record() -> None:
+            nonlocal recorded
             db.append_flow_event(
                 case_id,
                 "flow.quota_resumed",
@@ -4155,6 +4168,75 @@ class TaskOrchestrator(ITaskOrchestrator):
                 },
             )
             db.complete_task(resume_id, result={"mode": chosen, "session_id": out["session_id"]})
+            recorded = True
+
+        def respawn_generation() -> int | None:
+            """None = the operator's Manager is alive and this round is spent."""
+            generation, spent = _respawn_round(db, case_id, session_id)
+            if actor != "operator" or not spent:
+                return generation
+            if _seat_alive(session):
+                return None
+            # The automatic attempt for this wake round is spent. The
+            # dead seat's link gives explicit retries a stable identity.
+            (seat,) = db.list_flow_links(case_id, "session", session_id, "manager", limit=1)
+            return -int(seat["id"])
+
+        try:
+            try:
+                claimed = await _run_whole_step(claim)
+            except BackingStoreError:
+                out["reason"] = "db_unavailable"
+                return out
+            if not claimed:
+                out["reason"] = "resume_in_flight"
+                return out
+
+            if chosen == "fresh_manager":
+                generation = await _run_whole_step(respawn_generation)
+                if generation is None:
+                    out["reason"] = "manager_busy"
+                    return out
+                spawned = await self._do_respawn_manager_for_case(
+                    db,
+                    case_id,
+                    generation,
+                    session_id,
+                )
+                replacement = (
+                    await _run_whole_step(lambda: db.case_manager_session_id(case_id))
+                    if spawned
+                    else None
+                )
+                if not replacement or replacement == session_id:
+                    out["reason"] = "respawn_failed"
+                    return out
+                out["session_id"] = replacement
+            else:
+                # In place: the session is alive and idle. A resume turn is an
+                # ordinary instruction — the SAME conversation, not a fork.
+                if session is not None and session.status == SessionStatus.ERROR:
+                    session.status = SessionStatus.AWAITING_INPUT
+                    await _run_whole_step(lambda: self.session_store.save(session))
+                try:
+                    await self.submit_instruction(
+                        description=self._render_quota_resume_turn(case_id, case_row),
+                        session_id=session_id,
+                        cwd=getattr(session, "repo_path", None),
+                        source="manager_quota_resume",
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "event=quota_resume_deliver_failed case=%s err=%s",
+                        case_id,
+                        e,
+                        exc_info=True,
+                    )
+                    out["reason"] = "deliver_failed"
+                    return out
+                out["session_id"] = session_id
+
+            await _run_whole_step(record)
             self._emit_event(
                 "case_resumed",
                 None,
@@ -4176,18 +4258,17 @@ class TaskOrchestrator(ITaskOrchestrator):
             return out
         except BackingStoreError as e:
             logger.warning("event=case_resume_not_stored case=%s err=%s", case_id, e)
-            with contextlib.suppress(BackingStoreError, sqlite3.Error):
-                db.release_task(resume_id, socket.gethostname())
             out["reason"] = "db_unavailable"
             return out
         except Exception as e:
-            logger.warning("event=case_resume_failed case=%s err=%s", case_id, e)
-            try:
-                db.release_task(resume_id, socket.gethostname())
-            except Exception:
-                pass
+            logger.warning("event=case_resume_failed case=%s err=%s", case_id, e, exc_info=True)
             out["reason"] = "resume_failed"
             return out
+        finally:
+            # Every way out that did not record the resume gives the lease back,
+            # cancellation included.
+            if held and not recorded:
+                await _run_whole_step(release)
 
     async def _quota_resume_managed(
         self,
@@ -4514,7 +4595,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """
         # Reconstruct the Case from the DB ALONE (A54). A None brief means the Case is
         # unknown/unreadable — not respawnable; let the caller escalate.
-        brief = db.get_case_brief(case_id)
+        brief = await asyncio.to_thread(db.get_case_brief, case_id)
         if brief is None:
             return False
         objective = str(brief.get("objective") or "").strip()
@@ -4609,7 +4690,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 repo_path = str(dead_row.get("repo_path") or "") or repo_path
                 backend = str(dead_row.get("backend") or "") or backend
             new_session = (
-                self.session_store.get(new_sid, strict=True)
+                await asyncio.to_thread(self.session_store.get, new_sid, strict=True)
                 if await asyncio.to_thread(db.get_session, new_sid)
                 else None
             )
@@ -8594,7 +8675,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Send /compact to the backend for the given session, collapsing context."""
         from src.core.interfaces import ExecutionResult
 
-        session = self.session_store.get(session_id)
+        session = await asyncio.to_thread(self.session_store.get, session_id)
         if not session:
             return ExecutionResult(success=False, output="", errors=["Session not found"])
         if not session.backend_session_id:

@@ -499,3 +499,28 @@ def test_failed_write_removes_the_partial_file(build, orch, staging, tmp_path, m
     assert status == (503 if staged else 409)  # local: this session is pinned
     assert _files(staging) == []
     assert _files(repo) == []
+
+
+def test_upload_that_keeps_trickling_hits_the_total_deadline(
+    build, orch, staging, tmp_path, monkeypatch
+):
+    """No single gap reaches the idle limit; only the total deadline ends it."""
+    assert session_routes._UPLOAD_READ_TOTAL_SEC == 600.0
+    monkeypatch.setattr(session_routes, "_UPLOAD_IDLE_SEC", 5.0)
+    monkeypatch.setattr(session_routes, "_UPLOAD_READ_TOTAL_SEC", 0.3)
+    app = build(orch)
+    sid = _session(orch, tmp_path)
+    first: bytes = _multipart(b"abc")[:40]
+    sent: int = 0
+
+    async def trickle() -> dict[str, Any]:
+        nonlocal sent
+        await asyncio.sleep(0.02)
+        sent += 1
+        return {"type": "http.request", "body": first if sent == 1 else b"x", "more_body": True}
+
+    status, raw = asyncio.run(_upload(app, sid, trickle))
+
+    assert status == 408
+    assert b'"body_read_timeout"' in raw
+    assert _files(staging) == []
