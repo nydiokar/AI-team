@@ -123,7 +123,8 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
     }
     bindings = sql_bindings(tree)
     sinks: frozenset[str] = sql_sink_aliases(tree)
-    module_access, module_limits = sql_analysis(tree, bindings, sinks)
+    rebound: frozenset[str] = sql_rebound_names(tree)
+    module_access, module_limits = sql_analysis(tree, bindings, sinks, rebound=rebound)
     facts["module_access"] = module_access
     facts["sql_limitations"].extend(_listed("<module>", v) for v in module_limits)
     router_vars: set[str] = {
@@ -159,7 +160,7 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                 ],
             }
         )
-        acc, limitations = sql_analysis(node, bindings, sinks)
+        acc, limitations = sql_analysis(node, bindings, sinks, rebound=rebound)
         if acc:
             facts["defs"][-1]["access"] = acc
         facts["sql_limitations"].extend(_listed(qual, v) for v in limitations)
@@ -766,7 +767,9 @@ def _sql_text(expr: ast.AST, bindings: dict[str, SqlBinding]) -> SqlBinding:
     )
 
 
-def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
+def _sql_bound_names(
+    node: ast.AST, nodes: list[ast.AST], rebound: frozenset[str]
+) -> dict[str, int]:
     bound: dict[str, int] = {}
 
     def bind(name: str) -> None:
@@ -788,15 +791,19 @@ def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
             bind(part.name)
         elif isinstance(part, ast.MatchMapping) and part.rest:
             bind(part.rest)
-    for inner in nodes:  # an inner function may rebind the name
-        if isinstance(node, ast.ClassDef):
-            break  # an inner function cannot rebind a class name
-        if isinstance(inner, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            for part in ast.walk(inner):
-                if isinstance(part, (ast.Global, ast.Nonlocal)):
-                    for name in part.names:
-                        bind(name)
+    for name in rebound:
+        bind(name)
     return bound
+
+
+def sql_rebound_names(tree: ast.Module) -> frozenset[str]:
+    """Names some function declares ``global`` or ``nonlocal``: their value is not one constant."""
+    return frozenset(
+        name
+        for part in ast.walk(tree)
+        if isinstance(part, (ast.Global, ast.Nonlocal))
+        for name in part.names
+    )
 
 
 def _block_ends(nodes: list[ast.AST]) -> dict[int, int]:
@@ -826,7 +833,9 @@ def _declare_sql(stmt: ast.AST, bound: dict[str, int], bindings: dict[str, SqlBi
 
 def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     """Collect single-assignment, module-level string expressions in declaration order."""
-    bound: dict[str, int] = _sql_bound_names(tree, list(_sql_scope_nodes(tree)))
+    bound: dict[str, int] = _sql_bound_names(
+        tree, list(_sql_scope_nodes(tree)), sql_rebound_names(tree)
+    )
     bindings: dict[str, SqlBinding] = {}
     for stmt in tree.body:
         _declare_sql(stmt, bound, bindings)
@@ -1230,10 +1239,11 @@ def sql_analysis(
     module_bindings: dict[str, SqlBinding],
     module_sinks: frozenset[str] = frozenset(),
     wrappers: dict[str, tuple[int, str]] | None = None,
+    rebound: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Attribute possible table accesses to execute calls, preserving declaration lines."""
     nodes: list[ast.AST] = list(_sql_scope_nodes(node))
-    bound: dict[str, int] = _sql_bound_names(node, nodes)
+    bound: dict[str, int] = _sql_bound_names(node, nodes, rebound)
     bindings: dict[str, SqlBinding] = {
         name: value for name, value in module_bindings.items() if name not in bound
     }

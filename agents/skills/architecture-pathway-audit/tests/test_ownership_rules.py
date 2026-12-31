@@ -241,6 +241,12 @@ def test_whole_record_write_outside_its_callers_is_rejected(repo: Path, source: 
     assert {rule for rule, *_ in found(result)} == {"caller:save_all"}
 
 
+@pytest.mark.parametrize("name", ['"save_" "all"', r'"save\x5fall"'])
+def test_name_spelled_only_in_the_parsed_string_is_seen(repo: Path, name: str) -> None:
+    source = f"def f(db, x): getattr(db, {name})(x)"
+    assert run(repo, CALLERS, {"src/metadata.py": source})["status"] == "violations"
+
+
 def test_callers_and_mentions_in_prose_are_accepted(repo: Path) -> None:
     files = {
         "src/db.py": "def save_all(x): pass",
@@ -363,6 +369,15 @@ def test_sql_run_when_a_function_is_defined_is_checked(repo: Path, source: str) 
     assert [rule for rule, *_ in found(run(repo, contract, {"src/a.py": source}))] == [
         "store:jobs:writers"
     ]
+
+
+def test_constant_an_inner_function_rebinds_is_not_trusted(repo: Path) -> None:
+    source = (
+        "Q = 'SELECT a FROM jobs'\n"
+        "def swap():\n    global Q\n    Q = read()\n"
+        "def f(c): return c.execute(Q)\n"
+    )
+    assert found(dynamic(repo, "", source)) == [("dynamic_sql", "src/a.py", 5)]
 
 
 def test_unreadable_default_argument_sql_is_listed(repo: Path) -> None:

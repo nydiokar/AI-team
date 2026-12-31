@@ -55,6 +55,7 @@ from pyast_adapter import (  # noqa: E402
     SQL_ATTACH,
     sql_analysis,
     sql_bindings,
+    sql_rebound_names,
     sql_sink_aliases,
     sql_wrappers,
 )
@@ -278,9 +279,10 @@ def _accesses(
     bindings = sql_bindings(tree)
     sinks = sql_sink_aliases(tree)
     wrappers = sql_wrappers(tree)
+    rebound = sql_rebound_names(tree)
 
     def visit(node: ast.AST, qual: str) -> None:
-        accesses, limits = sql_analysis(node, bindings, sinks, wrappers)
+        accesses, limits = sql_analysis(node, bindings, sinks, wrappers, rebound)
         for access in accesses:
             out.append({"where": f"{rel}::{qual}", "file": rel, **access})
         if sql_limits is not None:
