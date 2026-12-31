@@ -78,6 +78,7 @@ def found(result: dict[str, Any]) -> list[tuple[str, str, int]]:
         "from src.reexport import Store as S\ndef f(p): return S(p)",
         "import sqlite3\ndef f(p): return sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
         "def f(conn, p): conn.execute('ATTACH DATABASE ? AS other', (p,))",
+        "import sys\ndef f(p): return sys.modules['sqlite3'].connect(p)",
     ],
 )
 def test_undeclared_connection_is_rejected(repo: Path, source: str) -> None:
@@ -103,6 +104,11 @@ def test_undeclared_connection_is_rejected(repo: Path, source: str) -> None:
             "import sqlite3\ndef f(p): return sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
         ),
         (
+            "src/tools/pick.py",
+            "import sqlite3\ndef f(p): return sqlite3.connect("
+            "f'file:{p or 1}?mode=ro' if p else 'file:x?mode=ro', uri=True)",
+        ),
+        (
             "src/types.py",
             "import sqlite3\nfrom src.db import Store\n"
             "def f(c: sqlite3.Connection, s: Store | None = None) -> list[sqlite3.Connection]:\n"
@@ -124,8 +130,27 @@ def test_owner_covers_one_function_not_its_file(repo: Path) -> None:
     ]
 
 
-def test_read_only_must_be_visible_in_the_source(repo: Path) -> None:
-    source = "import sqlite3\ndef f(uri): return sqlite3.connect(uri, uri=True)"
+@pytest.mark.parametrize(
+    "target",
+    [
+        "p",
+        "f'file:{p}?mode=ro&mode=rw'",
+        "f'file:{p}?mode=ro' if p else f'file:{p}?mode=rwc'",
+        "f'file:{p}?mode=ro' if p else p",
+        "p or 'file:x?mode=ro'",
+        "p + ('?mode=ro' if p else '')",
+    ],
+    ids=[
+        "unseen",
+        "both-modes",
+        "writable-branch",
+        "unseen-branch",
+        "unseen-first-choice",
+        "nested",
+    ],
+)
+def test_read_only_must_be_visible_in_the_source(repo: Path, target: str) -> None:
+    source = f"import sqlite3\ndef f(p): return sqlite3.connect({target}, uri=True)"
     assert run(repo, CONNECT, {"src/tools/a.py": source})["status"] == "violations"
 
 
@@ -190,6 +215,10 @@ def test_sql_passed_to_a_helper_is_checked_at_the_caller(repo: Path) -> None:
         ('f"UPDATE jobs SET {name} = ? WHERE id = 1"', ["*"]),
         ('f"UPDATE jobs SET note = {value}"', ["*"]),
         ('f"INSERT INTO jobs ({names}) VALUES (1)"', ["*"]),
+        # The unread tail could be an upsert that writes any column.
+        ('f"INSERT INTO jobs (note) VALUES (1) {value}"', ["*"]),
+        # A missing ';' does not turn a delete into a narrower write.
+        ('"DELETE FROM jobs UPDATE SET note = 1"', ["*"]),
     ],
 )
 def test_undeclared_column_writer_is_rejected(
@@ -276,6 +305,22 @@ def test_waiver_may_name_one_function(repo: Path) -> None:
     }
     result = run(repo, contract, {"src/a.py": "def keep(): return 'old'\ndef use(): return 'old'"})
     assert found(result) == [("retired:old", "src/a.py", 2)]
+
+
+def test_open_column_default_does_not_permit_whole_row_writes(repo: Path) -> None:
+    contract = {
+        "scope": ["src"],
+        "fields": {"jobs": {"any_column": ["src/db.py"], "columns": {"*": ["src/a.py"]}}},
+    }
+    source = "def f(c):\n  c.execute('UPDATE jobs SET note = 1')\n  c.execute('DELETE FROM jobs')\n"
+    assert found(run(repo, contract, {"src/a.py": source})) == [("field:jobs.*", "src/a.py", 3)]
+
+
+# --- DB-CALLER-OWNER --------------------------------------------------------------------------
+def test_docstring_mention_does_not_use_an_allowance(repo: Path) -> None:
+    result = run(repo, CALLERS, {"src/db.py": 'def f():\n  """Calls save_all."""\n'})
+    assert result["notes"] == []
+    assert "caller:save_all -> src/db.py" in result["unused_allowances"]
 
 
 # --- dynamic SQL ------------------------------------------------------------------------------
@@ -396,6 +441,48 @@ def test_constant_an_inner_function_rebinds_is_not_trusted(repo: Path) -> None:
 def test_unreadable_default_argument_sql_is_listed(repo: Path) -> None:
     result = dynamic(repo, BEFORE, BEFORE + "def f(r=c.execute(query)): pass\n")
     assert found(result) == [("dynamic_sql", "src/a.py", 7)]
+
+
+def test_listed_execute_reference_may_not_move(repo: Path) -> None:
+    before = "def f(c): return c.execute\n"
+    result = dynamic(repo, before, before.replace("def f", "def g"))
+    assert found(result) == [("dynamic_sql", "src/a.py", 1)]
+
+
+@pytest.mark.parametrize(
+    ("before", "old", "new"),
+    [
+        (
+            "def f(c):\n  parts = []\n  parts.append('DELETE FROM a')\n"
+            "  c.execute(' '.join(parts))\n",
+            "FROM a",
+            "FROM b",
+        ),
+        (f"def f(c): c.execute(load('{'x' * 200}a'))\n", "a'))", "b'))"),
+    ],
+    ids=["list-append", "past-the-shown-prefix"],
+)
+def test_changing_how_unread_sql_is_built_makes_it_new(
+    repo: Path, before: str, old: str, new: str
+) -> None:
+    assert dynamic(repo, before, before)["status"] == "pass"
+    assert dynamic(repo, before, before.replace(old, new))["status"] == "violations"
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["c.executescript(f'PRAGMA user_version={v}')", "run = c.execute\n  run(f'PRAGMA x={v}')"],
+    ids=["script", "alias"],
+)
+def test_pragma_allowance_is_only_for_a_direct_execute(repo: Path, call: str) -> None:
+    result = dynamic(repo, "", f"def f(c, v):\n  {call}\n")
+    assert [rule for rule, *_ in found(result)] == ["dynamic_sql"]
+
+
+@pytest.mark.parametrize("call", ["run = c.execute\n  run(q)", "apply(c.execute, q)"])
+def test_unread_indirect_sql_blocks_a_fields_only_contract(repo: Path, call: str) -> None:
+    result = run(repo, FIELDS, {"src/a.py": f"def f(c, q):\n  {call}\n"})
+    assert result["status"] == "incomplete"
 
 
 # --- input the rules cannot use ---------------------------------------------------------------

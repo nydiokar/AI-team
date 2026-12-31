@@ -119,7 +119,16 @@ def _read_only(call: ast.AST | None, opener: ast.AST) -> bool:
         for k in call.keywords
     )
     text: str = "".join(_text(part) for part in walk(call.args[0]))
-    return uri and "mode=ro" in text and "mode=rw" not in text
+    return uri and _always_read_only(call.args[0]) and "mode=rw" not in text
+
+
+def _always_read_only(expr: ast.AST) -> bool:
+    """Whether ``mode=ro`` is there whichever branch a conditional inside the target takes."""
+    if isinstance(expr, ast.IfExp):
+        return _always_read_only(expr.body) and _always_read_only(expr.orelse)
+    if isinstance(expr, ast.BoolOp):
+        return all(map(_always_read_only, expr.values))
+    return "mode=ro" in _text(expr) or any(map(_always_read_only, child_nodes(expr)))
 
 
 def _owned_nodes(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
