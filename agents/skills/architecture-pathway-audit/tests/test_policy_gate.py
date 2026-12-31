@@ -498,7 +498,7 @@ def test_policy_pr_may_update_a_quality_checker(repo: Repo) -> None:
     repo.land()
     repo.commit(
         {
-            checker: "guard_names = ['save_all']\n",
+            checker: "guard_names = ['untracked_guard']\n",
             RULES: scoped + f"named_in: [{checker}]\n",
         }
     )
