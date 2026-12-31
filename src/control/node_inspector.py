@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 import uuid
 from typing import Any
@@ -226,15 +227,27 @@ class NodeInspector:
             },
             "metadata": {"op": op, "repo_path": repo_path, "params": params},
         }
-        await asyncio.to_thread(
-            db.enqueue_task,
-            task_id,
-            getattr(session, "session_id", None),
-            node_id,  # machine_id pin → only this node claims it
-            getattr(session, "backend", "claude"),
-            "inspect",
-            payload,
-        )
+        from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
+
+        try:
+            await asyncio.to_thread(
+                db.enqueue_task,
+                task_id,
+                getattr(session, "session_id", None),
+                node_id,  # machine_id pin → only this node claims it
+                getattr(session, "backend", "claude"),
+                "inspect",
+                payload,
+            )
+        except OutcomeUnknownError as e:
+            try:
+                recorded = await asyncio.to_thread(db.get_task, task_id)
+            except sqlite3.Error:
+                raise InspectError("Inspection queue outcome unknown") from e
+            if recorded is None:
+                raise InspectError("Inspection not queued after commit failure") from e
+        except BackingStoreError as e:
+            raise InspectError(f"Inspection not queued: {e}") from e
 
         # Nudge the worker so it polls immediately instead of waiting out its
         # backoff window (up to 30s on an idle node). Best-effort: failures are

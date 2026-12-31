@@ -238,10 +238,20 @@ class EnrollmentRefusedError(TurnQueueError):
 
 
 class BackingStoreError(TurnQueueError):
-    """503 — DB unavailable / deadline exceeded (design §6/§8). Fails closed."""
+    """503 — DB unavailable / deadline exceeded (design §6/§8). Fails closed.
+
+    Failed before any effect: nothing was written by the operation that raised it,
+    unless it is an ``OutcomeUnknownError``."""
 
     status_code = 503
     code = "backing_store"
+
+
+class OutcomeUnknownError(BackingStoreError):
+    """503 — the COMMIT itself failed, so the write may or may not be stored. Repeat it
+    only under the same identity (operation id, record id), or read the state first."""
+
+    code = "outcome_unknown"
 
 
 # --------------------------------------------------------------------------- #

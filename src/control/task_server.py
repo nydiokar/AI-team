@@ -351,6 +351,8 @@ def _should_release_stale_claim(
 async def _lifespan(app: FastAPI):
     from config import config as _cfg
 
+    from .turn_queue import BackingStoreError
+
     get_registry().start()
     # The self-node only keeps in-process local self-claims live; with local
     # execution disabled there are none, and the row leaks as a phantom node.
@@ -358,7 +360,7 @@ async def _lifespan(app: FastAPI):
     if local_execution:
         try:
             _register_local_node()
-        except sqlite3.Error as e:
+        except (BackingStoreError, sqlite3.Error) as e:
             # The heartbeat loop below registers an unknown node again.
             logger.warning("event=local_node_registration_failed err=%s", e)
     logger.info("event=task_server_started")
@@ -893,6 +895,8 @@ def metrics() -> dict[str, Any]:
 
 @app.post("/nodes/register", dependencies=[Depends(_require_auth)])
 def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
+    from .turn_queue import BackingStoreError
+
     info = NodeInfo(
         node_id=payload.node_id,
         tailscale_ip=payload.tailscale_ip,
@@ -910,7 +914,7 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
     )
     try:
         get_registry().register(info)
-    except sqlite3.Error as e:
+    except (BackingStoreError, sqlite3.Error) as e:
         raise HTTPException(status_code=503, detail="The node could not be saved; retry") from e
     return {"status": "registered", "node_id": payload.node_id}
 
@@ -1159,7 +1163,11 @@ def claim_task(task_id: str, payload: ClaimPayload) -> dict[str, Any]:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
     if not ok:
         raise HTTPException(status_code=409, detail="Task already claimed or not pending")
-    task = db.get_task(task_id)
+    try:
+        task = db.get_task(task_id)
+    except sqlite3.Error as e:
+        db.release_task(task_id, payload.node_id)
+        raise HTTPException(status_code=503, detail="Claimed task could not be read; retry") from e
     if task and isinstance(task.get("payload"), str):
         try:
             task["payload"] = json.loads(task["payload"])
@@ -1243,8 +1251,18 @@ def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
             and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash
         )
         or not db.claim_task(task_id, payload.node_id, quota=True)
-        or not store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)
     ):
+        raise HTTPException(status_code=409, detail="quota_claim_refused")
+    try:
+        claimed = store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)
+    except (sqlite3.Error, OSError):
+        # Release only when the policy ledger confirms there is no granted claim.
+        current = store.operation(task_id)
+        if current is not None and current["phase"] == "queued":
+            db.release_task(task_id, payload.node_id, quota_incarnation=payload.incarnation_id)
+        raise
+    if not claimed:
+        db.release_task(task_id, payload.node_id, quota_incarnation=payload.incarnation_id)
         raise HTTPException(status_code=409, detail="quota_claim_refused")
     return {"operation": op.model_dump()}
 
@@ -1854,7 +1872,13 @@ def _commit_managed_result(
     }
     enrichment: dict[str, Any] | None = None
     driver_state: dict[str, Any] | None = None
+    salvaged = False
     if envelope is not None:
+        from src.services.result_text import is_salvaged_reply
+
+        salvaged = not effective_success and is_salvaged_reply(
+            output, envelope.raw_stdout, error_class, errors
+        )
         result_dict, enrichment, driver_state = _managed_result_projection(
             envelope,
             result_dict,
@@ -1885,6 +1909,7 @@ def _commit_managed_result(
             error_class=(error_class or downgraded or None) if not effective_success else None,
             enrichment=enrichment,
             driver_state=driver_state,
+            salvaged=salvaged,
         )
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
@@ -2307,7 +2332,9 @@ def submit_result(
     # event so it doesn't render a phantom "turn" against a closed session.
     is_control_action = task.get("action") in ("close_session", "cancel_codex", "cancel_managed")
     if effective_success:
-        db.complete_task(task_id, result_dict, payload.artifact_path)
+        if not db.complete_task(task_id, result_dict, payload.artifact_path):
+            # The worker keeps the result and posts it again; "accepted" would lose it.
+            raise HTTPException(status_code=503, detail="result_not_stored")
         # Append event for the session if present
         if session_id and not is_control_action:
             db.append_event(
@@ -2323,7 +2350,10 @@ def submit_result(
             error_str = f"backend error result ({downgraded_error_class})"
         else:
             error_str = "worker reported failure"
-        db.fail_task(task_id, error_str, result=result_dict, artifact_path=payload.artifact_path)
+        if not db.fail_task(
+            task_id, error_str, result=result_dict, artifact_path=payload.artifact_path
+        ):
+            raise HTTPException(status_code=503, detail="result_not_stored")
         if session_id and not is_control_action:
             db.append_event(
                 session_id=session_id,
@@ -2976,21 +3006,28 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
 
     task_id = f"proactive_{uuid.uuid4().hex[:12]}"
     machine_id = session.get("machine_id") or payload.node_id
-    db.record_proactive_turn(
-        task_id=task_id,
-        session_id=session_id,
-        backend=payload.backend or session.get("backend") or "claude",
-        machine_id=machine_id,
-        reply_text=text,
-        usage=payload.usage,
-    )
-    logger.info(
-        "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
-        session_id,
-        task_id,
-        payload.node_id,
-        len(text),
-    )
+    from .turn_queue import BackingStoreError
+
+    unstored: BackingStoreError | None = None
+    try:
+        db.record_proactive_turn(
+            task_id=task_id,
+            session_id=session_id,
+            backend=payload.backend or session.get("backend") or "claude",
+            machine_id=machine_id,
+            reply_text=text,
+            usage=payload.usage,
+        )
+        logger.info(
+            "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
+            session_id,
+            task_id,
+            payload.node_id,
+            len(text),
+        )
+    except BackingStoreError as e:
+        # The user is still told below: the notification is then all that is left of it.
+        unstored = e
 
     hook = _PROACTIVE_HOOK
     if hook is not None:
@@ -3003,6 +3040,8 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
                 task_id,
                 exc_info=True,
             )
+    if unstored is not None:
+        raise HTTPException(status_code=503, detail="proactive_turn_not_stored") from unstored
     return {"status": "accepted", "session_id": session_id, "task_id": task_id}
 
 

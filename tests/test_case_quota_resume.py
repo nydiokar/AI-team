@@ -39,6 +39,7 @@ from src.control.db import (
     MeshDB,
     quota_resume_task_id,
 )
+from src.control.turn_queue import BackingStoreError
 from src.core import SessionStatus
 from src.core.interfaces import Session, TaskResult
 from src.orchestrator import (
@@ -49,6 +50,7 @@ from src.orchestrator import (
     _session_status_after_result,
     is_quota_pause_result,
 )
+from src.services.approval_service import ApprovalService
 from tests.inbox_seed import seed_finished_child
 
 # --------------------------------------------------------------------------- #
@@ -329,6 +331,7 @@ class _Orch:
         # its mechanics are proven on real pieces (test_turn_queue_stage8a.py
         # S8-10, the 4e suites). Here: resume_case's decision only.
         self.managed_respawns.append((case_id, dead_sid))
+        db.create_flow_link(case_id, "session", f"{dead_sid}-replacement", "manager")
         return True
 
     async def _handle_dead_manager_session(self, db, case_id, generation, dead_sid):
@@ -780,6 +783,55 @@ def test_manual_resume_is_a_continuation_not_a_fork(tmp_path, monkeypatch):
     assert {c["flow_run_id"] for c in db.list_open_cases()} == open_before  # NO new Case
     assert orch.session_service.created == []  # nothing spawned
     assert len(_events(db, case_id, "flow.quota_resumed")) == 1
+
+
+def test_resume_that_could_not_be_stored_says_so(tmp_path, monkeypatch):
+    """ "In flight" would tell the operator that somebody else is already on it."""
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    case_id = _case(db, "mgr-1")
+    _pause(orch, db, case_id, "mgr-1")
+    with db._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER outage BEFORE INSERT ON mesh_tasks BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    out = asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))
+    assert (out["ok"], out["reason"]) == (False, "db_unavailable")
+    with db._write() as conn:
+        conn.execute("DROP TRIGGER outage")
+    assert asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))["ok"]
+
+
+def test_quota_pause_still_owns_case_when_approval_cannot_be_read(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    case = _case(db, "mgr-1")
+    _pause(orch, db, case, "mgr-1")
+    with db._write() as conn:
+        conn.execute("ALTER TABLE approvals RENAME TO unavailable_approvals")
+    assert asyncio.run(orch._handle_quota_paused_case(db, case)) is True
+    assert db.case_quota_pause(case) is not None
+    assert orch.deliveries == [] and orch.managed_respawns == []
+
+
+def test_resume_releases_claim_when_respawn_storage_fails(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(), snapshots=_restored_snapshot())
+    case = _case(db, "mgr-1")
+    _pause(orch, db, case, "mgr-1")
+
+    async def unavailable(*_args):
+        raise BackingStoreError("replacement storage failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orch, "_do_respawn_manager_for_case", unavailable)
+        out = asyncio.run(orch.resume_case(case, mode="fresh_manager"))
+    assert (out["ok"], out["reason"]) == (False, "db_unavailable")
+    assert db.get_task(quota_resume_task_id(case, "paused-turn"))["status"] == "pending"
+    assert asyncio.run(orch.resume_case(case, mode="fresh_manager"))["ok"]
 
 
 def test_second_resume_of_the_same_pause_loses_the_lease(tmp_path, monkeypatch):
@@ -1764,23 +1816,28 @@ def test_latest_context_replaces_historical_write_and_uses_its_model(tmp_path, m
 
 
 @pytest.mark.parametrize("invalid", ["{", "null", "[]", "123", '"legacy"'])
-def test_case_approval_lookup_skips_non_object_payloads(invalid: str) -> None:
+def test_case_approval_lookup_skips_non_object_payloads(tmp_path, invalid: str) -> None:
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case = _case(db, "mgr-1")
+    service = ApprovalService(db)
+    orch = SimpleNamespace(approval_service=service)
     for action, payload, lookup, lookup_key in (
         (
             "recover_manager",
-            {"case_id": "case", "generation": 2},
+            {"case_id": case, "generation": 2},
             TaskOrchestrator._find_case_generation_approval,
-            ("recover_manager", "case", 2),
+            ("recover_manager", case, 2),
         ),
         (
             CASE_RESUME_APPROVAL_ACTION,
-            {"case_id": "case", "paused_task_id": "paused"},
+            {"case_id": case, "paused_task_id": "paused"},
             TaskOrchestrator._find_case_pause_approval,
-            ("case", "paused"),
+            (case, "paused"),
         ),
     ):
-        rejected = {"action": action, "payload": json.dumps(payload), "status": "rejected"}
-        service = SimpleNamespace(
-            list=lambda **_: [{"action": action, "payload": invalid}, rejected]
-        )
-        assert lookup(SimpleNamespace(approval_service=service), *lookup_key) is rejected
+        wanted = service.request(action=action, payload=payload, case_id=case).reason
+        assert db.resolve_approval(wanted, "rejected", "operator")
+        damaged = service.request(action=action, payload=payload, case_id=case).reason
+        with db._write() as conn:
+            conn.execute("UPDATE approvals SET payload = ? WHERE id = ?", (invalid, damaged))
+        assert lookup(orch, *lookup_key)["id"] == wanted

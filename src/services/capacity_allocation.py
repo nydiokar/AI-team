@@ -21,6 +21,7 @@ from src.control.turn_queue import (
     ScopeForbiddenError,
     TurnQueueError,
 )
+from src.services.session_service import STORE_FAILURES
 from src.services.workflow_service import WorkflowService
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ def _ensure_session(orchestrator: Any, db: Any, row: dict[str, Any], owner: Any)
             bind_chat=False,
             session_id=session_id,
         )
-        if result.reason == "session_store_unavailable":
+        if result.reason in STORE_FAILURES:
             raise BackingStoreError(result.detail, session_id=session_id)
         if not result.ok:
             raise MalformedTurnError(f"session refused: {result.reason}")

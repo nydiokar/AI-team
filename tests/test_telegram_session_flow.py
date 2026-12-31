@@ -10,6 +10,7 @@ import pytest
 
 import src.services.session_store as session_store_module
 from config import config
+from src.control.turn_queue import OutcomeUnknownError
 from src.services.session_store import SessionStore
 from src.telegram import interface as telegram_interface_module
 from src.telegram.interface import TelegramInterface
@@ -596,6 +597,31 @@ async def test_session_close_dispatches_carrier_teardown_and_clears_backend_sess
         assert saved.backend_session_id == ""
     finally:
         shutil.rmtree(workspace.parent, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_session_close_with_unknown_commit_keeps_chat_binding(
+    tmp_path,
+    monkeypatch,
+    isolated_session_store,
+):
+    from src.services.session_service import SessionService
+
+    store = SessionStore()
+    session = store.create("claude", str(tmp_path), telegram_chat_id=100, owner_user_id=1)
+    store.bind(100, session.session_id)
+    orchestrator = _DummyOrchestrator()
+    orchestrator.session_service = SessionService(store)
+    bot = TelegramInterface("", orchestrator, allowed_users=[1])
+
+    def unknown(*_args, **_kwargs):
+        raise OutcomeUnknownError("close commit failed")
+
+    monkeypatch.setattr(store, "mutate", unknown)
+    update = _DummyUpdate(user_id=1, chat_id=100)
+    await bot._handle_session_close(update, _DummyContext())
+    assert update.message.replies == [telegram_interface_module._COMMAND_NOT_STORED]
+    assert store.get_active(100).session_id == session.session_id
 
 
 @pytest.mark.asyncio

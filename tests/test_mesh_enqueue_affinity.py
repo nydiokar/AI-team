@@ -92,6 +92,11 @@ def test_unpinned_oneoff_is_self_claimed(_patch):
     so no daemon sharing the node id can run it a second time."""
     db = _patch
     orch = _orch(db, None)  # no session ⇒ one-off
+    with db._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER cannot_self_claim_later BEFORE UPDATE OF claimed_by ON mesh_tasks "
+            "BEGIN SELECT RAISE(ABORT, 'outage'); END"
+        )
 
     orch._mesh_enqueue_task(
         types.SimpleNamespace(id="t-1", prompt="do the thing", metadata={}),

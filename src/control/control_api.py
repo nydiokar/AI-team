@@ -24,6 +24,7 @@ All ``/api/*`` endpoints require ``Authorization: Bearer {DASHBOARD_TOKEN}``
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import hashlib
 import hmac
@@ -100,6 +101,10 @@ _REASON_STATUS = {
     # Move H — approvals
     "not_found": 404,
     "already_resolved": 409,
+    # The approvals table could not be read or written; nothing was decided.
+    "approval_store_unavailable": 503,
+    # The write itself may or may not be stored: read the state before repeating it.
+    "outcome_unknown": 503,
     "invalid_decision": 400,
     "missing_action": 400,
     # Upload
@@ -1143,21 +1148,34 @@ def _ui_request_trusted(host_header: str, client_ip: str) -> bool:
     return host_ok and _is_tailnet(client_ip) and not _is_local_address(client_ip)
 
 
-@functools.lru_cache(maxsize=256)
 def _is_local_address(addr: str) -> bool:
     """True iff ``addr`` is assigned to this host: the kernel only lets us bind a
-    local address. Covers every interface and IPv6 with no config to drift."""
+    local address. Covers every interface and IPv6 with no config to drift. A probe
+    that cannot run (no free descriptor) counts as local: the dashboard token goes
+    only to an address known to be remote."""
     try:
-        ip = ipaddress.ip_address(addr)
+        return _can_bind(addr)
+    # guard-unknown-ok: text that is no address belongs to no interface
     except ValueError:
         return False
+    except OSError:
+        logger.warning("event=local_address_probe_failed", exc_info=True)
+        return True
+
+
+@functools.lru_cache(maxsize=256)
+def _can_bind(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr)
     family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
     try:
         with socket.socket(family, socket.SOCK_STREAM) as sock:
             sock.bind((str(ip), 0))
         return True
-    except OSError:
-        return False
+    # guard-unknown-ok: these two errors prove that the address is not here
+    except OSError as e:
+        if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            return False
+        raise
 
 
 def _is_tailnet(addr: str) -> bool:

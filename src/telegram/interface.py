@@ -25,6 +25,7 @@ from src.core.process_utils import (
     terminate_process_tree,
 )
 from src.services.path_resolver import PathResolution, PathResolver
+from src.services.session_service import STORE_FAILURES
 from src.services.session_store import SessionStore
 
 try:
@@ -3448,7 +3449,7 @@ class TelegramInterface:
             session.session_id,
             backends=getattr(self.orchestrator, "_backends", {}),
         )
-        if getattr(closed, "reason", "") == "session_store_unavailable":
+        if getattr(closed, "reason", "") in STORE_FAILURES:
             await update.message.reply_text(_COMMAND_NOT_STORED)
             return
         if getattr(closed, "reason", "") == "turn_queue_unavailable":
