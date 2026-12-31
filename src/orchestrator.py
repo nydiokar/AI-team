@@ -4430,7 +4430,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             # 'pending' → already asked, don't spam. 'rejected' → operator
             # declined, stand down for this generation (no re-ask, no
             # escalation — the case just stays open until manual action).
-            return True
+            # 'expired' leaves the seat stranded; report it without re-asking.
+            return status != "expired"
 
         error_class = ""
         if dead_session_id:
@@ -4795,9 +4796,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             await self.notifier.notify_error(
                 f"[continuation] Case {case_id} has finished worker(s) awaiting "
                 f"review but its Manager session ({session_id or 'none'}) is "
-                "closed/unavailable and could not be replaced. The messages are kept and "
-                "the replacement is tried again from time to time. Re-enter the Case with "
-                "a live Manager (or close it).",
+                "closed/unavailable and could not be replaced. The messages are kept. "
+                "Re-enter the Case with a live Manager (or close it).",
             )
         except (BackingStoreError, sqlite3.Error) as e:
             logger.warning("event=headless_case_escalate_failed case=%s err=%s", case_id, e)

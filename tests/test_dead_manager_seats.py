@@ -397,6 +397,53 @@ def test_closed_case_during_respawn_closes_the_unused_session(tmp_path, monkeypa
     ]
 
 
+@pytest.mark.parametrize("decision", ["expired", "pending", "rejected"])
+def test_respawn_approval_disposition_keeps_reports_and_allows_resume(
+    tmp_path, monkeypatch, decision
+):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    monkeypatch.setenv("CASE_RESPAWN_REQUIRES_APPROVAL", "1")
+    o.approval_service = None
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    _tick(o)
+    (approval,) = db.list_approvals()
+    if decision == "expired":
+        with db._write() as conn:
+            conn.execute(
+                "UPDATE approvals SET expires_at = '1970-01-01T00:00:00+00:00' WHERE id = ?",
+                (approval["id"],),
+            )
+        assert db.expire_stale_approvals() == 1
+    elif decision == "rejected":
+        assert db.resolve_approval(approval["id"], "rejected", "operator")
+
+    for _ in range(5):
+        _next_attempt_due(o)
+        _tick(o)
+    # Lose the in-memory retry history. The notice must still be deduplicated.
+    o.__dict__.pop("_respawn_retries", None)
+    _tick(o)
+    assert _escalations(db, cid) == ([{"entity_id": "sess-1"}] if decision == "expired" else [])
+    assert len(o.notifier.errors) == int(decision == "expired")
+    assert [(row["id"], row["status"]) for row in db.list_approvals()] == [
+        (approval["id"], decision)
+    ]
+    assert db.case_manager_session_id(cid) == "sess-1"
+    (waiting,) = db.pending_for("sess-1", case_id=cid).messages
+    assert waiting.state == "pending" and waiting.about_task_id == "task_a"
+
+    result = asyncio.run(o.resume_case(cid, mode="fresh_manager"))
+    assert result["ok"], result
+    sid = result["session_id"]
+    assert sid != "sess-1" and sid == db.case_manager_session_id(cid)
+    assert db.get_session(sid)["status"] == "idle"
+    (waiting,) = db.pending_for(sid, case_id=cid).messages
+    assert waiting.state == "pending" and waiting.about_task_id == "task_a"
+
+
 def test_bad_stored_brief_counts_as_a_failed_approval_attempt(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
     o.notifier = _Notifier()
