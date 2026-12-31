@@ -38,7 +38,12 @@ from pydantic import BaseModel
 from src.control.db import SESSION_INSERT_ONLY
 from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
-from src.core.session_projection import SessionListProjection, session_columns, session_values
+from src.core.session_projection import (
+    SessionListProjection,
+    session_columns,
+    session_values,
+    storable_text,
+)
 from src.core.timeutil import now_iso
 
 logger = logging.getLogger(__name__)
@@ -144,10 +149,20 @@ def _append_new(current: str, change: FieldChange) -> str:
     return json.dumps(merged)
 
 
+def _storable(change: FieldChange) -> FieldChange:
+    """``change`` with a value SQLite accepts. Raises ``ValueError`` when there is none:
+    one such value would make the DB refuse every later command on the session."""
+    if isinstance(change.value, str):
+        return change.model_copy(update={"value": storable_text(change.value)})
+    if change.value is not None and not -(2**63) <= change.value < 2**63:
+        raise ValueError("number too large to store")
+    return change
+
+
 def _parse_pending(body: bytes) -> dict[str, FieldChange]:
     """Read a pending record. Raises one of ``_BAD_RECORD`` unless every value is one that
     ``save`` could have written, so that a damaged record fails here and nowhere else."""
-    record = {name: FieldChange(**change) for name, change in json.loads(body).items()}
+    record = {name: _storable(FieldChange(**c)) for name, c in json.loads(body).items()}
     if not record:
         raise ValueError("empty record")
     blank = dict.fromkeys(("session_id", "backend", "repo_path", "created_at", "updated_at"), "")

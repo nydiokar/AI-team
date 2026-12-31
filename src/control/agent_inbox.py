@@ -566,13 +566,20 @@ def kill_case(conn: sqlite3.Connection, case_id: str, reason: str, now: str) -> 
 
 
 def kill_recipient(
-    conn: sqlite3.Connection, recipient_session_id: str, reason: str, now: str
+    conn: sqlite3.Connection,
+    recipient_session_id: str,
+    case_id: str | None,
+    reason: str,
+    now: str,
 ) -> list[str]:
+    """End the undeliverable messages of ONE (recipient, Case) pair: the recipient may
+    hold the Manager seat of another Case, whose messages follow that seat."""
     ids = [
         str(r["message_id"])
         for r in conn.execute(
-            "SELECT message_id FROM agent_inbox WHERE recipient_session_id = ? AND state = 'pending'",
-            (recipient_session_id,),
+            "SELECT message_id FROM agent_inbox WHERE recipient_session_id = ? "
+            "AND state = 'pending' AND case_id IS ?",
+            (recipient_session_id, case_id),
         ).fetchall()
     ]
     if ids:
@@ -584,16 +591,41 @@ def kill_recipient(
     return ids
 
 
-def readdress(conn: sqlite3.Connection, from_session_id: str, to_session_id: str, now: str) -> int:
-    """D4: move undelivered messages of a replaced recipient to its successor."""
+def readdress(
+    conn: sqlite3.Connection,
+    from_session_id: str,
+    to_session_id: str,
+    case_id: str | None,
+    now: str,
+) -> int:
+    """D4: move the undelivered messages of ONE (recipient, Case) pair to the successor.
+    A recipient can hold the seats of several Cases, each with its own replacement."""
     if not to_session_id or to_session_id == from_session_id:
         return 0
     cur = conn.execute(
         "UPDATE agent_inbox SET recipient_session_id = ?, updated_at = ? "
-        "WHERE recipient_session_id = ? AND state = 'pending' AND kind != ?",
-        (to_session_id, now, from_session_id, assignment.CONTINUE),
+        "WHERE recipient_session_id = ? AND state = 'pending' AND kind != ? AND case_id IS ?",
+        (to_session_id, now, from_session_id, assignment.CONTINUE, case_id),
     )
     return cur.rowcount
+
+
+def awaits_seat_respawn(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Does ``session_id`` still hold the Manager seat of an open Case with a message
+    waiting? Its respawn is then due, and a message without a Case waits for the
+    replacement instead of ending with the old session."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM agent_inbox i INDEXED BY idx_agent_inbox_pending "
+            "JOIN flow_runs f ON f.flow_run_id = i.case_id "
+            "WHERE i.recipient_session_id = ? AND i.state IN ('pending', 'delivered') "
+            "AND COALESCE(f.status, '') NOT IN ('closed', 'cancelled') "
+            "AND ? = (SELECT entity_id FROM flow_links WHERE flow_run_id = i.case_id "
+            "AND entity_type = 'session' AND role = 'manager' ORDER BY id DESC LIMIT 1) LIMIT 1",
+            (session_id, session_id),
+        ).fetchone()
+        is not None
+    )
 
 
 # True when session row ``s`` replaced the session it continues: the respawn that gave it

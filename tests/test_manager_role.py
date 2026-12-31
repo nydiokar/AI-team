@@ -688,10 +688,24 @@ async def test_remote_manager_payload_carries_injected_prior_context(monkeypatch
     captured = {}
 
     class _FakeDB:
-        def enqueue_task(self, *, task_id, session_id, machine_id, backend, action, payload):
+        def enqueue_task(
+            self,
+            task_id,
+            session_id,
+            machine_id,
+            backend,
+            action,
+            payload,
+            artifact_path=None,
+            parent_task_id=None,
+            status="pending",
+            *,
+            self_claim_node=None,
+        ) -> None:
+            assert self_claim_node is None
             captured["payload"] = payload
 
-        def claim_task(self, *a, **k):
+        def claim_task(self, task_id, node_id, *, quota=False) -> bool:
             return True
 
     import src.control.db as db_mod
@@ -758,10 +772,24 @@ async def test_remote_create_session_first_message_carries_prompt(monkeypatch):
     captured = {}
 
     class _FakeDB:
-        def enqueue_task(self, *, task_id, session_id, machine_id, backend, action, payload):
+        def enqueue_task(
+            self,
+            task_id,
+            session_id,
+            machine_id,
+            backend,
+            action,
+            payload,
+            artifact_path=None,
+            parent_task_id=None,
+            status="pending",
+            *,
+            self_claim_node=None,
+        ) -> None:
+            assert self_claim_node is None
             captured["payload"] = payload
 
-        def claim_task(self, *a, **k):
+        def claim_task(self, task_id, node_id, *, quota=False) -> bool:
             return True
 
     import src.control.db as db_mod

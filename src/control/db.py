@@ -71,6 +71,7 @@ from .turn_queue import (
     CarrierUpgradeRequiredError,
     InvalidCredentialError,
     MalformedTurnError,
+    OutcomeUnknownError,
     OwnershipConflictError,
     ScopeForbiddenError,
     TurnNotFoundError,
@@ -1869,7 +1870,7 @@ class MeshDB:
             self._begin_immediate(conn)
             try:
                 yield conn
-                conn.execute("COMMIT;")
+                _commit(conn)
             except Exception:
                 try:
                     conn.execute("ROLLBACK;")
@@ -1912,7 +1913,7 @@ class MeshDB:
                     )
                 try:
                     yield conn
-                    conn.execute("COMMIT;")
+                    _commit(conn)
                 except BaseException as primary:
                     try:
                         conn.execute("ROLLBACK;")
@@ -2397,11 +2398,8 @@ class MeshDB:
                     (_now(), node_id, backend),
                 )
                 return int(cur.rowcount or 0)
-        except Exception as e:
-            logger.warning(
-                "event=db_mark_driver_sessions_lost_failed node_id=%s err=%s", node_id, e
-            )
-            return 0
+        except sqlite3.Error as e:
+            raise _turn_backing_error("mark_driver_sessions_lost", e, node_id=node_id) from e
 
     def count_sessions_lost_since(self, node_id: str, since: str) -> int:
         """[A98 O5] How many open idle sessions on ``node_id`` were marked lost at
@@ -2680,6 +2678,8 @@ class MeshDB:
         artifact_path: str | None = None,
         parent_task_id: str | None = None,
         status: str = "pending",
+        *,
+        self_claim_node: str | None = None,
     ) -> None:
         """Insert a new pending task into the dispatch queue.
 
@@ -2689,8 +2689,9 @@ class MeshDB:
         (``LEGACY_EXECUTION_ACTIONS`` with a session) raises
         ``LegacyExecutionRefusedError`` UNCONDITIONALLY — no marker or presence
         read: session turns run only on the managed queue. Control rows and
-        session-less one-offs are untouched."""
-        from .turn_queue import LegacyExecutionRefusedError, TurnQueueError
+        session-less one-offs are untouched. A gateway-owned one-off is
+        inserted already claimed so a carrier cannot take it between writes."""
+        from .turn_queue import LegacyExecutionRefusedError
 
         now = _now()
         prompt: str | None = (
@@ -2713,8 +2714,10 @@ class MeshDB:
                     INSERT INTO mesh_tasks (
                         id, session_id, machine_id, backend, action,
                         payload, prompt, status, artifact_path, parent_task_id,
-                        created_at, updated_at, completed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        created_at, updated_at, completed_at,
+                        claimed_by, claimed_at, claimer_incarnation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                              (SELECT incarnation_id FROM nodes WHERE node_id = ?))
                     """,
                     (
                         task_id,
@@ -2724,26 +2727,24 @@ class MeshDB:
                         action,
                         json.dumps(payload),
                         prompt,
-                        status,
+                        "claimed" if self_claim_node else status,
                         artifact_path,
                         parent_task_id,
                         now,
                         now,
                         completed_at,
+                        self_claim_node,
+                        now if self_claim_node else None,
+                        self_claim_node,
                     ),
                 )
-        except TurnQueueError:
-            raise
-        except sqlite3.IntegrityError as e:
+        # guard-unknown-ok: a known id is this same task, queued already
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 # Idempotent — task already exists (e.g. duplicate dispatch on retry)
                 logger.debug("event=db_enqueue_task_duplicate task_id=%s", task_id)
-            else:
-                logger.warning(
-                    "event=db_enqueue_task_integrity_failed task_id=%s err=%s", task_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_enqueue_task_failed task_id=%s err=%s", task_id, e)
+                return
+            raise _turn_backing_error("enqueue_task", e, task_id=task_id) from e
 
     def record_proactive_turn(
         self,
@@ -2761,7 +2762,8 @@ class MeshDB:
         its own after a run_in_background job finished. It is stored with
         ``action='proactive_turn'`` and an empty prompt so the transcript renders
         it as an assistant-only message. Everything lives in the DB (no artifact
-        file), the same as an enriched normal turn.
+        file), the same as an enriched normal turn. Raises ``BackingStoreError`` when
+        it was not stored: this row is the only record of the reply.
         """
         now = _now()
         try:
@@ -2787,15 +2789,12 @@ class MeshDB:
                         now,
                     ),
                 )
-        except sqlite3.IntegrityError as e:
+        # guard-unknown-ok: a known id is this same turn, stored already
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 logger.debug("event=db_record_proactive_duplicate task_id=%s", task_id)
-            else:
-                logger.warning(
-                    "event=db_record_proactive_integrity_failed task_id=%s err=%s", task_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_record_proactive_failed task_id=%s err=%s", task_id, e)
+                return
+            raise _turn_backing_error("record_proactive_turn", e, task_id=task_id) from e
 
     def record_audit_turn(
         self,
@@ -2868,10 +2867,11 @@ class MeshDB:
         after commit. Control rows and session-less one-offs claim as before."""
         from .turn_queue import LegacyExecutionRefusedError
 
-        now = _now()
         refused = False
+        claimed = False
         try:
             with self._write() as conn:
+                now = _now()
                 placeholders = ",".join("?" * len(LEGACY_EXECUTION_ACTIONS))
                 conn.execute(
                     f"""
@@ -2885,7 +2885,6 @@ class MeshDB:
                     (now, now, task_id, *LEGACY_EXECUTION_ACTIONS),
                 )
                 refused = conn.execute("SELECT changes()").fetchone()[0] > 0
-                claimed = False
                 if not refused:
                     conn.execute(
                         """
@@ -2899,9 +2898,23 @@ class MeshDB:
                         (node_id, now, now, node_id, task_id, quota, quota, node_id),
                     )
                     claimed = conn.execute("SELECT changes()").fetchone()[0] > 0
-        except Exception as e:
-            logger.warning("event=db_claim_task_failed task_id=%s err=%s", task_id, e)
-            return False
+        # guard-unknown-ok: read back this attempt's exact claim after uncertain commit
+        except sqlite3.Error as e:
+            # Not a lost race: False would tell the caller that someone else has it.
+            failure = _turn_backing_error("claim_task", e, task_id=task_id)
+            if claimed and isinstance(failure, OutcomeUnknownError):
+                try:
+                    row = self.get_task(task_id)
+                except sqlite3.Error:
+                    raise failure from e
+                if (
+                    row is not None
+                    and row["status"] == "claimed"
+                    and row["claimed_by"] == node_id
+                    and row["claimed_at"] == now
+                ):
+                    return True
+            raise failure from e
         if refused:  # committed above (terminal); refused outside the txn
             raise LegacyExecutionRefusedError(
                 "legacy session execution is retired: session turns run on the managed turn queue",
@@ -2910,7 +2923,9 @@ class MeshDB:
             )
         return claimed
 
-    def release_task(self, task_id: str, node_id: str) -> bool:
+    def release_task(
+        self, task_id: str, node_id: str, *, quota_incarnation: str | None = None
+    ) -> bool:
         """Release a claimed task back to pending. Only succeeds if claimed_by matches.
 
         Returns True if the task was released. Used by workers on graceful shutdown
@@ -2924,9 +2939,12 @@ class MeshDB:
                     UPDATE mesh_tasks
                     SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                         claimer_incarnation = NULL, updated_at = ?
-                    WHERE id = ? AND claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0 AND action <> 'quota_operation'
+                    WHERE id = ? AND claimed_by = ? AND status = 'claimed'
+                      AND COALESCE(queue_protocol, 0) = 0
+                      AND ((? IS NULL AND action <> 'quota_operation')
+                           OR (action = 'quota_operation' AND claimer_incarnation = ?))
                     """,
-                    (now, task_id, node_id),
+                    (now, task_id, node_id, quota_incarnation, quota_incarnation),
                 )
                 return conn.execute("SELECT changes()").fetchone()[0] > 0
         except Exception as e:
@@ -3435,8 +3453,9 @@ class MeshDB:
         task_id: str,
         result: dict[str, Any],
         artifact_path: str | None = None,
-    ) -> None:
-        """Mark a claimed task as completed and store the ExecutionResult."""
+    ) -> bool:
+        """Mark a claimed task as completed and store the ExecutionResult. True only
+        when the write committed, as in :meth:`fail_task`."""
         now = _now()
         try:
             with self._write() as conn:
@@ -3449,8 +3468,10 @@ class MeshDB:
                     """,
                     (json.dumps(result), artifact_path, now, now, task_id),
                 )
+            return True
         except Exception as e:
             logger.warning("event=db_complete_task_failed task_id=%s err=%s", task_id, e)
+        return False
 
     def fail_task(
         self,
@@ -4992,80 +5013,85 @@ class MeshDB:
         lineage writer keeps its lease expiry so the void cleanup waits for it.
         Returns the withdrawn ids and the active slot holder (cancelled by the
         caller through ``request_turn_cancel``). Idempotent."""
-        from .turn_queue import SessionCloseTurns
-
         sid = (session_id or "").strip()
         now = _now()
         try:
             with self._managed_write("close_session_turns") as conn:
-                srow = conn.execute(
-                    "SELECT status FROM sessions WHERE session_id = ?",
-                    (sid,),
-                ).fetchone()
-                if srow is None:
-                    raise TurnNotFoundError("unknown session", session_id=sid)
-                conn.execute(
-                    "UPDATE sessions SET status = 'closed', turn_queue_hold = NULL, "
-                    "updated_at = ? WHERE session_id = ?",
-                    (now, sid),
-                )
-                _revoke_sender_caps(conn, now, sid)  # [A82 Stage 5] close revokes
-                queued = conn.execute(
-                    f"""
-                    SELECT id, revision FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
-                    WHERE session_id = ? AND {_MANAGED_OPEN_PREDICATE} AND status = 'queued'
-                    ORDER BY queue_sequence ASC
-                    """,
-                    (sid,),
-                ).fetchall()
-                withdrawn: list[str] = []
-                for q in queued:
-                    new_rev = int(q["revision"]) + 1
-                    conn.execute(
-                        """
-                        UPDATE mesh_tasks
-                        SET status = 'withdrawn', revision = ?, completed_at = ?, updated_at = ?,
-                        effects_state = 'telemetry',
-                            lineage_lease_until = CASE WHEN lineage_state = 'pending'
-                                                       THEN lineage_lease_until ELSE NULL END,
-                            lineage_state = CASE WHEN lineage_state IN ('pending', 'done')
-                                                 THEN 'void' ELSE lineage_state END,
-                            lineage_token = NULL
-                        WHERE id = ? AND queue_protocol = 1 AND status = 'queued'
-                        """,
-                        (new_rev, now, now, q["id"]),
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO mesh_turn_revisions
-                            (task_id, revision, actor, change_kind, body,
-                             attachments_json, created_at)
-                        VALUES (?, ?, ?, 'withdraw', NULL, NULL, ?)
-                        """,
-                        (q["id"], new_rev, f"session_close:{actor or 'operator'}"[:128], now),
-                    )
-                    # [A82 Stage 4d] a queued job notification leaves its record
-                    _insert_watched_job_withdrawal_audit(conn, str(q["id"]), "session_closed", now)
-                    _assignment.settle_turn(conn, str(q["id"]), "withdrawn", now)
-                    withdrawn.append(str(q["id"]))
-                active = conn.execute(
-                    """
-                    SELECT id FROM mesh_tasks
-                    WHERE session_id = ? AND queue_protocol = 1
-                      AND status IN ('pending', 'claimed', 'running', 'recovery_required')
-                    LIMIT 1
-                    """,
-                    (sid,),
-                ).fetchone()
-                return SessionCloseTurns(
-                    session_id=sid,
-                    withdrawn=withdrawn,
-                    active_task_id=str(active["id"]) if active else None,
-                )
+                return self._close_session_turns(conn, sid, actor, now)
         except TurnQueueError:
             raise
         except Exception as e:
             raise _turn_backing_error("close_session_turns", session_id=sid, err=e)
+
+    def _close_session_turns(
+        self, conn: sqlite3.Connection, sid: str, actor: str, now: str
+    ) -> "SessionCloseTurns":
+        from .turn_queue import SessionCloseTurns
+
+        srow = conn.execute(
+            "SELECT status FROM sessions WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        if srow is None:
+            raise TurnNotFoundError("unknown session", session_id=sid)
+        conn.execute(
+            "UPDATE sessions SET status = 'closed', turn_queue_hold = NULL, "
+            "updated_at = ? WHERE session_id = ?",
+            (now, sid),
+        )
+        _revoke_sender_caps(conn, now, sid)  # [A82 Stage 5] close revokes
+        queued = conn.execute(
+            f"""
+            SELECT id, revision FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
+            WHERE session_id = ? AND {_MANAGED_OPEN_PREDICATE} AND status = 'queued'
+            ORDER BY queue_sequence ASC
+            """,
+            (sid,),
+        ).fetchall()
+        withdrawn: list[str] = []
+        for q in queued:
+            new_rev = int(q["revision"]) + 1
+            conn.execute(
+                """
+                UPDATE mesh_tasks
+                SET status = 'withdrawn', revision = ?, completed_at = ?, updated_at = ?,
+                effects_state = 'telemetry',
+                    lineage_lease_until = CASE WHEN lineage_state = 'pending'
+                                               THEN lineage_lease_until ELSE NULL END,
+                    lineage_state = CASE WHEN lineage_state IN ('pending', 'done')
+                                         THEN 'void' ELSE lineage_state END,
+                    lineage_token = NULL
+                WHERE id = ? AND queue_protocol = 1 AND status = 'queued'
+                """,
+                (new_rev, now, now, q["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO mesh_turn_revisions
+                    (task_id, revision, actor, change_kind, body,
+                     attachments_json, created_at)
+                VALUES (?, ?, ?, 'withdraw', NULL, NULL, ?)
+                """,
+                (q["id"], new_rev, f"session_close:{actor or 'operator'}"[:128], now),
+            )
+            # [A82 Stage 4d] a queued job notification leaves its record
+            _insert_watched_job_withdrawal_audit(conn, str(q["id"]), "session_closed", now)
+            _assignment.settle_turn(conn, str(q["id"]), "withdrawn", now)
+            withdrawn.append(str(q["id"]))
+        active = conn.execute(
+            """
+            SELECT id FROM mesh_tasks
+            WHERE session_id = ? AND queue_protocol = 1
+              AND status IN ('pending', 'claimed', 'running', 'recovery_required')
+            LIMIT 1
+            """,
+            (sid,),
+        ).fetchone()
+        return SessionCloseTurns(
+            session_id=sid,
+            withdrawn=withdrawn,
+            active_task_id=str(active["id"]) if active else None,
+        )
 
     def list_void_lineage(self, limit: int = 25) -> list[dict[str, Any]]:
         """[A82 Stage 4b] Withdrawn managed rows whose Case lineage still has to
@@ -5783,8 +5809,9 @@ class MeshDB:
 
     def refresh_enrollment_presence(self) -> bool | None:
         """[A82 Stage 4a rework] Reload the process-level presence flag with one
-        bounded query. On failure the previous value is kept (None = unknown ⇒
-        callers treat enrollment as possibly present and fail closed)."""
+        bounded query. On failure an earlier True stays; an earlier False becomes None
+        (unknown ⇒ callers treat enrollment as possibly present and fail closed),
+        because another process may have enrolled a session since."""
         with self._presence_lock:
             generation = self._enroll_generation
         try:
@@ -5802,8 +5829,11 @@ class MeshDB:
                     generation == self._enroll_generation and not self._enrolls_in_flight
                 ):
                     self._any_enrolled = present
-        except Exception as e:
+        except sqlite3.Error as e:
             logger.warning("event=turn_queue_enrollment_presence_failed err=%s", e)
+            with self._presence_lock:
+                self._any_enrolled = self._any_enrolled or None
+                return self._any_enrolled
         return self._any_enrolled
 
     def any_session_enrolled(self) -> bool | None:
@@ -6395,6 +6425,7 @@ class MeshDB:
                     payload: dict[str, Any] = {}
                     try:
                         payload = json.loads(row["payload"]) if row["payload"] else {}
+                    # guard-unknown-ok: the payload is data and does not decide the claim
                     except Exception:
                         payload = {}
                     if row["assignment_id"]:
@@ -6672,6 +6703,7 @@ class MeshDB:
         error_class: str | None = None,
         enrichment: dict[str, Any] | None = None,
         driver_state: dict[str, Any] | None = None,
+        salvaged: bool = False,
     ) -> "CompletionResult":
         """ATOMIC managed completion (design §6, A82 §15 decision 2).
 
@@ -6695,7 +6727,11 @@ class MeshDB:
         carrier's driver state onto the session row (``driver_state``), the
         session ``task_events`` row (legacy result-route parity) and the
         post-commit effects outbox mark (``effects_state='pending'``) that the
-        gateway consumer drains exactly once."""
+        gateway consumer drains exactly once.
+
+        ``salvaged``: this ``failed`` result carries the agent's whole reply, only the
+        backend's wrap-up failed. The turn is then ``completed``, for every reader of the
+        row alike, unless the operator had cancelled it. ``result`` keeps the errors."""
         from .turn_queue import TERMINAL_STATUSES, CompletionResult
 
         if status not in TERMINAL_STATUSES:
@@ -6749,6 +6785,9 @@ class MeshDB:
                 # before the interrupt landed stays `completed`.
                 if status == "failed" and _cancel_requested_for(row, claim_token):
                     status = "cancelled"
+                elif status == "failed" and salvaged:
+                    status, error, error_class = "completed", None, None
+                    result = {**result, "success": True}
                 # [A82 Stage 4e] A Case turn that FAILED on a quota / transient
                 # provider class is marked for the durable pause recorder in
                 # THIS txn (the gateway records the Case pause from the mark).
@@ -8560,8 +8599,9 @@ class MeshDB:
         ATTACH a turn to an existing Case instead of minting one per turn.
 
         Read-only; served by ``idx_flow_links_entity``. A blank session_id ⇒ None
-        (⇒ the caller takes the Case-less standalone path). Never raises: any DB
-        error is swallowed to None so admission can always fall back to standalone.
+        (⇒ the caller takes the Case-less standalone path). Raises
+        ``BackingStoreError`` when it could not be read: "no Case" would file the
+        turn outside the Case it belongs to, for good.
         """
         sid = (session_id or "").strip()
         if not sid:
@@ -8586,12 +8626,7 @@ class MeshDB:
             )
             return str(row["flow_run_id"]) if row is not None else None
         except Exception as e:
-            logger.warning(
-                "event=find_open_case_failed session_id=%s err=%s",
-                sid,
-                e,
-            )
-            return None
+            raise _turn_backing_error("find_open_case", e, session_id=sid) from e
 
     def open_case(
         self,
@@ -10683,7 +10718,8 @@ class MeshDB:
         Every check, the approval cancellation, the terminal status, its event and
         the inbox/token retirement are one transaction: a refusal or a failure
         changes nothing. A database failure raises ``BackingStoreError``; the Case
-        is then still open and the same call can be retried."""
+        is then still open, or closed as asked when it is an ``OutcomeUnknownError``.
+        The same call can be repeated either way."""
         if outcome not in self._CLOSED_STATUSES:
             raise ValueError(
                 f"close outcome must be terminal {self._CLOSED_STATUSES}, got {outcome!r}"
@@ -12028,9 +12064,12 @@ class MeshDB:
     def inbox_successor(self, session_id: str) -> str | None:
         return _agent_inbox.successor_of(self._conn(), session_id)
 
-    def inbox_readdress(self, from_session_id: str, to_session_id: str) -> int:
+    def inbox_readdress(self, from_session_id: str, to_session_id: str, case_id: str | None) -> int:
         with self._write() as conn:
-            return _agent_inbox.readdress(conn, from_session_id, to_session_id, _now())
+            return _agent_inbox.readdress(conn, from_session_id, to_session_id, case_id, _now())
+
+    def inbox_awaits_seat_respawn(self, session_id: str) -> bool:
+        return _agent_inbox.awaits_seat_respawn(self._conn(), session_id)
 
     def inbox_end_unavailable_assignment_checkpoints(
         self, session_id: str, case_id: str | None
@@ -12076,9 +12115,9 @@ class MeshDB:
         with self._write() as conn:
             return _agent_inbox.kill_case(conn, case_id, reason, _now())
 
-    def inbox_kill_recipient(self, session_id: str, reason: str) -> list[str]:
+    def inbox_kill_recipient(self, session_id: str, case_id: str | None, reason: str) -> list[str]:
         with self._write() as conn:
-            return _agent_inbox.kill_recipient(conn, session_id, reason, _now())
+            return _agent_inbox.kill_recipient(conn, session_id, case_id, reason, _now())
 
     def inbox_sweep_settled(self) -> "_agent_inbox.SettleResult":
         with self._write() as conn:
@@ -12539,14 +12578,14 @@ class MeshDB:
         dead_session_id: str | None = None,
         generation: int = 0,
         node_id: str | None = None,
-    ) -> str:
+    ) -> str | None:
         """[Producer 7] The DURABLE new-session link of a Manager respawn, ONE
         convergent transaction (a re-run converges; raises on DB error):
         the Case's ``manager`` session link (unique ⇒ get-or-create), the new
         session's Case affiliation (role manager), ``case.manager_respawned``
         once per (Case, new session), and the respawn token's payload naming
-        the new session. Refuses (typed) for a closed Case or a missing
-        session / token. Returns the new session id."""
+        the new session. Returns the new session id, or None when a concurrent
+        Case closure leaves no seat to fill and the unused session is closed."""
         now = _now()
         sid = (new_session_id or "").strip()
         with self._managed_write("record_respawn_link") as conn:
@@ -12571,7 +12610,16 @@ class MeshDB:
                 (case_id,),
             ).fetchone()
             if case is None or (case["status"] or "") in self._CLOSED_STATUSES:
-                raise OwnershipConflictError("respawn target Case is closed", case_id=case_id)
+                unused = conn.execute(
+                    "SELECT 1 FROM sessions WHERE session_id = ? AND status = 'idle' "
+                    "AND current_case_id IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM flow_links WHERE entity_type = 'session' "
+                    "AND entity_id = ? AND role = 'manager')",
+                    (sid, sid),
+                ).fetchone()
+                if unused is not None:
+                    self._close_session_turns(conn, sid, "respawn_case_closed", now)
+                return None
             manager = conn.execute(
                 "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
                 "AND entity_type = 'session' AND role = 'manager' "
@@ -12584,12 +12632,21 @@ class MeshDB:
                 )
             if manager["entity_id"] == dead_session_id:
                 old = conn.execute(
-                    "SELECT turn_queue_hold FROM sessions WHERE session_id = ?",
+                    "SELECT turn_queue_hold, status, driver_status FROM sessions WHERE session_id = ?",
                     (dead_session_id,),
                 ).fetchone()
                 if old is not None and old["turn_queue_hold"] == "operator_stop":
                     raise OwnershipConflictError(
                         "dead Manager was stopped during respawn", case_id=case_id
+                    )
+                if (
+                    generation < 0
+                    and old is not None
+                    and old["status"] not in ("closed", "cancelled")
+                    and not (old["status"] == "error" and old["driver_status"] == "lost")
+                ):
+                    raise OwnershipConflictError(
+                        "Manager came back before operator respawn", case_id=case_id
                     )
             conn.execute(
                 "UPDATE sessions SET current_case_id = ?, case_role = 'manager', "
@@ -12648,6 +12705,38 @@ class MeshDB:
                     (json.dumps(payload), now, token_id),
                 )
         return sid
+
+    def record_manager_unavailable(self, case_id: str, session_id: str | None) -> bool:
+        """Record a strand once for a seat that still belongs to an open Case."""
+        with self._managed_write("record_manager_unavailable") as conn:
+            case = conn.execute(
+                "SELECT status FROM flow_runs WHERE flow_run_id = ?", (case_id,)
+            ).fetchone()
+            if case is None or case["status"] in self._CLOSED_STATUSES:
+                return False
+            if _case_latest_manager(conn, case_id) != session_id:
+                return False
+            existing = conn.execute(
+                "SELECT 1 FROM flow_events WHERE flow_run_id = ? "
+                "AND event_type = 'case.manager_unavailable' AND entity_id IS ? LIMIT 1",
+                (case_id, session_id),
+            ).fetchone()
+            if existing is not None:
+                return False
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, "
+                "entity_id, payload_json, created_at) "
+                "VALUES (?, 'case.manager_unavailable', 'system', 'session', ?, ?, ?)",
+                (
+                    case_id,
+                    session_id,
+                    json.dumps(
+                        {"reason": "manager_session_unavailable", "manager_session_id": session_id}
+                    ),
+                    _now(),
+                ),
+            )
+            return True
 
     def turn_held_by_case_rebind(self, task_id: str) -> bool:
         """[A82 Stage 4e review F2] True when the binding gate
@@ -13288,11 +13377,15 @@ class MeshDB:
         requested_by: str = "",
         payload: dict[str, Any] | None = None,
         expires_at: str | None = None,
+        flow_run_id: str | None = None,
     ) -> None:
-        """Insert a new pending approval."""
+        """Insert a new pending approval, with its link to the Case in the same
+        transaction: the closure gate finds a Case's approvals only through that link.
+        Raises ``BackingStoreError`` when it is not stored; an id that exists already
+        is left as it is."""
         now = _now()
         try:
-            with self._write() as conn:
+            with self._managed_write("create_approval") as conn:
                 conn.execute(
                     """
                     INSERT INTO approvals (
@@ -13313,15 +13406,19 @@ class MeshDB:
                         expires_at,
                     ),
                 )
-        except sqlite3.IntegrityError as e:
+                if flow_run_id:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO flow_links (flow_run_id, entity_type, entity_id, "
+                        "role, created_at, created_by) "
+                        "VALUES (?, 'approval', ?, 'approval', ?, 'system')",
+                        (flow_run_id, approval_id, now),
+                    )
+        # guard-unknown-ok: a known id is this same request, stored already
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: approvals.id" in str(e):
                 logger.debug("event=db_create_approval_duplicate id=%s", approval_id)
-            else:
-                logger.warning(
-                    "event=db_create_approval_integrity_failed id=%s err=%s", approval_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_create_approval_failed id=%s err=%s", approval_id, e)
+                return
+            raise _turn_backing_error("create_approval", e, approval_id=approval_id) from e
 
     def get_approval(self, approval_id: str) -> dict[str, Any] | None:
         row = (
@@ -13354,6 +13451,22 @@ class MeshDB:
         )
         return [dict(r) for r in rows]
 
+    def list_case_approvals(self, case_id: str, action: str) -> list[dict[str, Any]]:
+        """The Case-level approvals of one kind, newest first, read by the ``case_id`` in
+        their payload. Not a page of the newest approvals overall: an answer missing
+        from such a page would be asked for again."""
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM approvals WHERE action = ? "
+                "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.case_id') END = ? "
+                "ORDER BY created_at DESC",
+                (action, case_id),
+            )
+            .fetchall()
+        )
+        return [dict(r) for r in rows]
+
     def resolve_approval(self, approval_id: str, status: str, resolved_by: str = "") -> bool:
         """Guarded transition: only a PENDING approval moves to a terminal status.
 
@@ -13361,13 +13474,14 @@ class MeshDB:
         ``status = 'pending'`` guard in the WHERE makes the resolve atomic — a
         concurrent double-resolve (two surfaces racing) results in exactly one
         True; the loser sees False (caller maps to already_resolved). This is the
-        same optimistic-claim pattern as ``claim_task``.
+        same optimistic-claim pattern as ``claim_task``. Raises ``BackingStoreError``
+        when the decision could not be stored.
         """
         if status not in ("approved", "rejected", "expired"):
             return False
         now = _now()
         try:
-            with self._write() as conn:
+            with self._managed_write("resolve_approval") as conn:
                 cur = conn.execute(
                     """
                     UPDATE approvals
@@ -13377,9 +13491,8 @@ class MeshDB:
                     (status, resolved_by, now, approval_id),
                 )
                 return cur.rowcount == 1
-        except Exception as e:
-            logger.warning("event=db_resolve_approval_failed id=%s err=%s", approval_id, e)
-            return False
+        except sqlite3.Error as e:
+            raise _turn_backing_error("resolve_approval", e, approval_id=approval_id) from e
 
     # ------------------------------------------------------------------
     # Task events
@@ -17622,13 +17735,31 @@ def _revoke_sender_caps(conn: sqlite3.Connection, now: str, session_id: str) -> 
     )
 
 
+_COMMIT_OUTCOME_UNKNOWN = "the COMMIT failed: the write may or may not be stored"
+
+
+def _commit(conn: sqlite3.Connection) -> None:
+    """COMMIT, and mark a failure that leaves the outcome open. A busy or constraint
+    error does not: the transaction is still active and the caller rolls it back."""
+    try:
+        conn.execute("COMMIT;")
+    except sqlite3.Error as e:
+        primary = getattr(e, "sqlite_errorcode", 0) & 0xFF
+        if primary not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_CONSTRAINT):
+            e.add_note(_COMMIT_OUTCOME_UNKNOWN)
+        raise
+
+
 def _turn_backing_error(op: str, err: Exception, **ctx: Any) -> BackingStoreError:
     """Wrap an unexpected DB failure inside a strict managed helper as a typed
     503 (design §6/§8: managed admission/consumption fails CLOSED). Logged once;
     the typed error is raised to the caller so no swallowed write returns as a
     silent success (the exact legacy anti-pattern the managed path avoids)."""
     logger.warning("event=db_turn_%s_failed err=%s ctx=%s", op, err, ctx)
-    return BackingStoreError(f"managed {op} failed: {err}", op=op, **ctx)
+    unknown = _COMMIT_OUTCOME_UNKNOWN in getattr(err, "__notes__", ())
+    return (OutcomeUnknownError if unknown else BackingStoreError)(
+        f"managed {op} failed: {err}", op=op, **ctx
+    )
 
 
 def _recovery_result_preview(result: dict, error: str | None) -> str:

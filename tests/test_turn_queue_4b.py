@@ -579,6 +579,28 @@ def test_L01d_web_close_route_maps_ledger_failure_to_503(tmp_path, monkeypatch):
     assert r.status_code == 503
 
 
+def test_close_reports_refused_carrier_teardown_and_retries(tmp_path, monkeypatch):
+    db, o = _setup(tmp_path, monkeypatch)
+    _wire(o)
+    _with_native(db, "native-1")
+    turn = _submit(o, operation_id="teardown")
+    _pass(db, o)
+    _run(db, turn)
+    with db._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER refused_teardown BEFORE INSERT ON mesh_tasks "
+            "WHEN NEW.action = 'close_session' BEGIN SELECT RAISE(ABORT, 'outage'); END"
+        )
+    result = o.session_service.close_session("sess-1")
+    assert not result.ok and result.reason == "turn_queue_unavailable"
+    assert _sess().status == SessionStatus.CLOSED
+    assert _control_rows(db, "close_session") == []
+    with db._write() as conn:
+        conn.execute("DROP TRIGGER refused_teardown")
+    assert o.session_service.close_session("sess-1").ok
+    assert len(_control_rows(db, "close_session")) == 1
+
+
 def _birth(o, op, parent):
     return _submit(o, operation_id=op, source="runtime", parent_flow_run_id=parent)
 

@@ -151,15 +151,6 @@ class NodeRegistry:
                     len(dead_grants),
                     dead_grants,
                 )
-            lost_count = self._db_mark_driver_sessions_lost(info.node_id)
-            if lost_count:
-                logger.warning(
-                    "event=driver_sessions_marked_lost node_id=%s old_incarnation=%s new_incarnation=%s count=%d",
-                    info.node_id,
-                    old_incarnation,
-                    new_incarnation,
-                    lost_count,
-                )
         logger.info("event=node_registered node_id=%s ip=%s", info.node_id, info.tailscale_ip)
 
     def deregister(self, node_id: str) -> None:
@@ -331,10 +322,12 @@ class NodeRegistry:
                 # rows; a managed row it cannot change must not be reported
                 # (or notified) as failed. Offline is not quiescence.
                 if row.get("claimed_by") == node_id and int(row.get("queue_protocol") or 0) == 0:
-                    db.fail_task(
+                    # Reported (and notified) as failed only once that is stored; the
+                    # stale-claim reaper takes what stays claimed.
+                    if db.fail_task(
                         row["id"], f"node {node_id} went offline", status="failed_node_offline"
-                    )
-                    failed.append(row["id"])
+                    ):
+                        failed.append(row["id"])
             return failed
         except Exception as e:
             logger.warning("event=fail_offline_tasks_err node_id=%s err=%s", node_id, e)
@@ -346,12 +339,31 @@ class NodeRegistry:
 
     def _db_upsert(self, node: NodeInfo) -> tuple[str | None, str | None]:
         try:
-            from src.control.db import get_db
+            from src.control.db import db_open_failed, get_db
+            from src.control.turn_queue import BackingStoreError
 
             db = get_db()
+            if db is None and db_open_failed():
+                raise BackingStoreError(
+                    "node registration database unavailable", node_id=node.node_id
+                )
             if db:
                 old = db.get_node(node.node_id)
                 old_incarnation = old.get("incarnation_id") if old else None
+                if old_incarnation and old_incarnation != node.incarnation_id:
+                    # Before the new incarnation is recorded: a failure or a crash in
+                    # between then repeats this. Afterwards the worker's retry would no
+                    # longer look like a restart, and its dead sessions stay "live".
+                    lost = db.mark_driver_sessions_lost_for_node(node.node_id)
+                    if lost:
+                        logger.warning(
+                            "event=driver_sessions_marked_lost node_id=%s old_incarnation=%s "
+                            "new_incarnation=%s count=%d",
+                            node.node_id,
+                            old_incarnation,
+                            node.incarnation_id,
+                            lost,
+                        )
                 incarnation_id = db.upsert_node(
                     node_id=node.node_id,
                     tailscale_ip=node.tailscale_ip,
@@ -446,21 +458,6 @@ class NodeRegistry:
                 db.mark_node_offline(node_id)
         except Exception as e:
             logger.debug("event=db_mark_offline_err node_id=%s err=%s", node_id, e)
-
-    def _db_mark_driver_sessions_lost(self, node_id: str) -> int:
-        try:
-            from src.control.db import get_db
-
-            db = get_db()
-            if db is not None:
-                return db.mark_driver_sessions_lost_for_node(node_id)
-        except Exception:
-            logger.debug(
-                "event=node_registry_mark_driver_sessions_lost_failed node_id=%s",
-                node_id,
-                exc_info=True,
-            )
-        return 0
 
     def _db_release_node_claims(self, node_id: str) -> list:
         try:

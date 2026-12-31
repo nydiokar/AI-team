@@ -13,7 +13,7 @@ import pytest
 
 from src.control import agent_capacity as capacity
 from src.control import agent_sender, control_api
-from src.control.turn_queue import BackingStoreError
+from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from tests.test_turn_queue_producer1 import _no_cli_spawn  # noqa: F401 — autouse guard
 from tests.test_turn_queue_sender import (
     ADMIN,
@@ -219,13 +219,14 @@ def test_failure_after_the_turn_committed_does_not_undo_it(w, monkeypatch):
     assert w.db.get_session(status["session_id"])["status"] != "closed"
 
 
-def test_lost_session_write_is_not_admitted(w, monkeypatch):
+@pytest.mark.parametrize("error", [BackingStoreError, OutcomeUnknownError])
+def test_lost_session_write_is_not_admitted(w, monkeypatch, error):
     """Work must not start on a session the database does not hold."""
     receipt = _ask(w).json()
     _decide(w, receipt["request_id"], "approved")
 
     def refused(session_id: str, _change: Any) -> bool:
-        raise BackingStoreError("database is locked", session_id=session_id)
+        raise error("session commit failed", session_id=session_id)
 
     monkeypatch.setattr(w.db, "write_session", refused)
     assert _sweep(w) == 0 and _capacity_turns(w) == []

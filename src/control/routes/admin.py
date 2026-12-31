@@ -329,7 +329,8 @@ def build_router(
         ``status=`` (empty) to list all."""
         svc = _approval_service()
         if svc is None:
-            return JSONResponse({"approvals": []})
+            # An empty list would say that nothing waits for a decision.
+            raise HTTPException(status_code=503, detail="approvals_unavailable")
         approvals = svc.list(status=status or None, limit=limit)
         return JSONResponse({"approvals": approvals})
 
@@ -391,7 +392,8 @@ def build_router(
         if not result.ok:
             raise HTTPException(
                 status_code=_REASON_STATUS.get(result.reason, 400),
-                detail={"ok": False, "reason": result.reason},
+                # For ``already_resolved`` the detail is the decision that is stored.
+                detail={"ok": False, "reason": result.reason, "detail": result.detail},
             )
         if capacity:
             from src.control.turn_scheduler import notify_turn_queue_changed

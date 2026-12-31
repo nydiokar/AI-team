@@ -32,7 +32,7 @@ A98 image; workers restarted onto A98 code (O7 is worker-side).
 | **2** | worker re-registers, new incarnation I1 | `NodeRegistry.register` → `db.mark_driver_sessions_lost_for_node` | `nodes.incarnation_id I0→I1`; N's idle/awaiting SDK sessions `driver_status live→lost`; claims released | — | `event=driver_sessions_marked_lost`, `event=orphaned_claims_released` |
 | **3** | reconcile tick sees I0→I1 | `TaskOrchestrator._detect_node_restarts_once` → `NotificationService.notify_restart` | durable warning + best-effort fanout | **OPERATOR: Web Push + Telegram** "Worker restarted — N", K = idle Claude sessions lost by *this* restart (`lost` clears lazily on a session's next turn, so older rows are not counted) | `event=node_restart_detected`, `event=node_restart_notification` |
 | **4** | wait resolved / wake tick on the lost Manager (`AWAITING_INPUT`+`driver_lost`) | `_continue_case_once` → `_mesh_dispatch_payload` (**action=`create_session`**) + `_maybe_inject_restart_recovery_context` | fresh subprocess (role re-boot + A54 boot-reconcile + `<prior_context>`); `driver_status lost→live`; SAME Case | — | `event=restart_context_injected`; mesh_task `action=create_session` |
-| **5** | wake on a satisfied Case whose Manager is **ERROR+`driver_lost`** (fork failed / died at idle) | `_is_restart_dead_session` → `_handle_dead_manager_session` (A55) | auto-respawn OR `case_manager_respawn` approval; NEW Manager on SAME Case via `get_case_brief`; waits re-armed | **OPERATOR: `case_manager_respawn` approval** (if `CASE_RESPAWN_REQUIRES_APPROVAL`, default ON) | flow `case.manager_respawned` (or escalate `case.manager_unavailable`) |
+| **5** | wake on a satisfied Case whose Manager is **ERROR+`driver_lost`** (fork failed / died at idle) | `_is_restart_dead_session` → `_handle_dead_manager_session` (A55) | auto-respawn OR `case_manager_respawn` approval; NEW Manager on SAME Case via `get_case_brief`; waits re-armed. Each Case of the dead Manager gets its own replacement, and its messages wait for that seat | **OPERATOR: `case_manager_respawn` approval** (if `CASE_RESPAWN_REQUIRES_APPROVAL`, default ON) | flow `case.manager_respawned` (or escalate `case.manager_unavailable`) |
 | **6** | live Manager (or pending re-run) dispatches the worker's next turn | same O1 routing for the worker session | worker recovers via `create_session`; committed work NOT redone; wait resolved/re-armed | — | worker `action=create_session` success; `worker.wait_resolved` / `review.*` |
 | **7** | — | — | Case open & progressing; Manager live on same Case; worker live; operator paged once (+approval if gated) | — | **conformant final state** |
 
@@ -59,7 +59,10 @@ Walk steps top-down; the **first** ❌ is the failure point. Map it to a cause b
   **not-deployed** (gateway pre-A98). *This is the original incident behavior.*
 - **Step 5 absent** (Manager ERROR+lost, no respawn/approval): **RESPAWN PATH BROKEN**; approval raised but never actioned ⇒
   **OPERATOR-INACTION** (wedged Case); `event=respawn_failed` ⇒ **MISSING CARRIER** (no placement node
-  / worker offline → `case.manager_unavailable`).
+  / worker offline → `case.manager_unavailable`). A refused respawn escalates at once; one that fails
+  (database or file error) escalates after three attempts. Either way there is one
+  `case.manager_unavailable` per dead Manager and Case, the messages stay pending, and the gateway keeps
+  trying with a pause that doubles from 60 s to 30 min. A gateway restart resets that pause.
 - **Step 6 repeated `resume_session`→`session_lost`**: same O1 cause as step 4; repeated cold resumes
   ⇒ **cost-guard regression**.
 - **Step 1 OOM with no prior `worker_memory_pressure`**: **O7 off** or worker on old code.
