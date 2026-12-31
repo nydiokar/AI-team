@@ -10,6 +10,16 @@ A job (dispatch packet, design doc) states its intended end state as a fenced ``
       src/backends: ['^timeout_seconds$', {pattern: '^managed$', kinds: [def, ref]}]   # str = every kind
     stores:                          # who may touch a table (file globs or 'path::qualname' globs)
       outbox: {writers: [src/db.py], readers: [src/db.py]}   # [] = nobody; key absent = unconstrained
+      '*': {writers: [src/db.py]}    # every table without its own entry
+    connections:                     # who may open a database connection
+      constructors: [src.db.Store]   # besides the built-in drivers
+      read_only: ['scripts/*']       # may open one when the source shows uri=True and mode=ro
+      owners: [{at: 'src/db.py::Store._conn', store: controller, reason: 'the pooled connection'}]
+    fields:                          # who may write a column
+      jobs: {any_column: ['src/db.py::Store.insert'], columns: {status: ['src/db.py::Store.finish']}}
+    callers: {insert_raw: [src/db.py]}   # who may name a function: call, alias, import or string
+    dynamic_sql: dynamic_sql.jsonl   # reviewed list of SQL this check cannot read; others fail
+    enforce: true                    # policy_gate.py checks this packet on every pull request
     waivers:                         # explicit, reasoned exceptions; always printed
       - {match: 'retired:arm_group', path: 'src/db.py', reason: 'down-migration only, removed by JOB-12'}
 
@@ -29,21 +39,41 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pyast_adapter import sql_analysis, sql_bindings, sql_sink_aliases  # noqa: E402
+from connection_sites import connection_sites, may_open  # noqa: E402
+from pyast_adapter import (  # noqa: E402
+    ANY_COLUMN,
+    SQL_ATTACH,
+    sql_analysis,
+    sql_bindings,
+    sql_sink_aliases,
+    sql_wrappers,
+)
 from run_result import AuditRun, RunError, atomic_json  # noqa: E402
 
 TOKEN: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BLOCK: re.Pattern[str] = re.compile(r"^```arch-contract[ \t]*\n(.*?)^```", re.M | re.S)
 MAX_BYTES: int = 2_000_000
+# Exit 2. Anything that escapes would end Python with status 1, which means "violations".
+INPUT_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    TypeError,
+    KeyError,
+    OSError,
+    RecursionError,
+    MemoryError,
+    subprocess.SubprocessError,
+    yaml.YAMLError,
+)
 LIMITS: list[str] = [
     "Static only: names built at runtime (string concatenation, computed getattr) are not seen.",
     "SQL checks cover supported static statements at execution sites; unresolved forms are listed in coverage.",
@@ -92,6 +122,29 @@ class Forbidden(BaseModel):
         return v
 
 
+class ConnectionOwner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    at: str = Field(min_length=1)
+    store: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class ConnectionRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    constructors: list[str] = []
+    read_only: list[str] = []
+    owners: list[ConnectionOwner] = []
+
+
+class FieldRule(BaseModel):
+    """``any_column`` may write the whole row or columns chosen at runtime. A column listed
+    under ``columns`` belongs to its writers; ``*`` there covers every other column."""
+
+    model_config = ConfigDict(extra="forbid")
+    any_column: list[str] = []
+    columns: dict[str, list[str]] = Field(min_length=1)
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: list[str] = ["."]
@@ -100,7 +153,12 @@ class Contract(BaseModel):
     retired_patterns: list[str] = []
     forbidden_in: dict[str, list[Forbidden]] = {}
     stores: dict[str, StoreRule] = {}
+    connections: ConnectionRule | None = None
+    fields: dict[str, FieldRule] = {}
+    callers: dict[str, list[str]] = {}
+    dynamic_sql: str | None = None
     waivers: list[Waiver] = []
+    enforce: bool = False
 
     @field_validator("scope")
     @classmethod
@@ -129,10 +187,18 @@ class Contract(BaseModel):
     @model_validator(mode="after")
     def _asserts_something(self) -> Contract:
         if not (
-            self.retired or self.retired_patterns or any(self.forbidden_in.values()) or self.stores
+            self.retired
+            or self.retired_patterns
+            or any(self.forbidden_in.values())
+            or self.stores
+            or self.connections
+            or self.fields
+            or self.callers
+            or self.dynamic_sql
         ):
             raise ValueError(
-                "contract asserts nothing (no retired, retired_patterns, forbidden_in or stores)"
+                "contract asserts nothing (no retired, retired_patterns, forbidden_in, stores, "
+                "connections, fields, callers or dynamic_sql)"
             )
         return self
 
@@ -154,8 +220,30 @@ def parse_contract(path: Path, data: bytes) -> Contract:
     return Contract.model_validate(yaml.safe_load(text) or {})
 
 
-def _occ(token: str, kind: str, rel: str, line: int) -> dict[str, Any]:
-    return {"token": token, "kind": kind, "file": rel, "line": line}
+type SqlSite = tuple[str, str, str, str]  # file, function, what is unresolved, statement identity
+
+
+def load_sql_baseline(data: bytes) -> Counter[SqlSite]:
+    """One JSON object per line. A site that occurs twice in a function is listed twice."""
+    sites: Counter[SqlSite] = Counter()
+    for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+        entry: Any = json.loads(line)
+        if not isinstance(entry, dict) or set(entry) != {"file", "function", "detail", "sql"}:
+            raise ValueError(f"dynamic SQL baseline line {number}: unexpected fields")
+        sites[(entry["file"], entry["function"], entry["detail"], entry["sql"])] += 1
+    return sites
+
+
+def dump_sql_baseline(sites: Counter[SqlSite]) -> str:
+    return "".join(
+        json.dumps(dict(zip(("file", "function", "detail", "sql"), site, strict=True))) + "\n"
+        for site in sorted(sites.elements())
+    )
+
+
+def _occ(token: str, kind: str, rel: str, line: int, qual: str = "") -> dict[str, Any]:
+    where: dict[str, str] = {"where": f"{rel}::{qual}"} if qual else {}
+    return {"token": token, "kind": kind, "file": rel, "line": line, **where}
 
 
 def scan_text(text: str, rel: str) -> list[dict[str, Any]]:
@@ -189,9 +277,10 @@ def _accesses(
     out: list[dict[str, Any]] = []
     bindings = sql_bindings(tree)
     sinks = sql_sink_aliases(tree)
+    wrappers = sql_wrappers(tree)
 
     def visit(node: ast.AST, qual: str) -> None:
-        accesses, limits = sql_analysis(node, bindings, sinks)
+        accesses, limits = sql_analysis(node, bindings, sinks, wrappers)
         for access in accesses:
             out.append({"where": f"{rel}::{qual}", "file": rel, **access})
         if sql_limits is not None:
@@ -230,32 +319,133 @@ def scan_python(
         if parse_errors is not None:
             parse_errors.append(rel)
         return scan_text(source, rel), []
+    return _tokens(tree, rel)[0], _sql_facts(tree, source, rel, sql_limits)
+
+
+def _sql_facts(
+    tree: ast.Module, source: str, rel: str, sql_limits: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    return _accesses(tree, rel, sql_limits) if "execute" in source else []
+
+
+def _tokens(
+    tree: ast.Module, rel: str, wanted: Callable[[str], bool] = lambda token: True
+) -> tuple[list[dict[str, Any]], frozenset[str]]:
+    """Identifier tokens a contract asks about, and every 'path::qualname' in the file."""
     docs: set[int] = _docstring_ids(tree)
-    occ: list[dict[str, Any]] = []
-    for n in ast.walk(tree):
-        line: int = getattr(n, "lineno", 0)
+    uniq: dict[tuple[str, str, int], dict[str, Any]] = {}
+    quals: set[str] = {f"{rel}::<module>"}
+    stack: list[tuple[ast.AST, str]] = [(tree, "<module>")]
+    while stack:
+        n, qual = stack.pop()
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            occ.append(_occ(n.name, "def", rel, line))
+            qual = n.name if qual == "<module>" else f"{qual}.{n.name}"
+            quals.add(f"{rel}::{qual}")
+        stack.extend((child, qual) for child in ast.iter_child_nodes(n))
+        found: list[tuple[str, str]] = []
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found = [(n.name, "def")]
         elif isinstance(n, ast.arg):
-            occ.append(_occ(n.arg, "def", rel, line))
+            found = [(n.arg, "def")]
         elif isinstance(n, ast.Name):
-            occ.append(_occ(n.id, "ref", rel, line))
+            found = [(n.id, "ref")]
         elif isinstance(n, ast.Attribute):
-            occ.append(_occ(n.attr, "ref", rel, line))
+            found = [(n.attr, "ref")]
         elif isinstance(n, ast.keyword) and n.arg:
-            occ.append(_occ(n.arg, "ref", rel, line))
+            found = [(n.arg, "ref")]
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             mods: list[str] = [getattr(n, "module", None) or ""] + [
                 x for a in n.names for x in (a.name, a.asname or "")
             ]
-            occ += [_occ(t, "import", rel, line) for m in mods for t in TOKEN.findall(m)]
+            found = [(t, "import") for m in mods for t in TOKEN.findall(m)]
         elif isinstance(n, ast.Constant) and isinstance(n.value, str):
             kind: str = "doc" if id(n) in docs else "string"
-            occ += [_occ(t, kind, rel, line) for t in sorted(set(TOKEN.findall(n.value)))]
-    uniq: dict[tuple[str, str, int], dict[str, Any]] = {
-        (o["token"], o["kind"], o["line"]): o for o in occ
-    }
-    return list(uniq.values()), _accesses(tree, rel, sql_limits)
+            found = [(t, kind) for t in TOKEN.findall(n.value)]
+        line: int = getattr(n, "lineno", 0)
+        for token, kind in found:
+            if wanted(token):
+                uniq[(token, kind, line)] = _occ(token, kind, rel, line, qual)
+    return list(uniq.values()), frozenset(quals)
+
+
+class FileFacts(NamedTuple):
+    """What the rules need from one file."""
+
+    occurrences: list[dict[str, Any]] = []
+    quals: frozenset[str] = frozenset()
+    accesses: list[dict[str, Any]] = []
+    sql_limits: list[dict[str, Any]] = []
+    connections: list[dict[str, Any]] = []
+    connection_limits: list[dict[str, Any]] = []
+    unparsed: bool = False
+
+
+class FactCache:
+    """Facts by path and blob, so contracts and revisions that share a file parse it once.
+
+    Only tokens that one of the contracts asks about are kept.
+    """
+
+    def __init__(self, contracts: Iterable[Contract]) -> None:
+        self._facts: dict[tuple[str, bytes], FileFacts] = {}
+        self._asked: dict[str, bool] = {}
+        self._constructors: set[str] = set()
+        patterns: set[str] = set()
+        for contract in contracts:
+            self._asked |= dict.fromkeys([*contract.retired, *contract.callers], True)
+            patterns |= set(contract.retired_patterns)
+            patterns |= {rule.pattern for rules in contract.forbidden_in.values() for rule in rules}
+            if contract.connections:
+                self._constructors |= set(contract.connections.constructors)
+        self._patterns: list[re.Pattern[str]] = [re.compile(p) for p in patterns]
+
+    def _wanted(self, token: str) -> bool:
+        if token not in self._asked:
+            self._asked[token] = any(p.search(token) for p in self._patterns)
+        return self._asked[token]
+
+    def facts(self, path: str, digest: bytes, text: str) -> FileFacts:
+        key: tuple[str, bytes] = (path, digest)
+        if key not in self._facts:
+            self._facts[key] = self._read(text, path)
+        return self._facts[key]
+
+    def _read(self, text: str, rel: str) -> FileFacts:
+        if not rel.endswith((".py", ".pyi")):
+            return FileFacts([o for o in scan_text(text, rel) if self._wanted(o["token"])])
+        limits: list[dict[str, Any]] = []
+        try:
+            tree: ast.Module = ast.parse(text, filename=rel)
+            occurrences, quals = _tokens(tree, rel, self._wanted)
+            accesses: list[dict[str, Any]] = _sql_facts(tree, text, rel, limits)
+            sites, unresolved = (
+                connection_sites(tree, self._constructors)
+                if may_open(text, self._constructors)
+                else ([], [])
+            )
+        except (SyntaxError, RecursionError, MemoryError):
+            plain: list[dict[str, Any]] = [
+                o for o in scan_text(text, rel) if self._wanted(o["token"])
+            ]
+            return FileFacts(plain, unparsed=True)
+        attached: list[dict[str, Any]] = [
+            {
+                "constructor": "ATTACH DATABASE",
+                "line": x["line"],
+                "qual": x["function"],
+                "ro": False,
+            }
+            for x in limits
+            if x["detail"] == SQL_ATTACH
+        ]
+        return FileFacts(
+            occurrences,
+            quals,
+            accesses,
+            limits,
+            [{"file": rel, "where": f"{rel}::{x['qual']}", **x} for x in sites + attached],
+            [{"file": rel, **x} for x in unresolved],
+        )
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
@@ -342,8 +532,130 @@ def _excluded(path: str, exclude: list[str]) -> bool:
     )
 
 
-def _allowed(acc: dict[str, Any], globs: list[str]) -> bool:
-    return any(fnmatch(acc["file"], g) or fnmatch(acc["where"], g) for g in globs)
+def _allowed(acc: dict[str, Any], globs: Iterable[str]) -> bool:
+    return any(fnmatch(acc["file"], g) or fnmatch(acc.get("where", ""), g) for g in globs)
+
+
+def _in_area(occ: dict[str, Any], area: str) -> bool:
+    """An area is a path prefix or glob, or a 'path::qualname' glob naming code inside a file."""
+    if "::" in area:
+        return fnmatch(occ.get("where", ""), area)
+    return _excluded(occ["file"], [area])
+
+
+def _violation(rule: str, token: str, kind: str, site: dict[str, Any]) -> dict[str, Any]:
+    kept: dict[str, Any] = {
+        k: site[k] for k in ("file", "line", "where", "declaration_lines", "dynamic") if k in site
+    }
+    return {"rule": rule, "token": token, "kind": kind, **kept}
+
+
+class Ownership:
+    """The owner rules of one contract. Remembers which allowances were used."""
+
+    def __init__(self, contract: Contract) -> None:
+        self.contract: Contract = contract
+        self.unused: set[tuple[str, str]] = set()
+        self.stores: dict[str, StoreRule] = {k.lower(): v for k, v in contract.stores.items()}
+        self.fields: dict[str, FieldRule] = {k.lower(): v for k, v in contract.fields.items()}
+        for name, rule in self.stores.items():
+            self._declare(f"store:{name}:writers", rule.writers)
+            self._declare(f"store:{name}:readers", rule.readers)
+        for name, field in self.fields.items():
+            self._declare(f"field:{name}.*", field.any_column)
+            for column, writers in field.columns.items():
+                self._declare(f"field:{name}.{column.lower()}", writers)
+        for name, owners in contract.callers.items():
+            self._declare(f"caller:{name}", owners)
+        if contract.connections:
+            self._declare("connection", [o.at for o in contract.connections.owners])
+            self._declare("connection:read_only", contract.connections.read_only)
+
+    def _declare(self, rule: str, globs: list[str] | None) -> None:
+        self.unused |= {(rule, glob) for glob in globs or []}
+
+    def _permits(self, rule: str, globs: list[str], site: dict[str, Any]) -> bool:
+        used: list[str] = [glob for glob in globs if _allowed(site, [glob])]
+        self.unused -= {(rule, glob) for glob in used}
+        return bool(used)
+
+    def access(self, a: dict[str, Any]) -> list[dict[str, Any]]:
+        hits: list[dict[str, Any]] = []
+        role: str = "writers" if a["mode"] == "write" else "readers"
+        key: str = a["table"] if a["table"] in self.stores else "*"
+        store: StoreRule | None = self.stores.get(key)
+        globs: list[str] | None = getattr(store, role) if store else None
+        if globs is not None and not self._permits(f"store:{key}:{role}", globs, a):
+            hits.append(_violation(f"store:{a['table']}:{role}", a["table"], a["mode"], a))
+        field: FieldRule | None = self.fields.get(a["table"])
+        if field is None or a["mode"] != "write":
+            return hits
+        if self._permits(f"field:{a['table']}.*", field.any_column, a):
+            return hits
+        columns: dict[str, list[str]] = {k.lower(): v for k, v in field.columns.items()}
+        for column in a.get("columns") or [ANY_COLUMN]:
+            rule: str = f"field:{a['table']}.{column}"
+            key = column if column in columns else ANY_COLUMN
+            if column == ANY_COLUMN:  # any_column decided this above
+                hits.append(_violation(f"{rule}", "any column", a["op"], a))
+            elif key in columns and not self._permits(f"field:{a['table']}.{key}", columns[key], a):
+                hits.append(_violation(rule, column, a["op"], a))
+        return hits
+
+    def occurrence(self, o: dict[str, Any]) -> list[dict[str, Any]]:
+        owners: list[str] | None = self.contract.callers.get(o["token"])
+        rule: str = f"caller:{o['token']}"
+        if owners is None or o["kind"] == "doc" or self._permits(rule, owners, o):
+            return []
+        return [{"rule": rule, **o}]
+
+    def connection(self, site: dict[str, Any]) -> list[dict[str, Any]]:
+        rules: ConnectionRule | None = self.contract.connections
+        if rules is None or self._permits("connection", [o.at for o in rules.owners], site):
+            return []
+        if site["ro"] and self._permits("connection:read_only", rules.read_only, site):
+            return []
+        name: str = site["constructor"]
+        return [_violation(f"connection:{name}", name, "open", site)]
+
+
+def sql_sites(limitations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per execution. Further reasons for the same execution carry no identity."""
+    return [x for x in limitations if "sql" in x]
+
+
+def _sql_site_key(item: dict[str, Any]) -> SqlSite:
+    return item["file"], item["function"], item["detail"], item["sql"]
+
+
+def _dynamic_sql(
+    limitations: list[dict[str, Any]], baseline: Counter[SqlSite]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Counter[SqlSite]]:
+    """(new sites, moved sites, unused entries).
+
+    A site whose tables are known may move: it matches an entry with the same identity whose
+    old place no longer has it. One whose statement is unread must be listed where it is.
+    """
+    left: Counter[SqlSite] = Counter(baseline)
+    unmatched: list[dict[str, Any]] = []
+    for item in sql_sites(limitations):
+        if left[_sql_site_key(item)] > 0:
+            left[_sql_site_key(item)] -= 1
+        else:
+            unmatched.append(item)
+    left = +left
+    new: list[dict[str, Any]] = []
+    moved: list[dict[str, Any]] = []
+    for item in unmatched:
+        former: SqlSite | None = None
+        if " <- " in item["sql"] and not item["sql"].startswith("unknown table"):
+            former = next((e for e in left if e[2:] == (item["detail"], item["sql"])), None)
+        if former is None:
+            new.append(item)
+        else:
+            left = left - Counter([former])
+            moved.append({**item, "from": f"{former[0]}::{former[1]}"})
+    return new, moved, left
 
 
 def check(
@@ -353,6 +665,8 @@ def check(
     *,
     run: AuditRun | None = None,
     generated_report: str | None = None,
+    sql_baseline: Counter[SqlSite] | None = None,
+    cache: FactCache | None = None,
 ) -> dict[str, Any]:
     run = run or AuditRun()
     run.requested_scope = contract.scope
@@ -377,8 +691,8 @@ def check(
         "sql_limitations": [],
         "generated_report": generated_report,
     }
-    occ: list[dict[str, Any]] = []
-    acc: list[dict[str, Any]] = []
+    facts: list[FileFacts] = []
+    memo: FactCache = cache or FactCache([contract])
     scanned: list[str] = []
     source = hashlib.sha256()
     for path, blob in files:
@@ -388,7 +702,8 @@ def check(
         if blob is None:
             cov["skipped"].append(path)
             continue
-        source.update(json.dumps(path).encode() + b"\0" + hashlib.sha256(blob).digest())
+        digest: bytes = hashlib.sha256(blob).digest()
+        source.update(json.dumps(path).encode() + b"\0" + digest)
         if len(blob) > MAX_BYTES or b"\0" in blob:
             cov["skipped"].append(path)
             continue
@@ -399,16 +714,12 @@ def check(
             continue
         scanned.append(path)
         cov["files"] += 1
-        if path.endswith((".py", ".pyi")):
-            cov["python"] += 1
-            o, a = scan_python(
-                text, path, parse_errors=cov["parse_errors"], sql_limits=cov["sql_limitations"]
-            )
-            occ += o
-            acc += a
-        else:
-            cov["text"] += 1
-            occ += scan_text(text, path)
+        cov["python" if path.endswith((".py", ".pyi")) else "text"] += 1
+        found: FileFacts = memo.facts(path, digest, text)
+        facts.append(found)
+        cov["sql_limitations"] += found.sql_limits
+        if found.unparsed:
+            cov["parse_errors"].append(path)
 
     run.source_sha256 = source.hexdigest()
     run.effective_scope = [
@@ -420,7 +731,13 @@ def check(
         if PurePosixPath(path).as_posix() not in run.effective_scope or not path.strip()
     ]
     cov["uncovered_forbidden_areas"] = [
-        a for a in contract.forbidden_in if not any(_excluded(p, [a]) for p in scanned)
+        area
+        for area in contract.forbidden_in
+        if not (
+            any(fnmatch(qual, area) for f in facts for qual in f.quals)
+            if "::" in area
+            else any(_excluded(p, [area]) for p in scanned)
+        )
     ]
     if not scanned:
         run.errors.append(RunError(stage="coverage", detail="no files scanned"))
@@ -438,48 +755,46 @@ def check(
         for f in fs
     ]
     hits: list[dict[str, Any]] = []
-    for o in occ:
+    owners = Ownership(contract)
+    for o in (o for f in facts for o in f.occurrences):
         rules: list[str] = (
             ([f"retired:{o['token']}"] if o["token"] in retired else [])
             + [f"retired_pattern:{p}" for p, rx in pats if rx.search(o["token"])]
             + [
                 f"forbidden_in:{a}:{p}"
                 for a, p, rx, ks in areas
-                if o["kind"] in ks and _excluded(o["file"], [a]) and rx.search(o["token"])
+                if o["kind"] in ks and _in_area(o, a) and rx.search(o["token"])
             ]
         )
-        hits += [{"rule": r, **o} for r in rules]
-    stores: dict[str, StoreRule] = {k.lower(): v for k, v in contract.stores.items()}
-    for a in acc:
-        rule: StoreRule | None = stores.get(a["table"])
-        globs: list[str] | None = (
-            None if rule is None else (rule.writers if a["mode"] == "write" else rule.readers)
+        hits += [{"rule": r, **o} for r in rules] + owners.occurrence(o)
+    for f in facts:
+        hits += [hit for a in f.accesses for hit in owners.access(a)]
+        hits += [hit for site in f.connections for hit in owners.connection(site)]
+    if contract.connections and (escaped := [x for f in facts for x in f.connection_limits]):
+        shown: list[str] = [f"{x['file']}:{x['line']} ({x['detail']})" for x in escaped]
+        run.errors.append(
+            RunError(stage="coverage", detail=f"unresolved database driver use: {_some(shown)}")
         )
-        if globs is not None and not _allowed(a, globs):
-            role: str = "writers" if a["mode"] == "write" else "readers"
-            hits.append(
-                {
-                    "rule": f"store:{a['table']}:{role}",
-                    "token": a["table"],
-                    "kind": a["mode"],
-                    "file": a["file"],
-                    "line": a["line"],
-                    "where": a["where"],
-                    "declaration_lines": a["declaration_lines"],
-                    "dynamic": a["dynamic"],
-                }
-            )
+    moved: list[dict[str, Any]] = []
+    unused_sql: Counter[SqlSite] = Counter()
+    if contract.dynamic_sql:
+        if sql_baseline is None:
+            raise ValueError(f"dynamic SQL baseline {contract.dynamic_sql} was not loaded")
+        new, moved, unused_sql = _dynamic_sql(cov["sql_limitations"], sql_baseline)
+        hits += [
+            {
+                **_violation("dynamic_sql", x["sql"] or x["detail"], "new", x),
+                "where": f"{x['file']}::{x['function']}",
+            }
+            for x in new
+        ]
 
     violations: list[dict[str, Any]] = []
     waived: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     for h in sorted(hits, key=lambda h: (h["rule"], h["file"], h["line"], h["kind"])):
         w: Waiver | None = next(
-            (
-                w
-                for w in contract.waivers
-                if fnmatch(h["rule"], w.match) and fnmatch(h["file"], w.path)
-            ),
+            (w for w in contract.waivers if fnmatch(h["rule"], w.match) and _allowed(h, [w.path])),
             None,
         )
         if h["kind"] == "doc":
@@ -494,9 +809,8 @@ def check(
     indirect: list[str] = sorted(
         {f"{x['file']}:{x['line']}" for x in cov["sql_limitations"] if x.get("indirect")}
     )
-    if contract.stores and indirect:
-        more: str = f" +{len(indirect) - 25} more" if len(indirect) > 25 else ""
-        detail: str = f"unresolved indirect SQL: {', '.join(indirect[:25])}{more}"
+    if (contract.stores or contract.fields) and indirect:
+        detail: str = f"unresolved indirect SQL: {_some(indirect)}"
         run.errors.append(RunError(stage="coverage", detail=detail))
     run.status = "incomplete" if run.errors else "completed"
     run.stage = "coverage" if run.errors else "assertions"
@@ -518,9 +832,19 @@ def check(
         "violations": violations,
         "waived": waived,
         "notes": notes,
+        "unused_allowances": sorted(f"{rule} -> {glob}" for rule, glob in owners.unused),
+        "dynamic_sql": {
+            "moved": [f"{x['from']} -> {x['file']}::{x['function']}" for x in moved],
+            "unused": [f"{e[0]}::{e[1]}: {e[3]}" for e in sorted(unused_sql.elements())],
+        },
         "coverage": cov,
         "limits": LIMITS,
     }
+
+
+def _some(items: list[str], limit: int = 25) -> str:
+    more: str = f" +{len(items) - limit} more" if len(items) > limit else ""
+    return ", ".join(items[:limit]) + more
 
 
 def _unresolved_lines(limitations: list[dict[str, Any]], per_rule: int) -> list[str]:
@@ -537,6 +861,25 @@ def _unresolved_lines(limitations: list[dict[str, Any]], per_rule: int) -> list[
         lines.append(f"  {file}:{shown}{more}")
     if len(by_file) > per_rule:
         lines.append(f"  ... +{len(by_file) - per_rule} more files (see --json)")
+    return lines
+
+
+def violation_lines(violations: list[dict[str, Any]], per_rule: int) -> list[str]:
+    by_rule: dict[str, list[dict[str, Any]]] = {}
+    for v in violations:
+        by_rule.setdefault(v["rule"], []).append(v)
+    lines: list[str] = []
+    for rule, vs in by_rule.items():
+        files: list[str] = sorted({v["file"] for v in vs})
+        lines += ["", f"{rule}  ({len(vs)} in {len(files)} file(s))"]
+        lines += [
+            f"  {v['file']}:{v['line']}  {v['kind']}"
+            + (f"  {v['where']}" if "where" in v else "")
+            + (f"  {v['token']}" if rule == "dynamic_sql" else "")
+            for v in vs[:per_rule]
+        ]
+        if len(vs) > per_rule:
+            lines.append(f"  ... +{len(vs) - per_rule} more (see --json)")
     return lines
 
 
@@ -560,18 +903,7 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
     ]
     lines += [f"  {error['stage']}: {error['detail']}" for error in r["run"]["errors"]]
     lines += _unresolved_lines(cov["sql_limitations"], per_rule)
-    by_rule: dict[str, list[dict[str, Any]]] = {}
-    for v in r["violations"]:
-        by_rule.setdefault(v["rule"], []).append(v)
-    for rule, vs in by_rule.items():
-        files: list[str] = sorted({v["file"] for v in vs})
-        lines += ["", f"{rule}  ({len(vs)} in {len(files)} file(s))"]
-        lines += [
-            f"  {v['file']}:{v['line']}  {v['kind']}" + (f"  {v['where']}" if "where" in v else "")
-            for v in vs[:per_rule]
-        ]
-        if len(vs) > per_rule:
-            lines.append(f"  ... +{len(vs) - per_rule} more (see --json)")
+    lines += violation_lines(r["violations"], per_rule)
     if r["waived"]:
         lines += ["", "waived:"]
         reasons: dict[tuple[str, str], int] = {}
@@ -581,6 +913,13 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
             f"  {rule}: {n} occurrence(s) - {reason}"
             for (rule, reason), n in sorted(reasons.items())
         ]
+    stale: list[str] = r["unused_allowances"] + [
+        f"dynamic_sql -> {x}" for x in r["dynamic_sql"]["unused"]
+    ]
+    if stale:
+        lines += ["", "allowed but not used (remove when the code is gone for good):"]
+        lines += [f"  {x}" for x in stale[:per_rule]]
+        lines += [f"  ... +{len(stale) - per_rule} more (see --json)"] * (len(stale) > per_rule)
     lines += ["", "limits:"] + [f"  - {x}" for x in r["limits"]]
     return "\n".join(lines)
 
@@ -595,6 +934,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=".")
     ap.add_argument("--rev", default=None, help="git revision to check (default: working tree)")
     ap.add_argument("--json", default=None, help="write the full result as JSON here")
+    ap.add_argument(
+        "--write-sql-baseline",
+        action="store_true",
+        help="rewrite the contract's dynamic SQL list from the checked source",
+    )
     ap.add_argument("--per-rule", type=int, default=25, help="max occurrences printed per rule")
     args = ap.parse_args(argv)
     repo: Path = Path(args.repo).resolve()
@@ -623,12 +967,26 @@ def main(argv: list[str] | None = None) -> int:
             if revision is None and output and output.resolve().is_relative_to(repo)
             else None
         )
-        r: dict[str, Any] = check(contract, repo, revision, run=run, generated_report=generated)
+        if args.write_sql_baseline and not contract.dynamic_sql:
+            raise ValueError("the contract declares no dynamic_sql list")
+        sql_list: Path = contract_path.parent / (contract.dynamic_sql or "")
+        if args.write_sql_baseline:
+            draft = check(contract, repo, revision, sql_baseline=Counter())
+            sites = Counter(map(_sql_site_key, sql_sites(draft["coverage"]["sql_limitations"])))
+            sql_list.write_text(dump_sql_baseline(sites), encoding="utf-8")
+        r: dict[str, Any] = check(
+            contract,
+            repo,
+            revision,
+            run=run,
+            generated_report=generated,
+            sql_baseline=load_sql_baseline(sql_list.read_bytes()) if contract.dynamic_sql else None,
+        )
         r["contract_sha256"] = hashlib.sha256(contract_bytes).hexdigest()
         r["rev"] = args.rev
         r["rev_sha"] = revision or "working tree"
         publish(r)
-    except (ValueError, OSError, subprocess.SubprocessError, yaml.YAMLError) as e:
+    except INPUT_ERRORS as e:
         run.fail(run.stage, str(e))
         if output and output.resolve() != Path(args.contract).resolve():
             try:

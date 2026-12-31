@@ -248,7 +248,8 @@ producer-token, telemetry and read-boundary owners. This narrow mechanical check
 the behavioral/consumer proofs above.
 
 ```arch-contract
-scope: [src/orchestrator.py, src/core/telemetry_adapters/claude_stream_json.py, tests/test_case_quota_resume.py]
+enforce: true  # holds since the work merged; policy_gate.py checks it on every pull request
+scope: [src, config, scripts, tests]
 retired: [RESUME_IN_PLACE_CACHE_WARM_SEC]
 ```
 
