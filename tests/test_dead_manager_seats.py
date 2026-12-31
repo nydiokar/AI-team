@@ -329,7 +329,10 @@ def test_approval_clears_an_existing_respawn_retry_pause(tmp_path, monkeypatch):
     assert (cid, "sess-1") not in o._respawn_retries
 
 
-def test_operator_can_resume_after_replacement_completes_boot_and_dies(tmp_path, monkeypatch):
+@pytest.mark.parametrize("finalized", [True, False])
+def test_operator_can_resume_after_replacement_completes_boot_and_dies(
+    tmp_path, monkeypatch, finalized
+):
     db, o = _env(tmp_path, monkeypatch)
     o.notifier = _Notifier()
     cid = db.open_case("A", "sess-1", role="manager")
@@ -341,7 +344,8 @@ def test_operator_can_resume_after_replacement_completes_boot_and_dies(tmp_path,
     (boot,) = _rows(db, "SELECT id FROM mesh_tasks WHERE turn_kind = 'respawn'")
     token = _run(db, boot["id"])
     db.complete_turn(boot["id"], token, {"success": True, "output": "ready"}, status="completed")
-    asyncio.run(o._reconcile_managed_recovery(db))
+    if finalized:
+        asyncio.run(o._reconcile_managed_recovery(db))
     _end(db, first, "closed")
     assert db.inbox_rounds_used(cid) == 0
 

@@ -118,6 +118,15 @@ def test_extended_constraint_at_commit_is_a_known_refusal(tmp_path, monkeypatch)
     assert db.get_flow_run(case)["status"] != "closed"
 
 
+def test_legacy_claim_with_lost_commit_response_is_read_back(tmp_path, monkeypatch) -> None:
+    db, _ = _env(tmp_path, monkeypatch)
+    db.enqueue_task("inspect", None, "worker-a", "claude", "inspect", {})
+    with CommitFault(db, "lost"):
+        assert db.claim_task("inspect", "worker-a")
+    assert db.get_task("inspect")["claimed_by"] == "worker-a"
+    assert not db.claim_task("inspect", "worker-a")
+
+
 @pytest.mark.parametrize(
     ("mode", "reason"), [("refused", "session_store_unavailable"), ("lost", "outcome_unknown")]
 )

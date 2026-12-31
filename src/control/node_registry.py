@@ -339,9 +339,14 @@ class NodeRegistry:
 
     def _db_upsert(self, node: NodeInfo) -> tuple[str | None, str | None]:
         try:
-            from src.control.db import get_db
+            from src.control.db import db_open_failed, get_db
+            from src.control.turn_queue import BackingStoreError
 
             db = get_db()
+            if db is None and db_open_failed():
+                raise BackingStoreError(
+                    "node registration database unavailable", node_id=node.node_id
+                )
             if db:
                 old = db.get_node(node.node_id)
                 old_incarnation = old.get("incarnation_id") if old else None

@@ -434,6 +434,26 @@ async def test_quota_route_reports_refused_task_claim(quota):
 
 
 @pytest.mark.asyncio
+async def test_quota_policy_write_refusal_releases_transport_claim(quota):
+    assert configure(quota, "codex", True, False).status_code == 200
+    await tick(quota, deliver=False)
+    await tick(quota, deliver=False)
+    op = quota.scheduler.policies.active("codex")
+    path = f"/tasks/{op['id']}/quota"
+    with quota.coordinator.store._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER claim_refused BEFORE UPDATE ON quota_operations "
+            "BEGIN SELECT RAISE(ABORT, 'outage'); END"
+        )
+    response = quota.carrier.post(path, headers=AUTH, json=OWNER)
+    assert response.status_code == 503
+    assert quota.db.get_task(op["id"])["status"] == "pending"
+    with quota.coordinator.store._write() as conn:
+        conn.execute("DROP TRIGGER claim_refused")
+    assert quota.carrier.post(path, headers=AUTH, json=OWNER).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_policy_update_fences_queue_and_never_undoes_submitted_claim(quota):
     assert configure(quota, "codex", False, True).status_code == 200
     for _ in range(3):

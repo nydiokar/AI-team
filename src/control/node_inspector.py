@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 import uuid
 from typing import Any
@@ -226,7 +227,7 @@ class NodeInspector:
             },
             "metadata": {"op": op, "repo_path": repo_path, "params": params},
         }
-        from src.control.turn_queue import BackingStoreError
+        from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 
         try:
             await asyncio.to_thread(
@@ -238,6 +239,13 @@ class NodeInspector:
                 "inspect",
                 payload,
             )
+        except OutcomeUnknownError as e:
+            try:
+                recorded = await asyncio.to_thread(db.get_task, task_id)
+            except sqlite3.Error:
+                raise InspectError("Inspection queue outcome unknown") from e
+            if recorded is None:
+                raise InspectError("Inspection not queued after commit failure") from e
         except BackingStoreError as e:
             raise InspectError(f"Inspection not queued: {e}") from e
 

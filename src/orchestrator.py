@@ -1817,6 +1817,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             cache_heartbeat_active_enabled,
             cache_heartbeat_task_id,
         )
+        from src.control.turn_queue import BackingStoreError
 
         # [A82 Stage 4d] Durable finalization of managed heartbeat turns (no
         # in-memory finalizer) — BEFORE the flag gate, so linked leases finalize
@@ -1875,19 +1876,25 @@ class TaskOrchestrator(ITaskOrchestrator):
                         "event=managed_heartbeat_failed heartbeat=%s err=%s", heartbeat_id, e
                     )
                 continue
-            db.enqueue_task(
-                lease_id,
-                session_id=None,
-                machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
-                backend="claude",
-                action=CACHE_HEARTBEAT_ACTION,
-                payload={
-                    "heartbeat_id": heartbeat_id,
-                    "session_id": session_id,
-                    "slot_epoch": slot_epoch,
-                },
-            )
-            if not db.claim_task(lease_id, host):
+            try:
+                db.enqueue_task(
+                    lease_id,
+                    session_id=None,
+                    machine_id=CACHE_HEARTBEAT_MACHINE_SENTINEL,
+                    backend="claude",
+                    action=CACHE_HEARTBEAT_ACTION,
+                    payload={
+                        "heartbeat_id": heartbeat_id,
+                        "session_id": session_id,
+                        "slot_epoch": slot_epoch,
+                    },
+                )
+                if not db.claim_task(lease_id, host):
+                    continue
+            except BackingStoreError as e:
+                logger.warning(
+                    "event=cache_heartbeat_lease_failed heartbeat=%s err=%s", heartbeat_id, e
+                )
                 continue
             try:
                 beat_number = int(hb.get("beat_count") or 0) + 1
@@ -3678,8 +3685,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not db.claim_task(retry_id, socket.gethostname()):
             return True  # a concurrent tick owns this retry — done for this Case
 
-        description = self._render_transient_retry_turn(db, case_id, pause)
         try:
+            description = self._render_transient_retry_turn(db, case_id, pause)
             await self.submit_instruction(
                 description=description,
                 session_id=session_id,
@@ -4080,11 +4087,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # [A104] the round about to run = completed wake rounds + 1.
                 generation = int(db.inbox_rounds_used(case_id)) + 1
                 previous = db.get_task(respawn_task_id(case_id, generation))
+                previous_payload = _token_json(previous["payload"]) if previous else {}
                 if (
                     actor == "operator"
                     and previous is not None
-                    and previous.get("status") == "completed"
-                    and _token_json(previous.get("payload")).get("dead_session_id") != session_id
+                    and (
+                        previous.get("status") == "completed"
+                        or previous_payload.get("new_session_id")
+                    )
+                    and previous_payload.get("dead_session_id") != session_id
                 ):
                     if (
                         session is not None
@@ -4104,11 +4115,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                     generation,
                     session_id,
                 )
-                if not spawned:
+                replacement = db.case_manager_session_id(case_id) if spawned else None
+                if not replacement or replacement == session_id:
                     db.release_task(resume_id, socket.gethostname())
                     out["reason"] = "respawn_failed"
                     return out
-                out["session_id"] = db.case_manager_session_id(case_id)
+                out["session_id"] = replacement
             else:
                 # In place: the session is alive and idle. A resume turn is an
                 # ordinary instruction — the SAME conversation, not a fork.
@@ -4331,29 +4343,38 @@ class TaskOrchestrator(ITaskOrchestrator):
         and is then repeated ever less often, so that a cause that goes away (a
         carrier back online, a repaired database) needs no operator. The schedule is
         in memory: a restart begins it again, the recorded escalation is not repeated."""
+        from src.control.turn_queue import BackingStoreError
+
         retries: dict[tuple[str, str], _RespawnRetry]
         retries = self.__dict__.setdefault("_respawn_retries", {})
         key = (case_id, dead_session_id)
         retry = retries.get(key) or _RespawnRetry()
         if time.monotonic() < retry.not_before:
             return
+        failures = retry.failures + 1
         refused = False
-        cause = "not_viable"
         try:
             if await self._handle_dead_manager_session(db, case_id, generation, dead_session_id):
                 retries.pop(key, None)
                 return
+        except Exception as e:
+            logger.warning(
+                "event=manager_respawn_failed case=%s session=%s attempt=%d cause=%s: %s",
+                case_id,
+                dead_session_id,
+                failures,
+                type(e).__name__,
+                e,
+                exc_info=not isinstance(e, (BackingStoreError, sqlite3.Error, OSError, ValueError)),
+            )
+        else:
             refused = True
-        except Exception as e:  # noqa: BLE001 — unexpected gate failures also count as attempts
-            cause = f"{type(e).__name__}: {e}"
-        failures = retry.failures + 1
-        logger.warning(
-            "event=manager_respawn_failed case=%s session=%s attempt=%d cause=%s",
-            case_id,
-            dead_session_id,
-            failures,
-            cause,
-        )
+            logger.warning(
+                "event=manager_respawn_failed case=%s session=%s attempt=%d cause=not_viable",
+                case_id,
+                dead_session_id,
+                failures,
+            )
         escalated = retry.escalated
         if not escalated and (refused or failures >= _RESPAWN_ESCALATE_AFTER):
             escalated = await self._escalate_headless_case(db, case_id, dead_session_id)
@@ -10735,6 +10756,7 @@ Generated from user description: {description}
         if not machine_id:
             return
         from src.control.db import get_db
+        from src.control.turn_queue import BackingStoreError
 
         db = get_db()
         if db is None:
@@ -10743,7 +10765,7 @@ Generated from user description: {description}
                 getattr(session, "session_id", ""),
                 machine_id,
             )
-            return
+            raise BackingStoreError("remote close could not be queued: database unavailable")
         session_id = getattr(session, "session_id", "") or ""
         backend = getattr(session, "backend", "") or "claude"
         payload = {
@@ -10764,14 +10786,14 @@ Generated from user description: {description}
                 action="close_session",
                 payload=payload,
             )
-        except Exception as e:
+        except BackingStoreError as e:
             logger.warning(
                 "event=remote_close_enqueue_failed session_id=%s node=%s err=%s",
                 session_id,
                 machine_id,
                 e,
             )
-            return
+            raise
         logger.info(
             "event=remote_close_enqueued session_id=%s node=%s task_id=%s",
             session_id,
@@ -13185,6 +13207,7 @@ Generated from user description: {description}
                 backend=backend_name,
                 action=action,
                 payload=payload,
+                self_claim_node=host if runs_locally else None,
             )
             # [#177] Reject a remote dispatch pinned to a node that is not
             # registered at all (e.g. a session whose node was renamed/deleted —
@@ -13207,17 +13230,6 @@ Generated from user description: {description}
                     action,
                 )
                 return
-            # Self-claim when this task runs on THIS host so no worker daemon can
-            # pick up the row. A row pinned to a DIFFERENT host stays 'pending' so
-            # that remote worker can claim it via get_pending_tasks.
-            if runs_locally:
-                if not db.claim_task(task.id, host):
-                    logger.warning(
-                        "event=mesh_self_claim_failed task_id=%s host=%s — "
-                        "row may be claimable by a remote worker",
-                        task.id,
-                        host,
-                    )
         except Exception as e:
             if machine_id and machine_id != host:
                 # Remote dispatch depends on this row existing — log loudly so

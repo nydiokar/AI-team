@@ -8,8 +8,9 @@ import asyncio
 import errno
 import socket
 import sqlite3
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from src.core import process_utils
 from src.core.interfaces import Session, SessionStatus
 from src.orchestrator import TaskOrchestrator
 from src.services.approval_service import ApprovalService
+from tests.commit_faults import CommitFault
 
 NOW = datetime.now(UTC).isoformat()
 
@@ -206,6 +208,23 @@ def test_task_queue_failures_are_not_answers(db: MeshDB) -> None:
     assert db.claim_task("t1", "node-b") is False
 
 
+def test_legacy_claim_is_released_if_the_route_cannot_read_the_task(db, monkeypatch) -> None:
+    db.enqueue_task("t1", None, "node-a", "claude", "inspect", {})
+    monkeypatch.setattr(task_server, "get_db", lambda: db)
+    monkeypatch.setattr(task_server, "_worker_token", lambda: "fixture")
+    client = TestClient(task_server.app, headers={"Authorization": "Bearer fixture"})
+
+    def unreadable(_task_id):
+        raise sqlite3.OperationalError("task read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "get_task", unreadable)
+        response = client.post("/tasks/t1/claim", json={"node_id": "node-a"})
+    assert response.status_code == 503
+    assert db.get_task("t1")["status"] == "pending"
+    assert client.post("/tasks/t1/claim", json={"node_id": "node-a"}).status_code == 200
+
+
 def test_stale_absence_of_enrolled_sessions_is_not_kept(db: MeshDB) -> None:
     """Another process may have enrolled one since the last good read."""
     assert db.refresh_enrollment_presence() is False
@@ -222,6 +241,25 @@ def test_inspection_that_was_not_queued_is_refused(db: MeshDB) -> None:
     session = SimpleNamespace(session_id="", backend="claude")
     with _refused(db, "INSERT", "mesh_tasks"), pytest.raises(InspectError, match="not queued"):
         asyncio.run(inspector._run_remote(session, "node-a", "git_status", "/repo", {}))
+
+
+def test_inspection_reads_back_an_enqueue_with_unknown_outcome(db, monkeypatch) -> None:
+    from src.control import node_inspector
+
+    _session(db)
+
+    async def finish_task(_node, _db):
+        (task,) = db.get_pending_tasks(node_id="node-a")
+        db.complete_task(task["id"], result={"inspect": {"branch": "main"}})
+
+    monkeypatch.setattr(node_inspector, "_nudge_worker", finish_task)
+    monkeypatch.setattr(node_inspector, "_POLL_INTERVAL_SEC", 0)
+    session = SimpleNamespace(session_id="s1", backend="claude")
+    with CommitFault(db, "lost"):
+        result = asyncio.run(
+            NodeInspector()._run_remote(session, "node-a", "git_status", "/repo", {})
+        )
+    assert result == {"branch": "main"}
 
 
 def test_unreadable_case_membership_is_not_a_standalone_turn(db: MeshDB) -> None:
@@ -301,21 +339,25 @@ def test_local_start_retries_registration_after_driver_write_refusal(
     monkeypatch.setattr(task_server, "get_registry", lambda: registry)
     monkeypatch.setattr(task_server, "get_db", lambda: db)
     monkeypatch.setattr(config.system, "local_execution_enabled", True)
+    monkeypatch.setattr(config.mesh, "node_heartbeat_timeout_sec", 30)
     monkeypatch.delenv("GATEWAY_TURN_SIGNAL_URL", raising=False)
     _session(db, machine_id=host)
     task_server._register_local_node()
     before = db.get_node(host)["incarnation_id"]
     with db._write() as conn:
         conn.execute("UPDATE sessions SET driver_type = 'sdk', driver_status = 'live'")
-    with _refused(db, "UPDATE", "sessions"), TestClient(task_server.app):
-        assert db.get_node(host)["incarnation_id"] == before
-        assert db.get_session("s1")["driver_status"] == "live"
-        assert "event=local_node_registration_failed" in caplog.text
-        # An unknown local node takes the heartbeat loop's re-registration path.
-        assert not registry.heartbeat(host)
-    task_server._register_local_node()
-    assert db.get_node(host)["incarnation_id"] != before
-    assert db.get_session("s1")["driver_status"] == "lost"
+    with ExitStack() as stack:
+        with _refused(db, "UPDATE", "sessions"):
+            client = stack.enter_context(TestClient(task_server.app))
+            assert client.get("/health").status_code == 200
+            assert db.get_node(host)["incarnation_id"] == before
+            assert db.get_session("s1")["driver_status"] == "live"
+            assert "event=local_node_registration_failed" in caplog.text
+        deadline = time.monotonic() + 15
+        while db.get_node(host)["incarnation_id"] == before and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert db.get_node(host)["incarnation_id"] != before
+        assert db.get_session("s1")["driver_status"] == "lost"
 
 
 def test_register_route_reports_refused_driver_update(

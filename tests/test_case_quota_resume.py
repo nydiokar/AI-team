@@ -331,6 +331,7 @@ class _Orch:
         # its mechanics are proven on real pieces (test_turn_queue_stage8a.py
         # S8-10, the 4e suites). Here: resume_case's decision only.
         self.managed_respawns.append((case_id, dead_sid))
+        db.create_flow_link(case_id, "session", f"{dead_sid}-replacement", "manager")
         return True
 
     async def _handle_dead_manager_session(self, db, case_id, generation, dead_sid):
@@ -1835,6 +1836,7 @@ def test_case_approval_lookup_skips_non_object_payloads(tmp_path, invalid: str) 
         ),
     ):
         wanted = service.request(action=action, payload=payload, case_id=case).reason
+        assert db.resolve_approval(wanted, "rejected", "operator")
         damaged = service.request(action=action, payload=payload, case_id=case).reason
         with db._write() as conn:
             conn.execute("UPDATE approvals SET payload = ? WHERE id = ?", (invalid, damaged))

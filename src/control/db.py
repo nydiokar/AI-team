@@ -2678,6 +2678,8 @@ class MeshDB:
         artifact_path: str | None = None,
         parent_task_id: str | None = None,
         status: str = "pending",
+        *,
+        self_claim_node: str | None = None,
     ) -> None:
         """Insert a new pending task into the dispatch queue.
 
@@ -2687,7 +2689,8 @@ class MeshDB:
         (``LEGACY_EXECUTION_ACTIONS`` with a session) raises
         ``LegacyExecutionRefusedError`` UNCONDITIONALLY — no marker or presence
         read: session turns run only on the managed queue. Control rows and
-        session-less one-offs are untouched."""
+        session-less one-offs are untouched. A gateway-owned one-off is
+        inserted already claimed so a carrier cannot take it between writes."""
         from .turn_queue import LegacyExecutionRefusedError
 
         now = _now()
@@ -2711,8 +2714,10 @@ class MeshDB:
                     INSERT INTO mesh_tasks (
                         id, session_id, machine_id, backend, action,
                         payload, prompt, status, artifact_path, parent_task_id,
-                        created_at, updated_at, completed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        created_at, updated_at, completed_at,
+                        claimed_by, claimed_at, claimer_incarnation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                              (SELECT incarnation_id FROM nodes WHERE node_id = ?))
                     """,
                     (
                         task_id,
@@ -2722,12 +2727,15 @@ class MeshDB:
                         action,
                         json.dumps(payload),
                         prompt,
-                        status,
+                        "claimed" if self_claim_node else status,
                         artifact_path,
                         parent_task_id,
                         now,
                         now,
                         completed_at,
+                        self_claim_node,
+                        now if self_claim_node else None,
+                        self_claim_node,
                     ),
                 )
         # guard-unknown-ok: a known id is this same task, queued already
@@ -2859,10 +2867,11 @@ class MeshDB:
         after commit. Control rows and session-less one-offs claim as before."""
         from .turn_queue import LegacyExecutionRefusedError
 
-        now = _now()
         refused = False
+        claimed = False
         try:
             with self._write() as conn:
+                now = _now()
                 placeholders = ",".join("?" * len(LEGACY_EXECUTION_ACTIONS))
                 conn.execute(
                     f"""
@@ -2876,7 +2885,6 @@ class MeshDB:
                     (now, now, task_id, *LEGACY_EXECUTION_ACTIONS),
                 )
                 refused = conn.execute("SELECT changes()").fetchone()[0] > 0
-                claimed = False
                 if not refused:
                     conn.execute(
                         """
@@ -2890,9 +2898,23 @@ class MeshDB:
                         (node_id, now, now, node_id, task_id, quota, quota, node_id),
                     )
                     claimed = conn.execute("SELECT changes()").fetchone()[0] > 0
+        # guard-unknown-ok: read back this attempt's exact claim after uncertain commit
         except sqlite3.Error as e:
             # Not a lost race: False would tell the caller that someone else has it.
-            raise _turn_backing_error("claim_task", e, task_id=task_id) from e
+            failure = _turn_backing_error("claim_task", e, task_id=task_id)
+            if claimed and isinstance(failure, OutcomeUnknownError):
+                try:
+                    row = self.get_task(task_id)
+                except sqlite3.Error:
+                    raise failure from e
+                if (
+                    row is not None
+                    and row["status"] == "claimed"
+                    and row["claimed_by"] == node_id
+                    and row["claimed_at"] == now
+                ):
+                    return True
+            raise failure from e
         if refused:  # committed above (terminal); refused outside the txn
             raise LegacyExecutionRefusedError(
                 "legacy session execution is retired: session turns run on the managed turn queue",
@@ -2901,7 +2923,9 @@ class MeshDB:
             )
         return claimed
 
-    def release_task(self, task_id: str, node_id: str) -> bool:
+    def release_task(
+        self, task_id: str, node_id: str, *, quota_incarnation: str | None = None
+    ) -> bool:
         """Release a claimed task back to pending. Only succeeds if claimed_by matches.
 
         Returns True if the task was released. Used by workers on graceful shutdown
@@ -2915,9 +2939,12 @@ class MeshDB:
                     UPDATE mesh_tasks
                     SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                         claimer_incarnation = NULL, updated_at = ?
-                    WHERE id = ? AND claimed_by = ? AND status = 'claimed' AND COALESCE(queue_protocol, 0) = 0 AND action <> 'quota_operation'
+                    WHERE id = ? AND claimed_by = ? AND status = 'claimed'
+                      AND COALESCE(queue_protocol, 0) = 0
+                      AND ((? IS NULL AND action <> 'quota_operation')
+                           OR (action = 'quota_operation' AND claimer_incarnation = ?))
                     """,
-                    (now, task_id, node_id),
+                    (now, task_id, node_id, quota_incarnation, quota_incarnation),
                 )
                 return conn.execute("SELECT changes()").fetchone()[0] > 0
         except Exception as e:

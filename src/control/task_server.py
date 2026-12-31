@@ -1163,7 +1163,11 @@ def claim_task(task_id: str, payload: ClaimPayload) -> dict[str, Any]:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))
     if not ok:
         raise HTTPException(status_code=409, detail="Task already claimed or not pending")
-    task = db.get_task(task_id)
+    try:
+        task = db.get_task(task_id)
+    except sqlite3.Error as e:
+        db.release_task(task_id, payload.node_id)
+        raise HTTPException(status_code=503, detail="Claimed task could not be read; retry") from e
     if task and isinstance(task.get("payload"), str):
         try:
             task["payload"] = json.loads(task["payload"])
@@ -1247,8 +1251,18 @@ def _quota_worker(task_id: str, payload: QuotaWorkerPayload) -> dict[str, Any]:
             and capabilities.get("quota_principals", {}).get(op.provider) != op.principal_hash
         )
         or not db.claim_task(task_id, payload.node_id, quota=True)
-        or not store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)
     ):
+        raise HTTPException(status_code=409, detail="quota_claim_refused")
+    try:
+        claimed = store.claim(task_id, payload.node_id, now, incarnation=payload.incarnation_id)
+    except (sqlite3.Error, OSError):
+        # Release only when the policy ledger confirms there is no granted claim.
+        current = store.operation(task_id)
+        if current is not None and current["phase"] == "queued":
+            db.release_task(task_id, payload.node_id, quota_incarnation=payload.incarnation_id)
+        raise
+    if not claimed:
+        db.release_task(task_id, payload.node_id, quota_incarnation=payload.incarnation_id)
         raise HTTPException(status_code=409, detail="quota_claim_refused")
     return {"operation": op.model_dump()}
 
