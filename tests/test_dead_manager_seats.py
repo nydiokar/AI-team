@@ -12,6 +12,7 @@ import pytest
 from src import orchestrator as orch_mod
 from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import SessionStatus
+from tests.commit_faults import CommitFault
 from tests.inbox_seed import seed_finished_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401
     _drive_managers,
@@ -395,6 +396,45 @@ def test_closed_case_during_respawn_closes_the_unused_session(tmp_path, monkeypa
     assert _rows(db, "SELECT status FROM mesh_tasks WHERE turn_kind = 'respawn'") == [
         {"status": "withdrawn"}
     ]
+
+
+@pytest.mark.parametrize("fault", ["statement", "commit"])
+def test_closing_the_unused_session_is_all_or_nothing(tmp_path, monkeypatch, fault):
+    """The close shares the transaction that found the Case closed: a fault anywhere in it
+    leaves the session and its queued turn as they were, and the next try closes both."""
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    record = db.record_respawn_link
+    bind: list = []
+
+    def close_then_fail(*args, **kwargs):
+        db.update_flow_run(cid, status="closed")
+        bind.append((args, kwargs))
+        if fault == "statement":  # after the session row was already updated
+            _refuse_inserts(db, "mesh_turn_revisions")
+            return record(*args, **kwargs)
+        with CommitFault(db, "refused"):
+            return record(*args, **kwargs)
+
+    monkeypatch.setattr(db, "record_respawn_link", close_then_fail)
+    _tick(o)
+
+    def state() -> list[str]:
+        (session,) = _rows(db, "SELECT status FROM sessions WHERE session_id != 'sess-1'")
+        (turn,) = _rows(db, "SELECT status FROM mesh_tasks WHERE turn_kind = 'respawn'")
+        return [session["status"], turn["status"]]
+
+    assert len(bind) == 1
+    assert state() == ["idle", "queued"]
+    if fault == "statement":
+        with db._write() as conn:
+            conn.execute("DROP TRIGGER outage")
+    args, kwargs = bind[0]
+    assert record(*args, **kwargs) is None
+    assert state() == ["closed", "withdrawn"]
 
 
 @pytest.mark.parametrize("decision", ["expired", "pending", "rejected"])
