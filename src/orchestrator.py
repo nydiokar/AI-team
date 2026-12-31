@@ -3770,8 +3770,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         def release() -> None:
             db.release_task(retry_id, host)
 
-        def lease() -> tuple[bool, str | None]:
-            """``(claimed, description)``; no description ⇒ the lease was given back."""
+        def lease() -> bool:
             db.enqueue_task(
                 retry_id,
                 session_id=None,
@@ -3785,28 +3784,27 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "session_id": session_id,
                 },
             )
-            if not db.claim_task(retry_id, host):
-                return False, None
-            try:
-                return True, self._render_transient_retry_turn(db, case_id, pause)
-            except Exception as e:
-                logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, e)
-                release()
-                return True, None
+            return db.claim_task(retry_id, host)
 
-        claimed, description = await _run_whole_step(lease)
-        if not claimed or description is None:
-            return True  # a concurrent tick owns this retry, or it could not be built
+        if not await _run_whole_step(lease):
+            return True  # a concurrent tick owns this retry — done for this Case
 
-        try:
+        async def deliver() -> None:
+            description = await asyncio.to_thread(
+                self._render_transient_retry_turn, db, case_id, pause
+            )
             await self.submit_instruction(
                 description=description,
                 session_id=session_id,
                 cwd=getattr(session, "repo_path", None),
                 source="manager_transient_resume",
             )
-        except Exception as e:
-            logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, e)
+
+        (failure,) = await asyncio.gather(deliver(), return_exceptions=True)
+        if isinstance(failure, BaseException):
+            if not isinstance(failure, Exception):
+                raise failure
+            logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, failure)
             await _run_whole_step(release)
             return True
 
