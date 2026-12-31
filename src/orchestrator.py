@@ -3538,12 +3538,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                         entity_id=paused_task_id or None,
                     )
                 )
-                if declined:
-                    self._emit_event(
-                        "case_quota_resume_declined",
-                        None,
-                        {"case_id": case_id, "approval_id": approval_id},
-                    )
+                if not declined:
+                    return True  # closed or replaced meanwhile: the next tick reads it
+                self._emit_event(
+                    "case_quota_resume_declined",
+                    None,
+                    {"case_id": case_id, "approval_id": approval_id},
+                )
                 return False
 
             estimate = await asyncio.to_thread(
@@ -3713,8 +3714,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             transient_resume_task_id,
         )
 
-        def close_pause(pause: dict[str, Any], outcome: str, session_id: str | None) -> None:
-            """Close THIS pause; nothing is written if it was closed meanwhile."""
+        def close_pause(pause: dict[str, Any], outcome: str, session_id: str | None) -> bool:
+            """Close THIS pause; False, and nothing written, if it was closed or
+            replaced meanwhile."""
 
             def decide() -> tuple[str, dict[str, Any]] | None:
                 current = db.transient_pause(case_id)
@@ -3726,9 +3728,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "outcome": outcome,
                 }
 
-            db.append_flow_event_if(
+            written = db.append_flow_event_if(
                 case_id, decide, entity_type="session", entity_id=session_id or None
             )
+            return written is not None
 
         def read_pause() -> tuple[bool | None, dict[str, Any], str, Any]:
             """``(owns, pause, session id, session)``; ``owns`` None means retry now."""
@@ -3755,8 +3758,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # owning the Case, and hand back to the ordinary tick — the
                 # dead-manager branch (crash-respawn) is the right owner of a dead
                 # session, not a blind retry into it.
-                close_pause(pause, "session_unavailable", session_id)
-                return False, pause, session_id, session
+                closed = close_pause(pause, "session_unavailable", session_id)
+                # Not closed: the pause read is stale, hold until the next tick.
+                return not closed, pause, session_id, session
             return None, pause, session_id, session
 
         owns, pause, session_id, session = await _run_whole_step(read_pause)
@@ -3805,7 +3809,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not await _run_whole_step(lease):
             return True  # a concurrent tick owns this retry — done for this Case
 
-        async def deliver() -> None:
+        try:
             description = await asyncio.to_thread(
                 self._render_transient_retry_turn, db, case_id, pause
             )
@@ -3815,14 +3819,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                 cwd=getattr(session, "repo_path", None),
                 source="manager_transient_resume",
             )
-
-        (failure,) = await asyncio.gather(deliver(), return_exceptions=True)
-        if isinstance(failure, BaseException):
-            if not isinstance(failure, Exception):
-                raise failure
-            logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, failure)
+        except Exception as e:
+            logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, e)
             await _run_whole_step(release)
-            return True
+            raise
 
         def record() -> None:
             close_pause(pause, "retried", session_id)

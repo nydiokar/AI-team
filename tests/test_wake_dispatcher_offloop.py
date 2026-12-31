@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.control import turn_admission as ta
+from src.control.db import transient_resume_task_id
 from src.core.interfaces import SessionStatus as SS
 from tests.inbox_seed import seed_finished_child
 from tests.test_agent_inbox_delivery import _env, _finish, _pass, _rows, _tick, _wakes
@@ -339,3 +340,69 @@ def test_change_after_the_gates_never_runs_the_wake(tmp_path, monkeypatch, chang
     _pass(db, o)
 
     assert [w for w in _wakes(db) if w["status"] in ("pending", "claimed", "running")] == []
+
+
+# --- failed delivery and replaced pauses -------------------------------------
+
+
+def test_failed_retry_delivery_releases_the_lease_and_keeps_the_case_paused(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    cid = _case(db)
+    _pause_transient(db, cid)
+    seed_finished_child(db, cid, "child-1", requester="sess-1")
+    attempts: list[str] = []
+
+    async def legacy(*_a) -> bool:
+        return False
+
+    async def fail(**kw) -> str:
+        attempts.append(kw["session_id"])
+        raise RuntimeError("delivery refused")
+
+    monkeypatch.setattr(ta, "session_enrollment", legacy)
+    monkeypatch.setattr(o, "submit_instruction", fail)
+
+    assert _tick(o) == 0
+
+    assert attempts == ["sess-1"]
+    lease = db.get_task(transient_resume_task_id(cid, "t-paused", 1))
+    assert (lease["status"], lease["claimed_by"]) == ("pending", None)
+    assert db.transient_pause(cid) is not None
+    assert _events(db, cid, "flow.transient_resumed") == []
+    assert _wakes(db) == []
+
+
+def test_quota_pause_replaced_meanwhile_stays_open_and_owns_the_case(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.approval_service = None
+    cid = _case(db)
+    _pause_quota(db, cid)
+    old = db.case_quota_pause(cid)["event_id"]
+
+    def replaced_then_rejected(*_a) -> dict:
+        db.append_flow_event(cid, "flow.quota_resumed", "operator", payload={})
+        _pause_quota(db, cid)
+        return {"id": "ap-1", "status": "rejected"}
+
+    monkeypatch.setattr(o, "_find_case_pause_approval", replaced_then_rejected)
+
+    assert asyncio.run(o._handle_quota_paused_case(db, cid)) is True
+    assert db.case_quota_pause(cid)["event_id"] != old
+    assert _events(db, cid, "flow.quota_pause_declined") == []
+
+
+def test_transient_pause_replaced_meanwhile_stays_open_and_owns_the_case(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    cid = _case(db)
+    _pause_transient(db, cid)
+    old = db.transient_pause(cid)["event_id"]
+
+    def replaced_then_gone(*_a, **_kw) -> None:
+        db.append_flow_event(cid, "case.manager_respawned", "system", payload={})
+        _pause_transient(db, cid)
+
+    monkeypatch.setattr(o.session_store, "get", replaced_then_gone)
+
+    assert asyncio.run(o._handle_transient_paused_case(db, cid)) is True
+    assert db.transient_pause(cid)["event_id"] != old
+    assert _events(db, cid, "flow.transient_resumed") == []
