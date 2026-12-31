@@ -412,11 +412,17 @@ app.add_middleware(RequestTimingMiddleware, component="task_server")
 from src.control.body_cap import BodyCapMiddleware  # noqa: E402
 
 _MANAGED_ROUTE_BODY_CAP = 8 * 1024 * 1024 + 64 * 1024
+# The unmanaged result routes take what a worker can legitimately send: output,
+# raw_stdout and raw_stderr of 500,000 characters each (WORKER_MAX_OUTPUT_CHARS),
+# posted ASCII-escaped, so up to 12 bytes a character (18,000,000), plus framing.
+_WORKER_RESULT_BODY_CAP = 18 * 1024 * 1024 + 64 * 1024
 app.add_middleware(
     BodyCapMiddleware,
     rules=[
         (r"/tasks/[^/]+/(result-managed|quiescence)", _MANAGED_ROUTE_BODY_CAP),
         (r"/tasks/[^/]+/(claim-managed|start-managed|release-managed)", 16 * 1024),
+        (r"/tasks/[^/]+/result", _WORKER_RESULT_BODY_CAP),
+        (r"/sessions/[^/]+/proactive-turn", _WORKER_RESULT_BODY_CAP),
     ],
 )
 app.add_middleware(

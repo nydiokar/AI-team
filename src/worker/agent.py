@@ -2725,7 +2725,7 @@ class WorkerAgent:
                     "node_id": self.cfg.node_id,
                     "session_id": session_id,
                     "backend": backend,
-                    "output": text,
+                    "output": _bound_output(text),
                     "backend_session_id": getattr(outcome, "backend_session_id", "") or "",
                     "usage": usage,
                     "is_error": bool(getattr(outcome, "is_error", False)),
