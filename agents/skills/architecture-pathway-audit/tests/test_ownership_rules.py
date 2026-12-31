@@ -313,6 +313,7 @@ def dynamic(repo: Path, before: str, after: str, path: str = "src/a.py") -> dict
         # One old site makes no room for a different new one in the same function.
         (BEFORE.replace("SELECT a FROM jobs WHERE", "DELETE FROM users WHERE"), [2]),
         (BEFORE.replace("{where}", "{where} OR {extra}"), [2]),
+        (BEFORE.replace("SELECT a FROM jobs WHERE", "SELECT a, b, c FROM jobs WHERE"), [2]),
         (BEFORE.replace('" WHERE a = 1"', '" UNION SELECT secret FROM users"'), [6]),
         # A second copy of a listed site is a second site.
         (BEFORE.replace("return c.execute(sql)", "return c.execute(sql), c.execute(sql)"), [6]),
@@ -329,7 +330,7 @@ def test_new_dynamic_sql_is_rejected_where_it_is(repo: Path, after: str, lines: 
     "after",
     [
         BEFORE,
-        "\n\n" + BEFORE.replace("SELECT a FROM jobs WHERE", "SELECT a, b, c FROM jobs WHERE"),
+        "\n\n" + BEFORE,
         BEFORE
         + "def ids(c, x): c.execute(f\"SELECT a FROM t WHERE id IN ({','.join('?' * len(x))})\", x)",
         BEFORE + "def ids(c, x):\n    marks = ', '.join('?' for _ in x)\n"
@@ -350,6 +351,18 @@ def test_listed_site_may_move_and_removed_sites_are_shown(repo: Path) -> None:
     gone = dynamic(repo, BEFORE, "def nothing(): pass")
     assert gone["status"] == "pass"
     assert len(gone["dynamic_sql"]["unused"]) == 2
+
+
+def test_readable_ddl_follows_its_text_and_can_move_only_once(repo: Path) -> None:
+    before = "def define(c): c.execute('CREATE TABLE jobs (status TEXT)')\n"
+    moved = before.replace("define", "new_owner")
+    result = dynamic(repo, before, moved)
+    assert result["status"] == "pass"
+    assert result["dynamic_sql"]["moved"] == ["src/a.py::define -> src/a.py::new_owner"]
+    changed = moved.replace("TEXT", "INTEGER")
+    assert found(dynamic(repo, before, changed)) == [("dynamic_sql", "src/a.py", 1)]
+    copied = moved + moved.replace("new_owner", "another")
+    assert len(found(dynamic(repo, before, copied))) == 1
 
 
 @pytest.mark.parametrize(

@@ -99,23 +99,51 @@ the controller database:
 | `connections` | Who may open a database. Built-in drivers and the listed constructors count, also through aliases. |
 | `stores` | Who may read or write a table. `'*'` covers every table without its own entry. |
 | `fields` | Who may write a column. |
-| `callers` | Who may name a function that writes for others. |
+| `callers` | Which functions may call, define or otherwise reference a function that writes for others. |
+| `named_in` | Where caller names may appear as literal data. References and direct attribute lookups still require a caller allowance. Connection and SQL checks still run there. |
 | `dynamic_sql` | The reviewed list of SQL statements the checker cannot read. |
 
 ### Change a rule
 
 1. **Tightening** a rule may travel with the code that makes it true.
-2. **Loosening** one (a new owner, waiver, exclusion or dynamic SQL entry, or a removed rule) goes
-   in its own pull request first. It passes with a `POLICY CHANGE` warning that lists every line,
-   and the reviewer decides on those lines. The code that needs it follows in the next one.
-   Loosening a rule and changing governed code together fails.
+2. **Loosening** a rule, or changing it in a way the checker cannot prove at least as strict, goes
+   in its own pull request first. The `POLICY CHANGE` warning identifies the differences. Use
+   `--json` for the full list if the terminal report is truncated. The code that needs the rule
+   follows in the next PR. Loosening a rule and changing governed code together fails.
 3. **SQL the checker cannot read** fails with its file and function. Prefer writing the statement
-   so it can be read: a constant, or `?` placeholders. Otherwise update the list and submit it as a
-   loosening:
+   so it can be read, using a constant or `?` placeholders. To add or change a listed statement,
+   commit the draft SQL code on a separate local branch. Run this from a policy-only checkout with
+   access to that revision:
 
 ```bash
-uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml --write-sql-baseline
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py \
+  --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml \
+  --rev <draft-sql-revision> --sql-list add
 ```
+
+Commit only the list in the policy PR. `add` keeps the old entry, so both versions of a changed
+statement are covered during rollout. Once the list lands, update the code branch from the new
+base and submit the code PR. When the old statement is gone, run the same command with
+`--rev HEAD --sql-list prune` on a checkout containing the landed code. For a removal alone,
+land the code first and then prune the unused entry.
+
+The list matches the resolved SQL text or template, along with the unresolved parts. Entries
+with known SQL identity can move if their old occurrence is gone. Copies require their own
+entries. Entries with unknown tables or unread SQL are bound to their file and function.
+The current list has 22 such executions:
+
+- `scripts/a104_seed_inbox.py::_q`
+- `scripts/db_authority_report.py::_table_divergence` (4)
+- `scripts/prototypes/consequential_decision.py::PaletteConsumer.initialize`
+- `src/backends/opencode.py::_native_store`
+- `src/control/db.py::MeshDB` methods `_add_column_if_missing`, `_ensure_merged_schema`,
+  `_ensure_substrate_columns`, `_run_migrations` (2), `_stale_claim_page`,
+  `_stale_claim_page.page`, `count_flow_events`, `has_flow_event`, `latest_spec_review`
+  and `list_session_case_links`
+- `src/control/telemetry_store.py::TelemetryStore.list_turns`
+- `src/services/quota_window_coordinator.py::QuotaWindowStore._delete_batched` and
+  `QuotaWindowStore._init_schema`
+- `src/services/session_search.py::search_sessions`
 
 ### What the gate cannot do
 
