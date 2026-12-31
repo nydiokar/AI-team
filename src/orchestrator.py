@@ -13200,6 +13200,7 @@ Generated from user description: {description}
             # process_task's `_pinned_elsewhere` test, or a host-pinned task both
             # runs locally AND stays claimable by a daemon → double execution.
             runs_locally = (not machine_id) or (machine_id == host)
+            self_claim: dict[str, str] = {"self_claim_node": host} if runs_locally else {}
             db.enqueue_task(
                 task_id=task.id,
                 session_id=session_id,
@@ -13207,7 +13208,7 @@ Generated from user description: {description}
                 backend=backend_name,
                 action=action,
                 payload=payload,
-                self_claim_node=host if runs_locally else None,
+                **self_claim,
             )
             # [#177] Reject a remote dispatch pinned to a node that is not
             # registered at all (e.g. a session whose node was renamed/deleted —
