@@ -247,25 +247,21 @@ def _new_entries(base: Counter[SqlSite], head: Counter[SqlSite]) -> list[str]:
 def policy_changes(base: Policy, head: Policy) -> list[str]:
     """Every difference between two policies that is not proven harmless, one line each."""
     out: list[str] = []
+    matched: set[str] = set()
     for path, contract in sorted(base.contracts.items()):
         same: list[str] = [p for p, c in head.contracts.items() if c == contract]
         heir: str | None = path if path in head.contracts else min(same, default=None)
         if heir is None:
             out.append(f"{path}: removed or no longer binding")
             continue
+        matched.add(heir)
         out += [f"{path}: {x}" for x in loosened(contract, head.contracts[heir])]
         listed, now = base.sql_list(path), head.sql_list(heir)
         if listed is not None and now is not None:
             out += [f"{path}: {x}" for x in _new_entries(listed, now)]
-    for path in sorted(head.contracts.keys() - base.contracts.keys()):
-        if (listed := head.sql_list(path)) is not None and listed:
-            if not any(
-                head.contracts[path] == contract
-                and listed == base.sql_list(former)
-                and former not in head.contracts
-                for former, contract in base.contracts.items()
-            ):
-                out += [f"{path}: {x}" for x in _new_entries(Counter(), listed)]
+    for path in sorted(head.contracts.keys() - matched):
+        if listed := head.sql_list(path):
+            out += [f"{path}: {x}" for x in _new_entries(Counter(), listed)]
     return out
 
 

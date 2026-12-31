@@ -99,6 +99,13 @@ def test_done_packet_binds_without_the_flag(repo: Repo) -> None:
     assert repo.judge(None)[0] == 1
 
 
+def test_active_packet_that_drops_enforcement_is_reported(repo: Repo) -> None:
+    repo.commit({PACKET: FILES[PACKET].replace("enforce: true\n", "")})
+    code, result = repo.judge()
+    assert code == 0
+    assert result["loosened"] == [f"{PACKET}: removed or no longer binding"]
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -331,18 +338,30 @@ def test_ambiguous_contract_is_rejected(repo: Repo, change: str) -> None:
     assert repo.judge()[0] == 2
 
 
-def test_redirected_sql_list_compares_the_entries(repo: Repo) -> None:
-    new_path = SQL_LIST.replace("sql.jsonl", "other.jsonl")
-    entry = ("src/feature.py", "f", "dynamic SQL expression", "unknown table <- q")
-    repo.commit(
-        {
-            RULES: CONTRACT.replace("sql.jsonl", "other.jsonl"),
-            new_path: json.dumps(
-                dict(zip(("file", "function", "detail", "sql"), entry, strict=True))
-            )
-            + "\n",
-        }
-    )
+@pytest.mark.parametrize("move_contract", [False, True])
+def test_redirected_sql_list_compares_the_entries(repo: Repo, move_contract: bool) -> None:
+    old_site = ("src/db.py", "f", "dynamic SQL expression", "unknown table <- old")
+    new_site = ("src/feature.py", "f", "dynamic SQL expression", "unknown table <- q")
+    repo.commit({SQL_LIST: cc.dump_sql_baseline(Counter({old_site: 1}))})
+    repo.land()
+    grown = cc.dump_sql_baseline(Counter({old_site: 1, new_site: 1}))
+    if move_contract:
+        nested = f"{pg.CONTRACTS}/nested"
+        repo.commit(
+            {
+                RULES: None,
+                SQL_LIST: None,
+                f"{nested}/db.yaml": CONTRACT,
+                f"{nested}/sql.jsonl": grown,
+            }
+        )
+    else:
+        repo.commit(
+            {
+                RULES: CONTRACT.replace("sql.jsonl", "other.jsonl"),
+                SQL_LIST.replace("sql.jsonl", "other.jsonl"): grown,
+            }
+        )
     code, result = repo.judge()
     assert code == 0
     assert result["loosened"] == [
