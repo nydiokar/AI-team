@@ -239,11 +239,18 @@ def _overlay(spec: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
+def build_openapi() -> dict[str, Any]:
+    return _overlay(build_control_api(MagicMock()).openapi())
+
+
+def render_openapi(spec: dict[str, Any]) -> str:
+    """The exact text of ``openapi.json``; ``scripts/quality/check_openapi.py`` compares it."""
+    return json.dumps(spec, indent=2) + "\n"
+
+
 def generate_openapi() -> dict[str, Any]:
-    app = build_control_api(MagicMock())
-    spec = app.openapi()
-    spec = _overlay(spec)
-    OPENAPI_PATH.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+    spec = build_openapi()
+    OPENAPI_PATH.write_text(render_openapi(spec), encoding="utf-8")
     ops = sum(
         1
         for item in spec["paths"].values()

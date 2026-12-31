@@ -14,6 +14,7 @@ import importlib
 import inspect
 import pkgutil
 import socket
+import sysconfig
 import threading
 import time
 import tomllib
@@ -21,6 +22,7 @@ from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
 import uvicorn
 from mcp import ClientSession, MCPError, StdioServerParameters
@@ -391,3 +393,46 @@ async def test_manager_server_with_a_refused_credential_registers_nothing(
     assert "could not resolve" in answers["after"][1]
     database = get_db()
     assert database is not None and database.list_flow_runs(limit=10) == []
+
+
+async def test_dispatch_worker_opens_a_session_from_outside_the_checkout(
+    gateway: tuple[str, str], tmp_path: Path
+) -> None:
+    """The server a session driver spawns: any working directory, and an interpreter that
+    has the dependencies but no editable install of this repository (``-S`` skips ``.pth``).
+    The real API then has to accept what ``dispatch_worker`` sends to open the worker."""
+    address, manager_session = gateway
+    definition = manager_server(
+        manager_session,
+        None,
+        base_env={
+            "HOME": str(tmp_path),
+            "AI_TEAM_ENV_FILE": str(tmp_path / "none"),
+            "DASHBOARD_URL": address,
+            "DASHBOARD_TOKEN": GATEWAY_TOKEN,
+            "PYTHONPATH": sysconfig.get_paths()["purelib"],
+        },
+    )
+    script = str(ROOT / "scripts" / "mcp_manager.py")
+    parameters = StdioServerParameters.model_validate(
+        {**definition, "args": ["-S", script], "cwd": str(tmp_path)}
+    )
+    with anyio.fail_after(60):
+        async with (
+            stdio_client(parameters) as (reader, writer),
+            ClientSession(reader, writer) as session,
+        ):
+            await session.initialize()
+            result = await session.call_tool(
+                "dispatch_worker",
+                {"objective": "Prove it", "cwd": str(tmp_path), "model": "sonnet"},
+            )
+    assert isinstance(result.content[0], TextContent)
+    assert not result.is_error, result.content[0].text
+    assert "NEW observable worker session" in result.content[0].text
+    headers = {"Authorization": f"Bearer {GATEWAY_TOKEN}"}
+    async with httpx.AsyncClient(headers=headers) as api:
+        listed = (await api.get(f"{address}/api/sessions")).json()["sessions"]
+    (worker,) = [s for s in listed if s["session_id"] != manager_session]
+    assert (worker["backend"], worker["model"]) == ("claude", "sonnet")
+    assert worker["session_id"] in result.content[0].text
