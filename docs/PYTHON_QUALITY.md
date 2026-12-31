@@ -22,6 +22,7 @@ uv run --locked ruff format .
 uv run --locked ruff format --check .
 uv run --locked python scripts/quality/check_types.py
 uv run --locked python scripts/quality/check_guard_unknown.py
+uv run --locked python scripts/quality/check_async_blocking.py
 uv run --locked python scripts/quality/check_openapi.py
 uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
 uv run --locked pytest --tb=short tests/test_python_quality.py tests/test_registration_contracts.py agents/skills/architecture-pathway-audit/tests
@@ -79,6 +80,15 @@ its stated refusal, never "clear", "empty" or "allowed". Add a new guard to
 `GUARDS` in that file, and update the entry when you rename one: a missing guard
 fails the check. The module docstring describes the marker for a handler that is
 legitimately best-effort.
+
+`check_async_blocking.py` fails a new direct store call in an `async def` under
+`src/`. Move the whole operation to a thread, as one function, so that its reads
+and writes stay consistent. The calls that existed when the check landed are in
+`async_blocking_baseline.py`, one line per occurrence of file, function and
+call; CI compares it with the base revision and refuses added entries. After
+removing a call, run it with `--reduce`. Declare a new synchronous function that
+reads or writes the store, and is called from async code, in `WRAPPERS`. The
+module docstring states what the check does not see.
 
 ## Rule selection
 
@@ -145,7 +155,8 @@ required for the verified coverage.
   semantics in the existing quota helper and API implementation. Ruff
   can flag the selected hardcoded credential and blocking operation forms.
   Dynamic credentials in logs, swallowed exceptions, indirect blocking
-  calls and runtime-generated SQL still need review and behavioral tests.
+  calls that `check_async_blocking.py` does not resolve and runtime-generated
+  SQL still need review and behavioral tests.
 - Pytest treats DeprecationWarning and PendingDeprecationWarning as errors.
   The clean-base four-file selection passed 31 tests and emitted one
   application warning from stale-claim cleanup. The replacement preserves

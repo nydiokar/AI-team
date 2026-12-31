@@ -73,6 +73,11 @@ jobs:
       - name: Check that guards do not answer when they cannot tell
         run: uv run --locked python scripts/quality/check_guard_unknown.py
 
+      - name: Check that async code does not call the store on the event loop
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: uv run --locked python scripts/quality/check_async_blocking.py --base "$BASE"
+
       - name: Check ownership rules as this revision states them
         run: uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py --rev HEAD
 
