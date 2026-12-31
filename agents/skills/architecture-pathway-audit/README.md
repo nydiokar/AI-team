@@ -124,6 +124,8 @@ uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract
 - It does not see names computed at runtime, SQL or connections reached through a helper in another
   module, or `sqlite3` started as a program.
 - An owner that is allowed to open a database is not checked for which file it opens.
+- Python outside `src`, `scripts`, `config` and the top-level entry points is not covered by
+  `controller_db.yaml`. Add a new code directory to its `scope`.
 
 ## Explore execution paths
 
