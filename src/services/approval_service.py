@@ -54,7 +54,7 @@ def _not_stored(err: Exception) -> CommandResult:
     reason is ``outcome_unknown``: then list the approvals before asking again."""
     logger.warning("event=approval_not_stored err=%s", err)
     unknown = isinstance(err, OutcomeUnknownError)
-    reason = err.code if unknown else "approval_store_unavailable"
+    reason = OutcomeUnknownError.code if unknown else "approval_store_unavailable"
     return CommandResult(False, reason=reason, detail=str(err)[:300])
 
 

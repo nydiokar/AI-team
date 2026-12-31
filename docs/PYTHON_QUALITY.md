@@ -21,6 +21,7 @@ uv run --locked ruff check . --fix --no-unsafe-fixes
 uv run --locked ruff format .
 uv run --locked ruff format --check .
 uv run --locked python scripts/quality/check_types.py
+uv run --locked python scripts/quality/check_guard_unknown.py
 uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
 uv run --locked pytest --tb=short tests/test_python_quality.py agents/skills/architecture-pathway-audit/tests/test_contract.py
 uv run --locked pre-commit install
@@ -69,6 +70,14 @@ including occurrence counts. New diagnostics fail CI. The baseline may be
 reduced when errors are fixed. It does not change mypy's source coverage or
 match arbitrary messages on opted-out files. Remove entries when addressing
 type debt. The gate covers the historical `src` and `config` targets.
+
+`check_guard_unknown.py` covers the functions that decide whether something may
+happen (approval, closure, admission, claim, takeover, reaper). When such a
+function cannot read its database, file or process table it must raise or return
+its stated refusal, never "clear", "empty" or "allowed". Add a new guard to
+`GUARDS` in that file, and update the entry when you rename one: a missing guard
+fails the check. The module docstring describes the marker for a handler that is
+legitimately best-effort.
 
 ## Rule selection
 

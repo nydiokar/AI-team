@@ -2314,7 +2314,9 @@ def submit_result(
     # event so it doesn't render a phantom "turn" against a closed session.
     is_control_action = task.get("action") in ("close_session", "cancel_codex", "cancel_managed")
     if effective_success:
-        db.complete_task(task_id, result_dict, payload.artifact_path)
+        if not db.complete_task(task_id, result_dict, payload.artifact_path):
+            # The worker keeps the result and posts it again; "accepted" would lose it.
+            raise HTTPException(status_code=503, detail="result_not_stored")
         # Append event for the session if present
         if session_id and not is_control_action:
             db.append_event(
@@ -2330,7 +2332,10 @@ def submit_result(
             error_str = f"backend error result ({downgraded_error_class})"
         else:
             error_str = "worker reported failure"
-        db.fail_task(task_id, error_str, result=result_dict, artifact_path=payload.artifact_path)
+        if not db.fail_task(
+            task_id, error_str, result=result_dict, artifact_path=payload.artifact_path
+        ):
+            raise HTTPException(status_code=503, detail="result_not_stored")
         if session_id and not is_control_action:
             db.append_event(
                 session_id=session_id,

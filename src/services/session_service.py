@@ -62,6 +62,10 @@ class CommandResult:
     # repo_path was rejected); transports may show it
 
 
+#: The session store failed: neither answer says anything about the command itself.
+STORE_FAILURES: frozenset[str] = frozenset({"session_store_unavailable", OutcomeUnknownError.code})
+
+
 def _not_stored(err: BackingStoreError) -> CommandResult:
     """The command did not reach the session store. Nothing was changed, unless the
     reason is ``outcome_unknown``: then read the session before repeating it."""

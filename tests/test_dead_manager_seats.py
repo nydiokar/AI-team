@@ -96,6 +96,36 @@ def test_each_case_of_a_dead_manager_gets_its_own_replacement(tmp_path, monkeypa
     assert len(_rows(db, "SELECT 1 FROM sessions WHERE continued_from = 'sess-1'")) == 2
 
 
+@pytest.mark.parametrize("replaced_elsewhere", [False, True])
+def test_messages_of_one_case_leave_those_of_another_alone(
+    tmp_path, monkeypatch, replaced_elsewhere
+):
+    """The dead session also asked for work in a Case it does not manage. Placing or
+    ending that message must not take along the ones that wait for its own seat."""
+    db, o = _env(tmp_path, monkeypatch)
+    first, waiting = (db.open_case(name, "sess-1", role="manager") for name in ("A", "B"))
+    other = db.open_case("C", "sess-other", role="manager")
+    seat = "sess-1"
+    if replaced_elsewhere:
+        seed_finished_child(db, first, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    if replaced_elsewhere:
+        _drive_managers(db, o)
+        seat = db.case_manager_session_id(first)
+        assert seat != "sess-1"
+    _refuse_inserts(db, "sessions")
+    seed_finished_child(db, waiting, "task_b", requester="sess-1")
+    seed_finished_child(db, other, "task_c", requester="sess-1")
+    _tick(o)
+    held = {
+        r["about_task_id"]: (r["recipient_session_id"], r["state"])
+        for r in _rows(db, "SELECT * FROM agent_inbox WHERE about_task_id != 'task_a'")
+    }
+    assert held["task_b"] == ("sess-1", "pending")
+    assert held["task_c"][0] == seat
+    assert (held["task_c"][1] == "dead") is not replaced_elsewhere
+
+
 def test_message_without_a_case_waits_for_the_replacement(tmp_path, monkeypatch):
     """It names no Case, so nothing but the dead Manager's own seat can place it."""
     db, o = _env(tmp_path, monkeypatch)

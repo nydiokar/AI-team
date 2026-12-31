@@ -59,6 +59,9 @@ def _assert_one_replacement(db: MeshDB, case: str) -> None:
     assert _rows(db, "SELECT session_id FROM sessions WHERE continued_from = 'sess-1'") == [
         {"session_id": seat}
     ]
+    # ``continued_from`` is written at the end: a session left behind half way has none.
+    made = _rows(db, "SELECT session_id FROM sessions WHERE session_id != 'sess-1'")
+    assert made == [{"session_id": seat}]
     assert len(_rows(db, "SELECT 1 FROM mesh_tasks WHERE turn_kind = 'respawn'")) == 1
     events = _rows(
         db, "SELECT entity_id FROM flow_events WHERE event_type = 'case.manager_respawned'"
@@ -105,6 +108,15 @@ def test_session_command_says_which_of_the_two_it_is(tmp_path, monkeypatch, mode
     assert (result.ok, result.reason) == (False, reason)
     assert bool(db.get_session("sess-1")["keep_pinned"]) is (mode == "lost")
     assert o.session_service.set_keep("sess-1", keep_pinned=True).ok
+
+
+def test_unknown_session_creation_is_not_a_refusal(tmp_path, monkeypatch) -> None:
+    """It read as "this Manager cannot be replaced", which alerts the operator at once."""
+    db, o = _env(tmp_path, monkeypatch)
+    case = _dead_manager(db)
+    with CommitFault(db, "lost"):
+        with pytest.raises(BackingStoreError):
+            asyncio.run(o._respawn_manager_managed(db, case, 1, "sess-1", "A"))
 
 
 # Lost response ------------------------------------------------------------- #

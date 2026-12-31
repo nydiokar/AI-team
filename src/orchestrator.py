@@ -115,6 +115,7 @@ from src.services import (
     TaskParser,
     WorkflowService,
 )
+from src.services.session_service import STORE_FAILURES
 from src.validation.engine import ValidationEngine
 
 logger = logging.getLogger(__name__)
@@ -1563,6 +1564,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         """One Wake-Dispatcher pass over every open Case. Returns the number of
         proactive wake turns delivered this tick."""
         from src.control.db import cache_heartbeat_active_enabled, get_db
+        from src.control.turn_queue import BackingStoreError
 
         heartbeat_active = cache_heartbeat_active_enabled()
         try:
@@ -1615,19 +1617,21 @@ class TaskOrchestrator(ITaskOrchestrator):
             cid = str(case.get("flow_run_id") or "")
             if not cid or str(case.get("status") or "").strip().lower() == "blocked":
                 continue
+            # Until the check says otherwise: a failed one is not "not paused".
+            paused.add(cid)
             try:
-                if await self._handle_quota_paused_case(
-                    db, cid
-                ) or await self._handle_transient_paused_case(db, cid):
-                    paused.add(cid)
-                else:
+                if not (
+                    await self._handle_quota_paused_case(db, cid)
+                    or await self._handle_transient_paused_case(db, cid)
+                ):
+                    paused.discard(cid)
                     # D4: a wake stranded on a replaced seat is withdrawn and
                     # the messages follow the rebind (read-only when idle).
                     await asyncio.to_thread(db.inbox_follow_case_rebind, cid)
-            except Exception as e:
-                # Unknown is not "not paused": nothing is delivered to it this tick.
+            except (BackingStoreError, sqlite3.Error) as e:
                 logger.warning("event=case_pause_check_failed case=%s err=%s", cid, e)
-                paused.add(cid)
+            except Exception as e:
+                logger.debug("event=case_pause_check_failed case=%s err=%s", cid, e)
         pairs = await asyncio.to_thread(db.inbox_ready_recipients)
         for recipient, case_id in pairs:
             if case_id and case_id in paused:
@@ -1787,7 +1791,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             try:
                 if next_due_at and parse_iso(next_due_at) > datetime.now(UTC):
                     return False, "cache_fresh", session
-            except Exception:
+            except (TypeError, ValueError):
                 return False, "due_time_unreadable", session
         if not managed and session.status != SessionStatus.AWAITING_INPUT:
             return False, "session_not_idle", session
@@ -2764,7 +2768,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             snapshots = (
                 reader() if callable(reader) else (store.status().get("latest_snapshots") or [])
             )
-        except Exception as e:  # noqa: BLE001 — unknown, named as such
+        except (sqlite3.Error, OSError, ValueError, TypeError) as e:
             logger.warning("event=quota_window_state_unreadable provider=%s err=%s", provider, e)
             out["evidence"] = "unreadable"
             return out
@@ -3333,6 +3337,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             case_quota_resume_auto,
             case_quota_resume_auto_max_usd,
         )
+        from src.control.turn_queue import BackingStoreError
 
         pause = await asyncio.to_thread(db.case_quota_pause, case_id)
         if pause is None:
@@ -3543,7 +3548,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 usd,
             )
             return True
-        except Exception as e:
+        except (BackingStoreError, sqlite3.Error) as e:
             # The pause is still open and nobody decided to end it: it keeps the
             # Case, and the next tick asks again. The ordinary tick would wake or
             # respawn the Manager without the decision this pause exists for.
@@ -4135,14 +4140,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             out["ok"] = True
             return out
+        except BackingStoreError as e:
+            logger.warning("event=case_resume_not_stored case=%s err=%s", case_id, e)
+            with contextlib.suppress(BackingStoreError, sqlite3.Error):
+                db.release_task(resume_id, socket.gethostname())
+            out["reason"] = "db_unavailable"
+            return out
         except Exception as e:
             logger.warning("event=case_resume_failed case=%s err=%s", case_id, e)
             try:
                 db.release_task(resume_id, socket.gethostname())
             except Exception:
                 pass
-            unavailable = isinstance(e, BackingStoreError)
-            out["reason"] = "db_unavailable" if unavailable else "resume_failed"
+            out["reason"] = "resume_failed"
             return out
 
     async def _quota_resume_managed(
@@ -4299,20 +4309,22 @@ class TaskOrchestrator(ITaskOrchestrator):
         and is then repeated ever less often, so that a cause that goes away (a
         carrier back online, a repaired database) needs no operator. The schedule is
         in memory: a restart begins it again, the recorded escalation is not repeated."""
+        from src.control.turn_queue import BackingStoreError
+
         retries: dict[tuple[str, str], _RespawnRetry]
         retries = self.__dict__.setdefault("_respawn_retries", {})
         key = (case_id, dead_session_id)
-        retry = retries.pop(key, None) or _RespawnRetry()
+        retry = retries.get(key) or _RespawnRetry()
         if time.monotonic() < retry.not_before:
-            retries[key] = retry
             return
         refused = False
         cause = "not_viable"
         try:
             if await self._handle_dead_manager_session(db, case_id, generation, dead_session_id):
+                retries.pop(key, None)
                 return
             refused = True
-        except Exception as e:  # noqa: BLE001 — unknown, not a refusal: keep and retry
+        except (BackingStoreError, sqlite3.Error, OSError) as e:  # unknown, not a refusal
             cause = f"{type(e).__name__}: {e}"
         failures = retry.failures + 1
         logger.warning(
@@ -4329,6 +4341,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # last attempt), then a doubling pause.
         late = failures - _RESPAWN_ESCALATE_AFTER
         pause = 0.0 if late < 0 else min(60.0 * 2 ** min(late, 10), 1800.0)
+        retries.pop(key, None)
         while len(retries) >= _RESPAWN_RETRIES_MAX:
             retries.pop(next(iter(retries)))
         retries[key] = _RespawnRetry(
@@ -4566,7 +4579,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     bind_chat=False,
                     session_id=new_sid,
                 )
-                if getattr(result, "reason", "") == "session_store_unavailable":
+                if getattr(result, "reason", "") in STORE_FAILURES:
                     raise BackingStoreError("replacement session not stored", session_id=new_sid)
                 if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
                     logger.warning(
@@ -4722,6 +4735,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         Manager, so the strand is VISIBLE instead of a silent no-op: a Case that
         recovered and lost its next Manager is a new strand. True once it is recorded;
         False means the caller must try again. The notification is best-effort."""
+        from src.control.turn_queue import BackingStoreError
+
+        recorded = False
         try:
             already = await asyncio.to_thread(
                 db.has_flow_event, case_id, "case.manager_unavailable", entity_id=session_id
@@ -4737,10 +4753,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 entity_id=session_id,
                 payload={"reason": "manager_session_unavailable", "manager_session_id": session_id},
             )
-        except Exception as e:  # noqa: BLE001 — not recorded: the caller repeats it
-            logger.warning("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
-            return False
-        try:
+            recorded = True
             self._emit_event(
                 "case_manager_unavailable",
                 None,
@@ -4753,9 +4766,11 @@ class TaskOrchestrator(ITaskOrchestrator):
                 "the replacement is tried again from time to time. Re-enter the Case with "
                 "a live Manager (or close it).",
             )
-        except Exception as e:  # noqa: BLE001 — recorded above; the Case shows it
-            logger.warning("event=headless_case_notify_failed case=%s err=%s", case_id, e)
-        return True
+        except (BackingStoreError, sqlite3.Error) as e:
+            logger.warning("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
+        except Exception as e:
+            logger.debug("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
+        return recorded
 
     async def interrupt_case(
         self,

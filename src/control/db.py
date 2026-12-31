@@ -3426,8 +3426,9 @@ class MeshDB:
         task_id: str,
         result: dict[str, Any],
         artifact_path: str | None = None,
-    ) -> None:
-        """Mark a claimed task as completed and store the ExecutionResult."""
+    ) -> bool:
+        """Mark a claimed task as completed and store the ExecutionResult. True only
+        when the write committed, as in :meth:`fail_task`."""
         now = _now()
         try:
             with self._write() as conn:
@@ -3440,8 +3441,10 @@ class MeshDB:
                     """,
                     (json.dumps(result), artifact_path, now, now, task_id),
                 )
+            return True
         except Exception as e:
             logger.warning("event=db_complete_task_failed task_id=%s err=%s", task_id, e)
+        return False
 
     def fail_task(
         self,
@@ -5794,7 +5797,7 @@ class MeshDB:
                     generation == self._enroll_generation and not self._enrolls_in_flight
                 ):
                     self._any_enrolled = present
-        except Exception as e:
+        except sqlite3.Error as e:
             logger.warning("event=turn_queue_enrollment_presence_failed err=%s", e)
             with self._presence_lock:
                 self._any_enrolled = self._any_enrolled or None

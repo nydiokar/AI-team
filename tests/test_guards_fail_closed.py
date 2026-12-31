@@ -226,6 +226,24 @@ def test_unwritten_proactive_turn_is_not_accepted(
     assert client.post("/sessions/s1/proactive-turn", json=body).json()["status"] == "accepted"
 
 
+@pytest.mark.parametrize("success", [True, False])
+def test_unwritten_worker_result_is_not_accepted(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch, success: bool
+) -> None:
+    """The worker forgets a result that was accepted, and repeats one that was not."""
+    db.enqueue_task("t1", None, "node-a", "claude", "node_inspect", {})
+    assert db.claim_task("t1", "node-a")
+    monkeypatch.setattr(task_server, "get_db", lambda: db)
+    monkeypatch.setattr(task_server, "_worker_token", lambda: "test-worker-token")
+    client = TestClient(task_server.app, headers={"Authorization": "Bearer test-worker-token"})
+    body = {"node_id": "node-a", "success": success, "output": "x", "errors": []}
+    with _refused(db, "UPDATE", "mesh_tasks"):
+        response = client.post("/tasks/t1/result", json=body)
+    assert (response.status_code, response.json()["detail"]) == (503, "result_not_stored")
+    assert client.post("/tasks/t1/result", json=body).json()["status"] == "accepted"
+    assert db.get_task("t1")["status"] == ("completed" if success else "failed")
+
+
 # Liveness and reapers ------------------------------------------------------ #
 def _node(incarnation: str) -> NodeInfo:
     return NodeInfo(
@@ -283,7 +301,9 @@ def test_process_table_that_cannot_be_read_does_not_free_a_lock(
     def unreadable(_pid: int) -> bool:
         raise OSError("procfs")
 
-    monkeypatch.setattr(process_utils, "psutil", SimpleNamespace(pid_exists=unreadable))
+    monkeypatch.setattr(
+        process_utils, "psutil", SimpleNamespace(pid_exists=unreadable, Error=RuntimeError)
+    )
     assert process_utils.pid_exists(4242) is True
 
 

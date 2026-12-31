@@ -783,6 +783,24 @@ def test_manual_resume_is_a_continuation_not_a_fork(tmp_path, monkeypatch):
     assert len(_events(db, case_id, "flow.quota_resumed")) == 1
 
 
+def test_resume_that_could_not_be_stored_says_so(tmp_path, monkeypatch):
+    """ "In flight" would tell the operator that somebody else is already on it."""
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    case_id = _case(db, "mgr-1")
+    _pause(orch, db, case_id, "mgr-1")
+    with db._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER outage BEFORE INSERT ON mesh_tasks BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    out = asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))
+    assert (out["ok"], out["reason"]) == (False, "db_unavailable")
+    with db._write() as conn:
+        conn.execute("DROP TRIGGER outage")
+    assert asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))["ok"]
+
+
 def test_second_resume_of_the_same_pause_loses_the_lease(tmp_path, monkeypatch):
     """The operator pressing Resume and the engine auto-resuming are the SAME
     leased row — the observed 'two sessions on one Case' cannot happen."""
