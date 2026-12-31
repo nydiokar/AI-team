@@ -863,14 +863,15 @@ def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     return bindings
 
 
-def class_sql_bindings(tree: ast.Module) -> dict[ast.AST, dict[str, SqlBinding]]:
+def class_sql_bindings(
+    tree: ast.Module, module: dict[str, SqlBinding]
+) -> dict[ast.AST, dict[str, SqlBinding]]:
     """Method -> ``self.NAME`` texts, for constants its class body assigns once.
 
     A name that any other class body or any attribute assignment in the module sets as well,
     or that appears as a string (``setattr``), is not one constant.
     """
     classes: list[ast.ClassDef] = [n for n in walk(tree) if isinstance(n, ast.ClassDef)]
-    module: dict[str, SqlBinding] = sql_bindings(tree)
     bodies: list[tuple[ast.ClassDef, dict[str, int]]] = [
         (cls, _sql_bound_names(cls, list(_sql_scope_nodes(cls)), frozenset())) for cls in classes
     ]
@@ -1313,13 +1314,17 @@ def _sql_site(
     and the code that builds the rest are part of the identity.
     """
     if not value.holes:
-        return _bounded(value.text)
+        text: str = _bounded(value.text)
+        if _one_line(value.text) != value.text:
+            return f"{text} text#{hashlib.sha256(value.text.encode()).hexdigest()[:12]}"
+        return text
     known: list[str] = sorted({f"{op} {name}" for name, op, *_ in tables})
     if script:
         known = []
     site: str = f"{', '.join(known) or 'unknown table'} <- {'; '.join(dict.fromkeys(value.holes))}"
     if known:
-        return _bounded(site)
+        digest: str = hashlib.sha256(value.text.encode()).hexdigest()[:12]
+        return f"{_bounded(site)} text#{digest}"
     built: list[str] = _built_by(sql, nodes, constants)
     text: str = _one_line(value.text)
     if not built and text == "{}":

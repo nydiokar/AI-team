@@ -115,12 +115,28 @@ COMPARED: dict[str, Any] = {
 }
 
 
-def _uncompared(value: Any, path: str = "") -> set[str]:
-    """Every leaf below ``value`` with its path."""
-    if isinstance(value, dict):
-        return {x for k, v in value.items() for x in _uncompared(v, f"{path}.{k}")}
-    if isinstance(value, list):
-        return {x for i, v in enumerate(value) for x in _uncompared(v, f"{path}[{i}]")}
+def _uncompared(value: Any, compared: Any, path: str = "") -> set[str]:
+    """Every value for which no comparison is defined, including an empty container."""
+    if compared is True:
+        return set()
+    if isinstance(compared, set):
+        compared = dict.fromkeys(compared, True)
+    if isinstance(value, dict) and isinstance(compared, dict):
+        return {
+            entry
+            for key, item in value.items()
+            for entry in _uncompared(
+                item, compared.get(key, compared.get("__all__")), f"{path}.{key}"
+            )
+        }
+    if isinstance(value, list) and isinstance(compared, dict) and "__all__" in compared:
+        return {
+            entry
+            for i, item in enumerate(value)
+            for entry in _uncompared(item, compared["__all__"], f"{path}[{i}]")
+        }
+    if isinstance(compared, dict) and value is None:
+        return set()
     return {f"{path.lstrip('.')} = {value!r}"}
 
 
@@ -136,7 +152,7 @@ def _demands(c: Contract) -> set[str]:
             for kind in rule.kinds
         }
         | ({f"constructor {x}" for x in c.connections.constructors} if c.connections else set())
-        | ({"a dynamic SQL list"} if c.dynamic_sql else set())
+        | ({"dynamic_sql list"} if c.dynamic_sql else set())
     )
 
 
@@ -209,10 +225,7 @@ def loosened(base: Contract, head: Contract) -> list[str]:
                 for glob in sorted(set(new))
                 if not any(_covered(glob, owner) for owner in [*old, *wider])
             ]
-    rest: list[set[str]] = [
-        _uncompared(c.model_dump(mode="json", exclude=COMPARED, exclude_defaults=True))
-        for c in (base, head)
-    ]
+    rest: list[set[str]] = [_uncompared(c.model_dump(mode="json"), COMPARED) for c in (base, head)]
     return out + [f"changed: {x}" for x in sorted(rest[0] ^ rest[1])]
 
 
@@ -244,6 +257,15 @@ def policy_changes(base: Policy, head: Policy) -> list[str]:
         listed, now = base.sql_list(path), head.sql_list(heir)
         if listed is not None and now is not None:
             out += [f"{path}: {x}" for x in _new_entries(listed, now)]
+    for path in sorted(head.contracts.keys() - base.contracts.keys()):
+        if (listed := head.sql_list(path)) is not None and listed:
+            if not any(
+                head.contracts[path] == contract
+                and listed == base.sql_list(former)
+                and former not in head.contracts
+                for former, contract in base.contracts.items()
+            ):
+                out += [f"{path}: {x}" for x in _new_entries(Counter(), listed)]
     return out
 
 
@@ -349,7 +371,7 @@ def run_gate(
         if "violations" in statuses or mixed
         else "pass"
     )
-    if status == "violations":
+    if status != "pass":
         say(f"\n{CHANGE_HELP}")
     say(f"\nownership policy: {status}")
     return {
@@ -380,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     except INPUT_ERRORS as e:
         stderr: bytes = getattr(e, "stderr", None) or b""
         print(f"policy gate error: {e} {stderr.decode(errors='replace')}".strip(), file=sys.stderr)
+        print(CHANGE_HELP, file=sys.stderr)
         return 2
     return {"pass": 0, "violations": 1, "incomplete": 2}[result["status"]]
 

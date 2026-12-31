@@ -99,19 +99,20 @@ LIMITS: list[str] = [
 ]
 
 
-def _named(names: Iterable[str], allowed: re.Pattern[str]) -> Any:
+def _named(names: Iterable[str], allowed: re.Pattern[str]) -> None:
     for name in names:
         if not allowed.fullmatch(name):
             raise ValueError(f"{name!r} is not a usable name here: expected {allowed.pattern}")
-    return names
 
 
 class _Loader(yaml.SafeLoader):
     """YAML keeps the last of two equal keys without a word. A contract may not rely on that."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        keys: list[Any] = [key.value for key, _ in node.value]
-        if twice := sorted({str(key) for key in keys if keys.count(key) > 1}):
+        keys: Counter[str] = Counter(
+            key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)
+        )
+        if twice := sorted(key for key, count in keys.items() if count > 1):
             raise ValueError(f"line {node.start_mark.line + 1}: key given twice: {twice}")
         return super().construct_mapping(node, deep=deep)
 
@@ -206,7 +207,8 @@ class Contract(BaseModel):
     @field_validator("retired")
     @classmethod
     def _identifiers(cls, names: list[str]) -> list[str]:
-        return _named(names, TOKEN)
+        _named(names, TOKEN)
+        return names
 
     @field_validator("stores", "fields", "callers")
     @classmethod
@@ -340,7 +342,7 @@ def _accesses(
     sinks = sql_sink_aliases(tree)
     wrappers = sql_wrappers(tree)
     rebound = sql_rebound_names(tree)
-    attributes = class_sql_bindings(tree)
+    attributes = class_sql_bindings(tree, bindings)
 
     def visit(node: ast.AST, qual: str) -> None:
         accesses, limits = sql_analysis(
@@ -431,8 +433,10 @@ def _tokens(
             called: str = getattr(n.func, "attr", getattr(n.func, "id", ""))
             looked_up |= {id(arg) for arg in n.args} if called in _LOOKUPS else set()
         elif isinstance(n, ast.Constant) and isinstance(n.value, str):
-            kind: str = "doc" if id(n) in docs else "ref" if id(n) in looked_up else "string"
+            kind: str = "doc" if id(n) in docs else "string"
             found = [(t, kind) for t in TOKEN.findall(n.value)]
+            if id(n) in looked_up:
+                found += [(t, "ref") for t, _ in found]
         line: int = getattr(n, "lineno", 0)
         for token, kind in found:
             if wanted(token):
@@ -697,8 +701,8 @@ def sql_sites(limitations: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def may_move(sql: str) -> bool:
-    """Whether a listed site may appear elsewhere: only when the tables it touches are known."""
-    return " <- " in sql and not sql.startswith("unknown table")
+    """Only entries with a statement identity can follow the statement to another owner."""
+    return bool(sql) and not sql.startswith("unknown table <- ")
 
 
 def _sql_site_key(item: dict[str, Any]) -> SqlSite:
@@ -1011,7 +1015,7 @@ def _report(r: dict[str, Any], contract_path: str, per_rule: int) -> str:
     stale: list[str] = r["unused_allowances"] + [
         f"dynamic_sql -> {x}" for x in r["dynamic_sql"]["unused"]
     ]
-    if r["violations"]:
+    if not r["ok"]:
         lines += ["", CHANGE_HELP]
     if stale:
         lines += ["", "allowed but not used (remove when the code is gone for good):"]
@@ -1072,6 +1076,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.sql_list and listed is not None:
             found = check(contract, repo, revision, sql_baseline=listed)
+            if found["status"] == "incomplete":
+                raise ValueError(f"cannot update SQL list: {'; '.join(found['analysis_errors'])}")
             listed = relist(found["coverage"]["sql_limitations"], listed, args.sql_list)
             sql_list.write_text(dump_sql_baseline(listed), encoding="utf-8")
         r: dict[str, Any] = check(
@@ -1094,6 +1100,7 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as publish_error:
                 print(f"contract report error: {publish_error}", file=sys.stderr)
         print(f"contract check error: {e}", file=sys.stderr)
+        print(CHANGE_HELP, file=sys.stderr)
         return 2
     print(_report(r, args.contract, args.per_rule))
     return 0 if r["ok"] else 2 if r["status"] == "incomplete" else 1
