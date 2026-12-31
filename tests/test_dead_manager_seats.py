@@ -20,7 +20,9 @@ from tests.test_agent_inbox_delivery import (  # noqa: F401
     _fresh_allowance,
     _msg_states,
     _no_cli_spawn,
+    _pass,
     _rows,
+    _run,
     _tick,
 )
 
@@ -239,7 +241,7 @@ def test_escalation_that_was_not_recorded_is_repeated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(o, "_respawn_manager_managed", refused)
     with monkeypatch.context() as patch:
-        patch.setattr(db, "append_flow_event", full)
+        patch.setattr(db, "record_manager_unavailable", full)
         _tick(o)
     assert (_escalations(db, cid), o.notifier.errors) == ([], [])
     _next_attempt_due(o)
@@ -258,12 +260,159 @@ def test_replacement_that_died_before_its_first_round_is_escalated(tmp_path, mon
     replacement = db.case_manager_session_id(cid)
     assert replacement != "sess-1"
     _end(db, replacement, "closed")
+    admissions = []
+    admit = o._admit_managed_recovery_turn
+
+    async def tracked_admission(*args, **kwargs):
+        admissions.append(kwargs["session_id"])
+        return await admit(*args, **kwargs)
+
+    monkeypatch.setattr(o, "_admit_managed_recovery_turn", tracked_admission)
     for _ in range(3):
         _next_attempt_due(o)
         _tick(o)
     assert _escalations(db, cid) == [{"entity_id": replacement}]
     assert _msg_states(db) == {"task_a": "pending"}
     assert len(_rows(db, "SELECT 1 FROM sessions WHERE continued_from = 'sess-1'")) == 1
+    assert admissions == []
+
+
+def test_awaits_seat_counts_delivery_only_while_case_is_open(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _tick(o)
+    (message,) = db.pending_for("sess-1", case_id=cid).messages
+    assert message.state == "delivered"
+    assert db.inbox_awaits_seat_respawn("sess-1")
+    db.update_flow_run(cid, status="closed")
+    assert not db.inbox_awaits_seat_respawn("sess-1")
+
+
+def test_escalation_is_durable_and_follows_the_current_dead_seat(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    cid = db.open_case("A", "sess-1", role="manager")
+    _end(db, "sess-1", "closed")
+    for _ in range(2):
+        assert asyncio.run(o._escalate_headless_case(db, cid, "sess-1"))
+    assert _escalations(db, cid) == [{"entity_id": "sess-1"}]
+    assert len(o.notifier.errors) == 1
+    assert asyncio.run(o._do_respawn_manager_for_case(db, cid, 1, "sess-1"))
+    replacement = db.case_manager_session_id(cid)
+    _end(db, replacement, "closed")
+    for _ in range(2):
+        assert asyncio.run(o._escalate_headless_case(db, cid, replacement))
+    assert _escalations(db, cid) == [{"entity_id": "sess-1"}, {"entity_id": replacement}]
+    assert len(o.notifier.errors) == 2
+
+
+def test_approval_clears_an_existing_respawn_retry_pause(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    monkeypatch.setenv("CASE_RESPAWN_REQUIRES_APPROVAL", "1")
+    o.approval_service = None
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    _tick(o)
+    (approval,) = db.list_approvals(status="pending")
+    with db._write() as conn:
+        conn.execute("ALTER TABLE approvals RENAME TO unavailable_approvals")
+    for _ in range(3):
+        _tick(o)
+    assert o._respawn_retries[(cid, "sess-1")].not_before > time.monotonic()
+    with db._write() as conn:
+        conn.execute("ALTER TABLE unavailable_approvals RENAME TO approvals")
+    assert asyncio.run(o.approval_service.resolve(approval["id"], "approved")).ok
+    assert db.case_manager_session_id(cid) != "sess-1"
+    assert (cid, "sess-1") not in o._respawn_retries
+
+
+def test_operator_can_resume_after_replacement_completes_boot_and_dies(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    _tick(o)
+    first = db.case_manager_session_id(cid)
+    _pass(db, o)
+    (boot,) = _rows(db, "SELECT id FROM mesh_tasks WHERE turn_kind = 'respawn'")
+    token = _run(db, boot["id"])
+    db.complete_turn(boot["id"], token, {"success": True, "output": "ready"}, status="completed")
+    asyncio.run(o._reconcile_managed_recovery(db))
+    _end(db, first, "closed")
+    assert db.inbox_rounds_used(cid) == 0
+
+    async def resume_twice():
+        return await asyncio.gather(
+            o.resume_case(cid, mode="fresh_manager"),
+            o.resume_case(cid, mode="fresh_manager"),
+        )
+
+    outcomes = asyncio.run(resume_twice())
+    resumed = [out for out in outcomes if out["ok"]]
+    assert len(resumed) == 1, outcomes
+    sid = resumed[0]["session_id"]
+    assert sid == db.case_manager_session_id(cid) and sid not in ("sess-1", first)
+    assert db.get_session(sid)["status"] == "idle"
+    assert db.get_session(first)["status"] == "closed"
+    assert db.get_session("sess-1")["status"] == "closed"
+    assert len(_rows(db, "SELECT 1 FROM sessions WHERE continued_from = ?", first)) == 1
+    assert db.pending_for(sid, case_id=cid).messages[0].about_task_id == "task_a"
+    _pass(db, o)
+    assert _rows(
+        db, "SELECT status FROM mesh_tasks WHERE turn_kind='respawn' AND session_id=?", sid
+    ) == [{"status": "pending"}]
+
+
+def test_closed_case_during_respawn_closes_the_unused_session(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    record = db.record_respawn_link
+
+    def close_then_record(*args, **kwargs):
+        db.update_flow_run(cid, status="closed")
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(db, "record_respawn_link", close_then_record)
+    _tick(o)
+    _pass(db, o)
+    assert db.case_manager_session_id(cid) == "sess-1"
+    assert _escalations(db, cid) == []
+    assert o.notifier.errors == []
+    assert _rows(db, "SELECT status FROM sessions WHERE session_id != 'sess-1'") == [
+        {"status": "closed"}
+    ]
+    assert _rows(db, "SELECT status FROM mesh_tasks WHERE turn_kind = 'respawn'") == [
+        {"status": "withdrawn"}
+    ]
+
+
+def test_bad_stored_brief_counts_as_a_failed_approval_attempt(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    o.notifier = _Notifier()
+    monkeypatch.setenv("CASE_RESPAWN_REQUIRES_APPROVAL", "1")
+    o.approval_service = None
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+
+    def bad_json(_case):
+        raise ValueError("unreadable stored JSON")
+
+    monkeypatch.setattr(db, "get_case_brief", bad_json)
+    for _ in range(2):
+        _tick(o)
+        assert _escalations(db, cid) == []
+    _tick(o)
+    assert _escalations(db, cid) == [{"entity_id": "sess-1"}]
+    assert len(o.notifier.errors) == 1
+    assert db.pending_for("sess-1", case_id=cid).messages[0].state == "pending"
 
 
 @pytest.mark.parametrize("fault", ["lookup", "request"])

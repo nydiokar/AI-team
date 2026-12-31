@@ -82,6 +82,15 @@ def test_guard_without_a_refusal_must_raise(
     assert _run(tmp_path, _source(_handler("raise")), capsys, RAISES)[0] == 0
 
 
+@pytest.mark.parametrize(("answer", "expected"), [("True", 1), ("False", 0), ("raise", 0)])
+def test_missing_db_guard_has_the_same_refusal_as_a_read_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], answer: str, expected: int
+) -> None:
+    action = answer if answer == "raise" else f"return {answer}"
+    source = _source(f"if self.db is None:\n    {action}\nreturn self.read(case)")
+    assert _run(tmp_path, source, capsys)[0] == expected
+
+
 @pytest.mark.parametrize(
     ("before", "with_item"),
     [

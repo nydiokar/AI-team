@@ -4986,80 +4986,85 @@ class MeshDB:
         lineage writer keeps its lease expiry so the void cleanup waits for it.
         Returns the withdrawn ids and the active slot holder (cancelled by the
         caller through ``request_turn_cancel``). Idempotent."""
-        from .turn_queue import SessionCloseTurns
-
         sid = (session_id or "").strip()
         now = _now()
         try:
             with self._managed_write("close_session_turns") as conn:
-                srow = conn.execute(
-                    "SELECT status FROM sessions WHERE session_id = ?",
-                    (sid,),
-                ).fetchone()
-                if srow is None:
-                    raise TurnNotFoundError("unknown session", session_id=sid)
-                conn.execute(
-                    "UPDATE sessions SET status = 'closed', turn_queue_hold = NULL, "
-                    "updated_at = ? WHERE session_id = ?",
-                    (now, sid),
-                )
-                _revoke_sender_caps(conn, now, sid)  # [A82 Stage 5] close revokes
-                queued = conn.execute(
-                    f"""
-                    SELECT id, revision FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
-                    WHERE session_id = ? AND {_MANAGED_OPEN_PREDICATE} AND status = 'queued'
-                    ORDER BY queue_sequence ASC
-                    """,
-                    (sid,),
-                ).fetchall()
-                withdrawn: list[str] = []
-                for q in queued:
-                    new_rev = int(q["revision"]) + 1
-                    conn.execute(
-                        """
-                        UPDATE mesh_tasks
-                        SET status = 'withdrawn', revision = ?, completed_at = ?, updated_at = ?,
-                        effects_state = 'telemetry',
-                            lineage_lease_until = CASE WHEN lineage_state = 'pending'
-                                                       THEN lineage_lease_until ELSE NULL END,
-                            lineage_state = CASE WHEN lineage_state IN ('pending', 'done')
-                                                 THEN 'void' ELSE lineage_state END,
-                            lineage_token = NULL
-                        WHERE id = ? AND queue_protocol = 1 AND status = 'queued'
-                        """,
-                        (new_rev, now, now, q["id"]),
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO mesh_turn_revisions
-                            (task_id, revision, actor, change_kind, body,
-                             attachments_json, created_at)
-                        VALUES (?, ?, ?, 'withdraw', NULL, NULL, ?)
-                        """,
-                        (q["id"], new_rev, f"session_close:{actor or 'operator'}"[:128], now),
-                    )
-                    # [A82 Stage 4d] a queued job notification leaves its record
-                    _insert_watched_job_withdrawal_audit(conn, str(q["id"]), "session_closed", now)
-                    _assignment.settle_turn(conn, str(q["id"]), "withdrawn", now)
-                    withdrawn.append(str(q["id"]))
-                active = conn.execute(
-                    """
-                    SELECT id FROM mesh_tasks
-                    WHERE session_id = ? AND queue_protocol = 1
-                      AND status IN ('pending', 'claimed', 'running', 'recovery_required')
-                    LIMIT 1
-                    """,
-                    (sid,),
-                ).fetchone()
-                return SessionCloseTurns(
-                    session_id=sid,
-                    withdrawn=withdrawn,
-                    active_task_id=str(active["id"]) if active else None,
-                )
+                return self._close_session_turns(conn, sid, actor, now)
         except TurnQueueError:
             raise
         except Exception as e:
             raise _turn_backing_error("close_session_turns", session_id=sid, err=e)
+
+    def _close_session_turns(
+        self, conn: sqlite3.Connection, sid: str, actor: str, now: str
+    ) -> "SessionCloseTurns":
+        from .turn_queue import SessionCloseTurns
+
+        srow = conn.execute(
+            "SELECT status FROM sessions WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        if srow is None:
+            raise TurnNotFoundError("unknown session", session_id=sid)
+        conn.execute(
+            "UPDATE sessions SET status = 'closed', turn_queue_hold = NULL, "
+            "updated_at = ? WHERE session_id = ?",
+            (now, sid),
+        )
+        _revoke_sender_caps(conn, now, sid)  # [A82 Stage 5] close revokes
+        queued = conn.execute(
+            f"""
+            SELECT id, revision FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open
+            WHERE session_id = ? AND {_MANAGED_OPEN_PREDICATE} AND status = 'queued'
+            ORDER BY queue_sequence ASC
+            """,
+            (sid,),
+        ).fetchall()
+        withdrawn: list[str] = []
+        for q in queued:
+            new_rev = int(q["revision"]) + 1
+            conn.execute(
+                """
+                UPDATE mesh_tasks
+                SET status = 'withdrawn', revision = ?, completed_at = ?, updated_at = ?,
+                effects_state = 'telemetry',
+                    lineage_lease_until = CASE WHEN lineage_state = 'pending'
+                                               THEN lineage_lease_until ELSE NULL END,
+                    lineage_state = CASE WHEN lineage_state IN ('pending', 'done')
+                                         THEN 'void' ELSE lineage_state END,
+                    lineage_token = NULL
+                WHERE id = ? AND queue_protocol = 1 AND status = 'queued'
+                """,
+                (new_rev, now, now, q["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO mesh_turn_revisions
+                    (task_id, revision, actor, change_kind, body,
+                     attachments_json, created_at)
+                VALUES (?, ?, ?, 'withdraw', NULL, NULL, ?)
+                """,
+                (q["id"], new_rev, f"session_close:{actor or 'operator'}"[:128], now),
+            )
+            # [A82 Stage 4d] a queued job notification leaves its record
+            _insert_watched_job_withdrawal_audit(conn, str(q["id"]), "session_closed", now)
+            _assignment.settle_turn(conn, str(q["id"]), "withdrawn", now)
+            withdrawn.append(str(q["id"]))
+        active = conn.execute(
+            """
+            SELECT id FROM mesh_tasks
+            WHERE session_id = ? AND queue_protocol = 1
+              AND status IN ('pending', 'claimed', 'running', 'recovery_required')
+            LIMIT 1
+            """,
+            (sid,),
+        ).fetchone()
+        return SessionCloseTurns(
+            session_id=sid,
+            withdrawn=withdrawn,
+            active_task_id=str(active["id"]) if active else None,
+        )
 
     def list_void_lineage(self, limit: int = 25) -> list[dict[str, Any]]:
         """[A82 Stage 4b] Withdrawn managed rows whose Case lineage still has to
@@ -12546,14 +12551,14 @@ class MeshDB:
         dead_session_id: str | None = None,
         generation: int = 0,
         node_id: str | None = None,
-    ) -> str:
+    ) -> str | None:
         """[Producer 7] The DURABLE new-session link of a Manager respawn, ONE
         convergent transaction (a re-run converges; raises on DB error):
         the Case's ``manager`` session link (unique ⇒ get-or-create), the new
         session's Case affiliation (role manager), ``case.manager_respawned``
         once per (Case, new session), and the respawn token's payload naming
-        the new session. Refuses (typed) for a closed Case or a missing
-        session / token. Returns the new session id."""
+        the new session. Returns the new session id, or None when a concurrent
+        Case closure leaves no seat to fill and the unused session is closed."""
         now = _now()
         sid = (new_session_id or "").strip()
         with self._managed_write("record_respawn_link") as conn:
@@ -12578,7 +12583,16 @@ class MeshDB:
                 (case_id,),
             ).fetchone()
             if case is None or (case["status"] or "") in self._CLOSED_STATUSES:
-                raise OwnershipConflictError("respawn target Case is closed", case_id=case_id)
+                unused = conn.execute(
+                    "SELECT 1 FROM sessions WHERE session_id = ? AND status = 'idle' "
+                    "AND current_case_id IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM flow_links WHERE entity_type = 'session' "
+                    "AND entity_id = ? AND role = 'manager')",
+                    (sid, sid),
+                ).fetchone()
+                if unused is not None:
+                    self._close_session_turns(conn, sid, "respawn_case_closed", now)
+                return None
             manager = conn.execute(
                 "SELECT entity_id FROM flow_links WHERE flow_run_id = ? "
                 "AND entity_type = 'session' AND role = 'manager' "
@@ -12591,12 +12605,21 @@ class MeshDB:
                 )
             if manager["entity_id"] == dead_session_id:
                 old = conn.execute(
-                    "SELECT turn_queue_hold FROM sessions WHERE session_id = ?",
+                    "SELECT turn_queue_hold, status, driver_status FROM sessions WHERE session_id = ?",
                     (dead_session_id,),
                 ).fetchone()
                 if old is not None and old["turn_queue_hold"] == "operator_stop":
                     raise OwnershipConflictError(
                         "dead Manager was stopped during respawn", case_id=case_id
+                    )
+                if (
+                    generation < 0
+                    and old is not None
+                    and old["status"] not in ("closed", "cancelled")
+                    and not (old["status"] == "error" and old["driver_status"] == "lost")
+                ):
+                    raise OwnershipConflictError(
+                        "Manager came back before operator respawn", case_id=case_id
                     )
             conn.execute(
                 "UPDATE sessions SET current_case_id = ?, case_role = 'manager', "
@@ -12655,6 +12678,38 @@ class MeshDB:
                     (json.dumps(payload), now, token_id),
                 )
         return sid
+
+    def record_manager_unavailable(self, case_id: str, session_id: str | None) -> bool:
+        """Record a strand once for a seat that still belongs to an open Case."""
+        with self._managed_write("record_manager_unavailable") as conn:
+            case = conn.execute(
+                "SELECT status FROM flow_runs WHERE flow_run_id = ?", (case_id,)
+            ).fetchone()
+            if case is None or case["status"] in self._CLOSED_STATUSES:
+                return False
+            if _case_latest_manager(conn, case_id) != session_id:
+                return False
+            existing = conn.execute(
+                "SELECT 1 FROM flow_events WHERE flow_run_id = ? "
+                "AND event_type = 'case.manager_unavailable' AND entity_id IS ? LIMIT 1",
+                (case_id, session_id),
+            ).fetchone()
+            if existing is not None:
+                return False
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, "
+                "entity_id, payload_json, created_at) "
+                "VALUES (?, 'case.manager_unavailable', 'system', 'session', ?, ?, ?)",
+                (
+                    case_id,
+                    session_id,
+                    json.dumps(
+                        {"reason": "manager_session_unavailable", "manager_session_id": session_id}
+                    ),
+                    _now(),
+                ),
+            )
+            return True
 
     def turn_held_by_case_rebind(self, task_id: str) -> bool:
         """[A82 Stage 4e review F2] True when the binding gate

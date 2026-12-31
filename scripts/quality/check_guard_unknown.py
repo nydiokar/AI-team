@@ -4,7 +4,8 @@ Each function in ``GUARDS`` decides whether something may happen: an approval, a
 an admission, a claim, a takeover, a reaper's kill. When its database, file or process
 table fails, it has no answer. It then raises, or returns the refusal stated here.
 
-In a designated function, functions nested in it included, every ``except`` body must end
+In a designated function, functions nested in it included, every ``except`` body
+and explicit ``db is None`` branch must end
 in ``raise`` or in ``return`` of that refusal on every path. Falling through, ``continue``,
 another return value, ``contextlib.suppress`` and leaving through ``finally`` are violations.
 
@@ -14,8 +15,10 @@ comment block directly above it::
     # guard-unknown-ok: ProcessLookupError proves that the process is gone
 
 A designated function that is missing, defined twice or reassigned is a coverage error:
-rename it here in the same change. What a guard calls is not followed, so a helper that
-hides a failure must be designated itself.
+rename it here in the same change. The check does not follow calls into helpers or
+decorators, or track context manager instances stored before a ``with`` (including
+stored ``suppress`` objects). It recognizes the literal missing-DB comparison,
+without inferring aliases or other ways to test backing-store availability.
 
 Only source text is read; nothing under test is imported.
 Exit status: 0 clean, 1 violations, 2 coverage error (some guard was not analyzed).
@@ -206,9 +209,9 @@ def ends(body: Sequence[ast.stmt]) -> bool:
     return False
 
 
-def handler_offence(handler: ast.ExceptHandler, refusal: str | None) -> str | None:
+def handler_offence(body: Sequence[ast.stmt], refusal: str | None) -> str | None:
     allowed: str = f"raise or return {refusal}" if refusal else "raise"
-    for node in statements(handler.body):
+    for node in statements(body):
         if isinstance(node, ast.Return):
             value: str = ast.unparse(node.value) if node.value else "None"
             first = node.value.elts[:1] if isinstance(node.value, ast.Tuple) else []
@@ -216,7 +219,18 @@ def handler_offence(handler: ast.ExceptHandler, refusal: str | None) -> str | No
                 return f"a failure returns {value[:60]}; it must {allowed}"
         elif isinstance(node, ast.Break | ast.Continue):
             return f"a failure is skipped; it must {allowed}"
-    return None if ends(handler.body) else f"a failure falls through; it must {allowed}"
+    return None if ends(body) else f"a failure falls through; it must {allowed}"
+
+
+def missing_db_branch(test: ast.expr) -> bool:
+    return (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Is)
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value is None
+        and (dotted(test.left) or "").split(".")[-1] in ("db", "_db")
+    )
 
 
 def stated_reason(line: int, comments: dict[int, tuple[str, bool]]) -> str | None:
@@ -237,7 +251,9 @@ def offences(function: ast.stmt, guard: Guard, aliases: dict[str, str]) -> Itera
         message: str | None = None
         line: int = getattr(node, "lineno", 1)
         if isinstance(node, ast.ExceptHandler):
-            message = handler_offence(node, guard.refusal)
+            message = handler_offence(node.body, guard.refusal)
+        elif isinstance(node, ast.If) and missing_db_branch(node.test):
+            message = handler_offence(node.body, guard.refusal)
         elif isinstance(node, ast.With | ast.AsyncWith):
             for item in node.items:
                 call: ast.expr = item.context_expr

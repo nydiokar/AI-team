@@ -109,6 +109,27 @@ def test_decision_that_was_not_stored_stays_open(db: MeshDB) -> None:
     assert asyncio.run(service.resolve(approval_id, "approved")).ok and fired == [approval_id]
 
 
+def test_approved_callback_receives_the_stored_decision(db: MeshDB) -> None:
+    fired: list[dict] = []
+    service = ApprovalService(db, on_approve=fired.append)
+    approval_id = service.request(action="deploy").reason
+    assert asyncio.run(service.resolve(approval_id, "approved", "operator")).ok
+    (row,) = fired
+    assert (row["status"], row["resolved_by"]) == ("approved", "operator")
+
+
+def test_configured_enrollment_ledger_that_could_not_open_is_unknown(monkeypatch) -> None:
+    from src.control.turn_admission import session_enrollment, session_enrollment_sync
+    from src.orchestrator import _operator_stop_held
+
+    monkeypatch.setattr(db_mod, "_db_open_failed", True)
+    with pytest.raises(BackingStoreError):
+        asyncio.run(session_enrollment(None, "s1"))
+    with pytest.raises(BackingStoreError):
+        session_enrollment_sync(None, "s1")
+    assert _operator_stop_held(None, "s1")
+
+
 def test_closure_gate_refuses_when_approvals_are_unreadable(db: MeshDB) -> None:
     case = db.open_case("ship", "s1", role="manager")
     with _unreadable(db, "approvals"):

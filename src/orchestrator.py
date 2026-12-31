@@ -583,8 +583,10 @@ def _operator_stop_held(db: Any, session_id: Any) -> bool:
     treated as HELD (automation skips this tick, fail closed). ``session_id``
     may be a zero-arg callable, resolved only after the enrollment
     short-circuit (no lookup at all while nothing is enrolled)."""
-    if db is None:
-        return False
+    if db is None:  # guard-unknown-ok: file-only mode has no operator-stop ledger
+        from src.control.db import db_open_failed
+
+        return db_open_failed()
     try:
         if db.any_session_enrolled() is False:
             return False
@@ -3961,6 +3963,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             QUOTA_RESUME_ACTION,
             get_db,
             quota_resume_task_id,
+            respawn_task_id,
         )
 
         out: dict[str, Any] = {
@@ -4076,6 +4079,25 @@ class TaskOrchestrator(ITaskOrchestrator):
             if chosen == "fresh_manager":
                 # [A104] the round about to run = completed wake rounds + 1.
                 generation = int(db.inbox_rounds_used(case_id)) + 1
+                previous = db.get_task(respawn_task_id(case_id, generation))
+                if (
+                    actor == "operator"
+                    and previous is not None
+                    and previous.get("status") == "completed"
+                    and _token_json(previous.get("payload")).get("dead_session_id") != session_id
+                ):
+                    if (
+                        session is not None
+                        and session.status not in (SessionStatus.CLOSED, SessionStatus.CANCELLED)
+                        and not TaskOrchestrator._is_restart_dead_session(session)
+                    ):
+                        db.release_task(resume_id, socket.gethostname())
+                        out["reason"] = "manager_busy"
+                        return out
+                    # The automatic attempt for this wake round is spent. The
+                    # dead seat's link gives explicit retries a stable identity.
+                    (seat,) = db.list_flow_links(case_id, "session", session_id, "manager", limit=1)
+                    generation = -int(seat["id"])
                 spawned = await self._do_respawn_manager_for_case(
                     db,
                     case_id,
@@ -4309,8 +4331,6 @@ class TaskOrchestrator(ITaskOrchestrator):
         and is then repeated ever less often, so that a cause that goes away (a
         carrier back online, a repaired database) needs no operator. The schedule is
         in memory: a restart begins it again, the recorded escalation is not repeated."""
-        from src.control.turn_queue import BackingStoreError
-
         retries: dict[tuple[str, str], _RespawnRetry]
         retries = self.__dict__.setdefault("_respawn_retries", {})
         key = (case_id, dead_session_id)
@@ -4324,7 +4344,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 retries.pop(key, None)
                 return
             refused = True
-        except (BackingStoreError, sqlite3.Error, OSError) as e:  # unknown, not a refusal
+        except Exception as e:  # noqa: BLE001 — unexpected gate failures also count as attempts
             cause = f"{type(e).__name__}: {e}"
         failures = retry.failures + 1
         logger.warning(
@@ -4555,7 +4575,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             if token is not None:
                 status = str(token.get("status") or "")
                 if status == "completed":
-                    return True
+                    return (
+                        _token_json(token.get("payload")).get("dead_session_id") == dead_session_id
+                    )
                 if status == "claimed" and not token.get("producer_turn_id"):
                     return True  # a legacy single-flight claim owns it
             node_id, repo_path, backend = "__local__", os.getcwd(), "claude"
@@ -4617,7 +4639,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             except (TurnQueueError, HarnessAdmissionBlocked) as e:
                 logger.warning("event=managed_respawn_refused case=%s err=%s", case_id, e)
                 return False
-            await asyncio.to_thread(
+            bound = await asyncio.to_thread(
                 lambda: db.record_respawn_link(
                     token_id,
                     case_id=case_id,
@@ -4627,6 +4649,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     node_id=node_id,
                 )
             )
+            if bound is None:  # the Case closed and the unused replacement was closed with it
+                return False
             withdrawn = await asyncio.to_thread(
                 lambda: db.withdraw_rebound_automation(
                     dead_session_id,
@@ -4739,20 +4763,8 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         recorded = False
         try:
-            already = await asyncio.to_thread(
-                db.has_flow_event, case_id, "case.manager_unavailable", entity_id=session_id
-            )
-            if already:
+            if not await asyncio.to_thread(db.record_manager_unavailable, case_id, session_id):
                 return True
-            await asyncio.to_thread(
-                db.append_flow_event,
-                case_id,
-                "case.manager_unavailable",
-                "system",
-                entity_type="session",
-                entity_id=session_id,
-                payload={"reason": "manager_session_unavailable", "manager_session_id": session_id},
-            )
             recorded = True
             self._emit_event(
                 "case_manager_unavailable",

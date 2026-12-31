@@ -307,7 +307,13 @@ async def session_enrollment(db: Any, session_id: str) -> bool:
     Otherwise ONE marker read, offloaded from the event loop; an unreadable
     marker then FAILS CLOSED (typed 503) — an enrolled session must never get
     unmanaged execution because the marker could not be read."""
-    if db is None:
+    if db is None:  # guard-unknown-ok: file-only mode has no enrollment ledger
+        from .db import db_open_failed
+
+        if db_open_failed():
+            raise BackingStoreError(
+                "turn-queue enrollment database unavailable", session_id=session_id
+            )
         return False
     if db.any_session_enrolled() is False:
         return False
@@ -319,7 +325,13 @@ def session_enrollment_sync(db: Any, session_id: str) -> bool:
     callers (session close, operator stop/cancel). Same contract: no DB or no
     enrollment anywhere ⇒ False with NO marker read (legacy byte-identical);
     otherwise one marker read; unreadable ⇒ typed 503 (fail closed)."""
-    if db is None:
+    if db is None:  # guard-unknown-ok: file-only mode has no enrollment ledger
+        from .db import db_open_failed
+
+        if db_open_failed():
+            raise BackingStoreError(
+                "turn-queue enrollment database unavailable", session_id=session_id
+            )
         return False
     if db.any_session_enrolled() is False:
         return False
