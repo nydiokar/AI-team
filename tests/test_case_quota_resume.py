@@ -39,6 +39,7 @@ from src.control.db import (
     MeshDB,
     quota_resume_task_id,
 )
+from src.control.turn_queue import BackingStoreError
 from src.core import SessionStatus
 from src.core.interfaces import Session, TaskResult
 from src.orchestrator import (
@@ -799,6 +800,37 @@ def test_resume_that_could_not_be_stored_says_so(tmp_path, monkeypatch):
     with db._write() as conn:
         conn.execute("DROP TRIGGER outage")
     assert asyncio.run(orch.resume_case(case_id, mode="in_place", actor="operator"))["ok"]
+
+
+def test_quota_pause_still_owns_case_when_approval_cannot_be_read(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
+    case = _case(db, "mgr-1")
+    _pause(orch, db, case, "mgr-1")
+    with db._write() as conn:
+        conn.execute("ALTER TABLE approvals RENAME TO unavailable_approvals")
+    assert asyncio.run(orch._handle_quota_paused_case(db, case)) is True
+    assert db.case_quota_pause(case) is not None
+    assert orch.deliveries == [] and orch.managed_respawns == []
+
+
+def test_resume_releases_claim_when_respawn_storage_fails(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    db = _mk_db(tmp_path, monkeypatch)
+    orch = _Orch(_FakeStore(), snapshots=_restored_snapshot())
+    case = _case(db, "mgr-1")
+    _pause(orch, db, case, "mgr-1")
+
+    async def unavailable(*_args):
+        raise BackingStoreError("replacement storage failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orch, "_do_respawn_manager_for_case", unavailable)
+        out = asyncio.run(orch.resume_case(case, mode="fresh_manager"))
+    assert (out["ok"], out["reason"]) == (False, "db_unavailable")
+    assert db.get_task(quota_resume_task_id(case, "paused-turn"))["status"] == "pending"
+    assert asyncio.run(orch.resume_case(case, mode="fresh_manager"))["ok"]
 
 
 def test_second_resume_of_the_same_pause_loses_the_lease(tmp_path, monkeypatch):

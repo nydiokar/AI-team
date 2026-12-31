@@ -98,6 +98,26 @@ def test_failure_before_the_commit_is_known_to_have_written_nothing(tmp_path, mo
     assert failed.value.code == "backing_store"
 
 
+def test_extended_constraint_at_commit_is_a_known_refusal(tmp_path, monkeypatch) -> None:
+    db, _ = _env(tmp_path, monkeypatch)
+    case = db.open_case("A", "sess-1", role="manager")
+    with db._write() as conn:
+        conn.execute("CREATE TABLE probe_parent (id INTEGER PRIMARY KEY)")
+        conn.execute(
+            "CREATE TABLE probe_child (parent_id INTEGER REFERENCES probe_parent(id) "
+            "DEFERRABLE INITIALLY DEFERRED)"
+        )
+        conn.execute(
+            "CREATE TRIGGER probe_close AFTER UPDATE OF status ON flow_runs "
+            "WHEN NEW.status = 'closed' BEGIN INSERT INTO probe_child VALUES (1); END"
+        )
+    with pytest.raises(BackingStoreError) as refused:
+        db.close_case(case)
+    assert refused.value.code == "backing_store"
+    assert refused.value.__cause__.sqlite_errorname == "SQLITE_CONSTRAINT_FOREIGNKEY"
+    assert db.get_flow_run(case)["status"] != "closed"
+
+
 @pytest.mark.parametrize(
     ("mode", "reason"), [("refused", "session_store_unavailable"), ("lost", "outcome_unknown")]
 )
