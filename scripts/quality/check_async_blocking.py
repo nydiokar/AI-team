@@ -13,8 +13,8 @@ gone (remove it with ``--reduce``). With ``--base`` the baseline may not exceed 
 of that revision.
 
 Limits: a receiver under another name (a parameter such as ``ledger``, a container
-element), an attribute alias kept on an object, and a store-calling function that is not
-in ``WRAPPERS`` are not seen. An object that only happens to be called ``db`` or
+element), an alias bound by tuple unpacking, ``or``, ``for`` or ``with``, an attribute alias
+kept on an object, and a store-calling function that is not in ``WRAPPERS`` are not seen. An object that only happens to be called ``db`` or
 ``store`` is. Synchronous functions run on the loop by callbacks are not analyzed.
 
 Only source text is read; nothing under test is imported.
@@ -101,6 +101,27 @@ def own_nodes(function: ast.AST) -> Iterator[ast.AST]:
         pending.extend(ast.iter_child_nodes(node))
 
 
+def bindings(function: FunctionNode) -> list[tuple[str, ast.expr]]:
+    """``(name, value)`` for each plain, annotated and ``:=`` assignment, in order."""
+    found: list[tuple[int, int, str, ast.expr]] = []
+    for node in own_nodes(function):
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+            targets = [node.target]
+        else:
+            continue
+        if node.value is None:  # an annotation alone binds nothing
+            continue
+        found += [
+            (node.lineno, node.col_offset, t.id, node.value)
+            for t in targets
+            if isinstance(t, ast.Name)
+        ]
+    return [(name, value) for _, _, name, value in sorted(found, key=lambda f: f[:2])]
+
+
 class Names:
     """What the local names of one function, and of those around it, stand for."""
 
@@ -109,6 +130,8 @@ class Names:
         self.calls: set[str] = calls  # names whose call uses the store
 
     def is_receiver(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.IfExp):
+            return self.is_receiver(node.body) or self.is_receiver(node.orelse)
         if isinstance(node, ast.Call):
             return last_name(node.func) in OPENERS
         if isinstance(node, ast.Name):
@@ -134,19 +157,13 @@ class Names:
     def inside(self, function: FunctionNode) -> "Names":
         """These names plus the aliases and store-calling local defs of ``function``."""
         inner = Names(set(self.receivers), set(self.calls))
-        assigns = sorted(
-            (n for n in own_nodes(function) if isinstance(n, ast.Assign)), key=lambda n: n.lineno
-        )
-        for node in assigns:
-            for target in node.targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                if inner.is_receiver(node.value):
-                    inner.receivers.add(target.id)
-                elif isinstance(node.value, ast.Attribute) and (
-                    node.value.attr in WRAPPERS or inner.is_receiver(node.value.value)
-                ):
-                    inner.calls.add(target.id)
+        for target, value in bindings(function):
+            if inner.is_receiver(value):
+                inner.receivers.add(target)
+            elif isinstance(value, ast.Attribute) and (
+                value.attr in WRAPPERS or inner.is_receiver(value.value)
+            ):
+                inner.calls.add(target)
         local: list[ast.FunctionDef] = [
             n for n in ast.walk(function) if isinstance(n, ast.FunctionDef) and n is not function
         ]

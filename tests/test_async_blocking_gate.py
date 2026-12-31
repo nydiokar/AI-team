@@ -99,6 +99,13 @@ def test_offloaded_and_synchronous_calls_are_clean(tmp_path: Path) -> None:
             "    async def inner():\n        db.get_task('a')\n",
             "db.get_task",
         ),
+        ("    x: MeshDB = get_db()\n    x.get_task(1)\n", "x.get_task"),
+        (
+            "    x: MeshDB = get_db()\n\n    async def inner():\n        x.get_task(1)\n",
+            "x.get_task",
+        ),
+        ("    if (x := get_db()):\n        x.get_task(1)\n", "x.get_task"),
+        ("    x = get_db() if core else None\n    x.get_task(1)\n", "x.get_task"),
     ],
     ids=[
         "call",
@@ -110,6 +117,10 @@ def test_offloaded_and_synchronous_calls_are_clean(tmp_path: Path) -> None:
         "argument",
         "local-def",
         "nested-async-def",
+        "annotated-alias",
+        "annotated-alias-of-outer",
+        "walrus",
+        "conditional",
     ],
 )
 def test_call_on_the_loop_is_found(tmp_path: Path, body: str, call: str) -> None:
