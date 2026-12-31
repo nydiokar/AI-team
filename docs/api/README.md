@@ -72,6 +72,9 @@ Whenever the routers or the reason map change, regenerate so the docs stay true:
 uv run --locked --no-sync python scripts/api_docs/generate_api_docs.py
 ```
 
+The required `test` job runs `scripts/quality/check_openapi.py`, which fails when the committed
+`openapi.json` differs from what the application serves. It does not check `ERRORS.md`.
+
 ## Known gap (deliberate)
 
 Request bodies are fully modelled; the shared error contract is attached to

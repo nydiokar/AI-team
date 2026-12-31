@@ -27,7 +27,8 @@ script. Never edit the yaml block with sed/regex and never hand-edit `_DISPATCH_
 4. **Body**: replace the stub (keep the yaml block) with the section shape from
    `docs/harness/packet_template.md` — header lines (Level/Type/Authored/Depends on/Branch),
    "Read this first", Why, TASK, ACCEPTANCE (proof, not vibes), RESERVED DECISIONS, SCOPE OUT,
-   TRAIL, Milestone checklist, Closure. `docs/harness/generators/draft_packet.md` is the drafting
+   TRAIL, Milestone checklist, Closure. A code job handed to a child also fills the template's
+   **Child-task intake** block. `docs/harness/generators/draft_packet.md` is the drafting
    procedure. ACCEPTANCE is the part reviewers hold the worker to — make each item observable.
    **If the job replaces, unifies, migrates or retires anything** (a new path beside an old one, a
    flag cutover, a second store/reader), add ONE ```` ```arch-contract ```` YAML block stating the end
@@ -88,7 +89,7 @@ Only on evidence (see `reviewing-worker-deliveries`) — a closure without proof
    already contained in `origin/main`/a tag; it never touches the primary checkout or a PM2-loaded
    checkout. Anything unique or worth keeping gets an entry with owner/purpose/retention in
    `.ai/repo_lifecycle.yaml` (the `--set … status done` command prints the same hint).
-6. `DS --audit --strict` must exit 0 (or every remaining gap is explained), then commit to `main`.
+6. `DS --audit --strict` must exit 0 (or every remaining gap is explained), then commit on the branch and merge it through a PR.
 
 ## Audit
 
