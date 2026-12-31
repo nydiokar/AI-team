@@ -152,6 +152,10 @@ The current list has 22 such executions:
 - It does not see names computed at runtime, SQL or connections reached through a helper in another
   module, or `sqlite3` started as a program.
 - An owner that is allowed to open a database is not checked for which file it opens.
+- A read-only place is judged from the source of the target: `uri=True`, `mode=ro` in every
+  branch of a conditional written there, and no `mode=rw`. A target built elsewhere, or a
+  `mode=ro` that is only an argument to a call, is not followed, so it can accept a connection
+  that opens writable.
 - Python outside `src`, `scripts`, `config` and the top-level entry points is not covered by
   `controller_db.yaml`. Add a new code directory to its `scope`.
 
