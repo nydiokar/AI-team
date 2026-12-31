@@ -47,6 +47,7 @@ Baseline on 2026-12-01: live health reports build `8f47839`; unauthenticated quo
 Execution and verification evidence belongs here. A58/A63 and A93 remain separate existing gates; reconcile their actual state before any live cutover.
 
 ```arch-contract
+enforce: true  # holds since the work merged; policy_gate.py checks it on every pull request
 scope: [src, config, scripts]
 retired:
   - _quota_prewarm_supervisor_loop

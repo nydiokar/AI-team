@@ -20,8 +20,9 @@ import builtins
 import copy
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 HTTP_VERBS: frozenset[str] = frozenset(
     {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
@@ -123,9 +124,10 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
     }
     bindings = sql_bindings(tree)
     sinks: frozenset[str] = sql_sink_aliases(tree)
-    module_access, module_limits = sql_analysis(tree, bindings, sinks)
+    rebound: frozenset[str] = sql_rebound_names(tree)
+    module_access, module_limits = sql_analysis(tree, bindings, sinks, rebound=rebound)
     facts["module_access"] = module_access
-    facts["sql_limitations"].extend({"function": "<module>", **v} for v in module_limits)
+    facts["sql_limitations"].extend(_listed("<module>", v) for v in module_limits)
     router_vars: set[str] = {
         t.id
         for n in ast.walk(tree)
@@ -159,10 +161,10 @@ def parse_file(source: str, rel: str) -> dict[str, Any]:
                 ],
             }
         )
-        acc, limitations = sql_analysis(node, bindings, sinks)
+        acc, limitations = sql_analysis(node, bindings, sinks, rebound=rebound)
         if acc:
             facts["defs"][-1]["access"] = acc
-        facts["sql_limitations"].extend({"function": qual, **v} for v in limitations)
+        facts["sql_limitations"].extend(_listed(qual, v) for v in limitations)
         if not is_class:
             fp: dict[str, Any] | None = fingerprint(node)
             if fp:
@@ -641,7 +643,7 @@ def compose_routes(files: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # annotate CBM edges with await/spawn facts).
 # ---------------------------------------------------------------------------
 def find_def(tree: ast.Module, line: int) -> ast.AST | None:
-    for node in ast.walk(tree):
+    for node in walk(tree):
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and node.lineno == line
@@ -675,8 +677,49 @@ _SQL_CLAUSES: frozenset[str] = frozenset(
     }
 )
 _SQL_RESERVED: frozenset[str] = _SQL_DML | _SQL_CLAUSES | {"from", "join", "into", "set"}
+# Statements that name no table. ATTACH, VACUUM INTO and DDL are not among them.
+_SQL_CONTROL: frozenset[str] = frozenset(
+    {"begin", "commit", "end", "rollback", "savepoint", "release", "pragma", "analyze", "reindex"}
+)
 _SQL_DYNAMIC: str = "\x00"
-SqlBinding = tuple[str, frozenset[int]]
+_SQL_PRAGMA: re.Pattern[str] = re.compile(r"\s*PRAGMA\s", re.I)
+_PLACEHOLDER: re.Pattern[str] = re.compile(r"[\s(]*\?[\s?,)]*")
+SQL_ATTACH: str = "ATTACH opens another database"
+MAX_SITE_CHARS: int = 160
+
+
+def child_nodes(node: ast.AST) -> tuple[ast.AST, ...]:
+    """``ast.iter_child_nodes``, remembered on the node. Only for trees nobody changes: every
+    rule walks the same tree again, and finding the children is most of that work."""
+    known: tuple[ast.AST, ...] | None = node.__dict__.get("_child_nodes")
+    if known is None:
+        known = tuple(ast.iter_child_nodes(node))
+        node._child_nodes = known  # type: ignore[attr-defined]
+    return known
+
+
+def walk(node: ast.AST) -> list[ast.AST]:
+    """``ast.walk`` over ``child_nodes``, in the same order."""
+    found: list[ast.AST] = [node]
+    for part in found:
+        found.extend(child_nodes(part))
+    return found
+
+
+class SqlBinding(NamedTuple):
+    """Known text of an SQL expression, where it was declared, and its unread parts."""
+
+    text: str
+    lines: frozenset[int] = frozenset()
+    holes: tuple[str, ...] = ()
+
+
+def _definition_time(node: ast.AST) -> list[ast.AST]:
+    """Parts of a nested def that run in the enclosing scope: defaults, decorators, bases."""
+    if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    body: set[int] = {id(part) for part in node.body}
+    return [part for part in child_nodes(node) if id(part) not in body]
 
 
 def _sql_scope_nodes(node: ast.AST) -> Iterable[ast.AST]:
@@ -684,40 +727,77 @@ def _sql_scope_nodes(node: ast.AST) -> Iterable[ast.AST]:
     while stack:
         part: ast.AST = stack.pop()
         yield part
-        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        if isinstance(part, ast.Lambda):
             continue
-        stack.extend(reversed(list(ast.iter_child_nodes(part))))
+        if isinstance(part, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(reversed(_definition_time(part)))
+            continue
+        stack.extend(reversed(child_nodes(part)))
+
+
+def _is_placeholders(expr: ast.AST) -> bool:
+    """``",".join("?" * n)`` and its list and generator forms: any number of ``?``."""
+    if not (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "join"
+        and (_const_str(expr.func.value) or "").strip() == ","
+        and len(expr.args) == 1
+    ):
+        return False
+    items: ast.AST = expr.args[0]
+    if isinstance(items, ast.BinOp) and isinstance(items.op, ast.Mult):
+        items = items.left if not isinstance(items.left, ast.Call) else items.right
+    if isinstance(items, (ast.GeneratorExp, ast.ListComp)):
+        items = items.elt
+    elif isinstance(items, (ast.List, ast.Tuple)) and len(items.elts) == 1:
+        items = items.elts[0]
+    return _PLACEHOLDER.fullmatch(_const_str(items) or "") is not None
+
+
+def _sql_hole(expr: ast.AST) -> SqlBinding:
+    return SqlBinding(_SQL_DYNAMIC, holes=(ast.unparse(expr),))
 
 
 def _sql_text(expr: ast.AST, bindings: dict[str, SqlBinding]) -> SqlBinding:
     literal: str | None = _const_str(expr)
     if literal is not None:
-        return literal, frozenset()
+        return SqlBinding(literal)
+    if _is_placeholders(expr):
+        return SqlBinding("?")
     if isinstance(expr, ast.Name):
-        return bindings.get(expr.id, (_SQL_DYNAMIC, frozenset()))
+        return bindings.get(expr.id) or _sql_hole(expr)
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        return bindings.get(f"{expr.value.id}.{expr.attr}") or _sql_hole(expr)
     if isinstance(expr, ast.JoinedStr):
         values: list[SqlBinding] = [
             _sql_text(part.value if isinstance(part, ast.FormattedValue) else part, bindings)
             if not isinstance(part, ast.FormattedValue)
             or (part.conversion == -1 and part.format_spec is None)
-            else (_SQL_DYNAMIC, frozenset())
+            else _sql_hole(part.value)
             for part in expr.values
         ]
     elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
         values = [_sql_text(expr.left, bindings), _sql_text(expr.right, bindings)]
     else:
-        return _SQL_DYNAMIC, frozenset()
-    return "".join(text for text, _ in values), frozenset().union(*(lines for _, lines in values))
+        return _sql_hole(expr)
+    return SqlBinding(
+        "".join(value.text for value in values),
+        frozenset().union(*(value.lines for value in values)),
+        tuple(hole for value in values for hole in value.holes),
+    )
 
 
-def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
+def _sql_bound_names(
+    node: ast.AST, nodes: list[ast.AST], rebound: frozenset[str]
+) -> dict[str, int]:
     bound: dict[str, int] = {}
 
     def bind(name: str) -> None:
         bound[name] = bound.get(name, 0) + 1
 
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        for arg in ast.iter_child_nodes(node.args):
+        for arg in child_nodes(node.args):
             if isinstance(arg, ast.arg):
                 bind(arg.arg)
     for part in nodes:
@@ -732,26 +812,93 @@ def _sql_bound_names(node: ast.AST, nodes: list[ast.AST]) -> dict[str, int]:
             bind(part.name)
         elif isinstance(part, ast.MatchMapping) and part.rest:
             bind(part.rest)
+    for name in rebound:
+        bind(name)
     return bound
+
+
+def sql_rebound_names(tree: ast.Module) -> frozenset[str]:
+    """Names some function declares ``global`` or ``nonlocal``: their value is not one constant."""
+    return frozenset(
+        name
+        for part in walk(tree)
+        if isinstance(part, (ast.Global, ast.Nonlocal))
+        for name in part.names
+    )
+
+
+def _block_ends(nodes: list[ast.AST]) -> dict[int, int]:
+    """Last line of the innermost statement block that holds each nested statement."""
+    return {
+        id(stmt): block[-1].end_lineno or 0
+        for part in nodes
+        for name in ("body", "orelse", "finalbody")
+        if isinstance(block := getattr(part, name, None), list) and block
+        for stmt in block
+    }
 
 
 def _declare_sql(stmt: ast.AST, bound: dict[str, int], bindings: dict[str, SqlBinding]) -> None:
     if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
         return
     targets: list[ast.expr] = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-    value, lines = _sql_text(stmt.value, bindings)
+    value: SqlBinding = _sql_text(stmt.value, bindings)
     for target in targets:
-        if isinstance(target, ast.Name) and bound.get(target.id) == 1 and value != _SQL_DYNAMIC:
-            bindings[target.id] = value, lines | {stmt.lineno}
+        if (
+            isinstance(target, ast.Name)
+            and bound.get(target.id) == 1
+            and value.text != _SQL_DYNAMIC
+        ):
+            bindings[target.id] = value._replace(lines=value.lines | {stmt.lineno})
 
 
 def sql_bindings(tree: ast.Module) -> dict[str, SqlBinding]:
     """Collect single-assignment, module-level string expressions in declaration order."""
-    bound: dict[str, int] = _sql_bound_names(tree, list(_sql_scope_nodes(tree)))
+    bound: dict[str, int] = _sql_bound_names(
+        tree, list(_sql_scope_nodes(tree)), sql_rebound_names(tree)
+    )
     bindings: dict[str, SqlBinding] = {}
     for stmt in tree.body:
         _declare_sql(stmt, bound, bindings)
     return bindings
+
+
+def class_sql_bindings(
+    tree: ast.Module, module: dict[str, SqlBinding]
+) -> dict[ast.AST, dict[str, SqlBinding]]:
+    """Method -> ``self.NAME`` texts, for constants its class body assigns once.
+
+    A name that any other class body or any attribute assignment in the module sets as well,
+    or that appears as a string (``setattr``), is not one constant.
+    """
+    classes: list[ast.ClassDef] = [n for n in walk(tree) if isinstance(n, ast.ClassDef)]
+    bodies: list[tuple[ast.ClassDef, dict[str, int]]] = [
+        (cls, _sql_bound_names(cls, list(_sql_scope_nodes(cls)), frozenset())) for cls in classes
+    ]
+    seen: Counter[str] = Counter(name for _, bound in bodies for name in bound)
+    for part in walk(tree):
+        if isinstance(part, ast.Attribute) and not isinstance(part.ctx, ast.Load):
+            seen[part.attr] += 1
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+            seen[part.value] += 1
+    out: dict[ast.AST, dict[str, SqlBinding]] = {}
+    for cls, bound in bodies:
+        known: dict[str, SqlBinding] = {k: v for k, v in module.items() if k not in bound}
+        for stmt in cls.body:
+            _declare_sql(stmt, bound, known)
+        constants = {k: v for k, v in known.items() if k in bound and seen[k] == 1}
+        for method in cls.body:
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and constants:
+                first: list[ast.arg] = [*method.args.posonlyargs, *method.args.args][:1]
+                nodes = list(_sql_scope_nodes(method))
+                own = _sql_bound_names(method, nodes, frozenset())
+                if first and own[first[0].arg] == 1 and not _is_static(method):
+                    out[method] = {f"{first[0].arg}.{k}": v for k, v in constants.items()}
+    return out
+
+
+def _is_static(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in method.decorator_list)
 
 
 def _is_sink(expr: ast.AST, aliases: frozenset[str]) -> bool:
@@ -809,7 +956,7 @@ def _sink_names(nodes: Iterable[ast.AST], known: frozenset[str]) -> frozenset[st
 
 def sql_sink_aliases(tree: ast.Module) -> frozenset[str]:
     """Every name anywhere in the module that is bound to an execute method."""
-    return _sink_names(ast.walk(tree), frozenset())
+    return _sink_names(walk(tree), frozenset())
 
 
 def _sql_name(token: str) -> str | None:
@@ -823,8 +970,16 @@ def _sql_name(token: str) -> str | None:
     return lowered if _SQL_IDENTIFIER.fullmatch(token) and lowered not in _SQL_RESERVED else None
 
 
-def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
-    """Recognise SQLite DML table tokens and scoped CTE aliases without running SQL."""
+SqlAccess = tuple[str, str, str, tuple[str, ...]]
+ANY_COLUMN: str = "*"
+
+
+def _sql_tables(text: str) -> tuple[list[SqlAccess], set[str]]:
+    """Recognise SQLite DML table tokens and scoped CTE aliases without running SQL.
+
+    An access is (table, operation, window, written columns). ``*`` stands for every
+    column, or for columns chosen at runtime.
+    """
     tokens: list[str] = [t for t in _SQL_TOKENS.findall(text) if not t.startswith(("--", "/*"))]
     pairs: dict[int, int] = {}
     stack: list[int] = []
@@ -839,7 +994,7 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
     if stack:
         return [], {"unbalanced SQL parentheses"}
 
-    accesses: list[tuple[str, str, str]] = []
+    accesses: list[SqlAccess] = []
     words: list[str] = [t.lower() for t in tokens]
 
     def at(i: int) -> str:
@@ -851,7 +1006,39 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
             yield i
             i = pairs.get(i, i) + 1
 
-    def table(i: int, end: int, op: str, window: str, ctes: set[str]) -> int:
+    def names(lo: int, end: int) -> set[str]:
+        """A comma-separated column list; anything but a plain name may be any column."""
+        return {_sql_name(tokens[i]) or ANY_COLUMN for i in range(lo, end) if tokens[i] != ","}
+
+    def assigned(lo: int, end: int) -> set[str]:
+        """Columns on the left of a SET list. A part read at runtime may add any column."""
+        found: set[str] = set()
+        expect: bool = True
+        for i in top(lo, end):
+            if at(i) in ("where", "from", "returning"):
+                break
+            if any(_SQL_DYNAMIC in token for token in tokens[i : pairs.get(i, i) + 1]):
+                found.add(ANY_COLUMN)
+            elif expect:
+                found |= names(i + 1, pairs[i]) if i in pairs else names(i, i + 1)
+            expect = tokens[i] == ","
+        return found or {ANY_COLUMN}
+
+    def written(lo: int, end: int, op: str) -> tuple[str, ...]:
+        """Columns written by the statement whose table name ends before ``lo``."""
+        if at(lo) == "as":
+            lo += 2
+        found: set[str] = set()
+        if op == "insert":
+            found = names(lo + 1, pairs[lo]) if lo in pairs else {ANY_COLUMN}
+            if any(_SQL_DYNAMIC in token for token in tokens[lo:end]):
+                found.add(ANY_COLUMN)
+        for i in top(lo, end):
+            if at(i) == "set" and (op == "update" or at(i - 1) == "update"):
+                found |= assigned(i + 1, end)
+        return tuple(sorted(found or {ANY_COLUMN}))
+
+    def table(i: int, end: int, op: str, window: str, ctes: set[str], whole: bool = False) -> int:
         if i < end and at(i) == "(":
             if at(i + 1) not in ("select", "with", "values"):
                 reasons.add("unsupported parenthesized SQL relation")
@@ -870,9 +1057,14 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
         if name is None:
             reasons.add("unresolved qualified SQL table expression")
         elif op == "select" and at(i + 1) == "(":
-            reasons.add("SQL table-valued function")
+            if name not in ("json_each", "json_tree"):  # these read their argument only
+                reasons.add("SQL table-valued function")
         elif op != "select" or qualified or name not in ctes:
-            accesses.append((name, op, window))
+            columns: tuple[str, ...] = ()
+            if op != "select":
+                whole = whole or op == "delete"
+                columns = (ANY_COLUMN,) if whole else written(i + 1, end, op)
+            accesses.append((name, op, window, columns))
         return i
 
     def statement(lo: int, end: int, inherited: set[str], depth: int) -> bool:
@@ -914,10 +1106,16 @@ def _sql_tables(text: str) -> tuple[list[tuple[str, str, str]], set[str]]:
                 statement(left, right, ctes, depth + 1)
 
         head: str = at(lo)
+        if head == "attach":
+            reasons.add(SQL_ATTACH)
+            return True
+        if head in _SQL_CONTROL or tokens[lo:end] in (["VACUUM"], ["vacuum"]):
+            return True
         if head in ("insert", "replace"):
             target: int = lo + (3 if at(lo + 1) == "or" else 1)
             if at(target) == "into":
-                table(target + 1, end, "insert", "full", ctes)
+                whole: bool = head == "replace" or at(lo + 2) == "replace"
+                table(target + 1, end, "insert", "full", ctes, whole)
         elif head == "update":
             table(lo + (3 if at(lo + 1) == "or" else 1), end, "update", "full", ctes)
         elif head == "delete" and at(lo + 1) == "from":
@@ -984,7 +1182,7 @@ def _lambda_nodes(expr: ast.AST) -> Iterable[ast.AST]:
         part: ast.AST = stack.pop()
         yield part
         if not isinstance(part, ast.Lambda):
-            stack.extend(reversed(list(ast.iter_child_nodes(part))))
+            stack.extend(reversed(child_nodes(part)))
 
 
 def _with_lambda_bodies(
@@ -1000,7 +1198,7 @@ def _with_lambda_bodies(
         if not isinstance(part, ast.Lambda):
             continue
         params: frozenset[str] = frozenset(
-            arg.arg for arg in ast.iter_child_nodes(part.args) if isinstance(arg, ast.arg)
+            arg.arg for arg in child_nodes(part.args) if isinstance(arg, ast.arg)
         )
         for default in [*part.args.defaults, *part.args.kw_defaults]:
             if default is not None:
@@ -1008,20 +1206,156 @@ def _with_lambda_bodies(
         yield from _with_lambda_bodies(_lambda_nodes(part.body), shadowed | params)
 
 
+def _listed(function: str, limitation: dict[str, Any]) -> dict[str, Any]:
+    """A limitation as the explorer reports it; the site identity serves the contract checker."""
+    return {"function": function, **{k: v for k, v in limitation.items() if k != "sql"}}
+
+
+def sql_wrappers(tree: ast.Module) -> dict[str, tuple[int, str]]:
+    """Functions of this module that execute one of their own parameters as SQL.
+
+    Name to (argument position at the call, parameter name). Their callers hold the SQL.
+    """
+    methods: set[int] = {
+        id(part) for cls in walk(tree) if isinstance(cls, ast.ClassDef) for part in cls.body
+    }
+    found: dict[str, tuple[int, str]] = {}
+    executed: list[tuple[int, str]] = []
+    for call in walk(tree):
+        if isinstance(call, ast.Call) and _is_sink(call.func, frozenset()):
+            sql: ast.AST | None = call.args[0] if call.args else _kw(call, "sql")
+            if isinstance(sql, ast.Name):
+                executed.append((call.lineno, sql.id))
+    for fn in walk(tree) if executed else ():
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params: list[str] = [arg.arg for arg in [*fn.args.posonlyargs, *fn.args.args]]
+        keyword_only: list[str] = [arg.arg for arg in fn.args.kwonlyargs]
+        bound: bool = id(fn) in methods and not any(
+            isinstance(d, ast.Name) and d.id == "staticmethod" for d in fn.decorator_list
+        )
+        for line, name in executed:
+            if fn.lineno <= line <= (fn.end_lineno or 0) and name in params + keyword_only:
+                found[fn.name] = (params.index(name) - bound if name in params else -1, name)
+    return found
+
+
+def _wrapped_sql(call: ast.Call, wrappers: dict[str, tuple[int, str]]) -> ast.AST | None:
+    name: str = getattr(call.func, "id", None) or getattr(call.func, "attr", "")
+    if name not in wrappers:
+        return None
+    position, keyword = wrappers[name]
+    return call.args[position] if 0 <= position < len(call.args) else _kw(call, keyword)
+
+
+def _bounded(text: str) -> str:
+    line: str = _one_line(text)
+    if len(line) <= MAX_SITE_CHARS:
+        return line
+    return f"{line[:MAX_SITE_CHARS]}...#{hashlib.sha256(line.encode()).hexdigest()[:12]}"
+
+
+def _binds(part: ast.AST, names: set[str]) -> bool:
+    """Whether this node gives one of ``names`` its value or adds to it."""
+    targets: list[ast.AST] = []
+    if isinstance(part, ast.Assign):
+        targets = list(part.targets)
+    elif isinstance(
+        part,
+        (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor, ast.comprehension),
+    ):
+        targets = [part.target]
+    elif (
+        isinstance(part, ast.Call)
+        and isinstance(part.func, ast.Attribute)
+        and part.func.attr in ("append", "extend", "insert")
+    ):
+        return isinstance(part.func.value, ast.Name) and part.func.value.id in names
+    return any(isinstance(n, ast.Name) and n.id in names for t in targets for n in walk(t))
+
+
+def _built_by(sql: ast.AST, nodes: list[ast.AST], constants: dict[str, SqlBinding]) -> list[str]:
+    """The code in this function, and the module constants, that the statement text comes from."""
+    names: set[str] = {n.id for n in walk(sql) if isinstance(n, ast.Name)}
+    used: list[ast.AST] = []
+    while True:
+        used = [part for part in nodes if _binds(part, names)]
+        sources = [
+            [p.target, p.iter] if isinstance(p, (ast.For, ast.AsyncFor, ast.comprehension)) else [p]
+            for p in used
+        ]
+        found = {
+            n.id for source in sources for p in source for n in walk(p) if isinstance(n, ast.Name)
+        }
+        if found <= names:
+            break
+        names |= found
+    code: list[str] = [" in ".join(ast.unparse(p) for p in source) for source in sources]
+    return code + [
+        f"{name}: {_one_line(constants[name].text)}" for name in sorted(names) if name in constants
+    ]
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.replace(_SQL_DYNAMIC, "{}").split())
+
+
+def _sql_site(
+    sql: ast.AST,
+    value: SqlBinding,
+    tables: Iterable[SqlAccess],
+    nodes: list[ast.AST],
+    constants: dict[str, SqlBinding],
+    script: bool,
+) -> str:
+    """Stable identity of an unresolved statement: what it is known to touch, and its unread parts.
+
+    When no table is known, or a script may hold further statements, the text that is known
+    and the code that builds the rest are part of the identity.
+    """
+    if not value.holes:
+        text: str = _bounded(value.text)
+        if _one_line(value.text) != value.text:
+            return f"{text} text#{hashlib.sha256(value.text.encode()).hexdigest()[:12]}"
+        return text
+    known: list[str] = sorted({f"{op} {name}" for name, op, *_ in tables})
+    if script:
+        known = []
+    site: str = f"{', '.join(known) or 'unknown table'} <- {'; '.join(dict.fromkeys(value.holes))}"
+    if known:
+        digest: str = hashlib.sha256(value.text.encode()).hexdigest()[:12]
+        return f"{_bounded(site)} text#{digest}"
+    built: list[str] = _built_by(sql, nodes, constants)
+    text: str = _one_line(value.text)
+    if not built and text == "{}":
+        return _bounded(site)
+    digest: str = hashlib.sha256("\n".join([text, *built]).encode()).hexdigest()[:12]
+    return f"{_bounded(site)} built#{digest}"
+
+
 def sql_analysis(
     node: ast.AST,
     module_bindings: dict[str, SqlBinding],
     module_sinks: frozenset[str] = frozenset(),
+    wrappers: dict[str, tuple[int, str]] | None = None,
+    rebound: frozenset[str] = frozenset(),
+    attributes: dict[str, SqlBinding] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Attribute possible table accesses to execute calls, preserving declaration lines."""
     nodes: list[ast.AST] = list(_sql_scope_nodes(node))
-    bound: dict[str, int] = _sql_bound_names(node, nodes)
+    bound: dict[str, int] = _sql_bound_names(node, nodes, rebound)
     bindings: dict[str, SqlBinding] = {
         name: value for name, value in module_bindings.items() if name not in bound
     }
+    constants: dict[str, SqlBinding] = dict(bindings)
+    bindings |= attributes or {}
     accesses: list[dict[str, Any]] = []
     limitations: list[dict[str, Any]] = []
     direct_body: set[ast.AST] = set(getattr(node, "body", []))
+    ends: dict[int, int] = (
+        _block_ends(nodes) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else {}
+    )
+    visible_until: dict[str, int] = {}  # a declaration inside a block ends with that block
     # A name bound here wins over a module-wide alias; free names (closures) inherit it.
     sinks: frozenset[str] = frozenset(n for n in module_sinks if n not in bound)
     sinks |= _sink_names(nodes, sinks)
@@ -1031,6 +1365,10 @@ def sql_analysis(
     for part, shadowed in scoped:
         if part in direct_body:
             _declare_sql(part, bound, bindings)
+        elif id(part) in ends:
+            _declare_sql(part, bound, bindings)
+            for name, _ in _name_assignments(part):
+                visible_until[name] = ends[id(part)]
         local: frozenset[str] = sinks - shadowed
         for _, value in _name_assignments(part):
             if _is_sink(value, local):
@@ -1046,6 +1384,9 @@ def sql_analysis(
             sql: ast.AST | None = part.args[0] if part.args else _kw(part, "sql")
             if sql is not None:
                 executions.append((sql, not isinstance(part.func, ast.Attribute)))
+        wrapped: ast.AST | None = _wrapped_sql(part, wrappers or {})
+        if wrapped is not None:
+            executions.append((wrapped, False))
         for index, argument in enumerate(part.args):
             if _is_sink(argument, local):
                 handled.add(argument)
@@ -1055,19 +1396,32 @@ def sql_analysis(
                     escapes.append(part.lineno)
         # Resolved here, so only declarations walked so far apply within this scope.
         visible: dict[str, SqlBinding] = {
-            name: value for name, value in bindings.items() if name not in shadowed
+            name: value
+            for name, value in bindings.items()
+            if name not in shadowed and part.lineno <= visible_until.get(name, part.lineno)
         }
         for sql, indirect in executions:
-            text, lines = _sql_text(sql, visible)
+            value_text: SqlBinding = _sql_text(sql, visible)
+            text: str = value_text.text
             tables, reasons = ([], set()) if text == _SQL_DYNAMIC else _sql_tables(text)
             if _SQL_DYNAMIC in text:
                 reasons.add("dynamic SQL expression")
+            if _SQL_PRAGMA.match(text) and getattr(part.func, "attr", "") == "execute":
+                reasons = set()  # one PRAGMA, whatever its value; it reads no table
             unresolved: bool = indirect and text == _SQL_DYNAMIC
             flag: dict[str, bool] = {"indirect": True} if unresolved else {}
-            limitations.extend(
-                {"line": part.lineno, "detail": reason, **flag} for reason in sorted(reasons)
+            # An alias may stand for executescript, which runs every statement in its text.
+            script: bool = wrapped is None and (
+                getattr(part.func, "attr", "executescript") == "executescript"
             )
-            for table, op, window in sorted(set(tables)):
+            site: str = (
+                _sql_site(sql, value_text, tables, nodes, constants, script) if reasons else ""
+            )
+            limitations.extend(
+                {"line": part.lineno, "detail": reason, **({} if index else {"sql": site}), **flag}
+                for index, reason in enumerate(sorted(reasons))
+            )
+            for table, op, window, columns in sorted(set(tables)):
                 accesses.append(
                     {
                         "table": table,
@@ -1075,8 +1429,9 @@ def sql_analysis(
                         "op": op,
                         "line": part.lineno,
                         "window": window,
-                        "declaration_lines": sorted(lines),
+                        "declaration_lines": sorted(value_text.lines),
                         "dynamic": bool(reasons),
+                        **({"columns": list(columns)} if columns else {}),
                     }
                 )
     escapes.extend(
@@ -1086,7 +1441,7 @@ def sql_analysis(
     )
     if isinstance(node, ast.Module):
         used: set[str] = {
-            n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+            n.id for n in walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
         }
         escapes.extend(
             stmt.lineno
@@ -1095,7 +1450,12 @@ def sql_analysis(
             if name not in used and _is_sink(value, sinks)
         )
     limitations.extend(
-        {"line": line, "detail": "execute passed on without resolvable SQL", "indirect": True}
+        {
+            "line": line,
+            "detail": "execute passed on without resolvable SQL",
+            "sql": "",
+            "indirect": True,
+        }
         for line in sorted(set(escapes))
     )
     return accesses, limitations

@@ -2,11 +2,11 @@
 job_id: AGENT_130_CODE_QUALITY_PROGRAMME
 created_at: "2026-12-30T10:46:36.286848+00:00"        # CANONICAL — set once at dispatch, never derive again
 status: active              # ready | active | blocked | done | dead
-owner: "manager session 610df6af9c59"
+owner: manager session ae6869cb1bcc
 depends_on: []
 results_ref: DISPATCH_LOG.md#A130             # -> DISPATCH_LOG.md section with the verdict prose
 evidence: []                  # artifact paths that PROVE it ran (checked to exist)
-updated_at: "2026-12-30T10:47:18.046480+00:00"
+updated_at: "2026-12-31T10:24:28.203091+00:00"
 ```
 
 # DISPATCH — 130 · Repair recurring code-quality failures and enforce their controls (#325)

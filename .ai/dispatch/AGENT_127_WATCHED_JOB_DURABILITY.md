@@ -135,6 +135,7 @@ Each slice is its own PR: failing test first, targeted tests only, green CI, mer
 request size, timeout, malformed input, unavailable dependency) and record the result in the PR.
 
 ```arch-contract
+enforce: true  # holds since the work merged; policy_gate.py checks it on every pull request
 scope: [src, scripts, tests]
 retired: [_collect_exit_code]
 ```

@@ -23,6 +23,22 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
+      # The base revision's checker and contracts read this change as data, before any of
+      # its code runs. The change's own copy runs after the install.
+      - name: Check ownership rules as the base revision states them
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SKILL: agents/skills/architecture-pathway-audit
+        run: |
+          git archive "$BASE" "$SKILL" | tar -x -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/$SKILL"
+          judge="uv run --no-cache --no-config --no-project --with pydantic==2.14.4 --with pyyaml==6.0.5 python"
+          if [ -f scripts/policy_gate.py ]; then
+            $judge scripts/policy_gate.py --repo "$GITHUB_WORKSPACE" --rev HEAD --policy-rev "$BASE"
+          else # only until the gate itself is on the base branch
+            $judge scripts/contract_check.py --repo "$GITHUB_WORKSPACE" --rev HEAD --contract contracts/agent_inbox.yaml
+          fi
+
       - name: Install CI profile from the lockfile
         run: |
           uv sync --locked --extra telegram
@@ -54,10 +70,8 @@ jobs:
       - name: Check that guards do not answer when they cannot tell
         run: uv run --locked python scripts/quality/check_guard_unknown.py
 
-      - name: Check controller database ownership
-        run: >-
-          uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py
-          --contract agents/skills/architecture-pathway-audit/contracts/agent_inbox.yaml
+      - name: Check ownership rules as this revision states them
+        run: uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py --rev HEAD
 
       - name: Run tests that need a non-root user
         env:
@@ -90,7 +104,7 @@ jobs:
           CLAUDE_SKIP_PERMISSIONS: "true"
         run: >-
           uv run --locked --extra telegram --group dev --group test pytest
-          .claude/skills/architecture-pathway-audit/tests --tb=short
+          .claude/skills/architecture-pathway-audit/tests tests/test_registration_contracts.py --tb=short
 
   cli:
     runs-on: ubuntu-latest

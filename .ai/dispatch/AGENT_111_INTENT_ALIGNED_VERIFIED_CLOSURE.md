@@ -787,6 +787,7 @@ cancellation path, never evidence of successful closure; P0 must preserve that d
 No empty store rule is evidence that a gate exists.
 
 ```arch-contract
+enforce: true  # holds since the work merged; policy_gate.py checks it on every pull request
 scope: [src, config, scripts, tests, docs/harness/roles]
 retired: [manager_advancement_gate_enabled, MANAGER_ADVANCEMENT_GATE, exhaustion_attestation]
 stores:
