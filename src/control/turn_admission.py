@@ -315,9 +315,13 @@ async def session_enrollment(db: Any, session_id: str) -> bool:
                 "turn-queue enrollment database unavailable", session_id=session_id
             )
         return False
-    if db.any_session_enrolled() is False:
-        return False
-    return await asyncio.to_thread(_read_marker, db, session_id)
+
+    def read() -> bool:
+        if db.any_session_enrolled() is False:
+            return False
+        return _read_marker(db, session_id)
+
+    return await asyncio.to_thread(read)
 
 
 def session_enrollment_sync(db: Any, session_id: str) -> bool:

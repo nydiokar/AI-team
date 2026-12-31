@@ -1608,7 +1608,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.db import cache_heartbeat_active_enabled, get_db
         from src.control.turn_queue import BackingStoreError
 
-        heartbeat_active = cache_heartbeat_active_enabled()
+        heartbeat_active = await asyncio.to_thread(cache_heartbeat_active_enabled)
         try:
             db = get_db()
         except Exception:
@@ -1616,7 +1616,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if db is None:
             return 0
         delivered = 0
-        if db.any_session_enrolled() is not False:
+        if await asyncio.to_thread(db.any_session_enrolled) is not False:
             # Accepted managed rows must finish their continuation / retry /
             # respawn tokens and provider-pause marks even when new Case
             # continuation is disabled (§3.16: a gate never abandons accepted
@@ -2244,7 +2244,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             # and the replaced holder's pending messages follow the seat — the
             # new holder is delivered to in THIS tick.
             if await asyncio.to_thread(db.inbox_follow_case_rebind, case_id):
-                holder = str(db.case_manager_session_id(case_id) or "")
+                holder = str(await asyncio.to_thread(db.case_manager_session_id, case_id) or "")
                 if holder and holder != recipient:
                     return await self._deliver_inbox(
                         db,
@@ -2262,14 +2262,22 @@ class TaskOrchestrator(ITaskOrchestrator):
             return 0
         generation = 1
         if case_id:
-            generation = await asyncio.to_thread(db.inbox_rounds_used, case_id) + 1
-            cap = db.case_round_cap(case_id)
+            generation, cap = await asyncio.to_thread(
+                lambda: (db.inbox_rounds_used(case_id) + 1, db.case_round_cap(case_id))
+            )
             if generation > cap:
                 await self._escalate_round_cap_once(db, case_id, cap, generation)
                 return 0
-        # Strict: a failed read must not discard the messages or replace the Manager.
-        session = self.session_store.get(recipient, strict=True)
-        if session is not None and _operator_stop_held(db, recipient):
+
+        def read_recipient() -> tuple[Any, bool]:
+            # Strict: a failed read must not discard the messages or replace the
+            # Manager. The hold is read AFTER the session, so a stop that lands
+            # between the two reads is still seen.
+            session = self.session_store.get(recipient, strict=True)
+            return session, session is not None and _operator_stop_held(db, recipient)
+
+        session, held = await asyncio.to_thread(read_recipient)
+        if held:
             # Operator-stopped (not dead — a stop leaves the session CANCELLED with
             # an operator hold): no wake, no respawn, no escalation; the messages
             # stay pending and the operator's release resumes delivery.
@@ -2293,7 +2301,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 await asyncio.to_thread(
                     db.inbox_end_unavailable_assignment_checkpoints, recipient, case_id
                 )
-            if case_id and str(db.case_manager_session_id(case_id) or "") == recipient:
+            if case_id and (
+                str(await asyncio.to_thread(db.case_manager_session_id, case_id) or "") == recipient
+            ):
                 # Respawn eligibility (A55) — the Case's bound seat died. The new
                 # session records continued_from + the rebind, so the messages
                 # follow it; not an addressing decision. Asked per Case, and before
@@ -2462,20 +2472,24 @@ class TaskOrchestrator(ITaskOrchestrator):
         """Round cap exhausted — interrupt + escalate ONCE (idempotent on the
         Case's own ``flow.interrupted{round_cap_exhausted}`` fact, read by a
         targeted query, never an oldest-N window)."""
-        already = await asyncio.to_thread(
-            db.has_flow_event,
-            case_id,
-            "flow.interrupted",
-            "round_cap_exhausted",
-        )
-        if already:
+
+        def decide() -> tuple[str, dict[str, Any]] | None:
+            if db.has_flow_event(case_id, "flow.interrupted", "round_cap_exhausted"):
+                return None
+            return "flow.interrupted", {
+                "reason": "round_cap_exhausted",
+                "round_cap": cap,
+                "generation": generation,
+            }
+
+        def escalate() -> str | None:
+            # A capped Case comes back every tick: no write lock once it is recorded.
+            if db.has_flow_event(case_id, "flow.interrupted", "round_cap_exhausted"):
+                return None
+            return db.append_flow_event_if(case_id, decide)
+
+        if not await _run_whole_step(escalate):
             return
-        db.append_flow_event(
-            case_id,
-            "flow.interrupted",
-            "system",
-            payload={"reason": "round_cap_exhausted", "round_cap": cap, "generation": generation},
-        )
         self._emit_event(
             "case_continuation_interrupted",
             None,
@@ -2544,7 +2558,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         Per-item error containment (one bad row never starves the others). No
         read at all while nothing is enrolled. Returns the pauses processed."""
-        if db.any_session_enrolled() is False:
+        if await asyncio.to_thread(db.any_session_enrolled) is False:
             return 0
         try:
             items = await asyncio.to_thread(db.reconcile_recovery_finalizers)
@@ -2577,9 +2591,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                     error_class=str(row.get("error_class") or ""),
                 )
                 setattr(result, "backend", str(row.get("backend") or "claude"))
-                self._record_quota_pause(task, result, strict=True)
-                self._record_transient_pause(task, result, strict=True)
-                await asyncio.to_thread(db.mark_retry_pause_done, tid)
+
+                def record() -> None:
+                    self._record_quota_pause(task, result, strict=True)
+                    self._record_transient_pause(task, result, strict=True)
+                    db.mark_retry_pause_done(tid)
+
+                await _run_whole_step(record)
                 done += 1
             except Exception as e:  # noqa: BLE001 — mark stays pending; next tick
                 logger.warning("event=managed_pause_record_failed task_id=%s err=%s", tid, e)
@@ -2960,12 +2978,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             db = get_db()
             if db is None:
                 return
+            # Read-only early exits (no write lock); re-checked in the transaction.
             if db.case_manager_session_id(case_id) != session_id:
                 return
             if db.case_quota_pause(case_id) is not None:
-                # Already paused (a second turn can fail the same way before the
-                # window reopens) — one open pause per Case, keyed on the FIRST
-                # paused task so the resume lease stays deterministic.
                 return
             quota = self.quota_window_state(str(getattr(result, "backend", "") or "claude"))
             reason = self._short_failure_reason(result)[:256]
@@ -3000,22 +3016,30 @@ class TaskOrchestrator(ITaskOrchestrator):
                 or _reset_at_from_limit_text(reason)
                 or telemetry_reset
             )
-            db.append_flow_event(
-                case_id,
-                "flow.quota_paused",
-                "system",
-                entity_type="task",
-                entity_id=getattr(task, "id", None),
-                payload={
-                    "session_id": session_id,
-                    "paused_task_id": getattr(task, "id", None),
-                    "error_class": str(getattr(result, "error_class", "") or ""),
-                    "provider": quota.get("provider") or "claude",
-                    "reset_at": reset_at,
-                    "quota_evidence": quota.get("evidence"),
-                    "reason": reason,
-                },
-            )
+            payload = {
+                "session_id": session_id,
+                "paused_task_id": getattr(task, "id", None),
+                "error_class": str(getattr(result, "error_class", "") or ""),
+                "provider": quota.get("provider") or "claude",
+                "reset_at": reset_at,
+                "quota_evidence": quota.get("evidence"),
+                "reason": reason,
+            }
+
+            def decide() -> tuple[str, dict[str, Any]] | None:
+                if db.case_manager_session_id(case_id) != session_id:
+                    return None
+                if db.case_quota_pause(case_id) is not None:
+                    # Already paused (a second turn can fail the same way before
+                    # the window reopens) — one open pause per Case, keyed on the
+                    # FIRST paused task so the resume lease stays deterministic.
+                    return None
+                return "flow.quota_paused", payload
+
+            if not db.append_flow_event_if(
+                case_id, decide, entity_type="task", entity_id=getattr(task, "id", None)
+            ):
+                return
             self._emit_event(
                 "case_quota_paused",
                 task,
@@ -3071,38 +3095,60 @@ class TaskOrchestrator(ITaskOrchestrator):
             db = get_db()
             if db is None:
                 return
+            # Read-only early exit (no write lock); re-checked in the transaction.
             if db.case_manager_session_id(case_id) != session_id:
-                # A worker (not this Case's Manager) hitting a 5xx is the worker's
-                # own retry problem, not a reason to pause a Manager Case.
-                return
-            if db.transient_pause(case_id) is not None:
-                # One open pause per Case: a second turn can fail the same way
-                # before the backoff fires — the first pause already owns the retry.
                 return
             now = datetime.now(UTC)
             since_iso = (now - timedelta(seconds=TRANSIENT_PAUSE_WINDOW_SEC)).isoformat()
-            prior = db.recent_transient_pause_count(case_id, since_iso)
-            attempt = prior + 1
             ceiling = len(TRANSIENT_PAUSE_BACKOFF_SEC)
             task_id = getattr(task, "id", None)
             error_class = str(getattr(result, "error_class", "") or "")
-            if attempt > ceiling:
-                # Retry budget spent for this window — the overload is not
-                # transient. Stop auto-retrying, escalate ONCE, and leave the
-                # session AWAITING_INPUT so the operator can still poke it manually.
-                db.append_flow_event(
-                    case_id,
-                    "flow.transient_pause_exhausted",
-                    "system",
-                    entity_type="task",
-                    entity_id=task_id,
-                    payload={
+            prior = attempt = backoff = 0
+            retry_at = ""
+
+            def decide() -> tuple[str, dict[str, Any]] | None:
+                nonlocal prior, attempt, backoff, retry_at
+                if db.case_manager_session_id(case_id) != session_id:
+                    # A worker (not this Case's Manager) hitting a 5xx is the
+                    # worker's own retry problem, not a reason to pause a Manager Case.
+                    return None
+                if db.transient_pause(case_id) is not None:
+                    # One open pause per Case: a second turn can fail the same way
+                    # before the backoff fires — the first pause already owns the retry.
+                    return None
+                prior = db.recent_transient_pause_count(case_id, since_iso)
+                attempt = prior + 1
+                if attempt > ceiling:
+                    # Retry budget spent for this window — the overload is not
+                    # transient. Stop auto-retrying, escalate ONCE, and leave the
+                    # session AWAITING_INPUT so the operator can still poke it manually.
+                    return "flow.transient_pause_exhausted", {
                         "session_id": session_id,
                         "attempts": prior,
                         "error_class": error_class,
                         "reason": self._short_failure_reason(result)[:256],
-                    },
-                )
+                    }
+                backoff = TRANSIENT_PAUSE_BACKOFF_SEC[min(attempt - 1, ceiling - 1)]
+                retry_at = (now + timedelta(seconds=backoff)).isoformat()
+                failed_prompt = str(getattr(task, "description", "") or "")
+                return "flow.transient_paused", {
+                    "session_id": session_id,
+                    "paused_task_id": task_id,
+                    "error_class": error_class,
+                    "attempt": attempt,
+                    "backoff_sec": backoff,
+                    "retry_at": retry_at,
+                    "failed_prompt": failed_prompt[:_TRANSIENT_FAILED_PROMPT_CAP],
+                    "failed_prompt_truncated": len(failed_prompt) > _TRANSIENT_FAILED_PROMPT_CAP,
+                    "reason": self._short_failure_reason(result)[:256],
+                }
+
+            written = db.append_flow_event_if(
+                case_id, decide, entity_type="task", entity_id=task_id
+            )
+            if written is None:
+                return
+            if written == "flow.transient_pause_exhausted":
                 self._emit_event(
                     "case_transient_pause_exhausted",
                     task,
@@ -3115,28 +3161,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                     prior,
                 )
                 return
-            backoff = TRANSIENT_PAUSE_BACKOFF_SEC[min(attempt - 1, ceiling - 1)]
-            retry_at = (now + timedelta(seconds=backoff)).isoformat()
-            failed_prompt = str(getattr(task, "description", "") or "")
-            truncated = len(failed_prompt) > _TRANSIENT_FAILED_PROMPT_CAP
-            db.append_flow_event(
-                case_id,
-                "flow.transient_paused",
-                "system",
-                entity_type="task",
-                entity_id=task_id,
-                payload={
-                    "session_id": session_id,
-                    "paused_task_id": task_id,
-                    "error_class": error_class,
-                    "attempt": attempt,
-                    "backoff_sec": backoff,
-                    "retry_at": retry_at,
-                    "failed_prompt": failed_prompt[:_TRANSIENT_FAILED_PROMPT_CAP],
-                    "failed_prompt_truncated": truncated,
-                    "reason": self._short_failure_reason(result)[:256],
-                },
-            )
             self._emit_event(
                 "case_transient_paused",
                 task,
@@ -3394,33 +3418,41 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
         from src.control.turn_queue import BackingStoreError
 
-        pause = await asyncio.to_thread(db.case_quota_pause, case_id)
-        if pause is None:
-            return False
-        if _operator_stop_held(
-            db,
-            lambda: str(pause.get("session_id") or "") or db.case_manager_session_id(case_id),
-        ):
-            # [A82 Stage 4b rework 2] Operator-stopped Manager: no automatic
-            # resume/respawn; the pause keeps holding the Case.
-            return True
-        paused_task_id = str(pause.get("paused_task_id") or "")
-        if db.any_session_enrolled() is not False:
+        def read_pause() -> tuple[dict[str, Any] | None, bool]:
+            """The open pause, and True when it holds the Case with nothing to decide."""
+            pause = db.case_quota_pause(case_id)
+            if pause is None:
+                return None, False
+            if _operator_stop_held(
+                db,
+                lambda: str(pause.get("session_id") or "") or db.case_manager_session_id(case_id),
+            ):
+                # [A82 Stage 4b rework 2] Operator-stopped Manager: no automatic
+                # resume/respawn; the pause keeps holding the Case.
+                return pause, True
+            if db.any_session_enrolled() is False:
+                return pause, False
             # [A82 Stage 4e] A managed in-place resume R of THIS pause is linked
             # (queued / running): the pause keeps owning the Case until the
             # durable finalizer closes it at R's terminal commit — no re-resume,
             # no re-proposal, no repeated auto notification meanwhile.
             from src.control.db import quota_resume_task_id
 
-            tok = await asyncio.to_thread(
-                db.get_task, quota_resume_task_id(case_id, paused_task_id)
-            )
-            if (
+            paused = str(pause.get("paused_task_id") or "")
+            tok = db.get_task(quota_resume_task_id(case_id, paused))
+            linked = (
                 tok is not None
-                and tok.get("producer_turn_id")
+                and bool(tok.get("producer_turn_id"))
                 and str(tok.get("status") or "") == "claimed"
-            ):
-                return True
+            )
+            return pause, linked
+
+        pause, held = await asyncio.to_thread(read_pause)
+        if pause is None:
+            return False
+        if held:
+            return True
+        paused_task_id = str(pause.get("paused_task_id") or "")
         # Quota state is provider-global — identical for every Case in a given tick.
         # Reuse a per-tick cache so N paused Cases trigger at most ONE snapshot read
         # per provider instead of N (latest_snapshots() is a real DB scan).
@@ -3470,7 +3502,9 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         try:
             self._ensure_approval_service(db)
-            existing = self._find_case_pause_approval(case_id, paused_task_id)
+            existing = await asyncio.to_thread(
+                self._find_case_pause_approval, case_id, paused_task_id
+            )
             if existing is not None:
                 status = str(existing.get("status") or "")
                 if status == "pending":
@@ -3484,29 +3518,47 @@ class TaskOrchestrator(ITaskOrchestrator):
                     return True
                 # rejected/expired — the operator said no to THIS pause. Close it
                 # so the pause does not silently disable the Case forever.
-                db.append_flow_event(
-                    case_id,
-                    "flow.quota_pause_declined",
-                    "operator",
-                    entity_type="task",
-                    entity_id=paused_task_id or None,
-                    payload={"approval_id": existing.get("id"), "status": status},
+                approval_id = existing.get("id")
+
+                def decline() -> tuple[str, dict[str, Any]] | None:
+                    current = db.case_quota_pause(case_id)
+                    if current is None or current.get("event_id") != pause.get("event_id"):
+                        return None  # closed or replaced since it was read
+                    return "flow.quota_pause_declined", {
+                        "approval_id": approval_id,
+                        "status": status,
+                    }
+
+                declined = await _run_whole_step(
+                    lambda: db.append_flow_event_if(
+                        case_id,
+                        decline,
+                        actor="operator",
+                        entity_type="task",
+                        entity_id=paused_task_id or None,
+                    )
                 )
+                if not declined:
+                    return True  # closed or replaced meanwhile: the next tick reads it
                 self._emit_event(
                     "case_quota_resume_declined",
                     None,
-                    {"case_id": case_id, "approval_id": existing.get("id")},
+                    {"case_id": case_id, "approval_id": approval_id},
                 )
                 return False
 
-            estimate = self.estimate_case_resume_cost(pause.get("session_id"))
+            estimate = await asyncio.to_thread(
+                self.estimate_case_resume_cost, pause.get("session_id")
+            )
             mode = await asyncio.to_thread(
                 self._recommended_resume_mode,
                 pause.get("session_id"),
                 paused_at=pause.get("paused_at"),
                 case_id=case_id,
             )
-            ceiling = case_quota_resume_auto_max_usd()
+            auto, ceiling = await asyncio.to_thread(
+                lambda: (case_quota_resume_auto(), case_quota_resume_auto_max_usd())
+            )
             usd = estimate.get("usd")
             under_ceiling = ceiling <= 0 or (
                 mode == "in_place"
@@ -3514,7 +3566,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 and isinstance(usd, (int, float))
                 and usd <= ceiling
             )
-            if case_quota_resume_auto() and under_ceiling:
+            if auto and under_ceiling:
                 await self.resume_case(
                     case_id,
                     mode=mode,
@@ -3525,15 +3577,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # it happens — same two channels, framed as a fait accompli.
                 try:
                     if self.notifier is not None:
+                        brief = await asyncio.to_thread(db.get_case_brief, case_id) or {}
                         await self.notifier.notify_case_resume_proposal(
                             case_id=case_id,
                             mode=mode,
                             estimate_usd=usd,
                             estimate_known=bool(estimate.get("known")),
                             reset_at=pause.get("reset_at"),
-                            objective=str(
-                                (db.get_case_brief(case_id) or {}).get("objective") or ""
-                            ),
+                            objective=str(brief.get("objective") or ""),
                             auto=True,
                             session_id=pause.get("session_id"),
                         )
@@ -3542,7 +3593,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     logger.warning("event=case_resume_notify_failed case=%s err=%s", case_id, e)
                 return True
 
-            brief = db.get_case_brief(case_id) or {}
+            brief = await asyncio.to_thread(db.get_case_brief, case_id) or {}
             result = await asyncio.to_thread(
                 self.approval_service.request,
                 action=CASE_RESUME_APPROVAL_ACTION,
@@ -3663,42 +3714,59 @@ class TaskOrchestrator(ITaskOrchestrator):
             transient_resume_task_id,
         )
 
-        pause = await asyncio.to_thread(db.transient_pause, case_id)
-        if pause is None:
-            return False
-        retry_at = _parse_iso_utc(pause.get("retry_at"))
-        if retry_at is not None and retry_at > datetime.now(UTC):
-            return True  # backoff still running — holding, nothing to decide yet
+        def close_pause(pause: dict[str, Any], outcome: str, session_id: str | None) -> bool:
+            """Close THIS pause; False, and nothing written, if it was closed or
+            replaced meanwhile."""
 
-        paused_task_id = str(pause.get("paused_task_id") or "")
-        session_id = str(pause.get("session_id") or "") or db.case_manager_session_id(case_id)
-        session = self.session_store.get(session_id, strict=True) if session_id else None
-        if session is not None and _operator_stop_held(db, session_id):
-            # [A82 Stage 4b rework 2] Operator-stopped: hold the pause (it keeps
-            # owning the Case); never retry into, or hand off to respawn of, a
-            # session the operator stopped.
-            return True
-        if session is None or session.status in (
-            SessionStatus.CLOSED,
-            SessionStatus.CANCELLED,
-        ):
-            # The session that hit the 529 is gone. Close the pause so it stops
-            # owning the Case, and hand back to the ordinary tick — the dead-manager
-            # branch (crash-respawn) is the right owner of a dead session, not a
-            # blind retry into it.
-            db.append_flow_event(
-                case_id,
-                "flow.transient_resumed",
-                "system",
-                entity_type="session",
-                entity_id=session_id or None,
-                payload={
-                    "paused_task_id": paused_task_id,
+            def decide() -> tuple[str, dict[str, Any]] | None:
+                current = db.transient_pause(case_id)
+                if current is None or current.get("event_id") != pause.get("event_id"):
+                    return None
+                return "flow.transient_resumed", {
+                    "paused_task_id": str(pause.get("paused_task_id") or ""),
                     "attempt": pause.get("attempt"),
-                    "outcome": "session_unavailable",
-                },
+                    "outcome": outcome,
+                }
+
+            written = db.append_flow_event_if(
+                case_id, decide, entity_type="session", entity_id=session_id or None
             )
-            return False
+            return written is not None
+
+        def read_pause() -> tuple[bool | None, dict[str, Any], str, Any]:
+            """``(owns, pause, session id, session)``; ``owns`` None means retry now."""
+            pause = db.transient_pause(case_id)
+            if pause is None:
+                return False, {}, "", None
+            retry_at = _parse_iso_utc(pause.get("retry_at"))
+            if retry_at is not None and retry_at > datetime.now(UTC):
+                return True, pause, "", None  # backoff still running — holding
+            session_id = str(pause.get("session_id") or "") or db.case_manager_session_id(case_id)
+            session = self.session_store.get(session_id, strict=True) if session_id else None
+            # The hold is read AFTER the session: a stop that lands between the two
+            # reads is still seen.
+            if session is not None and _operator_stop_held(db, session_id):
+                # [A82 Stage 4b rework 2] Operator-stopped: hold the pause (it keeps
+                # owning the Case); never retry into, or hand off to respawn of, a
+                # session the operator stopped.
+                return True, pause, session_id, session
+            if session is None or session.status in (
+                SessionStatus.CLOSED,
+                SessionStatus.CANCELLED,
+            ):
+                # The session that hit the 529 is gone. Close the pause so it stops
+                # owning the Case, and hand back to the ordinary tick — the
+                # dead-manager branch (crash-respawn) is the right owner of a dead
+                # session, not a blind retry into it.
+                closed = close_pause(pause, "session_unavailable", session_id)
+                # Not closed: the pause read is stale, hold until the next tick.
+                return not closed, pause, session_id, session
+            return None, pause, session_id, session
+
+        owns, pause, session_id, session = await _run_whole_step(read_pause)
+        if owns is not None:
+            return owns
+        paused_task_id = str(pause.get("paused_task_id") or "")
         # [A82 Stage 4e] ENROLLED: the retry is ONE durable managed turn under
         # the exact A/B/R rule (the queue serializes it — no BUSY gate). No
         # marker read while nothing is enrolled; unreadable ⇒ raises (the Case
@@ -3717,24 +3785,34 @@ class TaskOrchestrator(ITaskOrchestrator):
         # later retry never collides with this one's completed row.
         attempt = int(pause.get("attempt") or 1)
         retry_id = transient_resume_task_id(case_id, paused_task_id, attempt)
-        db.enqueue_task(
-            retry_id,
-            session_id=None,
-            machine_id=CONTINUATION_MACHINE_SENTINEL,
-            backend=(getattr(session, "backend", None) or "claude"),
-            action=TRANSIENT_RESUME_ACTION,
-            payload={
-                "case_id": case_id,
-                "paused_task_id": paused_task_id,
-                "attempt": attempt,
-                "session_id": session_id,
-            },
-        )
-        if not db.claim_task(retry_id, socket.gethostname()):
+        host = socket.gethostname()
+
+        def release() -> None:
+            db.release_task(retry_id, host)
+
+        def lease() -> bool:
+            db.enqueue_task(
+                retry_id,
+                session_id=None,
+                machine_id=CONTINUATION_MACHINE_SENTINEL,
+                backend=(getattr(session, "backend", None) or "claude"),
+                action=TRANSIENT_RESUME_ACTION,
+                payload={
+                    "case_id": case_id,
+                    "paused_task_id": paused_task_id,
+                    "attempt": attempt,
+                    "session_id": session_id,
+                },
+            )
+            return db.claim_task(retry_id, host)
+
+        if not await _run_whole_step(lease):
             return True  # a concurrent tick owns this retry — done for this Case
 
         try:
-            description = self._render_transient_retry_turn(db, case_id, pause)
+            description = await asyncio.to_thread(
+                self._render_transient_retry_turn, db, case_id, pause
+            )
             await self.submit_instruction(
                 description=description,
                 session_id=session_id,
@@ -3743,17 +3821,14 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         except Exception as e:
             logger.warning("event=transient_resume_deliver_failed case=%s err=%s", case_id, e)
-            db.release_task(retry_id, socket.gethostname())
-            return True
-        db.append_flow_event(
-            case_id,
-            "flow.transient_resumed",
-            "system",
-            entity_type="session",
-            entity_id=session_id,
-            payload={"paused_task_id": paused_task_id, "attempt": attempt, "outcome": "retried"},
-        )
-        db.complete_task(retry_id, result={"attempt": attempt, "session_id": session_id})
+            await _run_whole_step(release)
+            raise
+
+        def record() -> None:
+            close_pause(pause, "retried", session_id)
+            db.complete_task(retry_id, result={"attempt": attempt, "session_id": session_id})
+
+        await _run_whole_step(record)
         self._emit_event(
             "case_transient_resumed",
             None,
@@ -4492,73 +4567,77 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.db import case_respawn_requires_approval
         from src.control.turn_queue import BackingStoreError
 
-        if not case_respawn_requires_approval():
+        if not await asyncio.to_thread(case_respawn_requires_approval):
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
         action = CASE_RESPAWN_APPROVAL_ACTION
         self._ensure_approval_service(db)
-        existing = self._find_case_generation_approval(action, case_id, generation)
-        if existing is not None:
-            status = str(existing.get("status") or "")
-            if status == "approved":
-                # Safety net: approved but the on_approve callback never
-                # fired/completed (e.g. a crash between commit and dispatch).
-                return await self._do_respawn_manager_for_case(
-                    db,
-                    case_id,
-                    generation,
-                    dead_session_id,
-                )
-            # 'pending' → already asked, don't spam. 'rejected' → operator
-            # declined, stand down for this generation (no re-ask, no
-            # escalation — the case just stays open until manual action).
-            # 'expired' leaves the seat stranded; report it without re-asking.
-            return status != "expired"
 
-        error_class = ""
-        if dead_session_id:
-            last = db.list_tasks(session_id=dead_session_id, limit=1)
-            if last:
-                error_class = str(last[0].get("error_class") or "")
-        cause = "crash"
-        if error_class in ("rate_limit", "usage_limit"):
-            if self._quota_still_exhausted_for_claude():
-                # Confirmed still down — wait for a future tick, don't nag
-                # with an approval the operator can't usefully act on yet.
-                return True
-            cause = "quota_restored"
+        def gate() -> tuple[bool | None, str]:
+            """``(answer, cause)``: answer None means respawn now; a cause means an
+            approval was just requested."""
+            existing = self._find_case_generation_approval(action, case_id, generation)
+            if existing is not None:
+                status = str(existing.get("status") or "")
+                if status == "approved":
+                    # Safety net: approved but the on_approve callback never
+                    # fired/completed (e.g. a crash between commit and dispatch).
+                    return None, ""
+                # 'pending' → already asked, don't spam. 'rejected' → operator
+                # declined, stand down for this generation (no re-ask, no
+                # escalation — the case just stays open until manual action).
+                # 'expired' leaves the seat stranded; report it without re-asking.
+                return status != "expired", ""
 
-        brief = db.get_case_brief(case_id) or {}
-        result = await asyncio.to_thread(
-            self.approval_service.request,
-            action=action,
-            risk="medium",
-            reversible=True,
-            requested_by="system",
-            case_id=case_id,
-            session_id=dead_session_id,
-            expires_at=_case_approval_expiry(),
-            payload={
-                "estimate": self.estimate_case_resume_cost(dead_session_id),
-                "mode": "fresh_manager",
-                "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
-                "case_id": case_id,
-                "generation": generation,
-                "dead_session_id": dead_session_id,
-                "cause": cause,
-                "error_class": error_class,
-                "objective_excerpt": str(brief.get("objective") or "")[:400],
-            },
-        )
-        if not getattr(result, "ok", False):
-            raise BackingStoreError(
-                f"approval_request_failed:{getattr(result, 'reason', '')}", case_id=case_id
+            error_class = ""
+            if dead_session_id:
+                last = db.list_tasks(session_id=dead_session_id, limit=1)
+                if last:
+                    error_class = str(last[0].get("error_class") or "")
+            cause = "crash"
+            if error_class in ("rate_limit", "usage_limit"):
+                if self._quota_still_exhausted_for_claude():
+                    # Confirmed still down — wait for a future tick, don't nag
+                    # with an approval the operator can't usefully act on yet.
+                    return True, ""
+                cause = "quota_restored"
+
+            brief = db.get_case_brief(case_id) or {}
+            result = self.approval_service.request(
+                action=action,
+                risk="medium",
+                reversible=True,
+                requested_by="system",
+                case_id=case_id,
+                session_id=dead_session_id,
+                expires_at=_case_approval_expiry(),
+                payload={
+                    "estimate": self.estimate_case_resume_cost(dead_session_id),
+                    "mode": "fresh_manager",
+                    "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
+                    "case_id": case_id,
+                    "generation": generation,
+                    "dead_session_id": dead_session_id,
+                    "cause": cause,
+                    "error_class": error_class,
+                    "objective_excerpt": str(brief.get("objective") or "")[:400],
+                },
             )
-        self._emit_event(
-            "case_respawn_approval_requested",
-            None,
-            {"case_id": case_id, "generation": generation, "cause": cause},
-        )
-        return True
+            if not getattr(result, "ok", False):
+                raise BackingStoreError(
+                    f"approval_request_failed:{getattr(result, 'reason', '')}", case_id=case_id
+                )
+            return True, cause
+
+        answer, cause = await _run_whole_step(gate)
+        if answer is None:
+            return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
+        if cause:
+            self._emit_event(
+                "case_respawn_approval_requested",
+                None,
+                {"case_id": case_id, "generation": generation, "cause": cause},
+            )
+        return answer
 
     async def _do_respawn_manager_for_case(
         self,
@@ -4663,7 +4742,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         from src.control.turn_queue import BackingStoreError, TurnQueueError
         from src.core.interfaces import SessionOrigin
 
-        if _operator_stop_held(db, dead_session_id):
+        if await asyncio.to_thread(_operator_stop_held, db, dead_session_id):
             logger.info(
                 "event=managed_respawn_skipped_held case=%s session=%s", case_id, dead_session_id
             )
@@ -12785,7 +12864,7 @@ Generated from user description: {description}
                     if db is not None and (
                         signaled
                         or passes % MANAGED_EFFECTS_IDLE_SWEEP_EVERY == 0
-                        or db.any_session_enrolled() is not False
+                        or await asyncio.to_thread(db.any_session_enrolled) is not False
                     ):
                         if await self._drain_managed_turn_effects_once(db):
                             notify_turn_queue_changed()
@@ -12971,6 +13050,9 @@ Generated from user description: {description}
         never re-sent (a cancelled send leaves the fence, which a later pass
         closes once abandoned)."""
         task_id = str(row["id"])
+        sid = str(row.get("session_id") or "")
+        # Read before the fence: no await may separate the fence from the send.
+        session = await asyncio.to_thread(self.session_store.get, sid) if sid else None
         fence = f"{time.time():.3f}:{uuid.uuid4().hex[:12]}"
         if not await asyncio.to_thread(
             db.transition_turn_effects,
@@ -12980,8 +13062,6 @@ Generated from user description: {description}
             new_fence=fence,
         ):
             return "raced", attempts, False
-        sid = str(row.get("session_id") or "")
-        session = self.session_store.get(sid) if sid else None
         try:
             await asyncio.wait_for(
                 self.notifier.notify_task_outcome(

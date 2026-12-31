@@ -11163,6 +11163,45 @@ class MeshDB:
                 _agent_inbox.ack_about_task(conn, entity_id, _now(), reason="reviewed")
             return int(cur.lastrowid)
 
+    def append_flow_event_if(
+        self,
+        flow_run_id: str,
+        decide: Callable[[], tuple[str, dict[str, Any]] | None],
+        *,
+        actor: str = "system",
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+    ) -> str | None:
+        """Check, then append one Case event, in one write transaction.
+
+        ``decide`` returns ``(event_type, payload)``, or None to write nothing. Its
+        reads see the state the event is appended to: no other writer can change
+        the Case in between. It must only read — a write inside it deadlocks on the
+        write lock. Returns the appended event type, or None."""
+        with self._write() as conn:
+            decision = decide()
+            if decision is None:
+                return None
+            event_type, payload = decision
+            conn.execute(
+                """
+                INSERT INTO flow_events (
+                    flow_run_id, event_type, actor, entity_type, entity_id,
+                    payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    flow_run_id,
+                    event_type,
+                    actor,
+                    entity_type,
+                    entity_id,
+                    json.dumps(payload),
+                    _now(),
+                ),
+            )
+            return event_type
+
     def has_flow_event(
         self,
         flow_run_id: str,
