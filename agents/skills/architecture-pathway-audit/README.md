@@ -1,15 +1,16 @@
 # Architecture Pathway Audit
 
 Inspect execution paths and check whether an architectural cutover has reached its
-declared end state. Two tools serve different purposes:
+declared end state. Three tools serve different purposes:
 
 | Tool | Purpose | Output |
 |---|---|---|
-| `scripts/contract_check.py` | Retired symbols, layer boundaries, SQL store ownership at a git revision | File/line violations and exit status |
+| `scripts/contract_check.py` | Retired symbols, layer boundaries, database connection, table and column ownership at a git revision | File/line violations and exit status |
+| `scripts/policy_gate.py` | Every binding contract at once, judged by this revision's rules or the base revision's | The same, plus every change to the rules |
 | `scripts/pathway_explorer.py` | FastAPI routes, calls, shared SQL tables and competing implementations | Browser explorer, HTML snapshot and JSON report |
 
 The explorer produces structural facts and candidates. Confirm defects by reading
-the implicated implementations, callers, configuration and consumers. Neither tool
+the implicated implementations, callers, configuration and consumers. No tool here
 proves runtime correctness or deployment state.
 
 ## Requirements
@@ -77,6 +78,52 @@ In AI-Team, `scripts/dispatch/dispatch_state.py --set <job> status done` runs th
 checker against `HEAD` when the packet contains an `arch-contract` block. This is
 an opt-in check of declared assertions. Frozen examples in `benchmark/history/`
 preserve historical intent and need not match a maintained packet's later waivers.
+
+## Rules every pull request must meet
+
+The `test` CI job runs the gate twice. First the base revision's copy of the scripts and
+contracts reads the change as data, before any of its code is installed or run. Then the
+change's own copy runs.
+
+```bash
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py --policy-rev origin/main
+```
+
+Binding contracts are `contracts/*.yaml` and the `arch-contract` block of every dispatch packet
+that is `status: done` or says `enforce: true`. `contracts/controller_db.yaml` holds the rules for
+the controller database:
+
+| Key | Rule |
+|---|---|
+| `connections` | Who may open a database. Built-in drivers and the listed constructors count, also through aliases. |
+| `stores` | Who may read or write a table. `'*'` covers every table without its own entry. |
+| `fields` | Who may write a column. |
+| `callers` | Who may name a function that writes for others. |
+| `dynamic_sql` | The reviewed list of SQL statements the checker cannot read. |
+
+### Change a rule
+
+1. **Tightening** a rule may travel with the code that makes it true.
+2. **Loosening** one (a new owner, waiver, exclusion or dynamic SQL entry, or a removed rule) goes
+   in its own pull request first. It passes with a `POLICY CHANGE` warning that lists every line,
+   and the reviewer decides on those lines. The code that needs it follows in the next one.
+   Loosening a rule and changing governed code together fails.
+3. **SQL the checker cannot read** fails with its file and function. Prefer writing the statement
+   so it can be read: a constant, or `?` placeholders. Otherwise update the list and submit it as a
+   loosening:
+
+```bash
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml --write-sql-baseline
+```
+
+### What the gate cannot do
+
+- A pull request runs its own `ci.yml`, so it can remove the step. Edits to workflows, the scripts
+  here and `scripts/quality/` are reported, not blocked. Only repository settings can block them.
+- It does not see names computed at runtime, SQL or connections reached through a helper in another
+  module, or `sqlite3` started as a program.
+- An owner that is allowed to open a database is not checked for which file it opens.
 
 ## Explore execution paths
 
