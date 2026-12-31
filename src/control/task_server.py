@@ -1859,7 +1859,7 @@ def _commit_managed_result(
         from src.services.result_text import is_salvaged_reply
 
         salvaged = not effective_success and is_salvaged_reply(
-            output, envelope.raw_stdout, envelope.raw_stderr, envelope.error_detail
+            output, envelope.raw_stdout, error_class, errors
         )
         result_dict, enrichment, driver_state = _managed_result_projection(
             envelope,

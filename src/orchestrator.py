@@ -533,9 +533,9 @@ def _is_salvaged_backend_finalization_error(result: TaskResult) -> bool:
     """
     if result.success:
         return False
-    from src.services.result_text import is_salvaged_reply
+    from src.services.result_text import has_salvaged_progress
 
-    return is_salvaged_reply(
+    return has_salvaged_progress(
         result.output,
         result.raw_stdout,
         result.raw_stderr,

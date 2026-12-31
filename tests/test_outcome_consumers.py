@@ -11,7 +11,10 @@ from typing import Any
 import pytest
 
 from src.backends.claude_driver import _build_salvaged_reply
+from src.control import task_server
 from src.core import observability
+from tests import test_agent_inbox_delivery as inbox
+from tests.inbox_seed import seed_finished_child
 from tests.test_turn_queue_a84_effects import (  # noqa: F401
     AUTH,
     SID,
@@ -23,7 +26,8 @@ from tests.test_turn_queue_a84_effects import (  # noqa: F401
 )
 
 REPLY = "I fixed it and committed abc123."
-WRAP_UP = '{"type":"result","subtype":"error_during_execution","is_error":true}'
+PARTIAL = '{"type":"result","subtype":"error_during_execution","is_error":true}'
+WRAP_UP = PARTIAL[:-1] + ',"stop_reason":"end_turn"}'
 SALVAGED: dict[str, Any] = {
     "success": False,
     "output": _build_salvaged_reply("backend_error", REPLY),
@@ -131,8 +135,8 @@ def _run(env: _Env, result: dict[str, Any], *, cancel: bool = False) -> str:
         (
             {**SALVAGED, "raw_stdout": "", "error_detail": WRAP_UP},
             False,
-            "completed",
-            "awaiting_input",
+            "failed",
+            None,
         ),
         # Stopped by the operator: progress before the stop does not make it a success.
         (SALVAGED, True, "cancelled", None),
@@ -167,6 +171,77 @@ def test_salvaged_reply_is_whole_and_keeps_its_error(env: _Env, live: list[dict[
     stored = json.loads(env.row(tid)["result"])
     assert stored["errors"] == SALVAGED["errors"]
     assert env.row(tid)["error"] is None
+    assert env.row(tid)["error_class"] is None
+
+
+def test_partial_rate_limit_keeps_failure_and_pause(env: _Env) -> None:
+    case = env.gw.open_case("objective", SID, role="manager")
+    tid = env.create("hello", "op-1")
+    env.schedule()
+    token = env.claim_start(tid)
+    response = env.carrier.post(
+        f"/tasks/{tid}/result-managed",
+        headers=WAUTH,
+        json={
+            "node_id": "worker-a",
+            "claim_token": token,
+            "success": False,
+            "output": _build_salvaged_reply("rate_limit", "Let me look at the failing test first."),
+            "errors": ["API Error: Rate limit exceeded, too many requests"],
+            "error_class": "rate_limit",
+            "raw_stdout": PARTIAL,
+        },
+    )
+    assert response.status_code == 200, response.text
+    row = env.row(tid)
+    assert (row["status"], row["error_class"], row["retry_pause_state"]) == (
+        "failed",
+        "rate_limit",
+        "pending",
+    )
+    assert row["flow_run_id"] == case
+
+
+def test_partial_wake_result_redelivers_the_report(tmp_path, monkeypatch) -> None:
+    db, orchestrator = inbox._env(tmp_path, monkeypatch)
+    case = db.open_case("objective", "sess-1", role="manager")
+    seed_finished_child(db, case, "task_a", requester="sess-1")
+    inbox._tick(orchestrator)
+    inbox._pass(db, orchestrator)
+    (wake,) = inbox._wakes(db)
+    token = inbox._run(db, wake["id"])
+    result = task_server.ManagedResultPayload(
+        node_id="worker-a",
+        claim_token=token,
+        success=False,
+        output=_build_salvaged_reply("backend_error", "Let me read the worker's diff first."),
+        errors=["tool process crashed"],
+        raw_stdout=PARTIAL,
+        error_class="backend_error",
+    )
+    task_server._commit_managed_result(
+        db,
+        wake["id"],
+        token,
+        success=False,
+        output=result.output,
+        errors=result.errors,
+        backend_session_id=None,
+        error_class=result.error_class,
+        envelope=result,
+    )
+    (message,) = db.pending_for("sess-1").messages
+    assert message.about_task_id == "task_a"
+    assert message.state == "pending"
+    assert message.ready_at is not None
+    row = db.get_task(wake["id"])
+    assert (row["status"], row["error_class"]) == ("failed", "backend_error")
+    assert db.inbox_rounds_used(case) == 0
+    with db._write() as conn:
+        conn.execute("UPDATE agent_inbox SET next_attempt_at = NULL")
+    inbox._tick(orchestrator)
+    inbox._pass(db, orchestrator)
+    assert [turn["status"] for turn in inbox._wakes(db)] == ["failed", "pending"]
 
 
 @pytest.mark.parametrize(
@@ -176,8 +251,32 @@ def test_salvaged_reply_is_whole_and_keeps_its_error(env: _Env, live: list[dict[
         {"output": _build_salvaged_reply("backend_error", "")},
         {"output": _build_salvaged_reply("context_overflow", REPLY)},
         {"output": REPLY},
+        {"raw_stdout": PARTIAL},
+        *(
+            {"error_class": e}
+            for e in (
+                "rate_limit",
+                "usage_limit",
+                "upstream_error",
+                "auth",
+                "context_overflow",
+                "cancelled",
+            )
+        ),
     ],
-    ids=["no-wrap-up-error", "no-reply", "overflow", "no-banner"],
+    ids=[
+        "no-wrap-up-error",
+        "no-reply",
+        "overflow",
+        "no-banner",
+        "no-stop-reason",
+        "rate-limit",
+        "usage-limit",
+        "upstream",
+        "sign-in",
+        "context-overflow",
+        "cancelled",
+    ],
 )
 def test_near_misses_stay_failed(env: _Env, change: dict[str, Any]) -> None:
     assert env.row(_run(env, {**SALVAGED, **change}))["status"] == "failed"

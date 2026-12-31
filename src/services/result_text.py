@@ -457,10 +457,8 @@ def format_file_change_lines(result, limit: int = 20) -> list[str]:
     return lines
 
 
-def is_salvaged_reply(output: str | None, *transcripts: str | None) -> bool:
-    """The backend failed its terminal wrap-up after the agent had answered: ``output`` is
-    the salvage banner with the agent's reply behind it, and a transcript shows the SDK's
-    ``error_during_execution``. Quota, sign-in, overflow and cancel have other banners."""
+def has_salvaged_progress(output: str | None, *transcripts: str | None) -> bool:
+    """Recognize inspectable progress for the legacy session's reusability check."""
     from src.backends.claude_driver import SALVAGE_ERROR_BANNER
 
     text = (output or "").strip()
@@ -468,3 +466,29 @@ def is_salvaged_reply(output: str | None, *transcripts: str | None) -> bool:
         return False
     raw = "\n".join(part or "" for part in transcripts).lower()
     return re.search(r'"subtype": ?"error_during_execution"', raw) is not None
+
+
+def is_salvaged_reply(
+    output: str | None, raw_stdout: str, error_class: str | None, errors: list[str]
+) -> bool:
+    """Require the carrier's terminal SDK record to show a completed answer."""
+    from src.backends.claude_driver import SALVAGE_ERROR_BANNER, classify_error_text
+
+    text = (output or "").strip()
+    if error_class != "backend_error" or not text.startswith(SALVAGE_ERROR_BANNER):
+        return False
+    if text == SALVAGE_ERROR_BANNER:
+        return False
+    try:
+        terminal = json.loads(raw_stdout.rstrip().rsplit("\n", 1)[-1])
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(terminal, dict)
+        and terminal.get("type") == "result"
+        and terminal.get("subtype") == "error_during_execution"
+        and terminal.get("is_error") is True
+        and terminal.get("stop_reason") == "end_turn"
+        and terminal.get("api_error_status") is None
+        and classify_error_text("; ".join(errors)) == "backend_error"
+    )
