@@ -335,3 +335,16 @@ def test_admission_cut_off_before_its_answer_is_repeatable(tmp_path, monkeypatch
     _lease_runs_out(db)
     turn = _submit(o, operation_id="op-1")
     assert [r["id"] for r in _rows(db, "SELECT id FROM mesh_tasks")] == [turn]
+
+
+@pytest.mark.parametrize("field", ["claimed_by", "claimed_at"])
+def test_lost_claim_response_is_not_read_back_from_another_claim(
+    tmp_path, monkeypatch, field
+) -> None:
+    """Only this attempt's own claim, same owner and same instant, counts as success."""
+    db, _ = _env(tmp_path, monkeypatch)
+    db.enqueue_task("inspect", None, "worker-a", "claude", "inspect", {})
+    real = db.get_task
+    monkeypatch.setattr(db, "get_task", lambda task_id: {**real(task_id), field: "another"})
+    with CommitFault(db, "lost"), pytest.raises(OutcomeUnknownError):
+        db.claim_task("inspect", "worker-a")
