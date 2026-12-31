@@ -136,6 +136,42 @@ def test_answered_approval_is_found_behind_many_newer_ones(db: MeshDB) -> None:
     assert found is not None and found["id"] == wanted
 
 
+def test_failed_action_does_not_undo_or_hide_the_decision(db: MeshDB) -> None:
+    def action(_row: dict) -> None:
+        raise RuntimeError("the node is gone")
+
+    service = ApprovalService(db, on_approve=action)
+    approval_id = service.request(action="deploy").reason
+    result = asyncio.run(service.resolve(approval_id, "approved"))
+    assert (result.ok, result.detail) == (True, "action_failed")
+    assert service.get(approval_id)["status"] == "approved"
+
+
+def test_approval_routes_do_not_answer_for_an_absent_store(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: "test-control-token")
+    orch = SimpleNamespace(approval_service=ApprovalService(db), session_service=None)
+    client = TestClient(
+        control_api.build_control_api(orch),
+        headers={"Authorization": "Bearer test-control-token"},
+    )
+    with _refused(db, "INSERT", "approvals"):
+        refused = client.post("/api/approvals", json={"action": "deploy"})
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["reason"] == "approval_store_unavailable"
+    approval_id = client.post("/api/approvals", json={"action": "deploy"}).json()["approval"]["id"]
+    url = f"/api/approvals/{approval_id}/resolve"
+    assert client.post(url, json={"decision": "approved"}).status_code == 200
+    again = client.post(url, json={"decision": "rejected"})
+    assert again.status_code == 409
+    assert again.json()["detail"] == {
+        "ok": False,
+        "reason": "already_resolved",
+        "detail": "approved",
+    }
+
+
 # Admission and ownership --------------------------------------------------- #
 def test_task_queue_failures_are_not_answers(db: MeshDB) -> None:
     with _refused(db, "INSERT", "mesh_tasks"), pytest.raises(BackingStoreError):
@@ -146,6 +182,17 @@ def test_task_queue_failures_are_not_answers(db: MeshDB) -> None:
         db.claim_task("t1", "node-a")
     assert db.claim_task("t1", "node-a") is True
     assert db.claim_task("t1", "node-b") is False
+
+
+def test_stale_absence_of_enrolled_sessions_is_not_kept(db: MeshDB) -> None:
+    """Another process may have enrolled one since the last good read."""
+    assert db.refresh_enrollment_presence() is False
+    with _unreadable(db, "sessions"):
+        assert db.refresh_enrollment_presence() is None
+    _session(db)
+    db.enroll_session("s1")
+    with _unreadable(db, "sessions"):
+        assert db.refresh_enrollment_presence() is True
 
 
 def test_inspection_that_was_not_queued_is_refused(db: MeshDB) -> None:
@@ -251,6 +298,34 @@ def test_unreadable_quota_state_skips_the_paid_heartbeat() -> None:
     state = orch.quota_window_state("claude")
     assert (state["exhausted"], state["evidence"]) == (False, "unreadable")
     assert orch._cache_heartbeat_quota_available() is False
+
+
+def test_heartbeat_with_an_unreadable_due_time_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = Session(
+        session_id="s1",
+        backend="claude",
+        repo_path="/repo",
+        status=SessionStatus.AWAITING_INPUT,
+        created_at=NOW,
+        updated_at=NOW,
+        driver_type="sdk",
+        driver_status="live",
+        backend_session_id="native",
+    )
+    row = {"id": "hb", "next_due_at": "soon"}
+    store = SimpleNamespace(
+        refresh_cache_heartbeat_from_recent_evidence=lambda _sid: None,
+        get_cache_heartbeat=lambda _hid: row,
+        heartbeat_eligible=lambda _sid: True,
+    )
+    orch = TaskOrchestrator()
+    orch.session_store = SimpleNamespace(get=lambda _sid, strict: session)
+    orch.quota_coordinator = None
+    monkeypatch.setattr(orch, "_cache_heartbeat_blocked_by_case_pause", lambda *_a: False)
+    ok, reason, _ = orch._cache_heartbeat_session_eligible(
+        store, {"id": "hb", "session_id": "s1"}, managed=True
+    )
+    assert (ok, reason) == (False, "due_time_unreadable")
 
 
 def test_refused_close_of_an_idle_worker_is_not_counted(

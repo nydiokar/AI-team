@@ -455,3 +455,16 @@ def format_file_change_lines(result, limit: int = 20) -> list[str]:
     if len(files) > limit:
         lines.append(f"  _...and {len(files) - limit} more_")
     return lines
+
+
+def is_salvaged_reply(output: str | None, *transcripts: str | None) -> bool:
+    """The backend failed its terminal wrap-up after the agent had answered: ``output`` is
+    the salvage banner with the agent's reply behind it, and a transcript shows the SDK's
+    ``error_during_execution``. Quota, sign-in, overflow and cancel have other banners."""
+    from src.backends.claude_driver import SALVAGE_ERROR_BANNER
+
+    text = (output or "").strip()
+    if not text.startswith(SALVAGE_ERROR_BANNER) or text == SALVAGE_ERROR_BANNER:
+        return False
+    raw = "\n".join(part or "" for part in transcripts).lower()
+    return re.search(r'"subtype": ?"error_during_execution"', raw) is not None

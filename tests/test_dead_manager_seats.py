@@ -11,6 +11,7 @@ import pytest
 
 from src import orchestrator as orch_mod
 from src.control.turn_queue import BackingStoreError
+from src.core.interfaces import SessionStatus
 from tests.inbox_seed import seed_finished_child
 from tests.test_agent_inbox_delivery import (  # noqa: F401
     _drive_managers,
@@ -324,3 +325,50 @@ def test_retry_schedule_is_bounded(tmp_path, monkeypatch):
     for n in range(5):
         asyncio.run(o._respawn_dead_seat(db, db.open_case(f"C{n}", f"s{n}"), 1, f"s{n}"))
     assert [sid for _case, sid in o._respawn_retries] == ["s3", "s4"]
+
+
+def test_stale_session_file_does_not_replace_a_living_manager(tmp_path, monkeypatch):
+    """The JSON file still says "closed"; the database, which knows better, is unreadable."""
+    db, o = _env(tmp_path, monkeypatch)
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    stale = o.session_store.get("sess-1")
+    stale.status = SessionStatus.CLOSED
+    attempts = _count_attempts(monkeypatch, o)
+    with monkeypatch.context() as patch:
+        patch.setattr("src.control.db.get_db", lambda: None)
+        o.session_store.save(stale)  # as written while the database was away
+        assert o.session_store.get("sess-1").status == SessionStatus.CLOSED
+    with db._write() as conn:
+        conn.execute("ALTER TABLE sessions RENAME TO sessions_gone")
+    with pytest.raises((BackingStoreError, sqlite3.Error)):
+        asyncio.run(o._deliver_inbox(db, "sess-1", cid))
+    with db._write() as conn:
+        conn.execute("ALTER TABLE sessions_gone RENAME TO sessions")
+    assert attempts == []
+    assert _msg_states(db) == {"task_a": "pending"}
+    assert db.case_manager_session_id(cid) == "sess-1"
+
+
+def test_failed_escalation_notice_does_not_repeat_the_escalation(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    cid = db.open_case("A", "sess-1", role="manager")
+    seed_finished_child(db, cid, "task_a", requester="sess-1")
+    _end(db, "sess-1", "closed")
+    tried: list[str] = []
+
+    class _Down(_Notifier):
+        async def notify_error(self, text: str, *_a: object, **_k: object) -> None:
+            tried.append(text)
+            raise RuntimeError("telegram is down")
+
+    async def refused(*_a, **_k):
+        return False
+
+    o.notifier = _Down()
+    monkeypatch.setattr(o, "_respawn_manager_managed", refused)
+    for _ in range(3):
+        _next_attempt_due(o)
+        _tick(o)
+    assert _escalations(db, cid) == [{"entity_id": "sess-1"}] and len(tried) == 1
+    assert _msg_states(db) == {"task_a": "pending"}

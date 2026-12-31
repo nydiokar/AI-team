@@ -1854,7 +1854,13 @@ def _commit_managed_result(
     }
     enrichment: dict[str, Any] | None = None
     driver_state: dict[str, Any] | None = None
+    salvaged = False
     if envelope is not None:
+        from src.services.result_text import is_salvaged_reply
+
+        salvaged = not effective_success and is_salvaged_reply(
+            output, envelope.raw_stdout, envelope.raw_stderr, envelope.error_detail
+        )
         result_dict, enrichment, driver_state = _managed_result_projection(
             envelope,
             result_dict,
@@ -1885,6 +1891,7 @@ def _commit_managed_result(
             error_class=(error_class or downgraded or None) if not effective_success else None,
             enrichment=enrichment,
             driver_state=driver_state,
+            salvaged=salvaged,
         )
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))

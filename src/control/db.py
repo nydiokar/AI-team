@@ -6668,6 +6668,7 @@ class MeshDB:
         error_class: str | None = None,
         enrichment: dict[str, Any] | None = None,
         driver_state: dict[str, Any] | None = None,
+        salvaged: bool = False,
     ) -> "CompletionResult":
         """ATOMIC managed completion (design §6, A82 §15 decision 2).
 
@@ -6691,7 +6692,11 @@ class MeshDB:
         carrier's driver state onto the session row (``driver_state``), the
         session ``task_events`` row (legacy result-route parity) and the
         post-commit effects outbox mark (``effects_state='pending'``) that the
-        gateway consumer drains exactly once."""
+        gateway consumer drains exactly once.
+
+        ``salvaged``: this ``failed`` result carries the agent's whole reply, only the
+        backend's wrap-up failed. The turn is then ``completed``, for every reader of the
+        row alike, unless the operator had cancelled it. ``result`` keeps the errors."""
         from .turn_queue import TERMINAL_STATUSES, CompletionResult
 
         if status not in TERMINAL_STATUSES:
@@ -6745,6 +6750,9 @@ class MeshDB:
                 # before the interrupt landed stays `completed`.
                 if status == "failed" and _cancel_requested_for(row, claim_token):
                     status = "cancelled"
+                elif status == "failed" and salvaged:
+                    status, error, error_class = "completed", None, None
+                    result = {**result, "success": True}
                 # [A82 Stage 4e] A Case turn that FAILED on a quota / transient
                 # provider class is marked for the durable pause recorder in
                 # THIS txn (the gateway records the Case pause from the mark).

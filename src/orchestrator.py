@@ -532,22 +532,14 @@ def _is_salvaged_backend_finalization_error(result: TaskResult) -> bool:
     """
     if result.success:
         return False
-    output = (result.output or "").strip()
-    if not output:
-        return False
-    raw = (
-        f"{result.raw_stdout or ''}\n{result.raw_stderr or ''}\n"
-        f"{getattr(result, 'error_detail', '') or ''}"
-    ).lower()
-    if not (
-        '"subtype": "error_during_execution"' in raw or '"subtype":"error_during_execution"' in raw
-    ):
-        return False
-    from src.backends.claude_driver import SALVAGE_ERROR_BANNER
+    from src.services.result_text import is_salvaged_reply
 
-    if not output.startswith(SALVAGE_ERROR_BANNER):
-        return False
-    return len(output) > len(SALVAGE_ERROR_BANNER)
+    return is_salvaged_reply(
+        result.output,
+        result.raw_stdout,
+        result.raw_stderr,
+        getattr(result, "error_detail", ""),
+    )
 
 
 def _reclassify_salvaged_turn_success(result: TaskResult) -> TaskResult:
