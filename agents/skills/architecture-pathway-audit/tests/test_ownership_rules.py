@@ -134,12 +134,20 @@ def test_owner_covers_one_function_not_its_file(repo: Path) -> None:
     "target",
     [
         "p",
+        "f'file:{p}?mode=ro&mode=rw'",
         "f'file:{p}?mode=ro' if p else f'file:{p}?mode=rwc'",
         "f'file:{p}?mode=ro' if p else p",
         "p or 'file:x?mode=ro'",
         "p + ('?mode=ro' if p else '')",
     ],
-    ids=["unseen", "writable-branch", "unseen-branch", "unseen-first-choice", "nested"],
+    ids=[
+        "unseen",
+        "both-modes",
+        "writable-branch",
+        "unseen-branch",
+        "unseen-first-choice",
+        "nested",
+    ],
 )
 def test_read_only_must_be_visible_in_the_source(repo: Path, target: str) -> None:
     source = f"import sqlite3\ndef f(p): return sqlite3.connect({target}, uri=True)"
