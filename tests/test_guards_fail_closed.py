@@ -1,0 +1,281 @@
+"""GUARD-UNKNOWN: a guard whose backing resource fails says so, or refuses.
+
+It never answers with the value that means clear, empty, granted or done. Real
+file-backed databases; a renamed table stands in for an unreadable one, a trigger for one
+that refuses writes. The static half is scripts/quality/check_guard_unknown.py."""
+
+import asyncio
+import errno
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from config import config
+from src.control import control_api, task_server
+from src.control import db as db_mod
+from src.control.db import MeshDB
+from src.control.node_inspector import InspectError, NodeInspector
+from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
+from src.control.turn_queue import BackingStoreError
+from src.core import process_utils
+from src.core.interfaces import Session, SessionStatus
+from src.orchestrator import TaskOrchestrator
+from src.services.approval_service import ApprovalService
+
+NOW = datetime.now(UTC).isoformat()
+
+
+@pytest.fixture
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MeshDB:
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    monkeypatch.setattr(db_mod, "get_db", lambda: db)
+    return db
+
+
+@contextmanager
+def _unreadable(db: MeshDB, table: str) -> Iterator[None]:
+    with db._write() as conn:
+        conn.execute(f"ALTER TABLE {table} RENAME TO {table}_gone")
+    try:
+        yield
+    finally:
+        with db._write() as conn:
+            conn.execute(f"ALTER TABLE {table}_gone RENAME TO {table}")
+
+
+@contextmanager
+def _refused(db: MeshDB, event: str, table: str) -> Iterator[None]:
+    with db._write() as conn:
+        conn.execute(
+            f"CREATE TRIGGER outage BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    try:
+        yield
+    finally:
+        with db._write() as conn:
+            conn.execute("DROP TRIGGER outage")
+
+
+def _session(db: MeshDB, sid: str = "s1", **fields: object) -> None:
+    values = {
+        "backend": "claude",
+        "repo_path": "/repo",
+        "status": SessionStatus.IDLE,
+        "created_at": NOW,
+        "updated_at": NOW,
+        "machine_id": "node-a",
+    }
+    db.upsert_session(Session(session_id=sid, **{**values, **fields}))
+
+
+# Approval ------------------------------------------------------------------ #
+def test_approval_that_was_not_stored_is_not_acknowledged(db: MeshDB) -> None:
+    service = ApprovalService(db)
+    with _refused(db, "INSERT", "approvals"):
+        result = service.request(action="deploy")
+    assert (result.ok, result.reason) == (False, "approval_store_unavailable")
+    assert service.list() == []
+
+
+def test_approval_and_its_case_link_are_stored_together(db: MeshDB) -> None:
+    """The closure gate finds the approval only through the link."""
+    case = db.open_case("ship", "s1", role="manager")
+    service = ApprovalService(db)
+    with _refused(db, "INSERT", "flow_links"):
+        result = service.request(action="deploy", case_id=case)
+    assert not result.ok and service.list() == []
+    result = service.request(action="deploy", case_id=case)
+    assert result.ok and db._case_has_unresolved_approval(case)
+
+
+def test_decision_that_was_not_stored_stays_open(db: MeshDB) -> None:
+    fired: list[str] = []
+    service = ApprovalService(db, on_approve=lambda row: fired.append(row["id"]))
+    approval_id = service.request(action="deploy").reason
+    with _refused(db, "UPDATE", "approvals"):
+        result = asyncio.run(service.resolve(approval_id, "approved"))
+    assert (result.ok, result.reason) == (False, "approval_store_unavailable")
+    assert fired == [] and service.get(approval_id)["status"] == "pending"
+    with _unreadable(db, "approvals"):
+        result = asyncio.run(service.resolve(approval_id, "approved"))
+    assert (result.ok, result.reason) == (False, "approval_store_unavailable")
+    assert asyncio.run(service.resolve(approval_id, "approved")).ok and fired == [approval_id]
+
+
+def test_closure_gate_refuses_when_approvals_are_unreadable(db: MeshDB) -> None:
+    case = db.open_case("ship", "s1", role="manager")
+    with _unreadable(db, "approvals"):
+        with pytest.raises((BackingStoreError, sqlite3.Error)):
+            db._case_has_unresolved_approval(case)
+        with pytest.raises(BackingStoreError):
+            db.close_case(case)
+    assert db.get_flow_run(case)["status"] not in db._CLOSED_STATUSES
+
+
+def test_answered_approval_is_found_behind_many_newer_ones(db: MeshDB) -> None:
+    """The lookup read a page of 200, so an old answer was asked for again."""
+    case = db.open_case("ship", "s1", role="manager")
+    service = ApprovalService(db)
+    payload = {"case_id": case, "generation": 1}
+    wanted = service.request(action="act", payload=payload, case_id=case).reason
+    with db._write() as conn:
+        conn.executemany(
+            "INSERT INTO approvals (id, action, status, payload, created_at) "
+            "VALUES (?, 'other', 'pending', '{}', '2999-01-01T00:00:00+00:00')",
+            [(f"n{i}",) for i in range(250)],
+        )
+    found = TaskOrchestrator._find_case_generation_approval(
+        SimpleNamespace(approval_service=service), "act", case, 1
+    )
+    assert found is not None and found["id"] == wanted
+
+
+# Admission and ownership --------------------------------------------------- #
+def test_task_queue_failures_are_not_answers(db: MeshDB) -> None:
+    with _refused(db, "INSERT", "mesh_tasks"), pytest.raises(BackingStoreError):
+        db.enqueue_task("t1", None, "node-a", "claude", "inspect", {})
+    db.enqueue_task("t1", None, "node-a", "claude", "inspect", {})
+    db.enqueue_task("t1", None, "node-a", "claude", "inspect", {})  # known id: no error
+    with _refused(db, "UPDATE", "mesh_tasks"), pytest.raises(BackingStoreError):
+        db.claim_task("t1", "node-a")
+    assert db.claim_task("t1", "node-a") is True
+    assert db.claim_task("t1", "node-b") is False
+
+
+def test_inspection_that_was_not_queued_is_refused(db: MeshDB) -> None:
+    inspector = NodeInspector()
+    session = SimpleNamespace(session_id="", backend="claude")
+    with _refused(db, "INSERT", "mesh_tasks"), pytest.raises(InspectError, match="not queued"):
+        asyncio.run(inspector._run_remote(session, "node-a", "git_status", "/repo", {}))
+
+
+def test_unreadable_case_membership_is_not_a_standalone_turn(db: MeshDB) -> None:
+    case = db.open_case("ship", "s1", role="manager")
+    assert db.find_open_case_for_session("s1") == case
+    with _unreadable(db, "flow_links"), pytest.raises(BackingStoreError):
+        db.find_open_case_for_session("s1")
+
+
+def test_unwritten_proactive_turn_is_not_accepted(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _session(db)
+    told: list[object] = []
+    monkeypatch.setattr(task_server, "get_db", lambda: db)
+    monkeypatch.setattr(task_server, "_worker_token", lambda: "test-worker-token")
+    monkeypatch.setattr(task_server, "_PROACTIVE_HOOK", lambda *a, **k: told.append(a))
+    client = TestClient(task_server.app, headers={"Authorization": "Bearer test-worker-token"})
+    body = {"node_id": "node-a", "session_id": "s1", "output": "done"}
+    with _refused(db, "INSERT", "mesh_tasks"):
+        response = client.post("/sessions/s1/proactive-turn", json=body)
+    assert (response.status_code, response.json()["detail"]) == (503, "proactive_turn_not_stored")
+    assert len(told) == 1  # the user still hears of it
+    assert client.post("/sessions/s1/proactive-turn", json=body).json()["status"] == "accepted"
+
+
+# Liveness and reapers ------------------------------------------------------ #
+def _node(incarnation: str) -> NodeInfo:
+    return NodeInfo(
+        node_id="node-a",
+        tailscale_ip="100.64.0.1",
+        api_port=9000,
+        capabilities=NodeCapabilities(),
+        incarnation_id=incarnation,
+    )
+
+
+def test_restarted_worker_is_not_recorded_before_its_sessions_are_marked_lost(
+    db: MeshDB,
+) -> None:
+    """The next registration looks unchanged, so nothing would mark them any more."""
+    _session(db)
+    registry = NodeRegistry()
+    registry.register(_node("before"))
+    with db._write() as conn:
+        conn.execute("UPDATE sessions SET driver_type = 'sdk', driver_status = 'live'")
+    with _refused(db, "UPDATE", "sessions"), pytest.raises(BackingStoreError):
+        registry.register(_node("after"))
+    assert db.get_node("node-a")["incarnation_id"] == "before"
+    registry.register(_node("after"))
+    assert db.get_session("s1")["driver_status"] == "lost"
+
+
+def test_task_of_an_offline_node_is_reported_failed_only_when_it_is(db: MeshDB) -> None:
+    db.enqueue_task("t1", None, "node-a", "claude", "inspect", {})
+    assert db.claim_task("t1", "node-a")
+    registry = NodeRegistry()
+    with _refused(db, "UPDATE", "mesh_tasks"):
+        assert registry._fail_offline_tasks("node-a") == []
+    assert registry._fail_offline_tasks("node-a") == ["t1"]
+
+
+@pytest.mark.parametrize(
+    ("error", "alive"),
+    [(ProcessLookupError(), False), (PermissionError(), True), (OSError(), True)],
+)
+def test_only_a_missing_process_is_gone(
+    monkeypatch: pytest.MonkeyPatch, error: OSError, alive: bool
+) -> None:
+    def kill(_pid: int, _signal: int) -> None:
+        raise error
+
+    monkeypatch.setattr(process_utils, "psutil", None)
+    monkeypatch.setattr(process_utils.os, "kill", kill)
+    assert process_utils.pid_exists(4242) is alive
+
+
+def test_process_table_that_cannot_be_read_does_not_free_a_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unreadable(_pid: int) -> bool:
+        raise OSError("procfs")
+
+    monkeypatch.setattr(process_utils, "psutil", SimpleNamespace(pid_exists=unreadable))
+    assert process_utils.pid_exists(4242) is True
+
+
+def test_unreadable_quota_state_skips_the_paid_heartbeat() -> None:
+    def unreadable() -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    orch = TaskOrchestrator()
+    orch.quota_coordinator = SimpleNamespace(store=SimpleNamespace(latest_snapshots=lambda: []))
+    assert orch._cache_heartbeat_quota_available() is True
+    orch.quota_coordinator.store.latest_snapshots = unreadable
+    state = orch.quota_window_state("claude")
+    assert (state["exhausted"], state["evidence"]) == (False, "unreadable")
+    assert orch._cache_heartbeat_quota_available() is False
+
+
+def test_refused_close_of_an_idle_worker_is_not_counted(
+    db: MeshDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = db.create_flow_run("t", "in_progress")
+    with db._write() as conn:
+        conn.execute("UPDATE flow_runs SET status = 'closed'")
+    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    _session(db, case_role="worker", current_case_id=case, created_at=old, updated_at=old)
+    monkeypatch.setattr(config.mesh, "warm_worker_idle_ttl_sec", 3600)
+    orch = TaskOrchestrator()
+    with _refused(db, "UPDATE", "sessions"):
+        assert asyncio.run(orch._reap_idle_warm_workers_once()) == 0
+    assert db.get_session("s1")["current_case_id"] == case
+    assert asyncio.run(orch._reap_idle_warm_workers_once()) == 1
+
+
+# Access -------------------------------------------------------------------- #
+def test_address_that_cannot_be_probed_gets_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_descriptor(*_a: object, **_k: object) -> None:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(control_api.socket, "socket", no_descriptor)
+        assert control_api._is_local_address("203.0.113.77")
+    # Not remembered: the next request probes again.
+    assert not control_api._is_local_address("203.0.113.77")

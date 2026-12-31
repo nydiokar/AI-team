@@ -49,6 +49,7 @@ from src.orchestrator import (
     _session_status_after_result,
     is_quota_pause_result,
 )
+from src.services.approval_service import ApprovalService
 from tests.inbox_seed import seed_finished_child
 
 # --------------------------------------------------------------------------- #
@@ -1764,23 +1765,27 @@ def test_latest_context_replaces_historical_write_and_uses_its_model(tmp_path, m
 
 
 @pytest.mark.parametrize("invalid", ["{", "null", "[]", "123", '"legacy"'])
-def test_case_approval_lookup_skips_non_object_payloads(invalid: str) -> None:
+def test_case_approval_lookup_skips_non_object_payloads(tmp_path, invalid: str) -> None:
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case = _case(db, "mgr-1")
+    service = ApprovalService(db)
+    orch = SimpleNamespace(approval_service=service)
     for action, payload, lookup, lookup_key in (
         (
             "recover_manager",
-            {"case_id": "case", "generation": 2},
+            {"case_id": case, "generation": 2},
             TaskOrchestrator._find_case_generation_approval,
-            ("recover_manager", "case", 2),
+            ("recover_manager", case, 2),
         ),
         (
             CASE_RESUME_APPROVAL_ACTION,
-            {"case_id": "case", "paused_task_id": "paused"},
+            {"case_id": case, "paused_task_id": "paused"},
             TaskOrchestrator._find_case_pause_approval,
-            ("case", "paused"),
+            (case, "paused"),
         ),
     ):
-        rejected = {"action": action, "payload": json.dumps(payload), "status": "rejected"}
-        service = SimpleNamespace(
-            list=lambda **_: [{"action": action, "payload": invalid}, rejected]
-        )
-        assert lookup(SimpleNamespace(approval_service=service), *lookup_key) is rejected
+        wanted = service.request(action=action, payload=payload, case_id=case).reason
+        damaged = service.request(action=action, payload=payload, case_id=case).reason
+        with db._write() as conn:
+            conn.execute("UPDATE approvals SET payload = ? WHERE id = ?", (invalid, damaged))
+        assert lookup(orch, *lookup_key)["id"] == wanted

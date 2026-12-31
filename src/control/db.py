@@ -2397,11 +2397,8 @@ class MeshDB:
                     (_now(), node_id, backend),
                 )
                 return int(cur.rowcount or 0)
-        except Exception as e:
-            logger.warning(
-                "event=db_mark_driver_sessions_lost_failed node_id=%s err=%s", node_id, e
-            )
-            return 0
+        except sqlite3.Error as e:
+            raise _turn_backing_error("mark_driver_sessions_lost", e, node_id=node_id) from e
 
     def count_sessions_lost_since(self, node_id: str, since: str) -> int:
         """[A98 O5] How many open idle sessions on ``node_id`` were marked lost at
@@ -2690,7 +2687,7 @@ class MeshDB:
         ``LegacyExecutionRefusedError`` UNCONDITIONALLY — no marker or presence
         read: session turns run only on the managed queue. Control rows and
         session-less one-offs are untouched."""
-        from .turn_queue import LegacyExecutionRefusedError, TurnQueueError
+        from .turn_queue import LegacyExecutionRefusedError
 
         now = _now()
         prompt: str | None = (
@@ -2732,18 +2729,12 @@ class MeshDB:
                         completed_at,
                     ),
                 )
-        except TurnQueueError:
-            raise
-        except sqlite3.IntegrityError as e:
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 # Idempotent — task already exists (e.g. duplicate dispatch on retry)
                 logger.debug("event=db_enqueue_task_duplicate task_id=%s", task_id)
-            else:
-                logger.warning(
-                    "event=db_enqueue_task_integrity_failed task_id=%s err=%s", task_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_enqueue_task_failed task_id=%s err=%s", task_id, e)
+                return
+            raise _turn_backing_error("enqueue_task", e, task_id=task_id) from e
 
     def record_proactive_turn(
         self,
@@ -2761,7 +2752,8 @@ class MeshDB:
         its own after a run_in_background job finished. It is stored with
         ``action='proactive_turn'`` and an empty prompt so the transcript renders
         it as an assistant-only message. Everything lives in the DB (no artifact
-        file), the same as an enriched normal turn.
+        file), the same as an enriched normal turn. Raises ``BackingStoreError`` when
+        it was not stored: this row is the only record of the reply.
         """
         now = _now()
         try:
@@ -2787,15 +2779,11 @@ class MeshDB:
                         now,
                     ),
                 )
-        except sqlite3.IntegrityError as e:
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 logger.debug("event=db_record_proactive_duplicate task_id=%s", task_id)
-            else:
-                logger.warning(
-                    "event=db_record_proactive_integrity_failed task_id=%s err=%s", task_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_record_proactive_failed task_id=%s err=%s", task_id, e)
+                return
+            raise _turn_backing_error("record_proactive_turn", e, task_id=task_id) from e
 
     def record_audit_turn(
         self,
@@ -2899,9 +2887,9 @@ class MeshDB:
                         (node_id, now, now, node_id, task_id, quota, quota, node_id),
                     )
                     claimed = conn.execute("SELECT changes()").fetchone()[0] > 0
-        except Exception as e:
-            logger.warning("event=db_claim_task_failed task_id=%s err=%s", task_id, e)
-            return False
+        except sqlite3.Error as e:
+            # Not a lost race: False would tell the caller that someone else has it.
+            raise _turn_backing_error("claim_task", e, task_id=task_id) from e
         if refused:  # committed above (terminal); refused outside the txn
             raise LegacyExecutionRefusedError(
                 "legacy session execution is retired: session turns run on the managed turn queue",
@@ -8560,8 +8548,9 @@ class MeshDB:
         ATTACH a turn to an existing Case instead of minting one per turn.
 
         Read-only; served by ``idx_flow_links_entity``. A blank session_id ⇒ None
-        (⇒ the caller takes the Case-less standalone path). Never raises: any DB
-        error is swallowed to None so admission can always fall back to standalone.
+        (⇒ the caller takes the Case-less standalone path). Raises
+        ``BackingStoreError`` when it could not be read: "no Case" would file the
+        turn outside the Case it belongs to, for good.
         """
         sid = (session_id or "").strip()
         if not sid:
@@ -8586,12 +8575,7 @@ class MeshDB:
             )
             return str(row["flow_run_id"]) if row is not None else None
         except Exception as e:
-            logger.warning(
-                "event=find_open_case_failed session_id=%s err=%s",
-                sid,
-                e,
-            )
-            return None
+            raise _turn_backing_error("find_open_case", e, session_id=sid) from e
 
     def open_case(
         self,
@@ -12028,9 +12012,12 @@ class MeshDB:
     def inbox_successor(self, session_id: str) -> str | None:
         return _agent_inbox.successor_of(self._conn(), session_id)
 
-    def inbox_readdress(self, from_session_id: str, to_session_id: str) -> int:
+    def inbox_readdress(self, from_session_id: str, to_session_id: str, case_id: str | None) -> int:
         with self._write() as conn:
-            return _agent_inbox.readdress(conn, from_session_id, to_session_id, _now())
+            return _agent_inbox.readdress(conn, from_session_id, to_session_id, case_id, _now())
+
+    def inbox_awaits_seat_respawn(self, session_id: str) -> bool:
+        return _agent_inbox.awaits_seat_respawn(self._conn(), session_id)
 
     def inbox_end_unavailable_assignment_checkpoints(
         self, session_id: str, case_id: str | None
@@ -12076,9 +12063,9 @@ class MeshDB:
         with self._write() as conn:
             return _agent_inbox.kill_case(conn, case_id, reason, _now())
 
-    def inbox_kill_recipient(self, session_id: str, reason: str) -> list[str]:
+    def inbox_kill_recipient(self, session_id: str, case_id: str | None, reason: str) -> list[str]:
         with self._write() as conn:
-            return _agent_inbox.kill_recipient(conn, session_id, reason, _now())
+            return _agent_inbox.kill_recipient(conn, session_id, case_id, reason, _now())
 
     def inbox_sweep_settled(self) -> "_agent_inbox.SettleResult":
         with self._write() as conn:
@@ -13288,11 +13275,15 @@ class MeshDB:
         requested_by: str = "",
         payload: dict[str, Any] | None = None,
         expires_at: str | None = None,
+        flow_run_id: str | None = None,
     ) -> None:
-        """Insert a new pending approval."""
+        """Insert a new pending approval, with its link to the Case in the same
+        transaction: the closure gate finds a Case's approvals only through that link.
+        Raises ``BackingStoreError`` when it is not stored; an id that exists already
+        is left as it is."""
         now = _now()
         try:
-            with self._write() as conn:
+            with self._managed_write("create_approval") as conn:
                 conn.execute(
                     """
                     INSERT INTO approvals (
@@ -13313,15 +13304,18 @@ class MeshDB:
                         expires_at,
                     ),
                 )
-        except sqlite3.IntegrityError as e:
+                if flow_run_id:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO flow_links (flow_run_id, entity_type, entity_id, "
+                        "role, created_at, created_by) "
+                        "VALUES (?, 'approval', ?, 'approval', ?, 'system')",
+                        (flow_run_id, approval_id, now),
+                    )
+        except sqlite3.Error as e:
             if "UNIQUE constraint failed: approvals.id" in str(e):
                 logger.debug("event=db_create_approval_duplicate id=%s", approval_id)
-            else:
-                logger.warning(
-                    "event=db_create_approval_integrity_failed id=%s err=%s", approval_id, e
-                )
-        except Exception as e:
-            logger.warning("event=db_create_approval_failed id=%s err=%s", approval_id, e)
+                return
+            raise _turn_backing_error("create_approval", e, approval_id=approval_id) from e
 
     def get_approval(self, approval_id: str) -> dict[str, Any] | None:
         row = (
@@ -13354,6 +13348,22 @@ class MeshDB:
         )
         return [dict(r) for r in rows]
 
+    def list_case_approvals(self, case_id: str, action: str) -> list[dict[str, Any]]:
+        """The Case-level approvals of one kind, newest first, read by the ``case_id`` in
+        their payload. Not a page of the newest approvals overall: an answer missing
+        from such a page would be asked for again."""
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM approvals WHERE action = ? "
+                "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.case_id') END = ? "
+                "ORDER BY created_at DESC",
+                (action, case_id),
+            )
+            .fetchall()
+        )
+        return [dict(r) for r in rows]
+
     def resolve_approval(self, approval_id: str, status: str, resolved_by: str = "") -> bool:
         """Guarded transition: only a PENDING approval moves to a terminal status.
 
@@ -13361,13 +13371,14 @@ class MeshDB:
         ``status = 'pending'`` guard in the WHERE makes the resolve atomic — a
         concurrent double-resolve (two surfaces racing) results in exactly one
         True; the loser sees False (caller maps to already_resolved). This is the
-        same optimistic-claim pattern as ``claim_task``.
+        same optimistic-claim pattern as ``claim_task``. Raises ``BackingStoreError``
+        when the decision could not be stored.
         """
         if status not in ("approved", "rejected", "expired"):
             return False
         now = _now()
         try:
-            with self._write() as conn:
+            with self._managed_write("resolve_approval") as conn:
                 cur = conn.execute(
                     """
                     UPDATE approvals
@@ -13377,9 +13388,8 @@ class MeshDB:
                     (status, resolved_by, now, approval_id),
                 )
                 return cur.rowcount == 1
-        except Exception as e:
-            logger.warning("event=db_resolve_approval_failed id=%s err=%s", approval_id, e)
-            return False
+        except sqlite3.Error as e:
+            raise _turn_backing_error("resolve_approval", e, approval_id=approval_id) from e
 
     # ------------------------------------------------------------------
     # Task events

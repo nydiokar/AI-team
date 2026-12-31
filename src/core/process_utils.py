@@ -86,17 +86,18 @@ def resolve_codex_executable(env: dict) -> str | None:
 
 
 def pid_exists(pid: int) -> bool:
-    """Return True when a process id is currently alive."""
+    """Return False only when no process has this id. An id that cannot be probed counts
+    as alive: callers take over a lock when its owner is gone."""
     if pid <= 0:
         return False
     if psutil:
         try:
             return psutil.pid_exists(pid)
         except Exception:
-            return False
+            return True
     try:
         os.kill(pid, 0)
-    except OSError:
+    except ProcessLookupError:
         return False
     except Exception:
         return True

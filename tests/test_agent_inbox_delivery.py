@@ -394,6 +394,9 @@ def test_respawn_that_could_not_be_stored_keeps_the_messages(tmp_path, monkeypat
 
     with db._write() as conn:
         conn.execute("DROP TRIGGER outage")
+        # Ticks follow each other here at once, not 30 s apart: the lease of the attempt
+        # that failed half way has run out by the next one.
+        conn.execute("UPDATE mesh_tasks SET lineage_lease_until = '1970-01-01T00:00:00+00:00'")
     _drive_managers(db, o)
     replacement = db.case_manager_session_id(cid)
     assert replacement != "sess-1"

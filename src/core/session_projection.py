@@ -47,12 +47,21 @@ class SessionListProjection(BaseModel):
         return cls.model_construct(**session_values(row))
 
 
+def storable_text(value: str) -> str:
+    """``value`` as UTF-8 can hold it. A cut emoji leaves half a surrogate pair, which
+    SQLite refuses: it becomes U+FFFD, and two halves become the character again."""
+    if value.isascii():
+        return value
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def session_columns(session: object) -> dict[str, Any]:
     """A session's ``sessions`` columns, as stored. The inverse of ``session_values``:
     every value is a scalar, so two results can be compared column by column."""
 
     def get(name: str) -> object:
-        return getattr(session, name, None)
+        value = getattr(session, name, None)
+        return storable_text(value) if type(value) is str else value
 
     status = get("status")
     origin = get("origin") or SessionOrigin()

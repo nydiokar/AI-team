@@ -2976,21 +2976,28 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
 
     task_id = f"proactive_{uuid.uuid4().hex[:12]}"
     machine_id = session.get("machine_id") or payload.node_id
-    db.record_proactive_turn(
-        task_id=task_id,
-        session_id=session_id,
-        backend=payload.backend or session.get("backend") or "claude",
-        machine_id=machine_id,
-        reply_text=text,
-        usage=payload.usage,
-    )
-    logger.info(
-        "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
-        session_id,
-        task_id,
-        payload.node_id,
-        len(text),
-    )
+    from .turn_queue import BackingStoreError
+
+    unstored: BackingStoreError | None = None
+    try:
+        db.record_proactive_turn(
+            task_id=task_id,
+            session_id=session_id,
+            backend=payload.backend or session.get("backend") or "claude",
+            machine_id=machine_id,
+            reply_text=text,
+            usage=payload.usage,
+        )
+        logger.info(
+            "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
+            session_id,
+            task_id,
+            payload.node_id,
+            len(text),
+        )
+    except BackingStoreError as e:
+        # The user is still told below: the notification is then all that is left of it.
+        unstored = e
 
     hook = _PROACTIVE_HOOK
     if hook is not None:
@@ -3003,6 +3010,8 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
                 task_id,
                 exc_info=True,
             )
+    if unstored is not None:
+        raise HTTPException(status_code=503, detail="proactive_turn_not_stored") from unstored
     return {"status": "accepted", "session_id": session_id, "task_id": task_id}
 
 

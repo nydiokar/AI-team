@@ -226,15 +226,20 @@ class NodeInspector:
             },
             "metadata": {"op": op, "repo_path": repo_path, "params": params},
         }
-        await asyncio.to_thread(
-            db.enqueue_task,
-            task_id,
-            getattr(session, "session_id", None),
-            node_id,  # machine_id pin → only this node claims it
-            getattr(session, "backend", "claude"),
-            "inspect",
-            payload,
-        )
+        from src.control.turn_queue import BackingStoreError
+
+        try:
+            await asyncio.to_thread(
+                db.enqueue_task,
+                task_id,
+                getattr(session, "session_id", None),
+                node_id,  # machine_id pin → only this node claims it
+                getattr(session, "backend", "claude"),
+                "inspect",
+                payload,
+            )
+        except BackingStoreError as e:
+            raise InspectError(f"Inspection not queued: {e}") from e
 
         # Nudge the worker so it polls immediately instead of waiting out its
         # backoff window (up to 30s on an idle node). Best-effort: failures are

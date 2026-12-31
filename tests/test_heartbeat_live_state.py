@@ -13,6 +13,7 @@ import pytest
 
 from src.control.db import MeshDB
 from src.control.node_registry import NodeCapabilities, NodeInfo, NodeRegistry
+from src.control.turn_queue import BackingStoreError
 
 
 def _node_id() -> str:
@@ -292,7 +293,7 @@ def test_a_registration_that_was_not_saved_fails_and_is_repeated(tmp_path, monke
     after.incarnation_id = "after"
     with monkeypatch.context() as patch:
         patch.setattr(db, "_write", full)
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(BackingStoreError):
             registry.register(after)
     # The heartbeat answers "unknown", which makes the worker register again.
     assert registry.heartbeat("node-a") is False

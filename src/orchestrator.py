@@ -76,6 +76,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 from zoneinfo import ZoneInfo
 
+from pydantic import BaseModel
+
 from src.core.timeutil import now_iso, parse_iso
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -393,6 +395,20 @@ _QUOTA_BLIND_WAIT_MAX = timedelta(hours=5, minutes=30)
 #: Tolerance for the ordinary race where the observer polls in the same moment
 #: the provider refuses the turn — such a reading is contemporaneous, not stale.
 _QUOTA_RESTORE_READING_GRACE = timedelta(seconds=60)
+
+#: A respawn the database keeps refusing looks like an outage at first. This many
+#: attempts in a row are no longer one, and the operator is told.
+_RESPAWN_ESCALATE_AFTER = 3
+_RESPAWN_RETRIES_MAX = 256
+
+
+class _RespawnRetry(BaseModel):
+    """How often replacing one dead Manager failed, and when to try again
+    (``time.monotonic``)."""
+
+    failures: int = 0
+    not_before: float = 0.0
+    escalated: bool = False
 
 
 def _reset_at_from_limit_text(text: str, *, now: datetime | None = None) -> str | None:
@@ -1617,7 +1633,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                     # the messages follow the rebind (read-only when idle).
                     await asyncio.to_thread(db.inbox_follow_case_rebind, cid)
             except Exception as e:
-                logger.debug("event=case_pause_check_failed case=%s err=%s", cid, e)
+                # Unknown is not "not paused": nothing is delivered to it this tick.
+                logger.warning("event=case_pause_check_failed case=%s err=%s", cid, e)
+                paused.add(cid)
         pairs = await asyncio.to_thread(db.inbox_ready_recipients)
         for recipient, case_id in pairs:
             if case_id and case_id in paused:
@@ -1728,10 +1746,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         return False
 
     def _cache_heartbeat_quota_available(self) -> bool:
-        try:
-            return not bool(self.quota_window_state("claude").get("exhausted"))
-        except Exception:
-            return True
+        """A heartbeat is an optional paid turn: an unreadable quota state skips it."""
+        state = self.quota_window_state("claude")
+        return not state.get("exhausted") and state.get("evidence") != "unreadable"
 
     def _cache_heartbeat_session_eligible(
         self,
@@ -2152,9 +2169,10 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         Gates (unchanged semantics): a closed Case kills its messages; a
         blocked / quota- / transient-paused Case waits; the round cap escalates
-        once; a dead recipient follows its recorded replacement (D4), or — when it is
-        the Case's bound Manager seat — goes through crash-respawn (A55), else
-        its messages die (``recipient_gone``) with an alert; an operator-stopped
+        once; a dead recipient that holds the Case's Manager seat goes through
+        crash-respawn (A55) and its messages wait for the replacement; any other dead
+        recipient follows its recorded replacement (D4), else its messages of this
+        Case die (``recipient_gone``) with an alert; an operator-stopped
         recipient waits; at most ONE wake per (recipient, Case) is in flight.
         Returns 1 iff a wake turn was admitted by this call."""
         from src.control import agent_inbox as ib
@@ -2230,18 +2248,23 @@ class TaskOrchestrator(ITaskOrchestrator):
                 await asyncio.to_thread(
                     db.inbox_end_unavailable_assignment_checkpoints, recipient, case_id
                 )
-            successor = await asyncio.to_thread(db.inbox_successor, recipient)
-            if successor:
-                await asyncio.to_thread(db.inbox_readdress, recipient, successor)
-                return 0
             if case_id and str(db.case_manager_session_id(case_id) or "") == recipient:
                 # Respawn eligibility (A55) — the Case's bound seat died. The new
                 # session records continued_from + the rebind, so the messages
-                # follow it; not an addressing decision.
-                if await self._handle_dead_manager_session(db, case_id, generation, recipient):
-                    return 0
-                await self._escalate_headless_case(db, case_id, recipient)
-            killed = await asyncio.to_thread(db.inbox_kill_recipient, recipient, "recipient_gone")
+                # follow it; not an addressing decision. Asked per Case, and before
+                # any successor: a replacement took over ONE Case's seat, never the
+                # other seats of the same dead session.
+                await TaskOrchestrator._respawn_dead_seat(self, db, case_id, generation, recipient)
+                return 0
+            successor = await asyncio.to_thread(db.inbox_successor, recipient)
+            if successor:
+                await asyncio.to_thread(db.inbox_readdress, recipient, successor, case_id)
+                return 0
+            if not case_id and await asyncio.to_thread(db.inbox_awaits_seat_respawn, recipient):
+                return 0  # follows the replacement once a Case of this Manager has one
+            killed = await asyncio.to_thread(
+                db.inbox_kill_recipient, recipient, case_id, "recipient_gone"
+            )
             logger.warning(
                 "event=inbox_recipient_gone recipient=%s case=%s killed=%d",
                 recipient,
@@ -2253,7 +2276,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             # Unreachable by a wake (only the operator exit unenrolls since A82
             # 8a): bounded — the messages die with an alert, never pend forever.
             killed = await asyncio.to_thread(
-                db.inbox_kill_recipient, recipient, "recipient_not_enrolled"
+                db.inbox_kill_recipient, recipient, case_id, "recipient_not_enrolled"
             )
             logger.warning(
                 "event=inbox_recipient_not_enrolled recipient=%s killed=%d", recipient, len(killed)
@@ -2673,6 +2696,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                 int(generation),
                 payload.get("dead_session_id"),
             )
+            self.__dict__.setdefault("_respawn_retries", {}).pop(
+                (case_id, str(payload.get("dead_session_id") or "")), None
+            )
         except BackingStoreError as e:
             # The decision is stored: the next tick finds it approved and respawns.
             logger.warning("event=approved_respawn_deferred case=%s err=%s", case_id, e)
@@ -2689,11 +2715,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         nothing advances `generation` while the Manager stays dead."""
         if self.approval_service is None:
             return None
-        for row in self.approval_service.list(limit=200):
-            if row.get("action") != action:
-                continue
-            payload = _token_json(row.get("payload"))
-            if payload.get("case_id") == case_id and payload.get("generation") == generation:
+        for row in self.approval_service.for_case(case_id, action):
+            if _token_json(row.get("payload")).get("generation") == generation:
                 return row
         return None
 
@@ -2720,7 +2743,9 @@ class TaskOrchestrator(ITaskOrchestrator):
           * ``reset_at_future``   — spent, and the recorded reset is still ahead
           * ``below_limit``       — observed under the limit ⇒ usable
           * ``reset_elapsed``     — the last spent reading's reset time has passed
-          * ``no_telemetry``      — coordinator off/unavailable: NOT exhausted
+          * ``no_telemetry``      — coordinator off, nothing observed: NOT exhausted
+          * ``unreadable``        — the stored readings could not be read: UNKNOWN.
+            ``exhausted`` stays False; a caller that would spend on it must check this
         A missing instrument returns ``exhausted=False``: waiting forever on an
         instrument that may never report again is worse than proposing a resume
         the operator can decline.
@@ -2747,7 +2772,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             snapshots = (
                 reader() if callable(reader) else (store.status().get("latest_snapshots") or [])
             )
-        except Exception:
+        except Exception as e:  # noqa: BLE001 — unknown, named as such
+            logger.warning("event=quota_window_state_unreadable provider=%s err=%s", provider, e)
+            out["evidence"] = "unreadable"
             return out
         now = datetime.now(UTC)
         best: dict[str, Any] | None = None
@@ -3213,14 +3240,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         proposal be re-raised on the very next tick."""
         if self.approval_service is None:
             return None
-        for row in self.approval_service.list(limit=200):
-            if row.get("action") != CASE_RESUME_APPROVAL_ACTION:
-                continue
-            payload = _token_json(row.get("payload"))
-            if (
-                payload.get("case_id") == case_id
-                and str(payload.get("paused_task_id") or "") == paused_task_id
-            ):
+        for row in self.approval_service.for_case(case_id, CASE_RESUME_APPROVAL_ACTION):
+            if str(_token_json(row.get("payload")).get("paused_task_id") or "") == paused_task_id:
                 return row
         return None
 
@@ -3467,7 +3488,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 return True
 
             brief = db.get_case_brief(case_id) or {}
-            result = self.approval_service.request(
+            result = await asyncio.to_thread(
+                self.approval_service.request,
                 action=CASE_RESUME_APPROVAL_ACTION,
                 risk="medium",
                 reversible=True,
@@ -3528,11 +3550,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             return True
         except Exception as e:
-            # A failure in the DECISION layer must not strand the Case: fall
-            # through to the ordinary tick (which is what would have happened
-            # before this seam existed).
+            # The pause is still open and nobody decided to end it: it keeps the
+            # Case, and the next tick asks again. The ordinary tick would wake or
+            # respawn the Manager without the decision this pause exists for.
             logger.warning("event=quota_resume_gate_failed case=%s err=%s", case_id, e)
-            return False
+            return True
 
     def _restore_reading_is_usable(self, quota: dict[str, Any], pause: dict[str, Any]) -> bool:
         """[quota-resume] May THIS telemetry reading release a pause that carries no
@@ -4029,20 +4051,25 @@ class TaskOrchestrator(ITaskOrchestrator):
         # use. This is what makes "operator pressed Resume" and "quota came back"
         # unable to start two Managers on one Case — whoever claims first owns it.
         resume_id = quota_resume_task_id(case_id, paused_task_id)
-        db.enqueue_task(
-            resume_id,
-            session_id=None,
-            machine_id=CONTINUATION_MACHINE_SENTINEL,
-            backend=(getattr(session, "backend", None) or "claude"),
-            action=QUOTA_RESUME_ACTION,
-            payload={
-                "case_id": case_id,
-                "paused_task_id": paused_task_id,
-                "mode": chosen,
-                "actor": actor,
-            },
-        )
-        if not db.claim_task(resume_id, socket.gethostname()):
+        try:
+            db.enqueue_task(
+                resume_id,
+                session_id=None,
+                machine_id=CONTINUATION_MACHINE_SENTINEL,
+                backend=(getattr(session, "backend", None) or "claude"),
+                action=QUOTA_RESUME_ACTION,
+                payload={
+                    "case_id": case_id,
+                    "paused_task_id": paused_task_id,
+                    "mode": chosen,
+                    "actor": actor,
+                },
+            )
+            claimed = db.claim_task(resume_id, socket.gethostname())
+        except BackingStoreError:
+            out["reason"] = "db_unavailable"
+            return out
+        if not claimed:
             out["reason"] = "resume_in_flight"
             return out
 
@@ -4120,7 +4147,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                 db.release_task(resume_id, socket.gethostname())
             except Exception:
                 pass
-            out["reason"] = "resume_failed"
+            unavailable = isinstance(e, BackingStoreError)
+            out["reason"] = "db_unavailable" if unavailable else "resume_failed"
             return out
 
     async def _quota_resume_managed(
@@ -4267,6 +4295,52 @@ class TaskOrchestrator(ITaskOrchestrator):
             "is expensive; spend it on work, not narration."
         )
 
+    async def _respawn_dead_seat(
+        self, db, case_id: str, generation: int, dead_session_id: str
+    ) -> None:
+        """One tick's attempt to replace the dead Manager of ``case_id``. The Case's
+        messages stay pending whatever happens; only closing the Case ends them.
+
+        An attempt that is refused, or keeps failing, escalates once per dead Manager
+        and is then repeated ever less often, so that a cause that goes away (a
+        carrier back online, a repaired database) needs no operator. The schedule is
+        in memory: a restart begins it again, the recorded escalation is not repeated."""
+        retries: dict[tuple[str, str], _RespawnRetry]
+        retries = self.__dict__.setdefault("_respawn_retries", {})
+        key = (case_id, dead_session_id)
+        retry = retries.pop(key, None) or _RespawnRetry()
+        if time.monotonic() < retry.not_before:
+            retries[key] = retry
+            return
+        refused = False
+        cause = "not_viable"
+        try:
+            if await self._handle_dead_manager_session(db, case_id, generation, dead_session_id):
+                return
+            refused = True
+        except Exception as e:  # noqa: BLE001 — unknown, not a refusal: keep and retry
+            cause = f"{type(e).__name__}: {e}"
+        failures = retry.failures + 1
+        logger.warning(
+            "event=manager_respawn_failed case=%s session=%s attempt=%d cause=%s",
+            case_id,
+            dead_session_id,
+            failures,
+            cause,
+        )
+        escalated = retry.escalated
+        if not escalated and (refused or failures >= _RESPAWN_ESCALATE_AFTER):
+            escalated = await self._escalate_headless_case(db, case_id, dead_session_id)
+        # Every tick until the escalation is due (a recovery may still be finishing the
+        # last attempt), then a doubling pause.
+        late = failures - _RESPAWN_ESCALATE_AFTER
+        pause = 0.0 if late < 0 else min(60.0 * 2 ** min(late, 10), 1800.0)
+        while len(retries) >= _RESPAWN_RETRIES_MAX:
+            retries.pop(next(iter(retries)))
+        retries[key] = _RespawnRetry(
+            failures=failures, not_before=time.monotonic() + pause, escalated=escalated
+        )
+
     async def _handle_dead_manager_session(
         self,
         db,
@@ -4277,89 +4351,84 @@ class TaskOrchestrator(ITaskOrchestrator):
         """[Case-respawn approval gate] Decide whether to respawn now, wait, or
         ask the operator first. Same return contract as the respawn it wraps:
         True = a respawn is owned/being handled this tick (don't escalate a
-        strand); False = fall through to the pre-gate escalation.
+        strand); False = the respawn is not viable.
 
         CASE_RESPAWN_REQUIRES_APPROVAL OFF ⇒ byte-identical to pre-gate M3.4 Job 3
         (respawns immediately). ON: a quota-caused death (error_class rate_limit/
         usage_limit on the dead session's last task) waits — silently, no
         approval request yet — until telemetry confirms the quota window is no
         longer exhausted, THEN asks. A non-quota death (or no task to classify)
-        asks immediately. Any failure in this gate FAILS OPEN to the unconditional
-        respawn — a bug here must never regress below pre-gate behavior."""
+        asks immediately. A gate that cannot tell raises: an unreadable or unstored
+        decision is not an approval. The caller keeps the messages and tries again."""
         from src.control.db import case_respawn_requires_approval
+        from src.control.turn_queue import BackingStoreError
 
         if not case_respawn_requires_approval():
             return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
-        action = "case_manager_respawn"
-        try:
-            self._ensure_approval_service(db)
-            existing = self._find_case_generation_approval(action, case_id, generation)
-            if existing is not None:
-                status = str(existing.get("status") or "")
-                if status == "approved":
-                    # Safety net: approved but the on_approve callback never
-                    # fired/completed (e.g. a crash between commit and dispatch).
-                    return await self._do_respawn_manager_for_case(
-                        db,
-                        case_id,
-                        generation,
-                        dead_session_id,
-                    )
-                # 'pending' → already asked, don't spam. 'rejected' → operator
-                # declined, stand down for this generation (no re-ask, no
-                # escalation — the case just stays open until manual action).
-                return True
-
-            error_class = ""
-            if dead_session_id:
-                last = db.list_tasks(session_id=dead_session_id, limit=1)
-                if last:
-                    error_class = str(last[0].get("error_class") or "")
-            cause = "crash"
-            if error_class in ("rate_limit", "usage_limit"):
-                if self._quota_still_exhausted_for_claude():
-                    # Confirmed still down — wait for a future tick, don't nag
-                    # with an approval the operator can't usefully act on yet.
-                    return True
-                cause = "quota_restored"
-
-            objective_excerpt = ""
-            try:
-                brief = db.get_case_brief(case_id) or {}
-                objective_excerpt = str(brief.get("objective") or "")[:400]
-            except Exception:
-                pass
-            result = self.approval_service.request(
-                action=action,
-                risk="medium",
-                reversible=True,
-                requested_by="system",
-                case_id=case_id,
-                session_id=dead_session_id,
-                expires_at=_case_approval_expiry(),
-                payload={
-                    "estimate": self.estimate_case_resume_cost(dead_session_id),
-                    "mode": "fresh_manager",
-                    "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
-                    "case_id": case_id,
-                    "generation": generation,
-                    "dead_session_id": dead_session_id,
-                    "cause": cause,
-                    "error_class": error_class,
-                    "objective_excerpt": objective_excerpt,
-                },
-            )
-            if not getattr(result, "ok", False):
-                raise RuntimeError(f"approval_request_failed:{getattr(result, 'reason', '')}")
-            self._emit_event(
-                "case_respawn_approval_requested",
-                None,
-                {"case_id": case_id, "generation": generation, "cause": cause},
-            )
+        action = CASE_RESPAWN_APPROVAL_ACTION
+        self._ensure_approval_service(db)
+        existing = self._find_case_generation_approval(action, case_id, generation)
+        if existing is not None:
+            status = str(existing.get("status") or "")
+            if status == "approved":
+                # Safety net: approved but the on_approve callback never
+                # fired/completed (e.g. a crash between commit and dispatch).
+                return await self._do_respawn_manager_for_case(
+                    db,
+                    case_id,
+                    generation,
+                    dead_session_id,
+                )
+            # 'pending' → already asked, don't spam. 'rejected' → operator
+            # declined, stand down for this generation (no re-ask, no
+            # escalation — the case just stays open until manual action).
             return True
-        except Exception as e:
-            logger.warning("event=respawn_approval_gate_failed case=%s err=%s", case_id, e)
-            return await self._do_respawn_manager_for_case(db, case_id, generation, dead_session_id)
+
+        error_class = ""
+        if dead_session_id:
+            last = db.list_tasks(session_id=dead_session_id, limit=1)
+            if last:
+                error_class = str(last[0].get("error_class") or "")
+        cause = "crash"
+        if error_class in ("rate_limit", "usage_limit"):
+            if self._quota_still_exhausted_for_claude():
+                # Confirmed still down — wait for a future tick, don't nag
+                # with an approval the operator can't usefully act on yet.
+                return True
+            cause = "quota_restored"
+
+        brief = db.get_case_brief(case_id) or {}
+        result = await asyncio.to_thread(
+            self.approval_service.request,
+            action=action,
+            risk="medium",
+            reversible=True,
+            requested_by="system",
+            case_id=case_id,
+            session_id=dead_session_id,
+            expires_at=_case_approval_expiry(),
+            payload={
+                "estimate": self.estimate_case_resume_cost(dead_session_id),
+                "mode": "fresh_manager",
+                "cost_scope": "old_context_cold_resume_alternative_fresh_boot_cost_unknown",
+                "case_id": case_id,
+                "generation": generation,
+                "dead_session_id": dead_session_id,
+                "cause": cause,
+                "error_class": error_class,
+                "objective_excerpt": str(brief.get("objective") or "")[:400],
+            },
+        )
+        if not getattr(result, "ok", False):
+            raise BackingStoreError(
+                f"approval_request_failed:{getattr(result, 'reason', '')}", case_id=case_id
+            )
+        self._emit_event(
+            "case_respawn_approval_requested",
+            None,
+            {"case_id": case_id, "generation": generation, "cause": cause},
+        )
+        return True
 
     async def _do_respawn_manager_for_case(
         self,
@@ -4455,9 +4524,11 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         An operator-stopped (held) Manager is never replaced. Returns True iff
         a respawn is owned (done / in progress); False when not viable (the
-        caller escalates the strand; the next tick re-runs and converges).
+        caller escalates the strand; a later tick re-runs and converges).
         Raises ``BackingStoreError`` when the DB could not store it: that says
-        nothing about viability, so the caller must keep the Case's messages."""
+        nothing about viability. The caller keeps the Case's messages either way.
+        One replacement per generation: when that one died too, before it finished
+        a round, another would only repeat the crash, so it is not viable."""
         from src.control.db import RESPAWN_ACTION, respawn_task_id
         from src.control.turn_queue import BackingStoreError, TurnQueueError
         from src.core.interfaces import SessionOrigin
@@ -4468,6 +4539,10 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
             return False
         token_id = respawn_task_id(case_id, generation)
+        new_sid = hashlib.sha256(f"{token_id}\0respawn".encode()).hexdigest()[:12]
+        if new_sid == dead_session_id:
+            logger.warning("event=managed_respawn_died case=%s session=%s", case_id, new_sid)
+            return False
         try:
             token = await asyncio.to_thread(db.get_task, token_id)
             if token is not None:
@@ -4482,14 +4557,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                 node_id = str(dead_row.get("machine_id") or "") or "__local__"
                 repo_path = str(dead_row.get("repo_path") or "") or repo_path
                 backend = str(dead_row.get("backend") or "") or backend
-            new_sid = hashlib.sha256(f"{token_id}\0respawn".encode()).hexdigest()[:12]
             new_session = (
                 self.session_store.get(new_sid, strict=True)
                 if await asyncio.to_thread(db.get_session, new_sid)
                 else None
             )
             if new_session is None:
-                result = self.session_service.create_session(
+                result = await asyncio.to_thread(
+                    self.session_service.create_session,
                     backend=backend,
                     repo_path=repo_path,
                     node_id=node_id,
@@ -4646,23 +4721,32 @@ class TaskOrchestrator(ITaskOrchestrator):
         db,
         case_id: str,
         session_id: str | None,
-    ) -> None:
+    ) -> bool:
         """[M3.4] A satisfied Case whose Manager session is missing/closed can never
         self-continue — its finished workers are stranded. Record an idempotent
-        ``case.manager_unavailable`` marker and notify the operator ONCE (keyed on
-        case_id, independent of which dead session), so the strand is VISIBLE
-        instead of a silent no-op. Isolated: a notify/db failure must never crash
-        the tick."""
+        ``case.manager_unavailable`` marker and notify the operator ONCE per dead
+        Manager, so the strand is VISIBLE instead of a silent no-op: a Case that
+        recovered and lost its next Manager is a new strand. True once it is recorded;
+        False means the caller must try again. The notification is best-effort."""
         try:
-            already = db.has_flow_event(case_id, "case.manager_unavailable")
+            already = await asyncio.to_thread(
+                db.has_flow_event, case_id, "case.manager_unavailable", entity_id=session_id
+            )
             if already:
-                return
-            db.append_flow_event(
+                return True
+            await asyncio.to_thread(
+                db.append_flow_event,
                 case_id,
                 "case.manager_unavailable",
                 "system",
+                entity_type="session",
+                entity_id=session_id,
                 payload={"reason": "manager_session_unavailable", "manager_session_id": session_id},
             )
+        except Exception as e:  # noqa: BLE001 — not recorded: the caller repeats it
+            logger.warning("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
+            return False
+        try:
             self._emit_event(
                 "case_manager_unavailable",
                 None,
@@ -4671,11 +4755,13 @@ class TaskOrchestrator(ITaskOrchestrator):
             await self.notifier.notify_error(
                 f"[continuation] Case {case_id} has finished worker(s) awaiting "
                 f"review but its Manager session ({session_id or 'none'}) is "
-                "closed/unavailable — the wake cannot be delivered and the work is "
-                "stranded. Re-enter the Case with a live Manager (or close it).",
+                "closed/unavailable and could not be replaced. The messages are kept and "
+                "the replacement is tried again from time to time. Re-enter the Case with "
+                "a live Manager (or close it).",
             )
-        except Exception as e:
-            logger.debug("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
+        except Exception as e:  # noqa: BLE001 — recorded above; the Case shows it
+            logger.warning("event=headless_case_notify_failed case=%s err=%s", case_id, e)
+        return True
 
     async def interrupt_case(
         self,
@@ -5379,6 +5465,14 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "event=idle_warm_worker_reap_close_failed session_id=%s err=%s",
                     session_id,
                     e,
+                )
+                continue
+            if not result.ok:
+                # Still open: it keeps its role and Case, so the next sweep finds it.
+                logger.warning(
+                    "event=idle_warm_worker_reap_refused session_id=%s reason=%s",
+                    session_id,
+                    result.reason,
                 )
                 continue
             if case_id:

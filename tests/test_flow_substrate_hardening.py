@@ -15,6 +15,7 @@ write is best-effort/isolated ⇒ a forced failure can NEVER raise into task/app
 execution. Helpers run as real bound methods on a bare orchestrator (``__new__``).
 """
 
+import sqlite3
 import types
 
 import pytest
@@ -223,17 +224,35 @@ def test_approval_no_flow_is_noop(tmp_path, monkeypatch):
     assert db.list_flow_links(entity_type="approval", entity_id=res.reason) == []
 
 
-def test_approval_substrate_failure_does_not_break_gate(tmp_path, monkeypatch):
+def test_approval_event_failure_does_not_break_gate(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    fid = db.create_flow_run("t-appr", "execution")
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("event boom")
+
+    monkeypatch.setattr(db, "append_flow_event", boom)
+    svc = ApprovalService(db, workflow=_SpyWorkflow())
+
+    # The history line is best effort; the approval and its Case link are not.
+    res = svc.request(action="deploy", session_id="s1", task_id="t-appr")
+    assert res.ok
+    assert svc.get(res.reason)["status"] == "pending"
+    assert db.list_flow_links(flow_run_id=fid, entity_type="approval", entity_id=res.reason)
+
+
+def test_approval_with_unknown_case_is_not_stored(tmp_path, monkeypatch):
+    """Closure finds approvals through the Case link, so one stored without it would
+    not hold the Case open."""
     db = _db(tmp_path)
     db.create_flow_run("t-appr", "execution")
 
     def boom(*a, **k):
-        raise RuntimeError("appr boom")
+        raise sqlite3.OperationalError("lookup boom")
 
     monkeypatch.setattr(db, "list_flow_runs", boom)
-    svc = ApprovalService(db, workflow=_SpyWorkflow())
-
-    # Gate still records the approval despite the substrate write blowing up.
-    res = svc.request(action="deploy", session_id="s1", task_id="t-appr")
-    assert res.ok
-    assert svc.get(res.reason) is not None
+    res = ApprovalService(db, workflow=_SpyWorkflow()).request(
+        action="deploy", session_id="s1", task_id="t-appr"
+    )
+    assert (res.ok, res.reason) == (False, "approval_store_unavailable")
+    assert db.list_approvals() == []
