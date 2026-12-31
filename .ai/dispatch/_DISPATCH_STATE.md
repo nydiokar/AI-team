@@ -5,7 +5,7 @@
 | status | job_id | created | updated | depends_on | proof | flags |
 |---|---|---|---|---|---|---|
 | active | A115_AGENT_DISCOVERY_FOR_DELEGATION | 2026-11-15 | 2026-12-27 | — | — |  |
-| active | AGENT_105_CROSS_PROCESS_TURN_SIGNAL | 2026-10-09 | 2026-11-06 | — | ✓ | STALE_54d |
+| active | AGENT_105_CROSS_PROCESS_TURN_SIGNAL | 2026-10-09 | 2026-11-06 | — | ✓ | STALE_55d |
 | active | AGENT_111_INTENT_ALIGNED_VERIFIED_CLOSURE | 2026-11-09 | 2026-12-05 | — | — | STALE_26d |
 | active | AGENT_117_TELEMETRY_CONTEXT_ECONOMICS | 2026-11-17 | 2026-11-18 | — | ✓ | STALE_43d |
 | active | AGENT_118_OPENCODE_REPLY_RECOVERY | 2026-11-18 | 2026-12-12 | — | ✓ | STALE_19d |
