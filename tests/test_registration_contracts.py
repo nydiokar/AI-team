@@ -332,6 +332,7 @@ async def _use_manager_server(
             "AI_TEAM_ENV_FILE": str(tmp_path / "none"),
             "DASHBOARD_URL": address,
             "SESSION_ID": "left over from another session",
+            "AI_TEAM_SESSION_ID": "left over from another session",
             **tokens,
         },
     )

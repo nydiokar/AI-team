@@ -124,7 +124,18 @@ def test_worker_reads_controller_state_across_processes(
         assert remote.revision == first_revision
         assert remote.refresh() is True  # one refresh interval later
         assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is True
-        assert remote.revision == _controller_revision(base) != first_revision
+        enabled_revision = remote.revision
+        assert enabled_revision == _controller_revision(base) != first_revision
+
+        # A second value for a row the worker already holds.
+        operator_db.set_runtime_flag("QUOTA_PREWARM_ENABLED", False)
+        assert remote.refresh() is True
+        assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is False
+        assert remote.revision == _controller_revision(base) != enabled_revision
+        operator_db.set_runtime_flag("QUOTA_PREWARM_ENABLED", True)
+        assert remote.refresh() is True
+        row = operator_db.get_runtime_flag("QUOTA_PREWARM_ENABLED")
+        assert row is not None
 
         # Wrong credential is refused and does not clobber the last-known-good snapshot.
         intruder = RemoteControllerState(_HTTP(base, "wrong"))
@@ -132,7 +143,7 @@ def test_worker_reads_controller_state_across_processes(
         assert remote.runtime_flag_row("QUOTA_PREWARM_ENABLED") == {
             "flag_name": "QUOTA_PREWARM_ENABLED",
             "value": "1",
-            "set_at": operator_db.get_runtime_flag("QUOTA_PREWARM_ENABLED")["set_at"],  # type: ignore[index]
+            "set_at": row["set_at"],
         }
 
         assert db_mod.get_db() is None
