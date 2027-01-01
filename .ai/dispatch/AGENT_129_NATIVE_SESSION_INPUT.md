@@ -128,7 +128,7 @@ managed recovery and request-size limits.
   result. OpenCode steering stays disabled pending attribution evidence.
 
 - [x] Native status and independent Stop merged behind its flag in [PR #426](https://github.com/nydiokar/AI-team/pull/426)
-- [ ] Claude autonomous-turn input
+- [x] Claude autonomous-turn input merged behind its flag in [PR #427](https://github.com/nydiokar/AI-team/pull/427)
 - [ ] Claude managed-turn delivery modes
 - [ ] Codex steering
 - [ ] OpenCode steering proof and capability decision
