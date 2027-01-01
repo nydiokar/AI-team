@@ -263,6 +263,27 @@ def test_a_later_turn_waits_for_the_one_being_repeated(db, server, told):
     assert not w._proactive_queues
 
 
+def test_an_unexpected_error_does_not_stop_the_turns_behind_it(db, server, told):
+    http = _Http(server)
+    w = _worker(http)
+    post = http.post
+    calls: list[str] = []
+
+    def fail_first(path: str, body: Any = None, timeout: int = 10) -> Any:
+        calls.append(body["output"])
+        if len(calls) == 1:
+            _report(w, "second")  # waits behind the first
+            raise TypeError("not serialisable")
+        return post(path, body, timeout)
+
+    http.post = fail_first
+    _report(w, "first")
+    _report(w, "third")
+
+    assert calls == ["first", "second", "third"]
+    assert not w._proactive_queues
+
+
 def test_heartbeat_reply_of_the_real_server_enables_repeats(db, server, monkeypatch):
     from src.control.node_registry import NodeRegistry
 

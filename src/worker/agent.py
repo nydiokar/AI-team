@@ -2835,6 +2835,11 @@ class WorkerAgent:
         while True:
             try:
                 self._post_proactive_turn(session_id, waiting[0])
+            except Exception:
+                # The turns behind this one still have to be sent.
+                logger.warning(
+                    "event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True
+                )
             finally:
                 with self._proactive_lock:
                     waiting.popleft()
