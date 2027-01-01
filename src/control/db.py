@@ -8249,22 +8249,45 @@ class MeshDB:
                 (current_stage, _now(), flow_run_id),
             )
 
-    def update_flow_run(self, flow_run_id: str, **fields: str | None) -> None:
+    def update_flow_run(
+        self,
+        flow_run_id: str,
+        *,
+        reopen_by: str | None = None,
+        reopen_reason: str = "",
+        **fields: str | None,
+    ) -> str | None:
         """Update any subset of the §11/lineage columns (and/or current_stage).
 
         Only the passed fields are written; each update stamps updated_at. A
         RECORD write only — nothing reads these fields to drive execution.
+
+        ``reopen_by`` returns the Case to open instead, in one transaction with its
+        event, and returns the status it had (None ⇒ no such Case). A closed or
+        already open Case is left as it is, so a concurrent close is never undone.
         """
         allowed = set(self._FLOW_EXTRA_FIELDS) | {"current_stage", "objective_lock"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown flow_run field(s): {sorted(unknown)}")
+        if reopen_by is not None:
+            fields["status"] = None
         if not fields:
-            return
+            return None
         set_cols = list(fields.keys())
         assignments = ", ".join(f"{c} = ?" for c in set_cols) + ", updated_at = ?"
         params = [fields[c] for c in set_cols] + [_now(), flow_run_id]
+        before: str | None = None
         with self._write() as conn:
+            if reopen_by is not None:
+                current = conn.execute(
+                    "SELECT status FROM flow_runs WHERE flow_run_id=?", (flow_run_id,)
+                ).fetchone()
+                if current is None:
+                    return None
+                before = str(current["status"] or "").strip().lower()
+                if not before or before in self._CLOSED_STATUSES:
+                    return before
             if fields.get("status") in self._CLOSED_STATUSES:
                 protected = conn.execute(
                     "SELECT protected_case FROM flow_runs WHERE flow_run_id=?",
@@ -8285,6 +8308,20 @@ class MeshDB:
                 f"UPDATE flow_runs SET {assignments} WHERE flow_run_id = ?",
                 params,
             )
+            if reopen_by is not None:
+                conn.execute(
+                    "INSERT INTO flow_events (flow_run_id, event_type, actor, from_state, "
+                    "to_state, payload_json, created_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+                    (
+                        flow_run_id,
+                        "flow.unblocked" if before == "blocked" else "flow.status_changed",
+                        reopen_by,
+                        before,
+                        json.dumps({"reason": reopen_reason}),
+                        _now(),
+                    ),
+                )
+        return before
 
     def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
         """Read a single flow_runs row by id, or None if absent."""
@@ -10951,38 +10988,6 @@ class MeshDB:
         # stuck claimed token.
         _cancel_dispatch_tokens(conn, flow_run_id, now)
         return True
-
-    def unblock_case(self, flow_run_id: str, *, actor: str, reason: str) -> tuple[str | None, bool]:
-        """Return a non-terminal Case to open and record it, in one transaction.
-        Returns ``(status before, changed)``; status None ⇒ no such Case. A closed
-        or already open Case is left as it is."""
-        now = _now()
-        with self._write() as conn:
-            row = conn.execute(
-                "SELECT status FROM flow_runs WHERE flow_run_id=?", (flow_run_id,)
-            ).fetchone()
-            if row is None:
-                return None, False
-            before = str(row["status"] or "").strip().lower()
-            if not before or before in self._CLOSED_STATUSES:
-                return before, False
-            conn.execute(
-                "UPDATE flow_runs SET status=NULL, updated_at=? WHERE flow_run_id=?",
-                (now, flow_run_id),
-            )
-            conn.execute(
-                "INSERT INTO flow_events (flow_run_id, event_type, actor, from_state, to_state, "
-                "payload_json, created_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
-                (
-                    flow_run_id,
-                    "flow.unblocked" if before == "blocked" else "flow.status_changed",
-                    actor,
-                    before,
-                    json.dumps({"reason": reason}),
-                    now,
-                ),
-            )
-            return before, True
 
     def _require_dead_manager(
         self, conn: sqlite3.Connection, flow_run_id: str, session_id: str

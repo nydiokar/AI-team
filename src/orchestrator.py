@@ -5312,13 +5312,14 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         if target in ("open", "active", ""):
             # One transaction: a Case closed in the meantime is not reopened.
-            before, changed = await asyncio.to_thread(
-                db.unblock_case, case_id, actor=actor, reason=note
+            before = await asyncio.to_thread(
+                db.update_flow_run, case_id, reopen_by=actor, reopen_reason=note
             )
             if before is None:
                 return {"ok": False, "reason": "case_not_found"}
             if before in ("closed", "cancelled"):
                 return {"ok": False, "reason": "case_terminal", "status": before}
+            changed = before != ""
             if changed:
                 self._emit_event(
                     "case_state_changed",
