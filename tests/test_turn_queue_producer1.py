@@ -510,7 +510,12 @@ def _tg(outcome):
         sent.append(text)
 
     tg.app = types.SimpleNamespace(bot=types.SimpleNamespace(send_message=send_message))
-    tg.session_store = types.SimpleNamespace(get_active=lambda _c: sess, save=saved.append)
+    tg.session_store = types.SimpleNamespace(
+        get_active=lambda _c: sess,
+        bound_session_id=lambda _c: sess.session_id,
+        open_binding=lambda _c, _s: sess,
+        save=saved.append,
+    )
     tg._user_can_access_session = lambda *_a: True
 
     async def submit_instruction(**kw):

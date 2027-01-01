@@ -189,6 +189,9 @@ class _DummyOrchestrator:
         self.cancelled_tasks.append(task_id)
         return True
 
+    async def _cancel_task_off_loop(self, task_id):
+        return self.cancel_task(task_id)
+
     def get_status(self):
         return {
             "components": {

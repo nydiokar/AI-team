@@ -1188,14 +1188,30 @@ def build_router(
 
         if len(session_id) > 128:
             raise HTTPException(status_code=400, detail="invalid_session_id")
-        try:
-            # Keep the permit until the actual DB/nudge work finishes, even
-            # if the HTTP waiter disconnects. Reuse queue mutation admission.
-            return await run_turn_mutation_async(lambda: _stop_session(session_id))
-        except TurnQueueError as err:
-            raise core._turn_queue_http(err)
 
-    def _stop_session(session_id: str) -> JSONResponse:
+        async def stop() -> JSONResponse:
+            try:
+                # Keep the permit until the actual DB/nudge work finishes, even
+                # if the HTTP waiter disconnects. Reuse queue mutation admission.
+                stopped = await run_turn_mutation_async(lambda: _stop_managed(session_id))
+            except TurnQueueError as err:
+                raise core._turn_queue_http(err)
+            if isinstance(stopped, JSONResponse):
+                return stopped
+            # Legacy: ``_cancel_task_off_loop`` keeps the asyncio state on the loop.
+            cancelled = False
+            if stopped:
+                cancelled = bool(await orchestrator._cancel_task_off_loop(stopped))
+                if cancelled:
+                    # Status write lives on the service (parity with Telegram /session_cancel).
+                    await asyncio.to_thread(orchestrator.session_service.mark_cancelled, session_id)
+            return JSONResponse({"ok": True, "cancelled": cancelled, "task_id": stopped})
+
+        # A requested cancel is followed by its status write, waiter or not.
+        return await asyncio.shield(stop())
+
+    def _stop_managed(session_id: str) -> JSONResponse | str:
+        """The answer for an enrolled session, else the legacy task id to cancel."""
         session = orchestrator.session_service.store.get(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
@@ -1217,13 +1233,7 @@ def build_router(
             raise core._turn_queue_http(err)
         if managed is not None:
             return JSONResponse({"ok": True, "cancelled": managed[0], "task_id": managed[1]})
-        cancelled = False
-        if session.last_task_id:
-            cancelled = bool(orchestrator.cancel_task(session.last_task_id))
-            if cancelled:
-                # Status write lives on the service (parity with Telegram /session_cancel).
-                orchestrator.session_service.mark_cancelled(session_id)
-        return JSONResponse({"ok": True, "cancelled": cancelled, "task_id": session.last_task_id})
+        return session.last_task_id
 
     @router.post(
         "/api/sessions/{session_id}/compact",
