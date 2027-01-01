@@ -328,7 +328,13 @@ surface that needs to *change* session state on a workflow step calls §4a/§4b 
   `cancel_task` / `compact_session` / `close_session` / `restore_session` / `set_model`),
   plus `POST /api/sessions/{id}/inspect` (NodeInspector, read), `GET /api/jobs`
   (watched jobs), `POST /api/git/{status|commit|commit_all}` (GitAutomationService).
-  Create endpoints honor an `Idempotency-Key` header (bounded in-process cache).
+  Create endpoints honor an `Idempotency-Key` header of at most 256 characters, scoped
+  to the caller's credential. `POST /api/sessions`, `POST /api/approvals` and an
+  unprotected `POST /api/manager` store it in the `request_keys` table for at least 7
+  days: a repeat gets the first answer (an approval with its current state), another
+  body under the same key gets 409 `request_key_reused`, and a session or Manager request
+  that did not finish gets 409 `request_key_unfinished` and is not run again.
+  `POST /api/instructions` without a session keeps a bounded in-process cache.
   Rejections return `{ok:false, reason:<machine code>}` with a mapped 4xx
   (`unknown_backend`/`unknown_model`→400, `session_not_found`→404, `not_closed`→409) —
   **no user-facing prose in the API**; each surface maps `reason` to its own wording.
