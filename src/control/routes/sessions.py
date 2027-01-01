@@ -1175,7 +1175,7 @@ def build_router(
         except BackingStoreError as exc:
             raise request_keys.store_unavailable() from exc
         if session is None:
-            raise request_keys.unfinished(session_id=stored.resource_id)
+            raise request_keys.unfinished()
         env = core._command_envelope(CommandResultRecord(True, session=session))
         request_keys.complete(key, env)
         return JSONResponse(env)

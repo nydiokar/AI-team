@@ -13,6 +13,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -47,9 +48,12 @@ from src.control.db import (
     CaseObligationInput,
     ScopeForbiddenError,
 )
+from src.control.request_keys import RequestKey, RequestKeyRecord
+from src.control.routes import _request_keys as request_keys
 from src.control.routes._responses import CommandResult
 from src.control.turn_queue import BackingStoreError, TurnQueueError
 from src.control.turn_scheduler import notify_turn_queue_changed
+from src.core.interfaces import SessionStatus
 
 
 # --- OpenAPI response models (documentation only) ----------------------------
@@ -59,6 +63,10 @@ from src.control.turn_scheduler import notify_turn_queue_changed
 class OpenCaseOut(BaseModel):
     ok: bool
     case_id: str
+
+
+# Manager invoke refusals decided before a Session or Case exists.
+NOTHING_CHANGED: frozenset[str] = request_keys.NOTHING_CHANGED | {"manager_backend_unsupported"}
 
 
 def close_unavailable() -> HTTPException:
@@ -435,6 +443,11 @@ def build_router(
         from src.orchestrator import HarnessAdmissionBlocked
 
         manager_cache_key: str | None = idempotency_key
+        # A protected invoke has its own durable identity; any other stores its key.
+        key: RequestKey | None = None
+        if not config.mesh.protected_cases_enabled:
+            key = request_keys.request_key("manager", request, idempotency_key, body)
+            manager_cache_key = request_keys.lock_name(key)
         if config.mesh.protected_cases_enabled:
             if not body.objective.strip() or len(body.objective.encode("utf-8")) > 8192:
                 raise HTTPException(
@@ -474,6 +487,8 @@ def build_router(
             if cached is not None:
                 return JSONResponse(cached)
 
+            # Set with ``key``: names the session before the invoke creates it.
+            new_session_id: str = ""
             try:
                 invoke_args = dict(
                     objective=body.objective,
@@ -501,24 +516,66 @@ def build_router(
                         "source_ref": idempotency_key,
                         "invocation_id": idempotency_key,
                     }
+                if key is not None:
+                    new_session_id = uuid.uuid4().hex[:12]
+                    stored = await asyncio.to_thread(request_keys.reserve, key, new_session_id)
+                    if stored is not None:
+                        return await asyncio.to_thread(repeat_manager_invoke, key, stored)
+                    invoke_args["new_session_id"] = new_session_id
                 result = await orchestrator.invoke_manager(**invoke_args)
             except HarnessAdmissionBlocked as blocked:
+                if key is not None:
+                    await asyncio.to_thread(release_if_abandoned, key, new_session_id)
                 raise core._harness_blocked_http(blocked)
             except TurnQueueError as refused:
                 # [A82 pre-cutover rework, F2] Typed managed refusal (503 when
                 # no carrier); invoke_manager already left nothing open.
+                if key is not None:
+                    await asyncio.to_thread(release_if_abandoned, key, new_session_id)
                 raise core._turn_queue_http(refused)
 
             if not result.get("ok"):
                 reason = result.get("reason") or "manager_invoke_failed"
+                if key is not None and reason in NOTHING_CHANGED:
+                    await asyncio.to_thread(request_keys.release, key)
                 detail = {"detail": result["detail"]} if result.get("detail") else {}
                 raise HTTPException(
                     status_code=_REASON_STATUS.get(reason, 400),
                     detail={"ok": False, "reason": reason, **detail},
                 )
 
-            idem_put("manager", manager_cache_key, result)
+            if key is not None:
+                await asyncio.to_thread(request_keys.complete, key, result)
+            elif config.mesh.protected_cases_enabled:
+                idem_put("manager", manager_cache_key, result)
             return JSONResponse(result)
+
+    def release_if_abandoned(key: RequestKey, session_id: str) -> None:
+        """Release the key of a refused invoke only when its undo is confirmed: no
+        session, or one that is closed and holds no Case. Unreadable keeps the key."""
+        try:
+            session = orchestrator.session_service.store.get(session_id, strict=True)
+        except BackingStoreError as exc:
+            logger.warning("event=request_key_kept session_id=%s err=%s", session_id, exc)
+            return
+        if session is None or (
+            session.status == SessionStatus.CLOSED and not session.current_case_id
+        ):
+            request_keys.release(key)
+
+    def repeat_manager_invoke(key: RequestKey, stored: RequestKeyRecord) -> JSONResponse:
+        """The stored answer; a reservation left unfinished is never invoked again."""
+        if stored.state == "completed":
+            return JSONResponse(stored.answer)
+        try:
+            session = orchestrator.session_service.store.get(str(stored.resource_id), strict=True)
+        except BackingStoreError as exc:
+            raise request_keys.store_unavailable() from exc
+        if session is None:
+            raise request_keys.unfinished()
+        raise request_keys.unfinished(
+            session_id=session.session_id, case_id=session.current_case_id
+        )
 
     @router.post(
         "/api/cases",

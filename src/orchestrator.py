@@ -8339,6 +8339,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         continue_inline: str | None = None,
         continues: str | None = None,
         protected_owner: dict[str, str] | None = None,
+        new_session_id: str | None = None,
     ) -> dict[str, Any]:
         """[A38] Boot a Manager session bound to one new Case (M3.1 vertical slice).
 
@@ -8359,6 +8360,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         the existing compact-context path — so a forked Manager wakes with the prior
         line of work AND its role prompt AND its worker-dispatch tools. All three are
         optional; absent all three the boot is byte-identical to the legacy path.
+
+        ``new_session_id`` names the session to be created, so that the caller can
+        find it after an invoke that did not finish.
 
         [A82 Stage 8a] An admission block of the first-turn submit is undone like a
         typed refusal (``_abandon_manager_boot``: Case force-cancelled, session
@@ -8476,6 +8480,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 origin=SessionOrigin(channel="web", kind="user"),
                 bind_chat=False,
                 continued_from=continued_from,
+                session_id=new_session_id,
             )
             if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
                 return {"ok": False, "reason": getattr(result, "reason", "create_session_failed")}

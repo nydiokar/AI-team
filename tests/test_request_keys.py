@@ -317,13 +317,12 @@ def test_session_unfinished_and_not_found_is_not_run_again(tmp_path, monkeypatch
     client = _client(orch)
     _fail_create(orch, monkeypatch, after=False)
     assert _create(client, "s1", tmp_path).status_code == 500
-    reserved = _rows("SELECT resource_id FROM request_keys")[0][0]
 
     again = _create(_restart(), "s1", tmp_path)
 
     assert again.status_code == 409
     assert again.json()["detail"]["reason"] == "request_key_unfinished"
-    assert again.json()["detail"]["session_id"] == reserved
+    assert "session_id" not in again.json()["detail"]
     assert _session_count() == 0
 
 
@@ -387,3 +386,157 @@ def test_session_with_a_key_and_no_database_does_nothing(tmp_path, monkeypatch) 
     assert refused.status_code == 503
     assert refused.json()["detail"]["reason"] == "request_key_store_unavailable"
     assert calls == []
+
+
+# --- Manager invoke -----------------------------------------------------------
+
+
+class _ManagerOrchestrator(_Orchestrator):
+    """The real ``invoke_manager`` steps that matter here: session, Case, first turn."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.invoked: list[dict[str, Any]] = []
+        self.refusal: str = ""
+        self.dies_after_case: bool = False
+        self.carrier_missing: bool = False
+        self.undo_works: bool = True
+
+    async def invoke_manager(self, **kwargs: Any) -> dict[str, Any]:
+        self.invoked.append(kwargs)
+        if self.refusal:
+            return {"ok": False, "reason": self.refusal}
+        session = self.session_service.create_session(
+            backend="claude",
+            repo_path=kwargs["repo_path"],
+            session_id=kwargs.get("new_session_id"),
+            bind_chat=False,
+        ).session
+        if self.carrier_missing:
+            from src.control.turn_queue import BackingStoreError
+
+            # Refused before the Case: the session is closed again.
+            if self.undo_works:
+                self.session_service.close_session(session.session_id)
+            raise BackingStoreError("no carrier")
+        db_module.get_db().set_session_case(session.session_id, "case-1", role="manager")
+        if self.dies_after_case:
+            raise RuntimeError("gateway died")
+        return {"ok": True, "session_id": session.session_id, "case_id": "case-1", "task_id": "t1"}
+
+
+def _invoke(client: TestClient, key: str | None, repo: Any, objective: str = "ship it"):
+    body = {"objective": objective, "repo_path": str(repo)}
+    return client.post("/api/manager", headers=_headers(key), json=body)
+
+
+def test_manager_repeat_after_restart_returns_the_stored_answer(tmp_path) -> None:
+    first = _invoke(_client(_ManagerOrchestrator()), "m1", tmp_path)
+    orch = _ManagerOrchestrator()
+
+    again = _invoke(_restart(orch), "m1", tmp_path)
+
+    assert again.status_code == 200
+    assert again.json() == first.json()
+    assert orch.invoked == []
+    assert _session_count() == 1
+
+
+def test_manager_left_unfinished_is_not_invoked_again(tmp_path) -> None:
+    orch = _ManagerOrchestrator()
+    orch.dies_after_case = True
+    assert _invoke(_client(orch), "m1", tmp_path).status_code == 500
+    made = _rows("SELECT session_id FROM sessions")[0][0]
+    after = _ManagerOrchestrator()
+
+    again = _invoke(_restart(after), "m1", tmp_path)
+
+    assert again.status_code == 409
+    detail = again.json()["detail"]
+    assert detail["reason"] == "request_key_unfinished"
+    assert (detail["session_id"], detail["case_id"]) == (made, "case-1")
+    assert after.invoked == []
+
+
+def test_manager_refusal_before_anything_releases_the_key(tmp_path) -> None:
+    orch = _ManagerOrchestrator()
+    client = _client(orch)
+    orch.refusal = "manager_backend_unsupported"
+    assert _invoke(client, "m1", tmp_path).status_code == 422
+
+    orch.refusal = ""
+    assert _invoke(client, "m1", tmp_path).status_code == 200
+
+
+def test_manager_refusal_after_side_effects_keeps_the_reservation(tmp_path) -> None:
+    orch = _ManagerOrchestrator()
+    client = _client(orch)
+    orch.refusal = "open_case_failed"
+    assert _invoke(client, "m1", tmp_path).status_code == 503
+
+    orch.refusal = ""
+    again = _invoke(client, "m1", tmp_path)
+
+    assert again.json()["detail"]["reason"] == "request_key_unfinished"
+    assert len(orch.invoked) == 1
+
+
+@pytest.mark.parametrize("undo_works", [True, False])
+def test_manager_typed_refusal_releases_the_key_only_when_undone(tmp_path, undo_works) -> None:
+    orch = _ManagerOrchestrator()
+    client = _client(orch)
+    orch.carrier_missing, orch.undo_works = True, undo_works
+    assert _invoke(client, "m1", tmp_path).status_code == 503
+
+    orch.carrier_missing = False
+    again = _invoke(client, "m1", tmp_path)
+
+    assert again.status_code == (200 if undo_works else 409)
+    assert len(orch.invoked) == (2 if undo_works else 1)
+
+
+def test_manager_same_key_other_body_is_refused(tmp_path) -> None:
+    orch = _ManagerOrchestrator()
+    client = _client(orch)
+    assert _invoke(client, "m1", tmp_path).status_code == 200
+
+    other = _invoke(client, "m1", tmp_path, objective="something else")
+
+    assert other.json()["detail"]["reason"] == "request_key_reused"
+    assert len(orch.invoked) == 1
+
+
+def test_manager_without_a_key_is_invoked_as_before(tmp_path) -> None:
+    orch = _ManagerOrchestrator()
+    assert _invoke(_client(orch), None, tmp_path).status_code == 200
+    assert "new_session_id" not in orch.invoked[0]
+
+
+def test_manager_with_a_key_and_no_database_does_nothing(tmp_path, monkeypatch) -> None:
+    orch = _ManagerOrchestrator()
+    client = _client(orch)
+    monkeypatch.setattr("src.control.routes._request_keys.get_db", lambda: None)
+
+    assert _invoke(client, "m1", tmp_path).status_code == 503
+    assert orch.invoked == []
+
+
+def test_invoke_manager_creates_the_session_it_was_told_to(tmp_path) -> None:
+    import asyncio
+
+    from src.orchestrator import TaskOrchestrator
+
+    seen: dict[str, Any] = {}
+
+    class _Sessions:
+        def create_session(self, **kwargs: Any) -> Any:
+            seen.update(kwargs)
+            return type("R", (), {"ok": False, "reason": "unknown_backend", "session": None})()
+
+    orch = TaskOrchestrator.__new__(TaskOrchestrator)
+    orch.session_service = _Sessions()
+    asyncio.run(
+        orch.invoke_manager("obj", repo_path=str(tmp_path), node_id="n1", new_session_id="abc")
+    )
+
+    assert seen["session_id"] == "abc"
