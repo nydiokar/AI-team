@@ -14010,12 +14010,20 @@ Generated from user description: {description}
                     lambda: self.session_store.mutate(session_id, record)
                 )
             except BackingStoreError as e:
-                # Not stored: the notification still goes out.
                 logger.warning(
                     "event=proactive_turn_not_recorded session_id=%s err=%s", session_id, e
                 )
-                record(seen)
-                stored = None
+
+                def keep() -> Session:
+                    # The worker reports a turn once. ``save`` stores the edit or
+                    # keeps it pending; a newer turn's summary and native id win
+                    # when it is replayed.
+                    current = self.session_store.get(session_id) or seen
+                    record(current)
+                    self.session_store.save(current)
+                    return current
+
+                stored = await _run_whole_step(keep)  # the notification still goes out
             session = stored or seen
             self._emit_event("proactive_turn", None, {"session_id": session_id, "task_id": task_id})
             result_like = SimpleNamespace(
