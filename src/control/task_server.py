@@ -409,6 +409,7 @@ app = FastAPI(title="AI-Team Mesh Task Server", version="1.0", lifespan=_lifespa
 app.add_middleware(RequestTimingMiddleware, component="task_server")
 # [A82 Stage 3 rework 4, m2] Streamed byte cap on every managed carrier route
 # (chunked bodies included), enforced before the body is parsed.
+from config import config as _config  # noqa: E402
 from src.control.body_cap import BodyCapMiddleware  # noqa: E402
 
 _MANAGED_ROUTE_BODY_CAP = 8 * 1024 * 1024 + 64 * 1024
@@ -416,6 +417,9 @@ _MANAGED_ROUTE_BODY_CAP = 8 * 1024 * 1024 + 64 * 1024
 # raw_stdout and raw_stderr of 500,000 characters each (WORKER_MAX_OUTPUT_CHARS),
 # posted ASCII-escaped, so up to 12 bytes a character (18,000,000), plus framing.
 _WORKER_RESULT_BODY_CAP = 18 * 1024 * 1024 + 64 * 1024
+# The route's own limit, applied before parsing. No read deadline: the sender drops
+# a batch on any 4xx, a 408 included.
+_TELEMETRY_BODY_CAP = int(_config.telemetry.upload_max_bytes) + 64 * 1024
 app.add_middleware(
     BodyCapMiddleware,
     rules=[
@@ -423,7 +427,24 @@ app.add_middleware(
         (r"/tasks/[^/]+/(claim-managed|start-managed|release-managed)", 16 * 1024),
         (r"/tasks/[^/]+/result", _WORKER_RESULT_BODY_CAP),
         (r"/sessions/[^/]+/proactive-turn", _WORKER_RESULT_BODY_CAP),
+        (r"/telemetry/batches", _TELEMETRY_BODY_CAP),
     ],
+)
+# Small worker requests: a node's registration is a few KiB of repos and models
+# (the heartbeat takes the same model list in 256 KiB), a claim or release names
+# one node. No concurrency gate: workers all register at once after a restart, and
+# a refusal is only for a body no worker sends. They retry a 408 or a 413.
+app.add_middleware(
+    BodyCapMiddleware,
+    rules=[
+        (r"/nodes/register", 256 * 1024),
+        (r"/tasks/[^/]+/(claim|release)", 16 * 1024),
+        (r"/nodes/deregister", 16 * 1024),
+        (r"/nodes/sessions/reconcile", 256 * 1024),
+        (r"/events/activity", 16 * 1024),
+        (r"/jobs/[^/]+/(start|probe)", 256 * 1024),
+    ],
+    read_deadline_sec=5,
 )
 app.add_middleware(
     BodyCapMiddleware,
