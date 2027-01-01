@@ -2,6 +2,9 @@ name: Workflow gate
 
 # Judges a pull request's workflow changes with the definition and the script main already
 # has. pull_request_target takes both from the base, so a pull request cannot edit its judge.
+# A public repository needs an Actions event policy that allows this event for this file.
+# After approving, re-run this job: there is deliberately no pull_request_review trigger,
+# because that one would take its definition from the pull request.
 # NEVER run, import, install or cache anything from the pull request here.
 on:
   pull_request_target:
@@ -10,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read  # to list the reviews; the token can write nothing
 
 jobs:
   workflow-gate:
@@ -33,7 +37,10 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
-          uv run --no-cache --no-config --no-project --with pyyaml==6.0.5 python \
-            scripts/quality/check_workflow_changes.py --base HEAD --head "$HEAD_SHA"
+          uv run --no-cache --no-config --no-project --with pyyaml==6.0.5 python -I \
+            scripts/quality/check_workflow_changes.py --base HEAD --head "$HEAD_SHA" \
+            --pr "$PR_NUMBER" --author "$PR_AUTHOR"

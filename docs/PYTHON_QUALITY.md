@@ -49,20 +49,54 @@ workflow that owns it, and a job name may not be computed by an expression.
 
 `workflow-gate.yml` enforces this. It runs on `pull_request_target`, so GitHub
 takes its definition from the default branch, and it reads the head commit as
-git data without running anything from it. A workflow-only change passes; its log
-and step summary list what it changes in the required jobs. Read that list before
-merging: **the gate does not judge whether a workflow change weakens CI.**
+git data without running anything from it.
+
+**These pass without a person:** a `run` step added at the end of a required job, a
+newer version tag of the same action (`@v7` to `@v8`, as Dependabot does), and
+changes to jobs and workflows that are not required. The log and step summary
+list them.
+
+**Everything else that can weaken a required check needs approval:** any other
+change to `test`, `isolated-docker`, a job they `needs`, the other top-level keys
+of `ci.yml`, a local action, a reusable workflow a required job calls,
+`workflow-gate.yml` or the gate script (also without a workflow change). The
+approval is a pull request review by a person with write access who did not open
+the pull request, on exactly the head commit, not dismissed and not followed by
+their request for changes. Then re-run the gate job: Actions, Workflow gate, the
+latest run, "Re-run failed jobs". A re-run keeps the original commit and ref
+([GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs))
+and is possible for 30 days; after that, close and reopen the pull request.
 
 To repeat the verdict locally:
 `uv run --locked python scripts/quality/check_workflow_changes.py --base origin/main --head HEAD`.
 
 ### Making it binding (repository owner)
 
-The gate blocks nothing until the ruleset requires `workflow-gate`. Do this only
-after `workflow-gate.yml` is on `main`; open pull requests then need a new push
-or "Update branch" to get the check. This replaces the ruleset with its current
-values plus the third check (compare first with
-`gh api repos/nydiokar/AI-team/rulesets/29750816`):
+Two settings, in this order, after `workflow-gate.yml` is on `main`.
+
+1. **Allow the event.** GitHub
+   [blocks `pull_request_target` by default](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)
+   in public repositories, so without an Actions policy the gate never runs
+   ([policy API](https://docs.github.com/en/rest/actions/policies); also under
+   Settings, Actions, Policies):
+
+```bash
+gh api --method POST repos/nydiokar/AI-team/actions/policies --input - <<'JSON'
+{
+  "name": "Allow the workflow gate",
+  "enforcement": "active",
+  "conditions": {"workflow_path": {
+    "include": [".github/workflows/workflow-gate.yml"], "exclude": []}},
+  "rules": [{"type": "restrict_action_events",
+             "parameters": {"allowed_events": ["pull_request_target"]}}]
+}
+JSON
+```
+
+2. **Require the check**, only after a trial pull request shows `workflow-gate`.
+   Open pull requests then need a new push or "Update branch". This replaces the
+   ruleset with its current values plus the third check (compare first with
+   `gh api repos/nydiokar/AI-team/rulesets/29750816`):
 
 ```bash
 gh api --method PUT repos/nydiokar/AI-team/rulesets/29750816 --input - <<'JSON'
@@ -91,17 +125,20 @@ JSON
 
 ### Limits
 
-- **Anyone with write access can forge a required check.** All three checks are
-  pinned to the GitHub Actions app, and a workflow on any branch or in the pull
-  request itself can request `checks: write` and report a check under a required
-  name. The name rule reads job names, not API calls. Forks get a read-only
+- The approval needs a second account, not a second mind: one person with two
+  accounts, or any other writer, satisfies it, even one who pushed commits to the
+  pull request.
+- **Anyone with write access can still forge a required check.** The checks are
+  pinned to the GitHub Actions app, and a workflow on any branch can request
+  `checks: write` and report one under a required name. Forks get a read-only
   token. Closing this needs the gate to report through its own GitHub App.
-- The repository owner can edit or disable the ruleset or the gate workflow.
-- A workflow-only pull request may empty a required job. A person has to read the
-  list before it merges.
+- With no second account available, the owner removes `workflow-gate` from the
+  ruleset, merges, and adds it back. The ruleset history shows it. The owner can
+  also disable the ruleset, the event policy or the workflow at any time.
 - `test` and `isolated-docker` still run code from the pull request: tests,
   checkers under `scripts/`, `pyproject.toml`, package scripts and the Dockerfile.
-  A code-only change can weaken them and the gate passes it.
+  A code-only change can weaken them and the gate passes it. Non-required jobs can
+  reach required ones through caches.
 - Third-party actions are referenced by tag, which its publisher can move.
 
 ## Baseline and remediation
