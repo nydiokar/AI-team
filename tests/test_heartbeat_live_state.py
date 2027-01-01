@@ -267,7 +267,7 @@ def test_heartbeat_does_not_run_mesh_health_aggregation(tmp_path, monkeypatch):
             lambda **_kwargs: (_ for _ in ()).throw(AssertionError("must run off request path")),
         )
 
-        assert node_heartbeat(HeartbeatPayload(node_id=node_id)) == {"status": "ok"}
+        assert node_heartbeat(HeartbeatPayload(node_id=node_id))["status"] == "ok"
     finally:
         db_mod._db_instance = None
         if old:

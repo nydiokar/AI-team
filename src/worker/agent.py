@@ -19,6 +19,7 @@ Run locally (no Tailscale required):
 import asyncio
 import faulthandler
 import functools
+import http.client
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -2733,6 +2735,15 @@ class WorkerAgent:
             logger.warning("event=managed_recovery_resolved task_id=%s evidence=%s", tid, kind)
         return done
 
+    # True while the server's last heartbeat reply said it recognises a repeated
+    # proactive turn. An older server would store the repeat as a second turn.
+    _proactive_identity: bool = False
+    # Per session: the turns not yet sent, in order. Lost at a worker stop.
+    _proactive_queues: "dict[str, deque[dict[str, Any]]] | None" = None
+    _proactive_lock = threading.Lock()
+    _proactive_retry_delays: tuple[float, ...] = (1.0, 4.0, 10.0)
+    _proactive_queue_max = 16
+
     def _setup_proactive_delivery(self) -> None:
         """Wire autonomous (background-job continuation) turns back to the gateway.
 
@@ -2763,8 +2774,8 @@ class WorkerAgent:
         """Sink called by the driver (off the SDK loop) for an autonomous turn.
 
         Blocking HTTP is fine here — the driver runs this in a worker thread, not
-        on its event loop. Best-effort: a delivery failure must never crash the
-        session that produced the turn."""
+        on its event loop. A delivery failure must never crash the session that
+        produced the turn."""
         if getattr(outcome, "late_managed", False):
             # [A82 Stage 3 rework, M3] late reply of a deadline-held managed
             # turn: commit it to that turn, not the proactive transcript.
@@ -2786,8 +2797,8 @@ class WorkerAgent:
                 usage = extract_usage_from_ndjson(getattr(outcome, "raw_ndjson", "") or "")
             except Exception:
                 usage = None
-            self._http.post(
-                f"/sessions/{session_id}/proactive-turn",
+            self._send_proactive_in_order(
+                session_id,
                 {
                     "node_id": self.cfg.node_id,
                     "session_id": session_id,
@@ -2797,16 +2808,78 @@ class WorkerAgent:
                     "usage": usage,
                     "is_error": bool(getattr(outcome, "is_error", False)),
                     "error_text": getattr(outcome, "error_text", "") or "",
+                    # One per turn, the same on every attempt.
+                    "proactive_id": uuid.uuid4().hex,
                 },
-                timeout=15,
-            )
-            logger.info(
-                "event=proactive_turn_reported session_id=%s chars=%d", session_id, len(text)
             )
         except Exception:
             logger.warning(
                 "event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True
             )
+
+    def _send_proactive_in_order(self, session_id: str, body: dict[str, Any]) -> None:
+        """One sender per session: a turn that arrives while an earlier one is
+        still being sent waits behind it, without holding a thread."""
+        with self._proactive_lock:
+            if self._proactive_queues is None:
+                self._proactive_queues = {}
+            waiting = self._proactive_queues.setdefault(session_id, deque())
+            if len(waiting) >= self._proactive_queue_max:
+                logger.warning(
+                    "event=proactive_turn_dropped session_id=%s queued=%d", session_id, len(waiting)
+                )
+                return
+            waiting.append(body)
+            if len(waiting) > 1:
+                return
+        while True:
+            try:
+                self._post_proactive_turn(session_id, waiting[0])
+            finally:
+                with self._proactive_lock:
+                    waiting.popleft()
+                    drained = not waiting
+                    if drained:
+                        del self._proactive_queues[session_id]
+            if drained:
+                return
+
+    def _post_proactive_turn(self, session_id: str, body: dict[str, Any]) -> None:
+        """Send one proactive turn. A lost answer or a 5xx is tried again, only
+        with a server that recognises the repeat, both when the turn was first
+        sent and now. A 4xx is final."""
+        repeatable = self._proactive_identity
+        delays = iter(self._proactive_retry_delays)
+        while True:
+            try:
+                self._http.post(f"/sessions/{session_id}/proactive-turn", body, timeout=15)
+                logger.info(
+                    "event=proactive_turn_reported session_id=%s chars=%d",
+                    session_id,
+                    len(body["output"]),
+                )
+                return
+            except urllib.error.HTTPError as exc:
+                transient = exc.code >= 500
+                failure: Exception = exc
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                transient = True
+                failure = exc
+            delay = next(delays, None)
+            if transient and repeatable and delay is not None:
+                time.sleep(delay)
+                stop = getattr(self, "_shutdown", None)
+                if self._proactive_identity and not (stop is not None and stop.is_set()):
+                    continue
+            logger.warning(
+                "event=proactive_turn_report_failed session_id=%s err=%s", session_id, failure
+            )
+            return
+
+    def _note_heartbeat_reply(self, reply: Any) -> None:
+        self._proactive_identity = (
+            isinstance(reply, dict) and reply.get("proactive_identity") == "1"
+        )
 
     def _setup_activity_forwarding(self) -> None:
         """Forward live task_activity to the controller over the explicit HTTP
@@ -3245,7 +3318,8 @@ class WorkerAgent:
                         "live_state": live,
                         "models": self._model_capabilities,
                     }
-                    await asyncio.to_thread(self._http.post, "/nodes/heartbeat", payload)
+                    reply = await asyncio.to_thread(self._http.post, "/nodes/heartbeat", payload)
+                    self._note_heartbeat_reply(reply)
                     _consecutive_failures = 0
                     logger.debug(
                         "event=heartbeat_sent node_id=%s slots=%d/%d active=%s",

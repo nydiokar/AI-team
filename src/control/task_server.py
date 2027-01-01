@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -184,6 +185,23 @@ def bind_proactive_hook(hook: Any | None) -> None:
     ``hook(session_id, task_id, text, backend_session_id)``. Best-effort."""
     global _PROACTIVE_HOOK
     _PROACTIVE_HOOK = hook
+
+
+# Identified proactive turns this process has notified, newest last. A turn whose
+# write failed is notified at once, so its repeat must not notify it again.
+_NOTIFIED_PROACTIVE: OrderedDict[str, None] = OrderedDict()
+_NOTIFIED_PROACTIVE_MAX = 1024
+_NOTIFIED_PROACTIVE_LOCK = threading.Lock()
+
+
+def _first_proactive_notice(task_id: str) -> bool:
+    with _NOTIFIED_PROACTIVE_LOCK:
+        if task_id in _NOTIFIED_PROACTIVE:
+            return False
+        _NOTIFIED_PROACTIVE[task_id] = None
+        while len(_NOTIFIED_PROACTIVE) > _NOTIFIED_PROACTIVE_MAX:
+            _NOTIFIED_PROACTIVE.popitem(last=False)
+        return True
 
 
 # Backend error phrases that can leak into `output` when a pre-fix worker treats
@@ -687,6 +705,9 @@ class ProactiveTurnPayload(BaseModel):
     usage: dict[str, Any] | None = None
     is_error: bool = False
     error_text: str = Field(default="", max_length=2000)
+    # Made once per turn by the worker, so a repeat is the same turn. Older
+    # workers send none.
+    proactive_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class JobStartPayload(BaseModel):
@@ -1013,7 +1034,9 @@ def node_heartbeat(payload: HeartbeatPayload) -> dict[str, str]:
         from src.core.observability import emit_event
 
         emit_event("session_native_status_changed", node_id=payload.node_id)
-    return {"status": "ok"}
+    # ``proactive_identity``: a worker repeats a proactive turn only to a server
+    # that says a repeat is recognised.
+    return {"status": "ok", "proactive_identity": "1"}
 
 
 @app.post("/nodes/sessions/reconcile", dependencies=[Depends(_require_auth)])
@@ -3007,7 +3030,12 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
     """A worker reports an autonomous turn — the live SDK session continued on
     its own after a run_in_background job finished. Persist it as a first-class
     conversation turn and (if embedded) trigger the gateway's notification
-    fan-out so the user is actively reached, not just updated on next load."""
+    fan-out so the user is actively reached, not just updated on next load.
+
+    With a ``proactive_id`` a repeat is the same turn: one row, and one
+    notification from this process. A stored turn is not notified again, so one
+    whose server stopped between the write and the hook stays in the transcript
+    without a notification."""
     db = get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
@@ -3032,13 +3060,19 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
         # text — nothing to deliver. Acknowledge without creating an empty turn.
         return {"status": "empty", "session_id": session_id}
 
-    task_id = f"proactive_{uuid.uuid4().hex[:12]}"
+    identity = payload.proactive_id
+    if identity:
+        digest = hashlib.sha256(f"{session_id}\0{identity}".encode()).hexdigest()
+        task_id = f"proactive_{digest[:24]}"
+    else:
+        task_id = f"proactive_{uuid.uuid4().hex[:12]}"
     machine_id = session.get("machine_id") or payload.node_id
     from .turn_queue import BackingStoreError
 
     unstored: BackingStoreError | None = None
+    stored_now = False
     try:
-        db.record_proactive_turn(
+        stored_now = db.record_proactive_turn(
             task_id=task_id,
             session_id=session_id,
             backend=payload.backend or session.get("backend") or "claude",
@@ -3047,7 +3081,8 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
             usage=payload.usage,
         )
         logger.info(
-            "event=proactive_turn_recorded session_id=%s task_id=%s node=%s chars=%d",
+            "event=%s session_id=%s task_id=%s node=%s chars=%d",
+            "proactive_turn_recorded" if stored_now else "proactive_turn_repeated",
             session_id,
             task_id,
             payload.node_id,
@@ -3058,6 +3093,8 @@ def report_proactive_turn(session_id: str, payload: ProactiveTurnPayload) -> dic
         unstored = e
 
     hook = _PROACTIVE_HOOK
+    if identity and not ((unstored or stored_now) and _first_proactive_notice(task_id)):
+        hook = None
     if hook is not None:
         try:
             hook(session_id, task_id, text, payload.backend_session_id)
