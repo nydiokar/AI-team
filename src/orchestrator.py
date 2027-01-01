@@ -7301,21 +7301,24 @@ class TaskOrchestrator(ITaskOrchestrator):
         # gateway: it is routed to its managed carrier (pin, else
         # MESH_LOCAL_CARRIER_NODE_ID) below — the refusal stays for one-offs and
         # legacy sessions. The marker is read only here, and only when needed.
-        if not config.system.local_execution_enabled and self._task_requires_local_execution(task):
-            if _sid and _known is None:
-                _known = await self._session_turn_queue_enrolled(_sid)
-            if not (_sid and _known):
-                logger.warning(
-                    "event=task_blocked reason=local_execution_disabled task_id=%s source=%s",
-                    task.id,
-                    (task.metadata or {}).get("source", "runtime"),
-                )
-                self._emit_event(
-                    "task_blocked",
-                    task,
-                    {"task_id": task.id, "reason": "local_execution_disabled"},
-                )
-                raise HarnessAdmissionBlocked(task.id, "local_execution_disabled")
+        # A session turn past the refusal above is enrolled, so it never executes
+        # here: only a one-off needs the check (which reads no session).
+        if (
+            not config.system.local_execution_enabled
+            and not _sid
+            and self._task_requires_local_execution(task)
+        ):
+            logger.warning(
+                "event=task_blocked reason=local_execution_disabled task_id=%s source=%s",
+                task.id,
+                (task.metadata or {}).get("source", "runtime"),
+            )
+            self._emit_event(
+                "task_blocked",
+                task,
+                {"task_id": task.id, "reason": "local_execution_disabled"},
+            )
+            raise HarnessAdmissionBlocked(task.id, "local_execution_disabled")
 
         # [A82 Stage 4a] A session carrying the DURABLE enrollment marker takes the
         # managed admission path (commit-before-ack; no BUSY/last_task_id write,
@@ -9090,7 +9093,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             if not session_id:
                 return
 
-            session = self.session_store.get(session_id)
+            session = await asyncio.to_thread(self.session_store.get, session_id)
             if not session:
                 return
             if session.driver_status != "lost" or not session.backend_session_id:
@@ -11344,7 +11347,7 @@ Generated from user description: {description}
         db = get_db()
         if db is None:
             raise BackingStoreError("enrollment needs the canonical mesh DB", session_id=sid)
-        if self.session_store.get(sid, strict=True) is None:
+        if await asyncio.to_thread(self.session_store.get, sid, strict=True) is None:
             raise TurnNotFoundError("session not found", session_id=sid)
         if await self._session_turn_queue_enrolled(sid):
             return False
@@ -11503,10 +11506,7 @@ Generated from user description: {description}
             # No client operation id ⇒ no replay protection (same as the legacy
             # path without an Idempotency-Key); the key is still non-NULL.
             operation_id = f"task:{task.id}"
-        backend = self._resolve_task_backend(task)
-        carrier, offline = self._managed_admission_carrier(
-            self.session_store.get(sid, strict=True), backend
-        )
+        backend, carrier, offline = await asyncio.to_thread(self._managed_turn_route, task, sid)
         if (
             db is not None
             and meta.get("staged_files")
@@ -11608,6 +11608,22 @@ Generated from user description: {description}
             admission.queue_sequence,
         )
         self._emit_event("task_created", task, {"source": source, "managed": True})
+        try:
+            await _run_whole_step(lambda: self._record_managed_admission(task, source, flow_run_id))
+        finally:
+            notify_turn_queue_changed()  # the row is committed, whoever stops waiting
+        return admission
+
+    def _managed_turn_route(self, task: Task, sid: str) -> tuple[str, str, str | None]:
+        """``(backend, carrier, offline reason)`` of a turn being admitted, from one
+        read of its session. Blocking. Admission refuses a closed session and
+        activation resolves the carrier again."""
+        backend = self._resolve_task_backend(task)
+        session = self.session_store.get(sid, strict=True)
+        return (backend, *self._managed_admission_carrier(session, backend))
+
+    def _record_managed_admission(self, task: Task, source: str, flow_run_id: str | None) -> None:
+        """Telemetry and Case stage of a committed admission, in order. Blocking."""
         self._emit_turn_telemetry(
             "turn.accepted",
             task,
@@ -11619,8 +11635,6 @@ Generated from user description: {description}
             {"priority": getattr(task.priority, "value", str(task.priority))},
         )
         self._record_flow_stage(flow_run_id, "objective_lock")
-        notify_turn_queue_changed()
-        return admission
 
     def _staged_file_ref(self, raw: Any, sid: str) -> "StagedFileRef":
         """Validated ``StagedFileRef`` or a typed 422 (nothing admitted)."""
@@ -11660,23 +11674,28 @@ Generated from user description: {description}
         from src.control.db import get_db
         from src.control.turn_queue import BackingStoreError
 
-        session = self.session_store.get(sid, strict=True)
-        backend = self._resolve_task_backend(task)
-        carrier, _offline = self._managed_admission_carrier(session, backend)
         task.id = f"fetch-staged-{ref.file_id}"
-        action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
-        db = get_db()
-        await asyncio.to_thread(
-            db.enqueue_task,
-            task_id=task.id,
-            session_id=sid,
-            machine_id=carrier,
-            backend=backend,
-            action=action,
-            payload=payload,
-        )
-        if await asyncio.to_thread(db.get_task, task.id) is None:
-            raise BackingStoreError("file delivery row was not committed", session_id=sid)
+
+        def enqueue() -> str:
+            # Nothing re-checks a control row, so its pin is read here, next to the insert.
+            session = self.session_store.get(sid, strict=True)
+            backend = self._resolve_task_backend(task)
+            carrier, _offline = self._managed_admission_carrier(session, backend)
+            action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
+            db = get_db()
+            db.enqueue_task(
+                task_id=task.id,
+                session_id=sid,
+                machine_id=carrier,
+                backend=backend,
+                action=action,
+                payload=payload,
+            )
+            if db.get_task(task.id) is None:
+                raise BackingStoreError("file delivery row was not committed", session_id=sid)
+            return carrier
+
+        carrier = await _run_whole_step(enqueue)
         logger.info(
             "event=staged_file_delivery_enqueued task_id=%s session_id=%s node=%s",
             task.id,
@@ -11740,10 +11759,7 @@ Generated from user description: {description}
         source = str((task.metadata or {}).get("source") or "manager_continuation")
         kind = str(producer.get("turn_kind") or "continuation")
         task.id = str(producer["turn_id"])
-        backend = self._resolve_task_backend(task)
-        carrier, offline = self._managed_admission_carrier(
-            self.session_store.get(sid, strict=True), backend
-        )
+        backend, carrier, offline = await asyncio.to_thread(self._managed_turn_route, task, sid)
         lineage_token: str | None = uuid.uuid4().hex
         inbox_ids = [str(m) for m in (producer.get("inbox_message_ids") or [])]
         if inbox_ids:
@@ -11867,18 +11883,10 @@ Generated from user description: {description}
             admission.queue_sequence,
         )
         self._emit_event("task_created", task, {"source": source, "managed": True})
-        self._emit_turn_telemetry(
-            "turn.accepted",
-            task,
-            {"task_id": task.id, "source": source},
-        )
-        self._emit_turn_telemetry(
-            "turn.queued",
-            task,
-            {"priority": getattr(task.priority, "value", str(task.priority))},
-        )
-        self._record_flow_stage(flow_run_id, "objective_lock")
-        notify_turn_queue_changed()
+        try:
+            await _run_whole_step(lambda: self._record_managed_admission(task, source, flow_run_id))
+        finally:
+            notify_turn_queue_changed()  # the row is committed, whoever stops waiting
         return admission
 
     class _LineageFenceLost(Exception):
@@ -12620,11 +12628,15 @@ Generated from user description: {description}
                 "return the useful result in your final response.\n\n"
                 f"{task.prompt}"
             )
-        # Strict: without its session the turn would lose its pin and its conversation.
-        session = self.session_store.get(sid, strict=True) if sid else None
-        # Re-resolved at activation (a repin while queued applies; a carrier
-        # that deregistered makes the head back off instead of activating).
-        machine_id = self._managed_carrier_assignment(session, str(row.get("backend") or ""))
+
+        def route() -> tuple[Any, str]:
+            # Strict: without its session the turn would lose its pin and its conversation.
+            session = self.session_store.get(sid, strict=True) if sid else None
+            # Re-resolved at activation (a repin while queued applies; a carrier
+            # that deregistered makes the head back off instead of activating).
+            return session, self._managed_carrier_assignment(session, str(row.get("backend") or ""))
+
+        session, machine_id = await asyncio.to_thread(route)
         action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
         if compaction:
             action = "compact_session"
@@ -13948,21 +13960,35 @@ Generated from user description: {description}
         normal turn uses, so WebUI (SSE), web push and Telegram all inherit it."""
         from types import SimpleNamespace
 
+        from src.control.turn_queue import BackingStoreError
+
         try:
-            session = self.session_store.get(session_id)
-            if session is None:
+            seen = await asyncio.to_thread(self.session_store.get, session_id)
+            if seen is None:
                 return
-            # The autonomous turn advanced the live backend session — keep the
-            # gateway's record in step so the next resume continues cleanly.
-            if backend_session_id and backend_session_id != getattr(
-                session, "backend_session_id", ""
-            ):
-                session.backend_session_id = backend_session_id
-            # Mirror it into the session's file-side history too (the file
-            # transcript fallback), flagged so it's never shown with a fake user
-            # message.
-            try:
-                session.task_history.append(
+
+            def last_turn(current: Session) -> tuple[Any, ...]:
+                """Moves when a turn of the session finishes, not on a proactive one."""
+                turns = [
+                    e.get("task_id") for e in current.task_history or [] if not e.get("proactive")
+                ]
+                return (current.last_task_id, turns[-1:])
+
+            turn_seen = last_turn(seen)
+
+            def record(current: Session) -> None:
+                # A turn that finished since ``seen`` owns the native id and summary.
+                current_turn_unmoved = last_turn(current) == turn_seen
+                # The autonomous turn advanced the live backend session — keep the
+                # gateway's record in step so the next resume continues cleanly.
+                if current_turn_unmoved and backend_session_id:
+                    current.backend_session_id = backend_session_id
+                # Mirror it into the session's file-side history too (the file
+                # transcript fallback), flagged so it's never shown with a fake user
+                # message.
+                if any(e.get("task_id") == task_id for e in current.task_history):
+                    return
+                current.task_history.append(
                     {
                         "task_id": task_id,
                         "timestamp": now_iso(),
@@ -13974,12 +14000,23 @@ Generated from user description: {description}
                         "proactive": True,
                     }
                 )
-                session.task_history = session.task_history[-20:]
-                session.last_result_summary = text[-400:] if len(text) > 400 else text
-                session.last_summary = session.last_result_summary
-                self.session_store.save(session)
-            except Exception:
-                pass
+                current.task_history = current.task_history[-20:]
+                if current_turn_unmoved:
+                    current.last_result_summary = text[-400:] if len(text) > 400 else text
+                    current.last_summary = current.last_result_summary
+
+            try:
+                stored = await _run_whole_step(
+                    lambda: self.session_store.mutate(session_id, record)
+                )
+            except BackingStoreError as e:
+                # Not stored: the notification still goes out.
+                logger.warning(
+                    "event=proactive_turn_not_recorded session_id=%s err=%s", session_id, e
+                )
+                record(seen)
+                stored = None
+            session = stored or seen
             self._emit_event("proactive_turn", None, {"session_id": session_id, "task_id": task_id})
             result_like = SimpleNamespace(
                 success=True,
