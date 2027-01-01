@@ -1053,7 +1053,7 @@ def test_INT15_oversize_result_is_recovery_hold_with_bounded_diagnostic(db, tmp_
     monkeypatch.setattr(agent_mod, "_execute_task", _Huge())
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
-    w._result_spool.max_envelope_bytes = 1024  # small cap for the test
+    w._result_spool.max_envelope_bytes = 64  # too small even for a cut result
     _seed_turn(db, "t-15", "sess-15")
     _run_one(w, "t-15")
 

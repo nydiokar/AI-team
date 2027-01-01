@@ -19,6 +19,7 @@ Run locally (no Tailscale required):
 import asyncio
 import faulthandler
 import functools
+import http.client
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -44,6 +46,7 @@ from src.core.process_utils import (
     reap_stale_worker_children,
     reap_unowned_worker_children,
 )
+from src.worker.managed_result_spool import wire_json
 from src.worker.watched_jobs import JobSupervisor
 
 _REGISTRATION_TIMEOUT_SECONDS = 30
@@ -157,7 +160,7 @@ class _HTTP:
             raise
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
-        data = json.dumps(body).encode() if body is not None else b""
+        data = wire_json(body) if body is not None else b""
         return self._request("POST", path, data=data, timeout=timeout)
 
     def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
@@ -1481,10 +1484,22 @@ class WorkerAgent:
         if orphans:
             logger.warning("event=managed_spool_orphan_tmps_removed count=%d", orphans)
         replayed = 0
+        settled = False
         # [A82 Stage 7] Lazy pass: one envelope in memory at a time (design §8).
-        for task_id, _claim_token, _envelope in self._result_spool.iter_spooled():
+        for task_id, claim_token, _envelope in self._result_spool.iter_spooled():
             self._pending_result_delivery.add(task_id)
             replayed += 1
+            # A crash between spooling a cut result and resolving its full copy:
+            # the spool now carries the delivery, so the copy bars no claims.
+            try:
+                artifact = self._result_spool.oversize_artifact_path(task_id, claim_token)
+                settled = self._result_spool.resolve_oversize(artifact) or settled
+            except Exception:
+                logger.error(
+                    "event=managed_oversize_resolve_failed task_id=%s", task_id, exc_info=True
+                )
+        if settled:
+            self._restore_managed_claims_block()
         if replayed:
             logger.info("event=managed_result_spool_replayed count=%d", replayed)
         return replayed
@@ -2170,35 +2185,34 @@ class WorkerAgent:
         and prune ONLY on a durable receipt matching task+token (design §6).
         Retains session ownership (``_pending_result_delivery``) until the receipt
         matches — a failed delivery is re-sent by :meth:`_redeliver_spooled_results`
-        (next poll pass / boot replay). Oversize/disk failure raises, leaving a
-        visible recovery obligation and blocking new managed claims (never a
-        truncated false success). Returns True iff acknowledged."""
+        (next poll pass / boot replay). An oversized result is delivered cut, with
+        its full copy kept (:meth:`_spool_result`). When that cannot be done, or on
+        a disk failure, raises, leaving a visible recovery obligation and blocking
+        new managed claims. Returns True iff acknowledged."""
         from src.worker.managed_result_spool import OversizeResultError, ResultSpoolError
 
         envelope = {"node_id": self.cfg.node_id, "claim_token": claim_token, **result}
         # Mark ownership held for delivery even if the backend slot returns.
         self._pending_result_delivery.add(task_id)
         try:
-            self._result_spool.commit(task_id, claim_token, envelope)
-        except OversizeResultError:
-            artifact_path = ""
-            try:
-                # [A82 Stage 4e] Record the deterministic artifact path BEFORE
-                # the write: a crash mid-write still leaves a held obligation
-                # that the reconciler routes to the operator (never auto-failed).
-                intended = str(self._result_spool.oversize_artifact_path(task_id, claim_token))
-                self._claim_record(task_id, oversize_artifact=intended)
-                artifact_path = str(
-                    self._result_spool.preserve_oversize(task_id, claim_token, envelope)
-                )
-            except ResultSpoolError:
-                logger.error("event=managed_oversize_artifact_failed task_id=%s", task_id)
-                try:
-                    self._claim_record(task_id, oversize_artifact=None)
-                except Exception:
-                    logger.warning("event=managed_oversize_record_failed task_id=%s", task_id)
-            # Keep the ownership hold; an artifact write failure is itself a
-            # recovery obligation, never a reason to report a truncated success.
+            spooled, artifact_path = self._spool_result(task_id, claim_token, envelope)
+        except ResultSpoolError as e:
+            self._managed_claims_blocked = f"spool_write_failed:{task_id}"
+            logger.error(
+                "event=managed_result_spool_write_failed task_id=%s — visible "
+                "recovery obligation, no ack; new managed claims stopped",
+                task_id,
+            )
+            self._pending_result_delivery.discard(task_id)
+            await self._enter_managed_recovery(
+                task_id,
+                claim_token,
+                f"managed_result_spool_write_failed: {e}"[:500],
+            )
+            raise
+        if spooled is None:
+            # Keep the ownership hold; a failure to keep the full copy or to
+            # spool the cut one is itself a recovery obligation.
             self._managed_claims_blocked = f"oversize_result:{task_id}"
             logger.error(
                 "event=managed_result_oversize task_id=%s — holding recovery "
@@ -2219,21 +2233,8 @@ class WorkerAgent:
                 f"{self._result_spool.max_envelope_bytes} bytes; output_chars="
                 f"{len(str(result.get('output') or ''))}",
             )
-            raise
-        except ResultSpoolError as e:
-            self._managed_claims_blocked = f"spool_write_failed:{task_id}"
-            logger.error(
-                "event=managed_result_spool_write_failed task_id=%s — visible "
-                "recovery obligation, no ack; new managed claims stopped",
-                task_id,
-            )
-            self._pending_result_delivery.discard(task_id)
-            await self._enter_managed_recovery(
-                task_id,
-                claim_token,
-                f"managed_result_spool_write_failed: {e}"[:500],
-            )
-            raise
+            raise OversizeResultError(f"managed result held: too large to deliver ({task_id})")
+        envelope = spooled
         self._delivering.add(task_id)
         try:
             return await self._post_managed_result_once(task_id, claim_token, envelope)
@@ -2305,16 +2306,84 @@ class WorkerAgent:
                 "raw_stdout": _bound_output(getattr(outcome, "raw_ndjson", "") or ""),
             }
             try:
-                self._result_spool.commit(tid, tok, envelope)
+                spooled, _artifact = self._spool_result(tid, tok, envelope)
             except Exception:
                 logger.error(
                     "event=managed_late_result_spool_failed task_id=%s", tid, exc_info=True
                 )
                 return False
+            if spooled is None:
+                self._managed_claims_blocked = f"oversize_result:{tid}"
+                logger.error("event=managed_late_result_oversize task_id=%s", tid)
+                return False
             self._pending_result_delivery.add(tid)
             logger.warning("event=managed_late_result_captured task_id=%s", tid)
             return True
         return False
+
+    def _spool_result(
+        self, task_id: str, claim_token: str, envelope: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Durably spool a result and return ``(envelope to deliver, "")``.
+
+        An oversized one is first kept whole as an artifact, then spooled cut to
+        fit. If either write fails nothing is to be delivered: ``(None, artifact
+        path or "")``, and the caller holds the attempt. Raises
+        ``ResultSpoolError`` when a result of normal size cannot be spooled."""
+        from src.worker.managed_result_spool import (
+            RESOLVED_SUFFIX,
+            OversizeResultError,
+            ResultSpoolError,
+            bound_envelope,
+        )
+
+        spool = self._result_spool
+        try:
+            spool.commit(task_id, claim_token, envelope)
+            return envelope, ""
+        except OversizeResultError:
+            pass
+        artifact: Path | None = None
+        try:
+            # [A82 Stage 4e] Record the deterministic artifact path BEFORE the
+            # write: a crash mid-write still leaves a held obligation that the
+            # reconciler routes to the operator (never auto-failed).
+            intended = str(spool.oversize_artifact_path(task_id, claim_token))
+            self._claim_record(task_id, oversize_artifact=intended)
+            artifact = spool.preserve_oversize(task_id, claim_token, envelope)
+            bounded = bound_envelope(
+                envelope,
+                max_bytes=spool.max_envelope_bytes,
+                node_id=self.cfg.node_id,
+                artifact_name=artifact.name + RESOLVED_SUFFIX,
+            )
+            spool.commit(task_id, claim_token, bounded)
+        except Exception:
+            logger.error(
+                "event=managed_oversize_artifact_failed task_id=%s", task_id, exc_info=True
+            )
+            if artifact is None:
+                try:
+                    self._claim_record(task_id, oversize_artifact=None)
+                except ResultSpoolError:
+                    logger.warning("event=managed_oversize_record_failed task_id=%s", task_id)
+            return None, str(artifact or "")
+        # The spooled envelope now carries the delivery. A failure below only
+        # delays settling the copy until the next boot replay.
+        try:
+            spool.resolve_oversize(artifact)
+            self._claim_record(task_id, oversize_artifact=None)
+        except Exception:
+            logger.warning(
+                "event=managed_oversize_settle_failed task_id=%s", task_id, exc_info=True
+            )
+        logger.warning(
+            "event=managed_result_cut task_id=%s — too large to send; delivering it cut, "
+            "full copy kept artifact=%s",
+            task_id,
+            artifact.name + RESOLVED_SUFFIX,
+        )
+        return bounded, ""
 
     def _backend_process_gone(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         """[A82 Stage 3 rework 5, B2/MINOR-3] Proof the recorded backend
@@ -2666,6 +2735,15 @@ class WorkerAgent:
             logger.warning("event=managed_recovery_resolved task_id=%s evidence=%s", tid, kind)
         return done
 
+    # True while the server's last heartbeat reply said it recognises a repeated
+    # proactive turn. An older server would store the repeat as a second turn.
+    _proactive_identity: bool = False
+    # Per session: the turns not yet sent, in order. Lost at a worker stop.
+    _proactive_queues: "dict[str, deque[dict[str, Any]]] | None" = None
+    _proactive_lock = threading.Lock()
+    _proactive_retry_delays: tuple[float, ...] = (1.0, 4.0, 10.0)
+    _proactive_queue_max = 16
+
     def _setup_proactive_delivery(self) -> None:
         """Wire autonomous (background-job continuation) turns back to the gateway.
 
@@ -2696,8 +2774,8 @@ class WorkerAgent:
         """Sink called by the driver (off the SDK loop) for an autonomous turn.
 
         Blocking HTTP is fine here — the driver runs this in a worker thread, not
-        on its event loop. Best-effort: a delivery failure must never crash the
-        session that produced the turn."""
+        on its event loop. A delivery failure must never crash the session that
+        produced the turn."""
         if getattr(outcome, "late_managed", False):
             # [A82 Stage 3 rework, M3] late reply of a deadline-held managed
             # turn: commit it to that turn, not the proactive transcript.
@@ -2719,8 +2797,8 @@ class WorkerAgent:
                 usage = extract_usage_from_ndjson(getattr(outcome, "raw_ndjson", "") or "")
             except Exception:
                 usage = None
-            self._http.post(
-                f"/sessions/{session_id}/proactive-turn",
+            self._send_proactive_in_order(
+                session_id,
                 {
                     "node_id": self.cfg.node_id,
                     "session_id": session_id,
@@ -2730,16 +2808,83 @@ class WorkerAgent:
                     "usage": usage,
                     "is_error": bool(getattr(outcome, "is_error", False)),
                     "error_text": getattr(outcome, "error_text", "") or "",
+                    # One per turn, the same on every attempt.
+                    "proactive_id": uuid.uuid4().hex,
                 },
-                timeout=15,
-            )
-            logger.info(
-                "event=proactive_turn_reported session_id=%s chars=%d", session_id, len(text)
             )
         except Exception:
             logger.warning(
                 "event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True
             )
+
+    def _send_proactive_in_order(self, session_id: str, body: dict[str, Any]) -> None:
+        """One sender per session: a turn that arrives while an earlier one is
+        still being sent waits behind it, without holding a thread."""
+        with self._proactive_lock:
+            if self._proactive_queues is None:
+                self._proactive_queues = {}
+            waiting = self._proactive_queues.setdefault(session_id, deque())
+            if len(waiting) >= self._proactive_queue_max:
+                logger.warning(
+                    "event=proactive_turn_dropped session_id=%s queued=%d", session_id, len(waiting)
+                )
+                return
+            waiting.append(body)
+            if len(waiting) > 1:
+                return
+        while True:
+            try:
+                self._post_proactive_turn(session_id, waiting[0])
+            except Exception:
+                # The turns behind this one still have to be sent.
+                logger.warning(
+                    "event=proactive_turn_report_failed session_id=%s", session_id, exc_info=True
+                )
+            finally:
+                with self._proactive_lock:
+                    waiting.popleft()
+                    drained = not waiting
+                    if drained:
+                        del self._proactive_queues[session_id]
+            if drained:
+                return
+
+    def _post_proactive_turn(self, session_id: str, body: dict[str, Any]) -> None:
+        """Send one proactive turn. A lost answer or a 5xx is tried again, only
+        with a server that recognises the repeat, both when the turn was first
+        sent and now. A 4xx is final."""
+        repeatable = self._proactive_identity
+        delays = iter(self._proactive_retry_delays)
+        while True:
+            try:
+                self._http.post(f"/sessions/{session_id}/proactive-turn", body, timeout=15)
+                logger.info(
+                    "event=proactive_turn_reported session_id=%s chars=%d",
+                    session_id,
+                    len(body["output"]),
+                )
+                return
+            except urllib.error.HTTPError as exc:
+                transient = exc.code >= 500
+                failure: Exception = exc
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                transient = True
+                failure = exc
+            delay = next(delays, None)
+            if transient and repeatable and delay is not None:
+                time.sleep(delay)
+                stop = getattr(self, "_shutdown", None)
+                if self._proactive_identity and not (stop is not None and stop.is_set()):
+                    continue
+            logger.warning(
+                "event=proactive_turn_report_failed session_id=%s err=%s", session_id, failure
+            )
+            return
+
+    def _note_heartbeat_reply(self, reply: Any) -> None:
+        self._proactive_identity = (
+            isinstance(reply, dict) and reply.get("proactive_identity") == "1"
+        )
 
     def _setup_activity_forwarding(self) -> None:
         """Forward live task_activity to the controller over the explicit HTTP
@@ -3178,7 +3323,8 @@ class WorkerAgent:
                         "live_state": live,
                         "models": self._model_capabilities,
                     }
-                    await asyncio.to_thread(self._http.post, "/nodes/heartbeat", payload)
+                    reply = await asyncio.to_thread(self._http.post, "/nodes/heartbeat", payload)
+                    self._note_heartbeat_reply(reply)
                     _consecutive_failures = 0
                     logger.debug(
                         "event=heartbeat_sent node_id=%s slots=%d/%d active=%s",

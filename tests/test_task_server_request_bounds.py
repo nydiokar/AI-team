@@ -123,13 +123,13 @@ def test_the_largest_result_a_worker_can_send_is_accepted(tmp_path, monkeypatch)
     assert h.db.get_task(assignment_id)["status"] == "completed"
 
 
-def test_three_full_non_ascii_fields_pass_the_workers_own_limit(tmp_path) -> None:
-    """500,000 characters each (the default WORKER_MAX_OUTPUT_CHARS) fit as ASCII,
-    not as two-byte text: the worker holds such a result instead of sending it."""
+def test_three_full_fields_of_text_in_any_script_fit_the_workers_own_limit(tmp_path) -> None:
+    """500,000 characters each (the default WORKER_MAX_OUTPUT_CHARS) fit as UTF-8.
+    Control characters stay six-byte escapes: such a result is cut, its full copy kept."""
     spool = ManagedResultSpool(str(tmp_path))
-    ascii_text, cyrillic = "x" * 500_000, "ж" * 500_000
     fields = ("output", "raw_stdout", "raw_stderr")
 
-    spool.commit("t1", "token", dict.fromkeys(fields, ascii_text))
+    for index, char in enumerate("xж中😀"):
+        spool.commit(f"t{index}", "token", dict.fromkeys(fields, char * 500_000))
     with pytest.raises(OversizeResultError):
-        spool.commit("t2", "token", dict.fromkeys(fields, cyrillic))
+        spool.commit("t9", "token", dict.fromkeys(fields, "\x01" * 500_000))

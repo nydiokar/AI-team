@@ -2787,7 +2787,7 @@ class MeshDB:
         machine_id: str | None,
         reply_text: str,
         usage: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> bool:
         """Persist an autonomous (background-job continuation) turn as a first-
         class, already-completed conversation turn.
 
@@ -2795,8 +2795,10 @@ class MeshDB:
         its own after a run_in_background job finished. It is stored with
         ``action='proactive_turn'`` and an empty prompt so the transcript renders
         it as an assistant-only message. Everything lives in the DB (no artifact
-        file), the same as an enriched normal turn. Raises ``BackingStoreError`` when
-        it was not stored: this row is the only record of the reply.
+        file), the same as an enriched normal turn. Returns True when this call
+        stored it, False when ``task_id`` was stored already. Raises
+        ``BackingStoreError`` when it was not stored: this row is the only record
+        of the reply.
         """
         now = _now()
         try:
@@ -2826,8 +2828,9 @@ class MeshDB:
         except sqlite3.Error as e:
             if "UNIQUE constraint failed: mesh_tasks.id" in str(e):
                 logger.debug("event=db_record_proactive_duplicate task_id=%s", task_id)
-                return
+                return False
             raise _turn_backing_error("record_proactive_turn", e, task_id=task_id) from e
+        return True
 
     def record_audit_turn(
         self,

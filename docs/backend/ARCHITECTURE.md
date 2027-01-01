@@ -389,7 +389,7 @@ interim guard (A74) refuses a proactive turn for a pinned session from a differe
 | telemetry | POST | `/telemetry/batches` | idempotent telemetry batch store |
 | telemetry | POST | `/telemetry/quota-observation` | worker quota observation |
 | telemetry | POST | `/events/activity` | re-emit a remote worker's activity into the gateway SSE |
-| sessions | POST | `/sessions/{id}/proactive-turn` | persist an autonomous SDK turn + notify |
+| sessions | POST | `/sessions/{id}/proactive-turn` | persist an autonomous SDK turn + notify; a repeat with the same `proactive_id` is the same turn |
 | files | POST · GET · DELETE | `/files`, `/files/{file_id}` | stage / fetch / release an upload for a remote worker (expired ones are swept on release) |
 | jobs | POST | `/jobs` · `/jobs/{id}/start` · `/probe` · `/done` | watched-job lifecycle (register, PID, liveness + live output, terminal) |
 | jobs | POST | `/jobs/{id}/cancel` | the owning session asks for a stop; the worker settles the result |
