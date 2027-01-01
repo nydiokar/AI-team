@@ -211,15 +211,13 @@ class NodeInspector:
         # so remote inspection never depends on a prior shadow-write having run.
         try:
             session_id = getattr(session, "session_id", "")
-            if session_id:
-
-                def mirror() -> None:
-                    if db.get_session(session_id) is None:
-                        db.write_session(
-                            session_id, lambda row: None if row else session_columns(session)
-                        )
-
-                await asyncio.to_thread(mirror)
+            if session_id and await asyncio.to_thread(db.get_session, session_id) is None:
+                # Inserts only: the row is looked at again under the write lock.
+                await asyncio.to_thread(
+                    db.write_session,
+                    session_id,
+                    lambda row: None if row else session_columns(session),
+                )
         except Exception:
             pass
 
