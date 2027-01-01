@@ -24,6 +24,7 @@ uv run --locked python scripts/quality/check_types.py
 uv run --locked python scripts/quality/check_guard_unknown.py
 uv run --locked python scripts/quality/check_async_blocking.py
 uv run --locked python scripts/quality/check_openapi.py
+uv run --locked python scripts/quality/check_route_contracts.py
 uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
 uv run --locked pytest --tb=short tests/test_python_quality.py tests/test_registration_contracts.py agents/skills/architecture-pathway-audit/tests
 uv run --locked pre-commit install
