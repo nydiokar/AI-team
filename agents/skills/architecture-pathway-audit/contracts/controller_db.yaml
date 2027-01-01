@@ -16,7 +16,7 @@ connections:
     - {at: 'src/services/quota_window_coordinator.py::QuotaArchive._write', store: private, reason: 'quota_archive.db, append-only history.'}
     # Tools an operator runs by hand.
     - {at: 'scripts/a104_seed_inbox.py::main', store: controller, reason: 'One-time inbox seed; dry run by default.'}
-    - {at: 'scripts/analyze_sessions.py::<module>', store: controller, reason: 'Legacy cleanup of a checkout-local mesh.db; deletes only with --apply.'}
+    - {at: 'scripts/analyze_sessions.py::<module>', store: controller, reason: 'Deletes finished never-run sessions from the database named by --db, with an audit file; dry run by default.'}
     - {at: 'scripts/backfill_conversation_turns.py::*', store: controller, reason: 'Transcript backfill and its check.'}
     - {at: 'scripts/backfill_stale_cases.py::_connect', store: controller, reason: 'Cancels spurious per-turn Cases in one transaction.'}
     - {at: 'scripts/db_authority_report.py::build_report', store: controller, reason: 'Read-only comparison; the ro mode is built by a helper.'}
