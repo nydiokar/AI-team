@@ -307,6 +307,11 @@ async def test_reconcile_stale_busy_sessions_marks_error(monkeypatch, tmp_path):
     session_events = []
 
     class _Store:
+        def mutate(self, session_id, edit, *, touch=True):
+            edit(stale)
+            self.save(stale)
+            return stale
+
         def get(self, session_id):
             return stale if session_id == stale.session_id else None
 
@@ -496,6 +501,11 @@ async def test_detached_recovery_reports_recovered_only_after_commit(monkeypatch
     saved, events, session_events = [], [], []
 
     class _Store:
+        def mutate(self, session_id, edit, *, touch=True):
+            edit(session)
+            self.save(session)
+            return session
+
         def get(self, session_id):
             return session if session_id == session.session_id else None
 

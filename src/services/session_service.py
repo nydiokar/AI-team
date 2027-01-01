@@ -83,7 +83,7 @@ class SessionService:
         session_store: SessionStore,
         repo_path_validator: Callable[[str], CommandResult | None] | None = None,
         remote_close_dispatcher: Callable[[Session], None] | None = None,
-        managed_close: Callable[[Session], str | None] | None = None,
+        managed_close: Callable[..., str | None] | None = None,
     ):
         # Reuse the orchestrator's store — never construct a second one.
         self.store = session_store
@@ -212,8 +212,11 @@ class SessionService:
         *,
         backends: dict[str, Any] | None = None,
         host: str | None = None,
+        idle_worker_before: str | None = None,
     ) -> CommandResult:
         """Close durable session state and dispatch teardown to its carrier.
+        ``idle_worker_before`` refuses, with nothing done, a managed session that
+        is no longer a worker idle since then.
 
         The gateway never owns a native session process. Managed closure fences
         the active turn before dispatch; historical pinned sessions use the same
@@ -228,7 +231,11 @@ class SessionService:
         managed_carrier: str | None = None
         if self._managed_close is not None:
             try:
-                managed_carrier = self._managed_close(s)
+                managed_carrier = (
+                    self._managed_close(s)
+                    if idle_worker_before is None
+                    else self._managed_close(s, idle_worker_before=idle_worker_before)
+                )
             except Exception as e:  # typed TurnQueueError: fail closed, nothing half-done
                 logger.warning(
                     "event=session_managed_close_failed session_id=%s err=%s",

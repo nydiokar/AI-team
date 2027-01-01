@@ -76,6 +76,11 @@ async def test_reattached_claimed_task_is_not_failed_by_pickup_timeout(tmp_path,
         def save(self, saved_session):
             saves.append(saved_session.backend_session_id)
 
+        def mutate(self, _session_id, edit, *, touch=True):
+            edit(session)
+            self.save(session)
+            return session
+
         def _write_session_summary(self, *args):
             pass
 

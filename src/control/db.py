@@ -3480,8 +3480,11 @@ class MeshDB:
         status: str = "failed",
         result: dict[str, Any] | None = None,
         artifact_path: str | None = None,
+        only_if_claimed_by: str | None = None,
     ) -> bool:
         """Mark a task as failed. status can be 'failed' or 'failed_node_offline'.
+        With ``only_if_claimed_by`` nothing is written (False) unless that node
+        still holds the claim.
 
         Returns True only when the UPDATE committed. Callers that must not
         claim recovery before a commit (detached-turn reconciliation) check the
@@ -3497,6 +3500,7 @@ class MeshDB:
                         artifact_path = COALESCE(?, artifact_path),
                         completed_at = ?, updated_at = ?
                     WHERE id = ? AND COALESCE(queue_protocol, 0) = 0
+                      AND (? IS NULL OR (status = 'claimed' AND claimed_by = ?))
                     """,
                     (
                         status,
@@ -3506,8 +3510,12 @@ class MeshDB:
                         now,
                         now,
                         task_id,
+                        only_if_claimed_by,
+                        only_if_claimed_by,
                     ),
                 )
+                if only_if_claimed_by and not conn.execute("SELECT changes()").fetchone()[0]:
+                    return False
             return True
         except sqlite3.Error as e:
             logger.warning("event=db_fail_task_failed task_id=%s err=%s", task_id, e)
@@ -5000,7 +5008,11 @@ class MeshDB:
             raise _turn_backing_error("request_autonomous_stop", session_id=sid, err=exc) from exc
 
     def close_session_turns(
-        self, session_id: str, *, actor: str = "operator"
+        self,
+        session_id: str,
+        *,
+        actor: str = "operator",
+        idle_worker_before: str | None = None,
     ) -> "SessionCloseTurns":
         """Durably close an ENROLLED session and withdraw ALL its queued managed
         rows in ONE transaction (design §7: close persists the authoritative
@@ -5012,16 +5024,46 @@ class MeshDB:
         child Case born for it — ``list_void_lineage``). A still-leased
         lineage writer keeps its lease expiry so the void cleanup waits for it.
         Returns the withdrawn ids and the active slot holder (cancelled by the
-        caller through ``request_turn_cancel``). Idempotent."""
+        caller through ``request_turn_cancel``). Idempotent.
+
+        ``idle_worker_before`` (the idle reaper) makes the close conditional, in
+        the same transaction: see ``_refuse_unless_idle_worker``."""
         sid = (session_id or "").strip()
         now = _now()
         try:
             with self._managed_write("close_session_turns") as conn:
+                if idle_worker_before is not None:
+                    self._refuse_unless_idle_worker(conn, sid, idle_worker_before)
                 return self._close_session_turns(conn, sid, actor, now)
         except TurnQueueError:
             raise
         except Exception as e:
             raise _turn_backing_error("close_session_turns", session_id=sid, err=e)
+
+    def _refuse_unless_idle_worker(
+        self, conn: sqlite3.Connection, sid: str, idle_before: str
+    ) -> None:
+        """Raise unless the session is still a worker, idle since ``idle_before``,
+        outside any open Case and without open work."""
+        row = conn.execute(
+            "SELECT status, updated_at, case_role, current_case_id FROM sessions "
+            "WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        case = None
+        if row is not None and row["current_case_id"]:
+            case = conn.execute(
+                "SELECT status FROM flow_runs WHERE flow_run_id = ?", (row["current_case_id"],)
+            ).fetchone()
+        if (
+            row is None
+            or row["case_role"] != "worker"
+            or row["status"] not in ("idle", "awaiting_input")
+            or str(row["updated_at"] or "") >= idle_before
+            or (case is not None and (case["status"] or "") not in self._CLOSED_STATUSES)
+            or _session_has_open_work(conn, sid)
+        ):
+            raise OwnershipConflictError("session is no longer an idle worker", session_id=sid)
 
     def _close_session_turns(
         self, conn: sqlite3.Connection, sid: str, actor: str, now: str
@@ -17965,20 +18007,30 @@ def _session_idle_for_optional_turn(
         return False
     if srow["turn_queue_hold"] or int(srow["turn_queue_paused"] or 0):
         return False
+    return not _session_has_open_work(conn, session_id, exclude_turn_id)
+
+
+def _session_has_open_work(
+    conn: sqlite3.Connection,
+    session_id: str,
+    exclude_turn_id: str | None = None,
+) -> bool:
+    """Any open managed turn or nonterminal legacy row of the session, other than
+    ``exclude_turn_id``."""
     managed = conn.execute(
         f"SELECT 1 FROM mesh_tasks INDEXED BY idx_mesh_turns_session_open "
         f"WHERE session_id = ? AND {_MANAGED_OPEN_PREDICATE} AND id IS NOT ? LIMIT 1",
         (session_id, exclude_turn_id),
     ).fetchone()
     if managed is not None:
-        return False
+        return True
     legacy = conn.execute(
         "SELECT 1 FROM mesh_tasks WHERE session_id = ? "
         "AND COALESCE(queue_protocol, 0) = 0 "
         "AND status IN ('pending', 'claimed', 'running') AND id IS NOT ? LIMIT 1",
         (session_id, exclude_turn_id),
     ).fetchone()
-    return legacy is None
+    return legacy is not None
 
 
 def _token_payload(raw: Any) -> dict[str, Any]:

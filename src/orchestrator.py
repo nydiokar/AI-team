@@ -105,6 +105,7 @@ from src.core.failure_markers import (
     mark_reply_mirror,
     stdout_is_reply_mirror,
 )
+from src.core.interfaces import Session
 from src.core.session_task_queue import SessionTaskQueue
 from src.services import (
     AsyncFileWatcher,
@@ -116,6 +117,7 @@ from src.services import (
     WorkflowService,
 )
 from src.services.session_service import STORE_FAILURES
+from src.services.session_store import SessionEditRefused
 from src.validation.engine import ValidationEngine
 
 logger = logging.getLogger(__name__)
@@ -323,11 +325,47 @@ def _managed_fence_abandoned(fence: str) -> bool:
     )
 
 
+def _edit_session_if(
+    store: Any,
+    session_id: str,
+    still: Callable[[Session], bool],
+    edit: Callable[[Session], None],
+    *,
+    touch: bool = True,
+) -> Session | None:
+    """Apply ``edit`` in one transaction, only while ``still`` holds for the stored
+    session. None, and nothing written, when it moved on or could not be stored."""
+    from src.control.turn_queue import BackingStoreError
+
+    def checked(current: Session) -> None:
+        if not still(current):
+            raise SessionEditRefused("session_moved", current)
+        edit(current)
+
+    try:
+        return store.mutate(session_id, checked, touch=touch)
+    except SessionEditRefused:
+        return None
+    except BackingStoreError as e:
+        logger.warning("event=session_repair_deferred session_id=%s err=%s", session_id, e)
+        return None
+
+
+def _busy_with_same_turn(seen: Session) -> Callable[[Session], bool]:
+    """Still BUSY with the turn it was judged on, and not written since."""
+    task_id, updated_at = seen.last_task_id, seen.updated_at
+    return lambda current: (
+        current.status == SessionStatus.BUSY
+        and current.last_task_id == task_id
+        and current.updated_at == updated_at
+    )
+
+
 async def _reconcile_heartbeat_leases(db: Any) -> None:
     """[A82 Stage 4d] Run the durable heartbeat finalizer (bounded) off the
     event loop. No read at all while no session is enrolled; errors are logged
     and retried on the next tick (leases stay linked)."""
-    if db.any_session_enrolled() is False:
+    if await asyncio.to_thread(db.any_session_enrolled) is False:
         return
     try:
         await asyncio.to_thread(db.reconcile_heartbeat_finalizers)
@@ -1291,30 +1329,38 @@ class TaskOrchestrator(ITaskOrchestrator):
 
     def _mark_local_claude_driver_sessions_lost_after_restart(self, host: str) -> int:
         """A gateway restart orphaned live SDK clients owned by this process."""
+
+        def orphaned(session: Session) -> bool:
+            return (
+                session.backend == "claude"
+                and session.driver_type == "sdk"
+                and session.driver_status == "live"
+                and session.machine_id in ("", host)
+                and session.status in (SessionStatus.IDLE, SessionStatus.AWAITING_INPUT)
+            )
+
+        def mark(session: Session) -> None:
+            session.driver_status = "lost"
+
         marked = 0
         for session in self.session_store.list_all():
-            if session.backend != "claude":
+            if not orphaned(session):
                 continue
-            if session.driver_type != "sdk" or session.driver_status != "live":
-                continue
-            if session.machine_id not in ("", host):
-                continue
-            if session.status not in (SessionStatus.IDLE, SessionStatus.AWAITING_INPUT):
-                continue
-            session.driver_status = "lost"
+            seen_at = session.updated_at
             # touch=False: marking a pooled SDK client lost after a restart is
             # internal plumbing, NOT operator activity — it must not rewrite
             # updated_at (that's what floated every open conversation to "now"
-            # on restart).
-            self.session_store.save(session, touch=False)
-            marked += 1
+            # on restart). A session written since the listing is left alone.
+            if _edit_session_if(
+                self.session_store,
+                session.session_id,
+                lambda current: orphaned(current) and current.updated_at == seen_at,
+                mark,
+                touch=False,
+            ):
+                marked += 1
         if marked:
             logger.warning("event=local_driver_sessions_marked_lost host=%s count=%d", host, marked)
-        backend = self._backends.get("claude")
-        marker = getattr(backend, "mark_sessions_lost", None)
-        if callable(marker):
-            with contextlib.suppress(Exception):
-                marker()
         return marked
 
     async def _store_pending_session_changes(self) -> None:
@@ -1339,8 +1385,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Changes the database refused before the restart. Decide on the full record.
         await self._store_pending_session_changes()
         host = socket.gethostname()
-        active_task_ids = set(self.active_tasks.keys())
-        self._mark_local_claude_driver_sessions_lost_after_restart(host)
+        # Before the first await: the driver's own session map is loop state.
+        marker = getattr(self._backends.get("claude"), "mark_sessions_lost", None)
+        if callable(marker):
+            with contextlib.suppress(Exception):
+                marker()
+        await asyncio.to_thread(self._mark_local_claude_driver_sessions_lost_after_restart, host)
 
         db = None
         try:
@@ -1354,7 +1404,20 @@ class TaskOrchestrator(ITaskOrchestrator):
         except Exception:
             pass
 
-        for session in self.session_store.list_all():
+        def end_hold(session: Session) -> None:
+            session.status = SessionStatus.PINNED_NODE_OFFLINE
+            session.last_result_summary = (
+                "Pinned node was offline and the gateway restarted during the "
+                "affinity hold; retry when the node is back, or re-pin."
+            )
+
+        def interrupt(session: Session) -> None:
+            session.status = SessionStatus.ERROR
+            session.last_result_summary = (
+                "Interrupted by gateway restart; partial changes may exist."
+            )
+
+        for session in await asyncio.to_thread(self.session_store.list_all):
             # A18: a session caught mid-hold (PAUSED_PINNED_NODE_OFFLINE) by a
             # gateway restart has lost its in-memory liveness poll. It was never
             # dispatched off-host (the hold polls *before* dispatch), so there is
@@ -1363,12 +1426,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             # transient PAUSED state forever. (Never occurs while the feature is
             # disabled, i.e. MESH_AFFINITY_OFFLINE_GRACE_SEC=0.)
             if session.status == SessionStatus.PAUSED_PINNED_NODE_OFFLINE:
-                session.status = SessionStatus.PINNED_NODE_OFFLINE
-                session.last_result_summary = (
-                    "Pinned node was offline and the gateway restarted during the "
-                    "affinity hold; retry when the node is back, or re-pin."
-                )
-                self.session_store.save(session)
+                seen_at = session.updated_at
+                if not await _run_whole_step(
+                    lambda: _edit_session_if(
+                        self.session_store,
+                        session.session_id,
+                        lambda current: (
+                            current.status == SessionStatus.PAUSED_PINNED_NODE_OFFLINE
+                            and current.updated_at == seen_at
+                        ),
+                        end_hold,
+                    )
+                ):
+                    continue
                 self._emit_event(
                     "affinity_hold_interrupted_by_restart",
                     None,
@@ -1381,17 +1451,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             if session.status != SessionStatus.BUSY:
                 continue
             is_remote = bool(session.machine_id and session.machine_id != host)
-            if session.last_task_id and session.last_task_id in active_task_ids:
-                continue
-
             task_id = session.last_task_id
+            row = None
             if db is not None and task_id:
-                row = db.get_task(task_id)
+                row = await asyncio.to_thread(db.get_task, task_id)
+            # Read right before acting: a turn may have started meanwhile.
+            if task_id and task_id in self.active_tasks:
+                continue
+            if db is not None and task_id:
                 if row and int(row.get("queue_protocol") or 0) == 1:
                     # [A82 Stage 6] A managed turn's truth is the ledger (its
                     # own startup reattach / recovery machinery owns it): never
                     # ERROR the session or replay a legacy completion over it.
-                    self._repair_managed_stale_busy(session, row)
+                    await _run_whole_step(lambda: self._repair_managed_stale_busy(session, row))
                     continue
                 if row:
                     status = row.get("status")
@@ -1430,40 +1502,50 @@ class TaskOrchestrator(ITaskOrchestrator):
             # any other: we genuinely don't know the task's state.
 
             # No DB record available (or DB unavailable), or task failed.
-            session.status = SessionStatus.ERROR
-            session.last_result_summary = (
-                "Interrupted by gateway restart; partial changes may exist."
+            interrupted = await _run_whole_step(
+                lambda: _edit_session_if(
+                    self.session_store,
+                    session.session_id,
+                    _busy_with_same_turn(session),
+                    interrupt,
+                )
             )
-            self.session_store.save(session)
-            result = TaskResult(
-                task_id=task_id or f"session_{session.session_id}",
-                success=False,
-                output="",
-                errors=["interrupted by gateway restart"],
-                files_modified=[],
-                execution_time=0.0,
-                timestamp=now_iso(),
-            )
-            setattr(result, "backend_name", session.backend or "claude")
-            self._write_session_summary(session, result)
-            self._append_session_event(session.session_id, task_id or "", result)
-            self._emit_event(
-                "session_interrupted_recovered",
-                None,
-                {"session_id": session.session_id, "task_id": task_id, "backend": session.backend},
-            )
-            await self.notifier.notify_error(
-                "Task interrupted by gateway restart",
-                task_id=task_id or session.session_id,
-                chat_id=session.telegram_chat_id,
-            )
+            if interrupted is not None:
+                result = TaskResult(
+                    task_id=task_id or f"session_{interrupted.session_id}",
+                    success=False,
+                    output="",
+                    errors=["interrupted by gateway restart"],
+                    files_modified=[],
+                    execution_time=0.0,
+                    timestamp=now_iso(),
+                )
+                setattr(result, "backend_name", interrupted.backend or "claude")
+                self._write_session_summary(interrupted, result)
+                self._append_session_event(interrupted.session_id, task_id or "", result)
+                self._emit_event(
+                    "session_interrupted_recovered",
+                    None,
+                    {
+                        "session_id": interrupted.session_id,
+                        "task_id": task_id,
+                        "backend": interrupted.backend,
+                    },
+                )
+                await self.notifier.notify_error(
+                    "Task interrupted by gateway restart",
+                    task_id=task_id or interrupted.session_id,
+                    chat_id=interrupted.telegram_chat_id,
+                )
             # [recovery-wait-resolution] A wait member we could only mark ERROR
             # (failed / unknown after restart) must still resolve its Manager's
             # wait-group — otherwise the Manager hangs on a worker that will never
             # report. Emit the terminal fact as a failure (idempotent) so the
-            # Manager is woken to react rather than waiting forever.
+            # Manager is woken to react rather than waiting forever. It is the
+            # task's outcome, so it does not depend on the session write.
             if task_id:
-                self._emit_task_finished(
+                await asyncio.to_thread(
+                    self._emit_task_finished,
                     task_id,
                     success=False,
                     error_class="restart_interrupted",
@@ -1491,36 +1573,59 @@ class TaskOrchestrator(ITaskOrchestrator):
         if not isinstance(exec_time, (int, float)):
             exec_time = 0.0
 
-        session.status = SessionStatus.AWAITING_INPUT
         full_out = (result_dict.get("output", "") or "").strip() or "Task completed (recovered)"
-        session.last_result_summary = full_out[-400:] if len(full_out) > 400 else full_out
-        session.last_files_modified = result_dict.get("files_modified") or []
-        # Propagate the backend_session_id the worker established, exactly as the
-        # managed effects consumer does. Without this the recovered
-        # session has no backend_session_id and the next turn can't resume the
-        # remote Claude session — it would silently start a fresh one.
-        recovered_bsid = result_dict.get("backend_session_id", "")
-        if recovered_bsid:
-            session.backend_session_id = recovered_bsid
-        artifact_path = task_row.get("artifact_path") or ""
-        if artifact_path:
-            session.last_artifact_path = artifact_path
-        session.task_history.append(
-            {
-                "task_id": task_row["id"],
-                "timestamp": result_dict.get("timestamp", now_iso()),
-                "success": True,
-                "execution_time": round(exec_time, 2),
-                "user_message": session.last_user_message,
-                "result_summary": full_out,
-                "files_modified": session.last_files_modified[:20],
-            }
+        task_id = task_row["id"]
+        recorded = False  # this call is the first to record the task's outcome
+        current_turn = False  # the session still waits for exactly this task
+
+        def record(current: Session) -> None:
+            nonlocal recorded, current_turn
+            recorded = all(h.get("task_id") != task_id for h in current.task_history)
+            current_turn = (
+                current.status == SessionStatus.BUSY
+                and current.last_task_id == session.last_task_id
+            )
+            if current_turn:
+                current.status = SessionStatus.AWAITING_INPUT
+                current.last_result_summary = full_out[-400:]
+                current.last_files_modified = result_dict.get("files_modified") or []
+                # Propagate the backend_session_id the worker established, exactly as
+                # the managed effects consumer does. Without this the recovered
+                # session has no backend_session_id and the next turn can't resume
+                # the remote Claude session — it would silently start a fresh one.
+                recovered_bsid = result_dict.get("backend_session_id", "")
+                if recovered_bsid:
+                    current.backend_session_id = recovered_bsid
+                artifact_path = task_row.get("artifact_path") or ""
+                if artifact_path:
+                    current.last_artifact_path = artifact_path
+            if not recorded:
+                return
+            # A session that moved on keeps its state; the finished turn is still
+            # added to its history.
+            current.task_history.append(
+                {
+                    "task_id": task_id,
+                    "timestamp": result_dict.get("timestamp", now_iso()),
+                    "success": True,
+                    "execution_time": round(exec_time, 2),
+                    "user_message": session.last_user_message,
+                    "result_summary": full_out,
+                    "files_modified": (result_dict.get("files_modified") or [])[:20],
+                }
+            )
+            current.task_history = current.task_history[-20:]
+
+        stored = await _run_whole_step(
+            lambda: _edit_session_if(
+                self.session_store, session.session_id, lambda _current: True, record
+            )
         )
-        session.task_history = session.task_history[-20:]
-        self.session_store.save(session)
+        if stored is None:
+            return  # not stored: the session stays BUSY and a later pass retries
 
         result = TaskResult(
-            task_id=task_row["id"],
+            task_id=task_id,
             success=True,
             output=result_dict.get("output", ""),
             errors=[],
@@ -1528,18 +1633,19 @@ class TaskOrchestrator(ITaskOrchestrator):
             execution_time=exec_time,
             timestamp=now_iso(),
         )
-        setattr(result, "backend_name", session.backend or "claude")
-        self._write_session_summary(session, result)
-        self._append_session_event(session.session_id, task_row["id"], result)
-        self._emit_event(
-            "session_recovered_completed",
-            None,
-            {
-                "session_id": session.session_id,
-                "task_id": task_row["id"],
-                "backend": session.backend,
-            },
-        )
+        setattr(result, "backend_name", stored.backend or "claude")
+        if current_turn:
+            self._write_session_summary(stored, result)
+            self._append_session_event(stored.session_id, task_id, result)
+            self._emit_event(
+                "session_recovered_completed",
+                None,
+                {
+                    "session_id": stored.session_id,
+                    "task_id": task_id,
+                    "backend": stored.backend,
+                },
+            )
         # [recovery-wait-resolution] This path finalises a task that completed
         # across a gateway restart, but a Manager's wait-group resolves ONLY from
         # the durable `task.finished` ledger fact — which the live result path
@@ -1547,15 +1653,16 @@ class TaskOrchestrator(ITaskOrchestrator):
         # Manager waiting on this worker is actually woken; without it the wait
         # dangles forever while the UI (session row, updated above) correctly
         # shows the worker done — the exact divergence that strands the Manager.
-        self._emit_task_finished(task_row.get("id"), success=True, once=True)
+        await asyncio.to_thread(self._emit_task_finished, task_id, success=True, once=True)
 
-        await self.notifier.notify_task_outcome(
-            task_row["id"],
-            result,
-            session=session,
-            chat_id=session.telegram_chat_id,
-            prefix="_(recovered after a gateway restart)_\n\n",
-        )
+        if recorded or current_turn:
+            await self.notifier.notify_task_outcome(
+                task_id,
+                result,
+                session=stored,
+                chat_id=stored.telegram_chat_id,
+                prefix="_(recovered after a gateway restart)_\n\n",
+            )
 
     # ===========================================================================
     # WAKE DISPATCHER — AUTONOMOUS CASE CONTINUATION  (M3.4 → A104 agent inbox)
@@ -1748,14 +1855,17 @@ class TaskOrchestrator(ITaskOrchestrator):
                     stop_reason="owner_no_longer_live",
                 )
 
-    def _cache_heartbeat_session_has_inflight_work(self, session_id: str, session: Any) -> bool:
+    def _cache_heartbeat_session_has_inflight_work(
+        self, session_id: str, session: Any, active_tasks: dict[str, Any] | None = None
+    ) -> bool:
         sid = str(session_id or "").strip()
         if not sid:
             return False
+        active = self.active_tasks if active_tasks is None else active_tasks
         last_task_id = str(getattr(session, "last_task_id", "") or "").strip()
-        if last_task_id and last_task_id in self.active_tasks:
+        if last_task_id and last_task_id in active:
             return True
-        for task in self.active_tasks.values():
+        for task in active.values():
             metadata = getattr(task, "metadata", None) or {}
             if str(metadata.get("session_id") or "").strip() == sid:
                 return True
@@ -1794,10 +1904,12 @@ class TaskOrchestrator(ITaskOrchestrator):
         hb: dict[str, Any],
         *,
         managed: bool = False,
+        active_tasks: dict[str, Any] | None = None,
     ) -> tuple[bool, str, Any]:
         """[A82 Stage 4d] ``managed`` (ENROLLED session): idleness comes from the
         ledger (``heartbeat_eligible``; re-checked inside the admission txn),
-        never from in-memory active tasks or the BUSY/IDLE display status."""
+        never from in-memory active tasks or the BUSY/IDLE display status.
+        ``active_tasks`` is the loop's snapshot when this runs in a thread."""
         from src.control.turn_queue import BackingStoreError
 
         session_id = str(hb.get("session_id") or "")
@@ -1820,7 +1932,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         if managed:
             if not db.heartbeat_eligible(session_id):
                 return False, "session_not_idle", session
-        elif self._cache_heartbeat_session_has_inflight_work(session_id, session):
+        elif self._cache_heartbeat_session_has_inflight_work(session_id, session, active_tasks):
             return False, "session_work_in_flight", session
         if not self._cache_heartbeat_quota_available():
             return False, "quota_exhausted", session
@@ -1857,21 +1969,26 @@ class TaskOrchestrator(ITaskOrchestrator):
             cache_heartbeat_active_enabled,
             cache_heartbeat_task_id,
         )
-        from src.control.turn_queue import BackingStoreError
+        from src.control.turn_queue import BackingStoreError, TurnQueueError
 
         # [A82 Stage 4d] Durable finalization of managed heartbeat turns (no
         # in-memory finalizer) — BEFORE the flag gate, so linked leases finalize
         # even while active heartbeats are switched off. No read at all while
         # no session is enrolled.
         await _reconcile_heartbeat_leases(db)
-        if not cache_heartbeat_active_enabled():
+        if not await asyncio.to_thread(cache_heartbeat_active_enabled):
             return 0
-        any_enrolled = db.any_session_enrolled() is not False
-        db.refresh_cache_heartbeats_from_recent_evidence(limit=100)
-        self._sync_cache_heartbeat_state(db)
+
+        def read_due() -> tuple[bool, list[dict[str, Any]]]:
+            any_enrolled = db.any_session_enrolled() is not False
+            db.refresh_cache_heartbeats_from_recent_evidence(limit=100)
+            self._sync_cache_heartbeat_state(db)
+            return any_enrolled, db.due_cache_heartbeats(limit=20)
+
+        any_enrolled, due = await _run_whole_step(read_due)
         delivered = 0
         host = socket.gethostname()
-        for hb in db.due_cache_heartbeats(limit=20):
+        for hb in due:
             heartbeat_id = str(hb.get("id") or "")
             session_id = str(hb.get("session_id") or "")
             managed = False
@@ -1887,9 +2004,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                         e,
                     )
                     continue
-            ok, reason, session = self._cache_heartbeat_session_eligible(db, hb, managed=managed)
-            if not ok:
-                if reason in {
+            active = dict(self.active_tasks)
+
+            def judge() -> tuple[bool, Any]:
+                ok, reason, session = self._cache_heartbeat_session_eligible(
+                    db, hb, managed=managed, active_tasks=active
+                )
+                if not ok and reason in {
                     "session_missing",
                     "backend_not_claude",
                     "driver_not_sdk",
@@ -1897,6 +2018,10 @@ class TaskOrchestrator(ITaskOrchestrator):
                     "driver_not_live",
                 }:
                     db.stop_cache_heartbeat(heartbeat_id, reason)
+                return ok, session
+
+            ok, session = await _run_whole_step(judge)
+            if not ok:
                 continue
             interval = max(60, int(hb.get("interval_sec") or 2700))
             slot_epoch = int(time.time() // interval) * interval
@@ -1916,7 +2041,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                         "event=managed_heartbeat_failed heartbeat=%s err=%s", heartbeat_id, e
                     )
                 continue
-            try:
+
+            def lease() -> bool:
                 db.enqueue_task(
                     lease_id,
                     session_id=None,
@@ -1929,33 +2055,54 @@ class TaskOrchestrator(ITaskOrchestrator):
                         "slot_epoch": slot_epoch,
                     },
                 )
-                if not db.claim_task(lease_id, host):
+                return db.claim_task(lease_id, host)
+
+            try:
+                if not await _run_whole_step(lease):
                     continue
             except BackingStoreError as e:
                 logger.warning(
                     "event=cache_heartbeat_lease_failed heartbeat=%s err=%s", heartbeat_id, e
                 )
                 continue
+            wake_task_id = None
             try:
+                # A turn may have started while the lease was written.
+                if self._cache_heartbeat_session_has_inflight_work(session_id, session):
+                    continue
                 beat_number = int(hb.get("beat_count") or 0) + 1
-                wake_task_id = await self.submit_instruction(
-                    _select_cache_heartbeat_prompt(beat_number, int(hb.get("max_beats") or 0)),
-                    session_id=session_id,
-                    cwd=getattr(session, "repo_path", None),
-                    source="cache_heartbeat",
-                    extra_metadata={
-                        "heartbeat_id": heartbeat_id,
-                        "beat_number": beat_number,
-                        "source": "cache_heartbeat",
-                    },
-                )
-            except Exception as e:
-                logger.warning(
-                    "event=cache_heartbeat_deliver_failed heartbeat=%s err=%s", heartbeat_id, e
-                )
-                db.release_task(lease_id, host)
-                continue
-            db.record_cache_heartbeat_sent(heartbeat_id, wake_task_id)
+                try:
+                    wake_task_id = await self.submit_instruction(
+                        _select_cache_heartbeat_prompt(beat_number, int(hb.get("max_beats") or 0)),
+                        session_id=session_id,
+                        cwd=getattr(session, "repo_path", None),
+                        source="cache_heartbeat",
+                        extra_metadata={
+                            "heartbeat_id": heartbeat_id,
+                            "beat_number": beat_number,
+                            "source": "cache_heartbeat",
+                        },
+                    )
+                except (
+                    TurnQueueError,
+                    HarnessAdmissionBlocked,
+                    sqlite3.Error,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                ) as e:
+                    logger.warning(
+                        "event=cache_heartbeat_deliver_failed heartbeat=%s err=%s",
+                        heartbeat_id,
+                        e,
+                    )
+                    continue
+            finally:
+                if wake_task_id is None:  # no beat: give the slot's lease back
+                    await _run_whole_step(lambda: db.release_task(lease_id, host))
+            await _run_whole_step(
+                lambda: db.record_cache_heartbeat_sent(heartbeat_id, wake_task_id)
+            )
             asyncio.create_task(
                 self._finalize_cache_heartbeat(heartbeat_id, lease_id, wake_task_id, session_id)
             )
@@ -2051,7 +2198,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             or getattr(admission, "status", "") == "withdrawn"
         ):
             return 0
-        db.record_cache_heartbeat_sent(heartbeat_id, str(admission))
+        await _run_whole_step(lambda: db.record_cache_heartbeat_sent(heartbeat_id, str(admission)))
         self._emit_event(
             "cache_heartbeat_delivered",
             None,
@@ -2084,7 +2231,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         timed_out = True
         while self.running and time.time() < deadline:
             await asyncio.sleep(2)
-            row = db.get_task(wake_task_id)
+            row = await asyncio.to_thread(db.get_task, wake_task_id)
             if row is not None and row.get("status") in self._CONTINUATION_TERMINAL_STATUSES:
                 timed_out = False
                 break
@@ -2100,7 +2247,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             # turn may land seconds later. Close out this lease without touching
             # heartbeat controller state so it isn't marked "failed" and stopped;
             # the deterministic slot_epoch lease bounds how often we retry.
-            db.complete_task(
+            await asyncio.to_thread(
+                db.complete_task,
                 lease_id,
                 {"heartbeat_id": heartbeat_id, "wake_task_id": wake_task_id, "timed_out": True},
             )
@@ -2143,31 +2291,37 @@ class TaskOrchestrator(ITaskOrchestrator):
         )
         if cache_read <= 0 and cache_creation <= 0:
             try:
-                evidence = db.cache_evidence_for_task(session_id, wake_task_id)
+                evidence = await asyncio.to_thread(
+                    db.cache_evidence_for_task, session_id, wake_task_id
+                )
             except Exception:
                 evidence = None
             if evidence:
                 cache_read = int(evidence.get("cache_read_tokens") or 0)
                 cache_creation = int(evidence.get("cache_creation_tokens") or 0)
-        db.record_cache_heartbeat_result(
-            heartbeat_id,
-            wake_task_id,
-            success=success,
-            output=output,
-            cache_read_tokens=cache_read,
-            cache_creation_tokens=cache_creation,
-            error_class=error_class,
-        )
-        db.complete_task(
-            lease_id,
-            {
-                "heartbeat_id": heartbeat_id,
-                "wake_task_id": wake_task_id,
-                "success": success,
-                "cache_read_tokens": cache_read,
-                "cache_creation_tokens": cache_creation,
-            },
-        )
+
+        def record() -> None:
+            db.record_cache_heartbeat_result(
+                heartbeat_id,
+                wake_task_id,
+                success=success,
+                output=output,
+                cache_read_tokens=cache_read,
+                cache_creation_tokens=cache_creation,
+                error_class=error_class,
+            )
+            db.complete_task(
+                lease_id,
+                {
+                    "heartbeat_id": heartbeat_id,
+                    "wake_task_id": wake_task_id,
+                    "success": success,
+                    "cache_read_tokens": cache_read,
+                    "cache_creation_tokens": cache_creation,
+                },
+            )
+
+        await _run_whole_step(record)
         self._emit_event(
             "cache_heartbeat_recorded",
             None,
@@ -5467,8 +5621,14 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         if str(row.get("status") or "") not in TERMINAL_STATUSES:
             return False
-        session.status = SessionStatus.IDLE
-        self.session_store.save(session)
+
+        def idle(current: Session) -> None:
+            current.status = SessionStatus.IDLE
+
+        if not _edit_session_if(
+            self.session_store, session.session_id, _busy_with_same_turn(session), idle
+        ):
+            return False
         logger.info(
             "event=managed_stale_busy_repaired session_id=%s task_id=%s status=%s",
             session.session_id,
@@ -5490,24 +5650,32 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         rows = await asyncio.to_thread(db.list_stale_busy_sessions)
         reconciled = 0
-        active_task_ids = set(self.active_tasks.keys())
         for row in rows:
             session_id = row.get("session_id", "")
             task_id = row.get("last_task_id", "") or ""
-            if task_id and task_id in active_task_ids:
+            if task_id and task_id in self.active_tasks:
                 continue
 
-            session = self.session_store.get(session_id)
+            session = await asyncio.to_thread(self.session_store.get, session_id)
             if session is None or session.status != SessionStatus.BUSY:
                 continue
 
+            summary = ""  # replaces the session's summary when set
+            task_row = None
             if task_id:
-                task_row = db.get_task(task_id)
+                task_row = await asyncio.to_thread(db.get_task, task_id)
+                # Read right before acting: the turn may be running here by now.
+                if task_id in self.active_tasks:
+                    continue
                 status = task_row.get("status") if task_row else None
                 if task_row and int(task_row.get("queue_protocol") or 0) == 1:
                     # [A82 Stage 6] managed: the ledger + recovery machinery own
                     # it (never legacy fail_task / ERROR over a managed turn).
-                    reconciled += int(self._repair_managed_stale_busy(session, task_row))
+                    reconciled += int(
+                        await _run_whole_step(
+                            lambda: self._repair_managed_stale_busy(session, task_row)
+                        )
+                    )
                     continue
                 if status == "completed":
                     await self._recover_completed_session(session, task_row)
@@ -5522,73 +5690,91 @@ class TaskOrchestrator(ITaskOrchestrator):
                     # result (detached). Fail the task row so recovery proceeds.
                     node_id = task_row.get("claimed_by") if task_row else None
                     if node_id:
-                        node_row = db.get_node(node_id)
-                        if node_row is not None:
-                            try:
-                                from src.core.task_state_truth import derive_task_execution_state
 
-                                derived = derive_task_execution_state(task_row, node_row=node_row)
-                                if derived.state == "detached":
-                                    committed = db.fail_task(
-                                        task_id,
-                                        "task detached: worker dropped it without reporting a result",
-                                    )
-                                    if not committed:
-                                        # fail_task swallows a backing write error for
-                                        # legacy callers; do NOT claim recovery here.
-                                        # Leave the session BUSY so the next tick retries.
-                                        logger.warning(
-                                            "event=detached_recovery_deferred session_id=%s "
-                                            "task_id=%s node=%s reason=fail_task_write_failed",
-                                            session_id,
-                                            task_id,
-                                            node_id,
-                                        )
-                                        continue
-                                    session.last_result_summary = (
-                                        "Task detached: worker completed or crashed without "
-                                        "posting a result. Retry the session."
-                                    )
-                                    logger.warning(
-                                        "event=detached_task_recovered session_id=%s "
-                                        "task_id=%s node=%s",
-                                        session_id,
-                                        task_id,
-                                        node_id,
-                                    )
-                                    # Fall through to ERROR-marking below.
-                                else:
-                                    continue
-                            except Exception:
-                                continue
-                        else:
+                        def fail_if_detached() -> bool | None:
+                            """None = still running; else whether the failure committed."""
+                            from src.core.task_state_truth import derive_task_execution_state
+
+                            current = db.get_task(task_id)
+                            node_row = db.get_node(node_id)
+                            if current is None or node_row is None:
+                                return None
+                            if current.get("status") != "claimed":
+                                return None
+                            derived = derive_task_execution_state(current, node_row=node_row)
+                            if derived.state != "detached":
+                                return None
+                            return db.fail_task(
+                                task_id,
+                                "task detached: worker dropped it without reporting a result",
+                                only_if_claimed_by=node_id,
+                            )
+
+                        try:
+                            committed = await _run_whole_step(fail_if_detached)
+                        except Exception:
                             continue
+                        if committed is None:
+                            continue
+                        if not committed:
+                            # fail_task swallows a backing write error for
+                            # legacy callers; do NOT claim recovery here.
+                            # Leave the session BUSY so the next tick retries.
+                            logger.warning(
+                                "event=detached_recovery_deferred session_id=%s "
+                                "task_id=%s node=%s reason=fail_task_write_failed",
+                                session_id,
+                                task_id,
+                                node_id,
+                            )
+                            continue
+                        summary = (
+                            "Task detached: worker completed or crashed without "
+                            "posting a result. Retry the session."
+                        )
+                        logger.warning(
+                            "event=detached_task_recovered session_id=%s task_id=%s node=%s",
+                            session_id,
+                            task_id,
+                            node_id,
+                        )
+                        # Fall through to ERROR-marking below.
                     else:
                         continue
                 if status in ("failed", "failed_node_offline"):
                     error_msg = (task_row.get("error") if task_row else "") or f"Task {status}"
-                    session.last_result_summary = error_msg[-400:]
+                    summary = error_msg[-400:]
 
-            session.status = SessionStatus.ERROR
-            if not session.last_result_summary:
-                session.last_result_summary = (
-                    "Marked error by mesh reconciliation: session was busy with no active task."
+            def mark_error(current: Session) -> None:
+                current.status = SessionStatus.ERROR
+                if summary:
+                    current.last_result_summary = summary
+                if not current.last_result_summary:
+                    current.last_result_summary = (
+                        "Marked error by mesh reconciliation: session was busy with no active task."
+                    )
+
+            marked = await _run_whole_step(
+                lambda: _edit_session_if(
+                    self.session_store, session_id, _busy_with_same_turn(session), mark_error
                 )
-            self.session_store.save(session)
+            )
+            if marked is None:
+                continue  # it finished or started another turn meanwhile
 
             result = TaskResult(
                 task_id=task_id or f"session_{session_id}",
                 success=False,
                 output="",
                 errors=[
-                    session.last_result_summary
+                    marked.last_result_summary
                     or "stale busy session: no pending or claimed mesh task"
                 ],
                 files_modified=[],
                 execution_time=0.0,
                 timestamp=now_iso(),
             )
-            setattr(result, "backend_name", session.backend or "claude")
+            setattr(result, "backend_name", marked.backend or "claude")
             self._append_session_event(session_id, task_id, result)
             self._emit_event(
                 "stale_busy_session_reconciled",
@@ -5596,15 +5782,15 @@ class TaskOrchestrator(ITaskOrchestrator):
                 {
                     "session_id": session_id,
                     "task_id": task_id,
-                    "machine_id": session.machine_id,
-                    "backend": session.backend,
+                    "machine_id": marked.machine_id,
+                    "backend": marked.backend,
                 },
             )
             logger.warning(
                 "event=stale_busy_session_reconciled session_id=%s task_id=%s node=%s",
                 session_id,
                 task_id,
-                session.machine_id,
+                marked.machine_id,
             )
             reconciled += 1
 
@@ -5642,32 +5828,44 @@ class TaskOrchestrator(ITaskOrchestrator):
         reaped = 0
         for row in rows:
             session_id = row.get("session_id", "")
-            # Re-check the live in-memory session, not just the DB row snapshot —
-            # mirrors _close_worker_session_on_case_close's guard so a turn that
-            # started between the query and this loop iteration is never reaped.
-            session = self.session_store.get(session_id)
-            if session is None:
-                continue
-            if session.status not in (SessionStatus.IDLE, SessionStatus.AWAITING_INPUT):
-                continue
-            if getattr(session, "case_role", None) != "worker":
-                continue
-            case_id = getattr(session, "current_case_id", None)
-            if case_id:
-                flow_run = db.get_flow_run(case_id) if hasattr(db, "get_flow_run") else None
-                if flow_run and (flow_run.get("status") or "") not in db._CLOSED_STATUSES:
-                    continue  # joined to an OPEN Case — never reap
-            try:
+            backends = getattr(self, "_backends", {})
+
+            def close_if_idle() -> Any:
+                """The close result, or None when it is not (or no longer) eligible."""
+                # Re-check the stored session, not just the listing's snapshot.
+                session = self.session_store.get(session_id)
+                if session is None:
+                    return None
+                if session.status not in (SessionStatus.IDLE, SessionStatus.AWAITING_INPUT):
+                    return None
+                if getattr(session, "case_role", None) != "worker":
+                    return None
+                case_id = getattr(session, "current_case_id", None)
+                if case_id:
+                    flow_run = db.get_flow_run(case_id) if hasattr(db, "get_flow_run") else None
+                    if flow_run and (flow_run.get("status") or "") not in db._CLOSED_STATUSES:
+                        return None  # joined to an OPEN Case — never reap
+                # The close re-checks all of this, and open work, in its own
+                # transaction.
                 result = self.session_service.close_session(
                     session_id,
-                    backends=getattr(self, "_backends", {}),
+                    backends=backends,
+                    idle_worker_before=cutoff,
                 )
+                if result.ok and case_id:
+                    self._clear_session_case_affiliation(session_id, case_id)
+                return result
+
+            try:
+                result = await _run_whole_step(close_if_idle)
             except Exception as e:
                 logger.warning(
                     "event=idle_warm_worker_reap_close_failed session_id=%s err=%s",
                     session_id,
                     e,
                 )
+                continue
+            if result is None:
                 continue
             if not result.ok:
                 # Still open: it keeps its role and Case, so the next sweep finds it.
@@ -5677,8 +5875,6 @@ class TaskOrchestrator(ITaskOrchestrator):
                     result.reason,
                 )
                 continue
-            if case_id:
-                self._clear_session_case_affiliation(session_id, case_id)
             self._emit_event(
                 "idle_warm_worker_reaped",
                 None,
@@ -5730,7 +5926,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 # Gateway is shutting down again; detach quietly. The next
                 # startup will reattach from the still-claimed DB row.
                 return
-            row = db.get_task(task_id)
+            row = await asyncio.to_thread(db.get_task, task_id)
             status = row.get("status") if row else None
             if status == "completed":
                 await self._recover_completed_session(session, row)
@@ -5746,9 +5942,22 @@ class TaskOrchestrator(ITaskOrchestrator):
                 except Exception:
                     result_dict = {}
                 error_msg = (row.get("error") if row else "") or f"Task {status}"
-                session.status = SessionStatus.ERROR
-                session.last_result_summary = error_msg[-400:]
-                self.session_store.save(session)
+
+                def fail(current: Session) -> None:
+                    current.status = SessionStatus.ERROR
+                    current.last_result_summary = error_msg[-400:]
+
+                failed = await _run_whole_step(
+                    lambda: _edit_session_if(
+                        self.session_store,
+                        session.session_id,
+                        lambda current: (
+                            current.status == SessionStatus.BUSY
+                            and current.last_task_id == session.last_task_id
+                        ),
+                        fail,
+                    )
+                )
                 result = TaskResult(
                     task_id=task_id,
                     success=False,
@@ -5776,17 +5985,18 @@ class TaskOrchestrator(ITaskOrchestrator):
                 )
                 setattr(result, "usage", result_dict.get("usage") if result_dict else None)
                 setattr(result, "backend_name", session.backend or "claude")
-                self._write_session_summary(session, result)
-                self._append_session_event(session.session_id, task_id, result)
-                self._emit_event(
-                    "session_recovered_failed",
-                    None,
-                    {
-                        "session_id": session.session_id,
-                        "task_id": task_id,
-                        "backend": session.backend,
-                    },
-                )
+                if failed is not None:  # a session that moved on keeps its state
+                    self._write_session_summary(failed, result)
+                    self._append_session_event(failed.session_id, task_id, result)
+                    self._emit_event(
+                        "session_recovered_failed",
+                        None,
+                        {
+                            "session_id": failed.session_id,
+                            "task_id": task_id,
+                            "backend": failed.backend,
+                        },
+                    )
                 await self.notifier.notify_error(
                     f"Task failed on remote node while gateway was restarting: {error_msg}",
                     task_id=task_id,
@@ -5807,12 +6017,25 @@ class TaskOrchestrator(ITaskOrchestrator):
             task_id,
             session.machine_id,
         )
-        session.status = SessionStatus.ERROR
-        session.last_result_summary = (
-            "Lost contact with the remote node after a gateway restart; "
-            "the task's outcome is unknown."
+
+        def lose_contact(current: Session) -> None:
+            current.status = SessionStatus.ERROR
+            current.last_result_summary = (
+                "Lost contact with the remote node after a gateway restart; "
+                "the task's outcome is unknown."
+            )
+
+        await _run_whole_step(
+            lambda: _edit_session_if(
+                self.session_store,
+                session.session_id,
+                lambda current: (
+                    current.status == SessionStatus.BUSY
+                    and current.last_task_id == session.last_task_id
+                ),
+                lose_contact,
+            )
         )
-        self.session_store.save(session)
         await self.notifier.notify_error(
             "Lost contact with the remote node after a restart; task outcome unknown.",
             task_id=task_id,
@@ -12155,7 +12378,9 @@ Generated from user description: {description}
                     return (True, None)
         return (False, None)
 
-    def _close_managed_session(self, session: Any) -> str | None:
+    def _close_managed_session(
+        self, session: Any, *, idle_worker_before: str | None = None
+    ) -> str | None:
         """``SessionService.close_session`` hook. None ⇒ unenrolled (legacy
         close, no read while nothing is enrolled). For an ENROLLED session:
 
@@ -12180,7 +12405,9 @@ Generated from user description: {description}
         sid = str(getattr(session, "session_id", "") or "")
         if not sid or not session_enrollment_sync(db, sid):
             return None
-        closed = db.close_session_turns(sid, actor="operator")
+        closed = db.close_session_turns(
+            sid, actor="operator", idle_worker_before=idle_worker_before
+        )
         for turn_id in closed.withdrawn:
             try:
                 self._void_withdrawn_lineage(turn_id)
