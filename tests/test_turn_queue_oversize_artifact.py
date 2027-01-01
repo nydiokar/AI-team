@@ -86,7 +86,7 @@ def test_oversize_artifact_held_through_restart_until_operator_resolves(
     monkeypatch.setattr(agent_mod, "_execute_task", _Huge())
     http = _ClientHTTP(TestClient(ts.app))
     w = _worker(tmp_path, http)
-    w._result_spool.max_envelope_bytes = 1024
+    w._result_spool.max_envelope_bytes = 64  # too small even for a cut result
     _seed_turn(db, "t-ov", "sess-ov")
     _run_one(w, "t-ov")
 
