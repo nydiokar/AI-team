@@ -65,6 +65,12 @@ When the objective is open-ended ("continue the project", "advance the work", "d
   `uv run --locked python scripts/quality/check_types.py`,
   and the targeted tests for the changed behavior. Run the architecture contract for ownership
   changes. See [Python quality](docs/PYTHON_QUALITY.md) for safe fixes and the full CI verification.
+- **API routes.** A handler takes a typed request, returns a Pydantic model that FastAPI enforces,
+  and refuses with `HTTPException(detail={"ok": False, "reason": "<stable_code>"})`. Every route
+  authenticates. Do not return `JSONResponse` or only document a model with `responses=`.
+  `scripts/quality/check_route_contracts.py` enforces the model and authentication parts; the error
+  shape is not checked. Older routes are listed in its baseline. Converting one drops undeclared
+  fields and rejects wrong types, so give it a test of the real response.
 - **uv cache and scratch files.** Use uv's default shared cache (`~/.cache/uv`) and the checkout's own
   `.venv`. Do not point `UV_CACHE_DIR` or `UV_PROJECT_ENVIRONMENT` at `/tmp`; if the cache is not
   writable, report it instead of redirecting. Put unavoidable scratch work in one per-task directory
