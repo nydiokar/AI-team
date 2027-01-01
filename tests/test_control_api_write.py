@@ -82,6 +82,9 @@ class _StubOrchestrator:
         self.cancelled.append(task_id)
         return True
 
+    async def _cancel_task_off_loop(self, task_id):
+        return self.cancel_task(task_id)
+
     async def compact_session(self, session_id):
         self.compacted.append(session_id)
         return _FakeExecResult()

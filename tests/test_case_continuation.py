@@ -160,8 +160,10 @@ class _FakeOrch:
     def _emit_event(self, name, _a, payload):
         self.emitted.append((name, payload))
 
-    def cancel_task(self, task_id):
+    async def _cancel_task_off_loop(self, task_id):
         return False
+
+    _cancel_case_workers = TaskOrchestrator._cancel_case_workers
 
     async def interrupt_case(self, case_id, *, actor="operator", reason="operator_kill"):
         return await TaskOrchestrator.interrupt_case(

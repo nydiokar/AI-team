@@ -85,6 +85,7 @@ def _setup(tmp_path, monkeypatch, *, enroll=True, machine="worker-a"):
     o.session_store = SessionStore()
     o.task_queue = SessionTaskQueue(50, lambda _t: "")
     o.active_tasks = {}
+    o._resumes_running = set()
     o._compact_injected_ids = set()
     o.events = []
     o._emit_event = lambda name, task, data=None: o.events.append(name)
@@ -510,7 +511,12 @@ def _tg(outcome):
         sent.append(text)
 
     tg.app = types.SimpleNamespace(bot=types.SimpleNamespace(send_message=send_message))
-    tg.session_store = types.SimpleNamespace(get_active=lambda _c: sess, save=saved.append)
+    tg.session_store = types.SimpleNamespace(
+        get_active=lambda _c: sess,
+        bound_session_id=lambda _c: sess.session_id,
+        open_binding=lambda _c, _s: sess,
+        save=saved.append,
+    )
     tg._user_can_access_session = lambda *_a: True
 
     async def submit_instruction(**kw):

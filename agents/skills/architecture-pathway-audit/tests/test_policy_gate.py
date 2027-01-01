@@ -518,6 +518,7 @@ def test_policy_pr_may_update_a_quality_checker(repo: Repo) -> None:
         {RULES: "#" * 2_000_001},
         {f"{pg.CONTRACTS}/notes.txt": "x"},
         {PACKET: FILES[PACKET] + FILES[PACKET]},
+        {f"{pg.CONTRACTS}/second.yaml": "#" * 2_000_001},
     ],
     ids=[
         "none",
@@ -529,11 +530,53 @@ def test_policy_pr_may_update_a_quality_checker(repo: Repo) -> None:
         "oversized",
         "format",
         "two-blocks",
+        "oversized-beside-valid",
     ],
 )
 def test_unusable_policy_is_exit_2(repo: Repo, broken: dict[str, str | None]) -> None:
     repo.commit(broken)
     assert repo.judge()[0] == 2
+
+
+def test_policy_comes_from_the_fork_point_not_the_base_tip(repo: Repo) -> None:
+    repo.git("switch", "-q", "main")
+    repo.commit({RULES: CONTRACT + "retired: [added_later]\n"})
+    repo.git("switch", "-q", "work")
+    repo.commit({"src/feature.py": "def view(): pass\n"})
+    code, result = repo.judge()
+    # A rule main gained since the fork is not one this branch removed.
+    assert (code, result["loosened"], result["mixed_with"]) == (0, [], [])
+    assert result["policy_rev"] == repo.git("merge-base", "main", "work")
+
+
+def test_replacing_a_constructor_names_the_one_removed(repo: Repo) -> None:
+    rules = CONTRACT + "connections: {constructors: [src.db.MeshDB]}\n"
+    repo.commit({RULES: rules})
+    repo.land()
+    repo.commit({RULES: rules.replace("MeshDB", "OtherDB")})
+    assert repo.judge()[1]["loosened"] == [f"{RULES}: removed: constructor src.db.MeshDB"]
+
+
+def test_one_removed_sql_entry_covers_only_one_new_one(repo: Repo) -> None:
+    def listed(*functions: str) -> str:
+        sites = [("src/db.py", f, "dynamic SQL expression", "select jobs <- w") for f in functions]
+        return cc.dump_sql_baseline(Counter(sites))
+
+    repo.commit({SQL_LIST: listed("a")})
+    repo.land()
+    repo.commit({SQL_LIST: listed("b", "c")})
+    assert repo.judge()[1]["loosened"] == [
+        f"{RULES}: added: dynamic SQL src/db.py::c: select jobs <- w"
+    ]
+
+
+def test_untracked_governed_file_counts_as_changed_code(repo: Repo) -> None:
+    repo.commit(ALLOWED)
+    (repo.root / "src/new.py").write_text("pass\n")
+    out = repo.root.parent / "result.json"
+    argv = ["--repo", str(repo.root), "--policy-rev", "main", "--json", str(out)]
+    assert pg.main(argv) == 1
+    assert json.loads(out.read_text())["mixed_with"] == ["src/new.py"]
 
 
 def test_unusable_source_and_revision_are_exit_2(repo: Repo) -> None:

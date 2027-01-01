@@ -24,6 +24,7 @@ All ``/api/*`` endpoints require ``Authorization: Bearer {DASHBOARD_TOKEN}``
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import hashlib
 import hmac
@@ -96,10 +97,16 @@ _REASON_STATUS = {
     "turn_queue_unavailable": 503,
     # The session store did not accept a command; nothing changed.
     "session_store_unavailable": 503,
+    # The Manager's Case could not be stored; its new session was closed.
+    "open_case_failed": 503,
     "session_closed": 409,
     # Move H — approvals
     "not_found": 404,
     "already_resolved": 409,
+    # The approvals table could not be read or written; nothing was decided.
+    "approval_store_unavailable": 503,
+    # The write itself may or may not be stored: read the state before repeating it.
+    "outcome_unknown": 503,
     "invalid_decision": 400,
     "missing_action": 400,
     # Upload
@@ -428,6 +435,8 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/turn-requests/[^/]+/withdraw", 16 * 1024, 4),
             (r"/api/turn-requests/[^/]+", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/instructions", _INSTRUCTIONS_MAX_REQUEST_BYTES, 2),
+            (r"/api/approvals", _APPROVAL_REQUEST_BODY_MAX_BYTES),
+            (r"/api/approvals/[^/]+/resolve", _APPROVAL_RESOLVE_BODY_MAX_BYTES),
             (r"/api/agent/capacity-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             (r"/api/sessions/[^/]+/turn-requests", _TURN_REQUESTS_MAX_REQUEST_BYTES, 4),
             # No middleware gate: the handlers bound the store work, which can
@@ -453,6 +462,10 @@ _ID_STR_MAX = 128
 _KEEP_NOTE_MAX = 4000
 _KEEP_BODY_MAX_BYTES = 4096
 _EFFORT_BODY_MAX_BYTES = 256
+# Approval bodies are short identifiers: an action, two ids, a risk and a name.
+# The web client sends only {"decision": ...} to resolve.
+_APPROVAL_REQUEST_BODY_MAX_BYTES = 16 * 1024
+_APPROVAL_RESOLVE_BODY_MAX_BYTES = 4 * 1024
 # Staged names are picked and reserved under this lock: uploads write in threads.
 _STAGE_NAME_LOCK = threading.Lock()
 
@@ -1143,21 +1156,34 @@ def _ui_request_trusted(host_header: str, client_ip: str) -> bool:
     return host_ok and _is_tailnet(client_ip) and not _is_local_address(client_ip)
 
 
-@functools.lru_cache(maxsize=256)
 def _is_local_address(addr: str) -> bool:
     """True iff ``addr`` is assigned to this host: the kernel only lets us bind a
-    local address. Covers every interface and IPv6 with no config to drift."""
+    local address. Covers every interface and IPv6 with no config to drift. A probe
+    that cannot run (no free descriptor) counts as local: the dashboard token goes
+    only to an address known to be remote."""
     try:
-        ip = ipaddress.ip_address(addr)
+        return _can_bind(addr)
+    # guard-unknown-ok: text that is no address belongs to no interface
     except ValueError:
         return False
+    except OSError:
+        logger.warning("event=local_address_probe_failed", exc_info=True)
+        return True
+
+
+@functools.lru_cache(maxsize=256)
+def _can_bind(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr)
     family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
     try:
         with socket.socket(family, socket.SOCK_STREAM) as sock:
             sock.bind((str(ip), 0))
         return True
-    except OSError:
-        return False
+    # guard-unknown-ok: these two errors prove that the address is not here
+    except OSError as e:
+        if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            return False
+        raise
 
 
 def _is_tailnet(addr: str) -> bool:

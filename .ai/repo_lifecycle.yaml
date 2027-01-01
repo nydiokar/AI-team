@@ -10,7 +10,7 @@ version: 1
 branches:
   main:
     owner: integration
-    purpose: "Primary integration branch; docs-only commits land here directly."
+    purpose: "Primary integration branch; every change, docs included, arrives by pull request."
     status: active
   feat/uv-dependency-modernization:
     owner: integration

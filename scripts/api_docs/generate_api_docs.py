@@ -239,11 +239,18 @@ def _overlay(spec: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
+def build_openapi() -> dict[str, Any]:
+    return _overlay(build_control_api(MagicMock()).openapi())
+
+
+def render_openapi(spec: dict[str, Any]) -> str:
+    """The exact text of ``openapi.json``; ``scripts/quality/check_openapi.py`` compares it."""
+    return json.dumps(spec, indent=2) + "\n"
+
+
 def generate_openapi() -> dict[str, Any]:
-    app = build_control_api(MagicMock())
-    spec = app.openapi()
-    spec = _overlay(spec)
-    OPENAPI_PATH.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+    spec = build_openapi()
+    OPENAPI_PATH.write_text(render_openapi(spec), encoding="utf-8")
     ops = sum(
         1
         for item in spec["paths"].values()
@@ -268,6 +275,8 @@ REASON_DOC: dict[str, str] = {
     "not_closed": "The operation requires a different session state (e.g. the session is not closed).",
     "session_closed": "The session is closed; restore it first.",
     "session_store_unavailable": "The session store did not accept the command. Nothing was changed; try again.",
+    "approval_store_unavailable": "The approval store did not answer. Nothing was changed; try again.",
+    "outcome_unknown": "The database failed while it confirmed the command, so it may have been stored. Read the current state before you repeat it.",
     "turn_queue_unavailable": "A managed close could not reach the turn ledger; the request fails closed rather than silently.",
     "not_found": "The target resource (e.g. an approval) does not exist.",
     "already_resolved": "The approval/decision has already been resolved.",

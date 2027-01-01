@@ -32,6 +32,7 @@ from src.services.quota_window_coordinator import (
     utc_now,
 )
 from src.worker.agent import WorkerAgent
+from tests.test_guards_fail_closed import _refused
 
 TOKEN = "quota-fixture"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -413,6 +414,43 @@ async def test_codex_delivery_after_policy_change_cannot_publish(quota):
     )
     await tick(quota, deliver=False)
     assert quota.coordinator.store.latest_snapshots() == []
+
+
+@pytest.mark.asyncio
+async def test_quota_route_reports_refused_task_claim(quota):
+    assert configure(quota, "codex", True, False).status_code == 200
+    await tick(quota, deliver=False)
+    await tick(quota, deliver=False)
+    op = quota.scheduler.policies.active("codex")
+    path = f"/tasks/{op['id']}/quota"
+    client = TestClient(task_server.app, raise_server_exceptions=False)
+    with _refused(get_db(), "UPDATE", "mesh_tasks"):
+        response = client.post(path, headers=AUTH, json=OWNER)
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "quota_observation_unavailable"
+    assert get_db().get_task(op["id"])["status"] == "pending"
+    assert quota.scheduler.policies.operation(op["id"])["phase"] == "queued"
+    assert client.post(path, headers=AUTH, json=OWNER).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_quota_policy_write_refusal_releases_transport_claim(quota):
+    assert configure(quota, "codex", True, False).status_code == 200
+    await tick(quota, deliver=False)
+    await tick(quota, deliver=False)
+    op = quota.scheduler.policies.active("codex")
+    path = f"/tasks/{op['id']}/quota"
+    with quota.coordinator.store._write() as conn:
+        conn.execute(
+            "CREATE TRIGGER claim_refused BEFORE UPDATE ON quota_operations "
+            "BEGIN SELECT RAISE(ABORT, 'outage'); END"
+        )
+    response = quota.carrier.post(path, headers=AUTH, json=OWNER)
+    assert response.status_code == 503
+    assert quota.db.get_task(op["id"])["status"] == "pending"
+    with quota.coordinator.store._write() as conn:
+        conn.execute("DROP TRIGGER claim_refused")
+    assert quota.carrier.post(path, headers=AUTH, json=OWNER).status_code == 200
 
 
 @pytest.mark.asyncio

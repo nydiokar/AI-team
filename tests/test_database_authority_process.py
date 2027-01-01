@@ -94,6 +94,15 @@ def worker_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     controller_state.uninstall()
 
 
+def _controller_revision(base: str) -> str:
+    """The revision the controller reports right now, read outside the worker's client."""
+    request = urllib.request.Request(
+        f"{base}/control/runtime-flags", headers={"Authorization": f"Bearer {TOKEN}"}
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return str(json.loads(response.read())["revision"])
+
+
 def test_worker_reads_controller_state_across_processes(
     controller: tuple[str, Path], worker_root: Path
 ) -> None:
@@ -107,10 +116,26 @@ def test_worker_reads_controller_state_across_processes(
 
         assert remote.refresh() is True
         assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is False
+        first_revision = remote.revision
+        assert first_revision == _controller_revision(base)
 
         operator_db.set_runtime_flag("QUOTA_PREWARM_ENABLED", True)
+        assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is False  # stale until refresh
+        assert remote.revision == first_revision
         assert remote.refresh() is True  # one refresh interval later
         assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is True
+        enabled_revision = remote.revision
+        assert enabled_revision == _controller_revision(base) != first_revision
+
+        # A second value for a row the worker already holds.
+        operator_db.set_runtime_flag("QUOTA_PREWARM_ENABLED", False)
+        assert remote.refresh() is True
+        assert db_mod.runtime_flag_enabled("QUOTA_PREWARM_ENABLED") is False
+        assert remote.revision == _controller_revision(base) != enabled_revision
+        operator_db.set_runtime_flag("QUOTA_PREWARM_ENABLED", True)
+        assert remote.refresh() is True
+        row = operator_db.get_runtime_flag("QUOTA_PREWARM_ENABLED")
+        assert row is not None
 
         # Wrong credential is refused and does not clobber the last-known-good snapshot.
         intruder = RemoteControllerState(_HTTP(base, "wrong"))
@@ -118,7 +143,7 @@ def test_worker_reads_controller_state_across_processes(
         assert remote.runtime_flag_row("QUOTA_PREWARM_ENABLED") == {
             "flag_name": "QUOTA_PREWARM_ENABLED",
             "value": "1",
-            "set_at": operator_db.get_runtime_flag("QUOTA_PREWARM_ENABLED")["set_at"],  # type: ignore[index]
+            "set_at": row["set_at"],
         }
 
         assert db_mod.get_db() is None
@@ -134,13 +159,30 @@ def test_worker_keeps_last_known_good_when_controller_dies(
     operator_db = MeshDB(str(controller_db_path))
     try:
         operator_db.set_runtime_flag("TOOL_PROFILES_DYNAMIC", True)
+        http = _HTTP(base, TOKEN)
+        remote = RemoteControllerState(http)
+        controller_state.install(remote)
+        assert remote.refresh() is True
+        row = remote.runtime_flag_row("TOOL_PROFILES_DYNAMIC")
+        revision = remote.revision
+
+        # The same worker loses its controller; a later change cannot reach it.
+        operator_db.set_runtime_flag("TOOL_PROFILES_DYNAMIC", False)
+        http._base = f"http://127.0.0.1:{_free_port()}"  # nothing listens
+        assert remote.refresh() is False
+        assert db_mod.runtime_flag_enabled("TOOL_PROFILES_DYNAMIC") is True
+        assert (remote.runtime_flag_row("TOOL_PROFILES_DYNAMIC"), remote.revision) == (
+            row,
+            revision,
+        )
     finally:
         operator_db.close()
-    remote = RemoteControllerState(_HTTP(base, TOKEN))
-    controller_state.install(remote)
-    assert remote.refresh() is True
 
-    dead = RemoteControllerState(_HTTP("http://127.0.0.1:1", TOKEN))  # nothing listens
-    assert dead.refresh() is False
-    assert db_mod.runtime_flag_enabled("TOOL_PROFILES_DYNAMIC") is True
+    # A worker that never reached it knows nothing and claims no work.
+    never = RemoteControllerState(http)
+    controller_state.install(never)
+    assert never.refresh() is False
+    assert (never.revision, never.runtime_flag_row("TOOL_PROFILES_DYNAMIC")) == (None, None)
+    assert never.ready_for_work() is False
+    assert db_mod.runtime_flag_enabled("TOOL_PROFILES_DYNAMIC") is False  # own env, then default
     assert not worker_root.exists()

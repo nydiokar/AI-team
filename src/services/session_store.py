@@ -38,7 +38,12 @@ from pydantic import BaseModel
 from src.control.db import SESSION_INSERT_ONLY
 from src.control.turn_queue import BackingStoreError
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
-from src.core.session_projection import SessionListProjection, session_columns, session_values
+from src.core.session_projection import (
+    SessionListProjection,
+    session_columns,
+    session_values,
+    storable_text,
+)
 from src.core.timeutil import now_iso
 
 logger = logging.getLogger(__name__)
@@ -144,10 +149,20 @@ def _append_new(current: str, change: FieldChange) -> str:
     return json.dumps(merged)
 
 
+def _storable(change: FieldChange) -> FieldChange:
+    """``change`` with a value SQLite accepts. Raises ``ValueError`` when there is none:
+    one such value would make the DB refuse every later command on the session."""
+    if isinstance(change.value, str):
+        return change.model_copy(update={"value": storable_text(change.value)})
+    if change.value is not None and not -(2**63) <= change.value < 2**63:
+        raise ValueError("number too large to store")
+    return change
+
+
 def _parse_pending(body: bytes) -> dict[str, FieldChange]:
     """Read a pending record. Raises one of ``_BAD_RECORD`` unless every value is one that
     ``save`` could have written, so that a damaged record fails here and nowhere else."""
-    record = {name: FieldChange(**change) for name, change in json.loads(body).items()}
+    record = {name: _storable(FieldChange(**c)) for name, c in json.loads(body).items()}
     if not record:
         raise ValueError("empty record")
     blank = dict.fromkeys(("session_id", "backend", "repo_path", "created_at", "updated_at"), "")
@@ -663,12 +678,13 @@ class SessionStore:
         for sid in deleted_ids:
             self.delete(sid)
         if deleted_ids:
-            bindings = self._load_bindings()
-            keep = {
-                chat_id: sid for chat_id, sid in bindings.items() if sid not in set(deleted_ids)
-            }
-            if keep != bindings:
-                self._save_bindings(keep)
+            with _FILES_LOCK:
+                bindings = self._load_bindings()
+                keep = {
+                    chat_id: sid for chat_id, sid in bindings.items() if sid not in set(deleted_ids)
+                }
+                if keep != bindings:
+                    self._save_bindings(keep)
         return {
             "matched": len(session_ids),
             "deleted": len(deleted_ids),
@@ -681,26 +697,43 @@ class SessionStore:
     # ------------------------------------------------------------------
 
     def bind(self, chat_id: int, session_id: str) -> None:
-        bindings = self._load_bindings()
-        bindings[str(chat_id)] = session_id
-        self._save_bindings(bindings)
+        with _FILES_LOCK:
+            bindings = self._load_bindings()
+            bindings[str(chat_id)] = session_id
+            self._save_bindings(bindings)
 
-    def unbind(self, chat_id: int) -> None:
-        bindings = self._load_bindings()
-        bindings.pop(str(chat_id), None)
-        self._save_bindings(bindings)
+    def unbind(self, chat_id: int, session_id: str | None = None) -> bool:
+        """Remove the chat's binding; with ``session_id``, only while it still names
+        that session. False ⇒ it names another one now and was left alone."""
+        with _FILES_LOCK:
+            bindings = self._load_bindings()
+            bound = bindings.get(str(chat_id))
+            if session_id is not None and bound not in (None, session_id):
+                return False
+            bindings.pop(str(chat_id), None)
+            self._save_bindings(bindings)
+        return True
 
-    def get_active(self, chat_id: int) -> Session | None:
-        bindings = self._load_bindings()
-        session_id = bindings.get(str(chat_id))
-        if not session_id:
-            return None
+    def bound_session_id(self, chat_id: int) -> str | None:
+        """The session the chat is bound to. Reads one small file: no database."""
+        return self._load_bindings().get(str(chat_id)) or None
+
+    def open_binding(self, chat_id: int, session_id: str) -> Session | None:
+        """The session a binding named, or None when it is gone. A closed session is
+        unbound, unless the chat has been bound elsewhere meanwhile."""
         session = self.get(session_id)
         if session and session.status == SessionStatus.CLOSED:
             # Stale binding — clean it up and treat as no active session
-            self.unbind(chat_id)
+            self.unbind(chat_id, session_id)
             return None
         return session
+
+    def get_active(self, chat_id: int) -> Session | None:
+        while session_id := self.bound_session_id(chat_id):
+            session = self.open_binding(chat_id, session_id)
+            if session or self.bound_session_id(chat_id) in (None, session_id):
+                return session
+        return None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -908,9 +941,8 @@ class SessionStore:
             return {}
 
     def _save_bindings(self, bindings: dict[str, str]) -> None:
-        _BINDINGS_FILE.write_text(
-            json.dumps(bindings, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        # Replaced in one step: a reader that holds no lock never sees half of it.
+        _write_file(_BINDINGS_FILE, json.dumps(bindings, indent=2, ensure_ascii=False))
 
     @staticmethod
     def _to_dict(s: Session) -> dict:

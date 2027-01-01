@@ -1065,6 +1065,7 @@ def orch(store: SessionStore, service: SessionService, monkeypatch: pytest.Monke
     orch.session_store = store
     orch.session_service = service
     orch.active_tasks = {}
+    orch._resumes_running = set()
     orch._backends = {}
     orch.notifier = types.SimpleNamespace(notify_error=notify_error)
     monkeypatch.setattr(orch, "_emit_event", lambda *a, **k: None)
@@ -1446,3 +1447,52 @@ def test_periodic_reconciler_stores_pending_changes(
     asyncio.run(orch._stale_busy_reconciliation_loop(0))
 
     assert _row(db, sid)["status"] == "awaiting_input"
+
+
+# Values SQLite cannot hold ------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("text", "stored"),
+    [
+        ("cut \ud83d", "cut \ufffd"),
+        ("\ude00 tail", "\ufffd tail"),
+        ("split \ud83d\ude00", "split \U0001f600"),
+        ("whole \U0001f600 ä", "whole \U0001f600 ä"),
+    ],
+)
+def test_text_with_half_an_emoji_is_stored(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService, text: str, stored: str
+) -> None:
+    """SQLite refused the row, the change stayed pending and every command after it failed."""
+    sid = _create(service).session_id
+    session = store.get(sid)
+    session.last_result_summary = text
+    assert store.save(session)
+    assert _pending(files) == []
+    assert _row(db, sid)["last_result_summary"] == stored
+    assert service.set_keep(sid, keep_pinned=True).ok
+
+
+@pytest.mark.parametrize("value", ["cut \ud83d", 2**63])
+def test_pending_value_that_cannot_be_stored_does_not_block_commands(
+    db: MeshDB, files: Path, store: SessionStore, service: SessionService, value: object
+) -> None:
+    """A record written before the text was cleaned, or damaged since."""
+    sid = _create(service).session_id
+    session = store.get(sid)
+    session.last_result_summary = "text"
+    session.cache_unhealthy_count = 3
+    with _refused_writes(db):
+        store.save(session)
+    (name,) = _pending(files)
+    path = files / "pending" / name
+    record = json.loads(path.read_text(encoding="utf-8"))
+    field = "last_result_summary" if isinstance(value, str) else "cache_unhealthy_count"
+    record[field]["value"] = value
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    assert service.set_effort(sid, "high").ok
+    store.reconcile_pending()
+    assert _pending(files) == []
+    assert _row(db, sid)["effort"] == "high"
+    if isinstance(value, str):
+        assert _row(db, sid)["last_result_summary"] == "cut \ufffd"

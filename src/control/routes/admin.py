@@ -7,6 +7,7 @@ so tests that monkeypatch ``control_api`` keep reaching these handlers.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -329,7 +330,8 @@ def build_router(
         ``status=`` (empty) to list all."""
         svc = _approval_service()
         if svc is None:
-            return JSONResponse({"approvals": []})
+            # An empty list would say that nothing waits for a decision.
+            raise HTTPException(status_code=503, detail="approvals_unavailable")
         approvals = svc.list(status=status or None, limit=limit)
         return JSONResponse({"approvals": approvals})
 
@@ -379,7 +381,8 @@ def build_router(
         svc = _approval_service()
         if svc is None:
             raise HTTPException(status_code=503, detail="approvals_unavailable")
-        capacity = (svc.get(approval_id) or {}).get("action") == agent_capacity.ACTION
+        stored = await asyncio.to_thread(svc.get, approval_id)
+        capacity = (stored or {}).get("action") == agent_capacity.ACTION
         if capacity:
             # Agents run beside the shared worker token, so it cannot approve
             # their own request: only the operator's dashboard credential can.
@@ -387,17 +390,23 @@ def build_router(
                 raise HTTPException(
                     status_code=403, detail={"ok": False, "reason": "operator_credential_required"}
                 )
-        result = await svc.resolve(approval_id, body.decision, resolved_by=body.resolved_by)
+        # Shielded: the decision is stored before the action runs, so a dropped
+        # request must not end between the two.
+        result = await asyncio.shield(
+            svc.resolve(approval_id, body.decision, resolved_by=body.resolved_by)
+        )
         if not result.ok:
             raise HTTPException(
                 status_code=_REASON_STATUS.get(result.reason, 400),
-                detail={"ok": False, "reason": result.reason},
+                # For ``already_resolved`` the detail is the decision that is stored.
+                detail={"ok": False, "reason": result.reason, "detail": result.detail},
             )
         if capacity:
             from src.control.turn_scheduler import notify_turn_queue_changed
 
             notify_turn_queue_changed()  # carry the decision out now, not next tick
-        return JSONResponse({"ok": True, "reason": "", "approval": svc.get(approval_id)})
+        stored = await asyncio.to_thread(svc.get, approval_id)
+        return JSONResponse({"ok": True, "reason": "", "approval": stored})
 
     # --- web push (#21) ---
 
@@ -482,7 +491,8 @@ def build_router(
         db = core._db()
         if db is None:
             raise HTTPException(status_code=503, detail={"ok": False, "reason": "db_unavailable"})
-        db.upsert_push_subscription(
+        await asyncio.to_thread(
+            db.upsert_push_subscription,
             endpoint=body.endpoint,
             p256dh_key=body.keys.p256dh,
             auth_key=body.keys.auth,

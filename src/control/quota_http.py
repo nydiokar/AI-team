@@ -12,6 +12,8 @@ from pydantic import BaseModel, ValidationError
 
 from src.services.quota_operations import QUOTA_BODY_LIMIT
 
+from .turn_queue import BackingStoreError
+
 _SLOTS = threading.BoundedSemaphore(4)
 _BODY_TIMEOUT_SEC = 5.0
 
@@ -45,7 +47,7 @@ async def quota_request[M: BaseModel, R](
         return await asyncio.shield(future)
     except TimeoutError:
         raise HTTPException(status_code=408, detail="quota_observation_body_timeout") from None
-    except (sqlite3.Error, OSError):
+    except (BackingStoreError, sqlite3.Error, OSError):
         raise HTTPException(status_code=503, detail="quota_observation_unavailable") from None
     finally:
         if release_here:

@@ -978,7 +978,7 @@ def build_router(
             db = get_db()
             if db is None:
                 raise HTTPException(status_code=503, detail="Case authority store unavailable")
-            case = db.get_flow_run(body.case_id)
+            case = await asyncio.to_thread(db.get_flow_run, body.case_id)
             if case is not None and case.get("protected_case"):
                 capability = getattr(request.state, "case_capability", None)
                 if (
@@ -1001,7 +1001,9 @@ def build_router(
                     )
                 protected_actor_identity = capability.principal_id
         elif body.session_id:
-            session = orchestrator.session_service.store.get(body.session_id)
+            session = await asyncio.to_thread(
+                orchestrator.session_service.store.get, body.session_id
+            )
             authorization = request.headers.get("authorization", "")
             owner_actor = core._web_owner_actor_identity(authorization)
             if (
@@ -1021,7 +1023,9 @@ def build_router(
 
             session = None
             if body.session_id:
-                session = core._session_for_turn(orchestrator, body.session_id)
+                session = await asyncio.to_thread(
+                    core._session_for_turn, orchestrator, body.session_id
+                )
                 if session is None:
                     raise HTTPException(status_code=404, detail="session_not_found")
                 if await core._session_turn_queue_enrolled(session.session_id):
@@ -1036,7 +1040,12 @@ def build_router(
                         principal,
                         protected_actor_identity=protected_actor_identity,
                     )
-                    session = orchestrator.session_service.store.get(session.session_id) or session
+                    session = (
+                        await asyncio.to_thread(
+                            orchestrator.session_service.store.get, session.session_id
+                        )
+                        or session
+                    )
                     resp = {
                         "ok": True,
                         "task_id": str(task_id),
@@ -1072,7 +1081,8 @@ def build_router(
                 except HarnessAdmissionBlocked as blocked:
                     raise core._harness_blocked_http(blocked)
 
-            resp = {"ok": True, "task_id": task_id, "session": core._session_payload(session)}
+            # Only the one-off path gets here: it has no session.
+            resp = {"ok": True, "task_id": task_id, "session": None}
             idem_put("instructions", cached_key, resp)
             return JSONResponse(resp)
 
@@ -1178,14 +1188,30 @@ def build_router(
 
         if len(session_id) > 128:
             raise HTTPException(status_code=400, detail="invalid_session_id")
-        try:
-            # Keep the permit until the actual DB/nudge work finishes, even
-            # if the HTTP waiter disconnects. Reuse queue mutation admission.
-            return await run_turn_mutation_async(lambda: _stop_session(session_id))
-        except TurnQueueError as err:
-            raise core._turn_queue_http(err)
 
-    def _stop_session(session_id: str) -> JSONResponse:
+        async def stop() -> JSONResponse:
+            try:
+                # Keep the permit until the actual DB/nudge work finishes, even
+                # if the HTTP waiter disconnects. Reuse queue mutation admission.
+                stopped = await run_turn_mutation_async(lambda: _stop_managed(session_id))
+            except TurnQueueError as err:
+                raise core._turn_queue_http(err)
+            if isinstance(stopped, JSONResponse):
+                return stopped
+            # Legacy: ``_cancel_task_off_loop`` keeps the asyncio state on the loop.
+            cancelled = False
+            if stopped:
+                cancelled = bool(await orchestrator._cancel_task_off_loop(stopped))
+                if cancelled:
+                    # Status write lives on the service (parity with Telegram /session_cancel).
+                    await asyncio.to_thread(orchestrator.session_service.mark_cancelled, session_id)
+            return JSONResponse({"ok": True, "cancelled": cancelled, "task_id": stopped})
+
+        # A requested cancel is followed by its status write, waiter or not.
+        return await asyncio.shield(stop())
+
+    def _stop_managed(session_id: str) -> JSONResponse | str:
+        """The answer for an enrolled session, else the legacy task id to cancel."""
         session = orchestrator.session_service.store.get(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
@@ -1207,20 +1233,14 @@ def build_router(
             raise core._turn_queue_http(err)
         if managed is not None:
             return JSONResponse({"ok": True, "cancelled": managed[0], "task_id": managed[1]})
-        cancelled = False
-        if session.last_task_id:
-            cancelled = bool(orchestrator.cancel_task(session.last_task_id))
-            if cancelled:
-                # Status write lives on the service (parity with Telegram /session_cancel).
-                orchestrator.session_service.mark_cancelled(session_id)
-        return JSONResponse({"ok": True, "cancelled": cancelled, "task_id": session.last_task_id})
+        return session.last_task_id
 
     @router.post(
         "/api/sessions/{session_id}/compact",
         responses={200: {"model": CompactOut, "description": "Context compaction run or queued."}},
     )
     async def api_compact_session(session_id: str, request: Request) -> JSONResponse:
-        session = orchestrator.session_service.store.get(session_id)
+        session = await asyncio.to_thread(orchestrator.session_service.store.get, session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
         from src.control.turn_queue import TurnQueueError
@@ -1412,12 +1432,12 @@ def build_router(
             )
             # With the body in, the store task owns the slot: it runs to completion
             # even if this request is cancelled, so nothing is left half-staged.
-            store = asyncio.ensure_future(
+            stored = asyncio.ensure_future(
                 _store_then_close(orchestrator, session, form, file, instruction)
             )
-            store.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
+            stored.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
             handed_over = True
-            return JSONResponse(await asyncio.shield(store))
+            return JSONResponse(await asyncio.shield(stored))
         finally:
             if not handed_over:
                 _UPLOAD_SLOTS.release()
@@ -1457,7 +1477,7 @@ def build_router(
     async def api_inspect(session_id: str, body: InspectBody) -> JSONResponse:
         """Run a repo inspection op routed to the session's owning node — the same
         NodeInspector path Telegram uses. Read-only."""
-        session = orchestrator.session_service.store.get(session_id)
+        session = await asyncio.to_thread(orchestrator.session_service.store.get, session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
         params = {

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 import uuid
 from typing import Any
@@ -181,7 +182,8 @@ class NodeInspector:
         params = params or {}
         repo_path = getattr(session, "repo_path", "") or ""
 
-        node_id = self.is_remote(session)  # may raise InspectError for offline node
+        # Reads the node row; may raise InspectError for an offline node.
+        node_id = await asyncio.to_thread(self.is_remote, session)
         if node_id is None:
             # Local path — byte-identical to the worker path via the shared module.
             from src.services.inspect_ops import run_inspect_op
@@ -209,8 +211,13 @@ class NodeInspector:
         # so remote inspection never depends on a prior shadow-write having run.
         try:
             session_id = getattr(session, "session_id", "")
-            if session_id and db.get_session(session_id) is None:
-                db.write_session(session_id, lambda row: None if row else session_columns(session))
+            if session_id and await asyncio.to_thread(db.get_session, session_id) is None:
+                # Inserts only: the row is looked at again under the write lock.
+                await asyncio.to_thread(
+                    db.write_session,
+                    session_id,
+                    lambda row: None if row else session_columns(session),
+                )
         except Exception:
             pass
 
@@ -226,15 +233,27 @@ class NodeInspector:
             },
             "metadata": {"op": op, "repo_path": repo_path, "params": params},
         }
-        await asyncio.to_thread(
-            db.enqueue_task,
-            task_id,
-            getattr(session, "session_id", None),
-            node_id,  # machine_id pin → only this node claims it
-            getattr(session, "backend", "claude"),
-            "inspect",
-            payload,
-        )
+        from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
+
+        try:
+            await asyncio.to_thread(
+                db.enqueue_task,
+                task_id,
+                getattr(session, "session_id", None),
+                node_id,  # machine_id pin → only this node claims it
+                getattr(session, "backend", "claude"),
+                "inspect",
+                payload,
+            )
+        except OutcomeUnknownError as e:
+            try:
+                recorded = await asyncio.to_thread(db.get_task, task_id)
+            except sqlite3.Error:
+                raise InspectError("Inspection queue outcome unknown") from e
+            if recorded is None:
+                raise InspectError("Inspection not queued after commit failure") from e
+        except BackingStoreError as e:
+            raise InspectError(f"Inspection not queued: {e}") from e
 
         # Nudge the worker so it polls immediately instead of waiting out its
         # backoff window (up to 30s on an idle node). Best-effort: failures are
@@ -260,8 +279,13 @@ class NodeInspector:
             if time.time() >= deadline:
                 # Mark the task failed so the reaper doesn't loop on it forever.
                 try:
-                    db.fail_task(
-                        task_id, f"inspect timed out waiting for node '{node_id}'", status="failed"
+                    # Only a still-open row: a result that just arrived stays.
+                    await asyncio.to_thread(
+                        db.fail_task,
+                        task_id,
+                        f"inspect timed out waiting for node '{node_id}'",
+                        status="failed",
+                        only_if_open=True,
                     )
                 except Exception:
                     pass

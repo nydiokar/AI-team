@@ -633,3 +633,36 @@ def test_protected_case_terminal_status_cannot_be_written_by_generic_update(tmp_
         db.update_flow_run(case_id, status="closed")
 
     assert db.get_flow_run(case_id)["status"] is None
+
+
+@pytest.mark.parametrize("verdict,closes", [("review.waived", True), ("review.accepted", False)])
+def test_protected_close_with_the_assignment_of_a_released_worker(tmp_path, verdict, closes):
+    db = MeshDB(str(tmp_path / "mesh.db"))
+    case_id = _protected_case(db)
+    digest = _terminal_job(db, case_id, "job-1")
+    _submission(db, case_id)
+    db._conn().execute(
+        "INSERT INTO sessions (session_id, backend, repo_path, status, created_at, updated_at) "
+        "VALUES ('gone-worker', 'claude', '/tmp', 'closed', '2026-12-04', '2026-12-04')"
+    )
+    db._conn().execute(
+        "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "
+        "worker_session_id, expected_deliverable, active_turn_id, state, updated_at) "
+        "VALUES ('a2', ?, 'manager-session', 'gone-worker', 'more', 'a2', 'unresolved', "
+        "'2026-12-04')",
+        (case_id,),
+    )
+    # Written directly: record_review refuses an 'accepted' with no report.
+    db._conn().execute(
+        "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, entity_id, "
+        "created_at) VALUES (?, ?, 'manager', 'task', 'a2', '2026-12-04')",
+        (case_id, verdict),
+    )
+    _acceptance_receipt(db, case_id, digest)
+    _case_closure_receipt(db, case_id)
+
+    if closes:
+        assert db.close_case(case_id) is True
+    else:
+        with pytest.raises(CaseCloseBlocked, match="a2 is unresolved"):
+            db.close_case(case_id)

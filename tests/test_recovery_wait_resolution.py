@@ -22,6 +22,7 @@ import json
 import types
 
 from src.control.db import MeshDB
+from src.core.interfaces import SessionStatus
 from src.orchestrator import TaskOrchestrator
 
 
@@ -105,7 +106,9 @@ def test_recover_completed_session_emits_task_finished(tmp_path, monkeypatch):
     assert _finished(db, case_id) == []  # the bug state: no durable terminal fact
 
     orch = _orch()
-    orch.session_store = types.SimpleNamespace(save=lambda s: None)
+    orch.session_store = types.SimpleNamespace(
+        mutate=lambda _sid, edit, **_kw: edit(session) or session
+    )
 
     async def _noop_notify(*a, **k):
         return None
@@ -117,7 +120,8 @@ def test_recover_completed_session_emits_task_finished(tmp_path, monkeypatch):
 
     session = types.SimpleNamespace(
         session_id="sess-w",
-        status=None,
+        status=SessionStatus.BUSY,
+        last_task_id="task_rec",
         last_result_summary="",
         last_files_modified=[],
         backend_session_id="",

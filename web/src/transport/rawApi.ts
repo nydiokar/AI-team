@@ -971,7 +971,8 @@ export interface RawCaseOrphanSweepResponse {
 // GET /api/cases/{id}/resume-state → orchestrator.case_resume_state.
 // "Is this Case paused on quota, when does quota come back, what would resuming
 // cost, and is a decision already pending?" Every field is honest-or-null: an
-// absent quota instrument reports evidence="no_telemetry", and an unpriceable /
+// absent quota instrument reports evidence="no_telemetry", one that cannot be read
+// reports "unreadable" (exhausted=false says nothing then), and an unpriceable /
 // untelemetered session reports estimate.known=false with a reason — never a
 // fabricated number.
 export interface RawCaseQuotaPause {
@@ -992,7 +993,7 @@ export interface RawCaseResumeQuota {
   observed_at: string | null;
   used_percent: number | null;
   bucket_id: string | null;
-  // limit_reached | reset_at_future | below_limit | reset_elapsed | no_telemetry
+  // limit_reached | reset_at_future | below_limit | reset_elapsed | no_telemetry | unreadable
   evidence: string;
 }
 

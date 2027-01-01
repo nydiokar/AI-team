@@ -1145,20 +1145,14 @@ def _build_env_from_proc_env(
     proc_env: dict[str, str],
     monkeypatch_os_environ: dict[str, str],
 ) -> dict[str, str]:
-    """
-    Exercise the identity-key logic in isolation without booting any session.
-
-    Monkeypatches os.environ, builds the env dict using the same expression as
-    _SDKSession._build_options(), then restores os.environ.
-    """
+    """The env the real driver hands the SDK for one session, without booting it."""
     import src.backends.claude_driver as cd
 
     saved = {k: os.environ.get(k) for k in monkeypatch_os_environ}
     os.environ.update(monkeypatch_os_environ)
     try:
-        return {
-            k: v for k, v in proc_env.items() if k in cd._AGENT_IDENTITY_KEYS or k not in os.environ
-        }
+        options = cd._SDKSession("session-x", ".", None, proc_env)._sdk_options()
+        return dict(options.env)
     finally:
         for k, prev in saved.items():
             if prev is None:

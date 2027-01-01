@@ -31,6 +31,9 @@ evidence. Verify current builds and flags with the [live-state skill](../agents/
 | Where to record new information | [Doc map](DOC_MAP.md) · [Notes skill](../agents/skills/notes/SKILL.md) |
 
 Use targeted tests only and never run `python main.py status` against a live gateway.
+Under #452, registration and protocol-0 claim rely on the shared request
+pool and finite carrier timeouts. The service boundary deferrals track raw request
+caps and server read deadlines pending fleet payload sizing.
 See [AGENTS.md](../AGENTS.md) for execution and delivery rules.
 
 ## Recent live handoffs

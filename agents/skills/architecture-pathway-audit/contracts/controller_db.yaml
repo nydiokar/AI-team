@@ -104,10 +104,9 @@ fields:
       updated_at: *db
       status: &stop
         - src/control/db.py::MeshDB.request_turn_cancel
-        - src/control/db.py::MeshDB.close_session_turns
         - src/control/db.py::MeshDB._close_session_turns  # its body, for use inside another transaction
         - src/control/db.py::_release_stop_hold
-      turn_queue_hold: [src/control/db.py::MeshDB.request_turn_cancel, src/control/db.py::MeshDB.close_session_turns, src/control/db.py::MeshDB._close_session_turns, src/control/db.py::_release_stop_hold, src/control/db.py::MeshDB.unenroll_session_drained]
+      turn_queue_hold: [src/control/db.py::MeshDB.request_turn_cancel, src/control/db.py::MeshDB._close_session_turns, src/control/db.py::_release_stop_hold, src/control/db.py::MeshDB.unenroll_session_drained]
       turn_queue_paused: [src/control/db.py::MeshDB.set_turn_queue_paused, src/control/db.py::MeshDB.unenroll_session_drained]
       turn_queue_enrolled: [src/control/db.py::MeshDB.enroll_session, src/control/db.py::MeshDB.enroll_session_checked, src/control/db.py::MeshDB.unenroll_session_drained]
       config_revision: [src/control/db.py::MeshDB.set_turn_queue_paused]

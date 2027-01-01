@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
-from src.control.turn_queue import BackingStoreError
+from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
 from src.services.native_session_status import native_session_views
@@ -62,10 +62,17 @@ class CommandResult:
     # repo_path was rejected); transports may show it
 
 
+#: The session store failed: neither answer says anything about the command itself.
+STORE_FAILURES: frozenset[str] = frozenset({"session_store_unavailable", OutcomeUnknownError.code})
+
+
 def _not_stored(err: BackingStoreError) -> CommandResult:
-    """The command did not reach the session store. Nothing was changed."""
+    """The command did not reach the session store. Nothing was changed, unless the
+    reason is ``outcome_unknown``: then read the session before repeating it."""
     logger.warning("event=session_command_not_stored err=%s", err)
-    return CommandResult(False, reason="session_store_unavailable", detail=str(err)[:300])
+    unknown = isinstance(err, OutcomeUnknownError)
+    reason = err.code if unknown else "session_store_unavailable"
+    return CommandResult(False, reason=reason, detail=str(err)[:300])
 
 
 class SessionService:
@@ -76,7 +83,7 @@ class SessionService:
         session_store: SessionStore,
         repo_path_validator: Callable[[str], CommandResult | None] | None = None,
         remote_close_dispatcher: Callable[[Session], None] | None = None,
-        managed_close: Callable[[Session], str | None] | None = None,
+        managed_close: Callable[..., str | None] | None = None,
     ):
         # Reuse the orchestrator's store — never construct a second one.
         self.store = session_store
@@ -205,8 +212,11 @@ class SessionService:
         *,
         backends: dict[str, Any] | None = None,
         host: str | None = None,
+        idle_worker_before: str | None = None,
     ) -> CommandResult:
         """Close durable session state and dispatch teardown to its carrier.
+        ``idle_worker_before`` refuses, with nothing done, a managed session that
+        is no longer a worker idle since then.
 
         The gateway never owns a native session process. Managed closure fences
         the active turn before dispatch; historical pinned sessions use the same
@@ -221,7 +231,11 @@ class SessionService:
         managed_carrier: str | None = None
         if self._managed_close is not None:
             try:
-                managed_carrier = self._managed_close(s)
+                managed_carrier = (
+                    self._managed_close(s)
+                    if idle_worker_before is None
+                    else self._managed_close(s, idle_worker_before=idle_worker_before)
+                )
             except Exception as e:  # typed TurnQueueError: fail closed, nothing half-done
                 logger.warning(
                     "event=session_managed_close_failed session_id=%s err=%s",

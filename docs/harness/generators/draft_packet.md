@@ -27,8 +27,8 @@ context.
 > 2. `## TASK` = concrete, independently checkable steps; each names a **non-paid**
 >    verification per step (targeted `pytest`, `--collect-only`, import smoke, `tsc -b`,
 >    `curl /health`).
-> 3. `## TYPE` = docs/code/audit + the branch rule (docs → `main`; `src/`/config →
->    `feat/<slug>` branch + PR + self-merge).
+> 3. `## TYPE` = docs/code/audit + the branch rule (docs → `docs/<slug>`, code →
+>    `feat/<slug>`; both PR + self-merge).
 > 4. `## CONTEXT (reuse verbatim)` = the shared grounding, copied from its sources
 >    (prior packets, specs, code seams with `file:line`) — never restate history, never
 >    invent doctrine.

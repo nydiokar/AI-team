@@ -29,12 +29,15 @@ Separation of concerns
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
 
@@ -45,6 +48,15 @@ logger = logging.getLogger(__name__)
 # async; the resolver awaits it if it returns an awaitable. Optional — a service
 # wired without one is a pure queue (the demo/queue case).
 OnApprove = Callable[[dict[str, Any]], Awaitable[None] | None]
+
+
+def _not_stored(err: Exception) -> CommandResult:
+    """The request or decision did not reach the store. Nothing was changed, unless the
+    reason is ``outcome_unknown``: then list the approvals before asking again."""
+    logger.warning("event=approval_not_stored err=%s", err)
+    unknown = isinstance(err, OutcomeUnknownError)
+    reason = OutcomeUnknownError.code if unknown else "approval_store_unavailable"
+    return CommandResult(False, reason=reason, detail=str(err)[:300])
 
 
 class ApprovalService:
@@ -90,17 +102,22 @@ class ApprovalService:
         if not action:
             return CommandResult(False, reason="missing_action")
         approval_id = f"appr_{uuid.uuid4().hex[:12]}"
-        self._db.create_approval(
-            approval_id=approval_id,
-            action=action,
-            session_id=session_id,
-            task_id=task_id,
-            risk=risk,
-            reversible=reversible,
-            requested_by=requested_by,
-            payload=payload,
-            expires_at=expires_at,
-        )
+        try:
+            flow_run_id = case_id or self._case_of_task(task_id)
+            self._db.create_approval(
+                approval_id=approval_id,
+                action=action,
+                session_id=session_id,
+                task_id=task_id,
+                risk=risk,
+                reversible=reversible,
+                requested_by=requested_by,
+                payload=payload,
+                expires_at=expires_at,
+                flow_run_id=flow_run_id,
+            )
+        except (BackingStoreError, sqlite3.Error) as e:
+            return _not_stored(e)
         # Emit the M4 event via the stateless workflow service (one source of
         # truth for the event name + correlation).
         if session_id:
@@ -110,13 +127,12 @@ class ApprovalService:
                 task_id=task_id,
                 requested_by=requested_by,
             )
-        # [A29] Record the approval on the case substrate (deferred A26 seam):
-        # link approval→flow + append `approval.requested`. Best-effort/isolated
-        # and flag-guarded — it can NEVER affect the approval gate itself.
+        # [A29] Append `approval.requested` to the Case's history (deferred A26 seam).
+        # Best-effort/isolated: the approval and its Case link are already stored.
         self._record_approval_flow(
             approval_id=approval_id,
             task_id=task_id,
-            case_id=case_id,
+            case_id=flow_run_id,
             event_type="approval.requested",
             actor="system",
             to_state="pending",
@@ -124,6 +140,10 @@ class ApprovalService:
         # The id is what the caller needs; carry it in reason ONLY here where it
         # is an identifier, not an error (documented exception).
         return CommandResult(True, reason=approval_id)
+
+    def _case_of_task(self, task_id: str | None) -> str | None:
+        runs = self._db.list_flow_runs(task_id=task_id, limit=1) if task_id else []
+        return runs[0].get("flow_run_id") if runs else None
 
     # -- substrate seam (A29) ---------------------------------------------
 
@@ -146,10 +166,7 @@ class ApprovalService:
         resolve/persist regardless. SHADOW only — nothing reads these rows to
         drive execution. Missing task/flow/case_id ⇒ no-op (never inferred)."""
         try:
-            flow_run_id = case_id
-            if not flow_run_id and task_id:
-                runs = self._db.list_flow_runs(task_id=task_id, limit=1)
-                flow_run_id = runs[0].get("flow_run_id") if runs else None
+            flow_run_id = case_id or self._case_of_task(task_id)
             if not flow_run_id:
                 return
             # Idempotent link (unique-keyed); safe to repeat across request/resolve.
@@ -190,19 +207,36 @@ class ApprovalService:
         step) AFTER the state is committed, so a crash between commit and dispatch
         leaves a recoverable approved-but-not-dispatched row rather than a
         dispatched-but-pending one.
+
+        ``approval_store_unavailable`` means nothing was decided. Once the decision is
+        stored the answer is ok, also when the action itself then fails: ``detail`` is
+        ``action_failed``, and repeating the decision would not repeat the action.
+        ``already_resolved`` carries the stored decision in ``detail``, so a caller that
+        lost the first answer can tell its own decision from someone else's.
         """
         if decision not in ("approved", "rejected"):
             return CommandResult(False, reason="invalid_decision")
-        existing = self._db.get_approval(approval_id)
-        if existing is None:
-            return CommandResult(False, reason="not_found")
-        if existing.get("status") != "pending":
-            return CommandResult(False, reason="already_resolved")
 
-        won = self._db.resolve_approval(approval_id, decision, resolved_by)
-        if not won:
-            # Lost a race with a concurrent resolve.
-            return CommandResult(False, reason="already_resolved")
+        def decide() -> tuple[CommandResult | None, dict[str, Any]]:
+            """``(refusal, row as read)``: the read, the guarded transition and the
+            re-read of a lost race. Blocking."""
+            existing = self._db.get_approval(approval_id)
+            if existing is None:
+                return CommandResult(False, reason="not_found"), {}
+            if existing.get("status") == "pending":
+                if self._db.resolve_approval(approval_id, decision, resolved_by):
+                    return None, existing
+                # Lost a race with a concurrent resolve.
+                existing = self._db.get_approval(approval_id) or existing
+            stored = str(existing.get("status") or "")
+            return CommandResult(False, reason="already_resolved", detail=stored), {}
+
+        try:
+            refused, existing = await asyncio.to_thread(decide)
+        except (BackingStoreError, sqlite3.Error) as e:
+            return _not_stored(e)
+        if refused is not None:
+            return refused
 
         # Emit approval.granted (granted=False for a rejection) via the workflow
         # service — same event name M4 declared, decision carried as `granted`.
@@ -225,9 +259,11 @@ class ApprovalService:
             import json as _json
 
             resolved_case_id = _json.loads(existing.get("payload") or "{}").get("case_id")
+        # guard-unknown-ok: names the Case for the history line only
         except Exception:
             resolved_case_id = None
-        self._record_approval_flow(
+        await asyncio.to_thread(
+            self._record_approval_flow,
             approval_id=approval_id,
             task_id=existing.get("task_id"),
             case_id=resolved_case_id,
@@ -237,10 +273,15 @@ class ApprovalService:
         )
 
         if decision == "approved" and self._on_approve is not None:
-            row = self._db.get_approval(approval_id)
-            result = self._on_approve(row)
-            if result is not None and hasattr(result, "__await__"):
-                await result
+            row = {**existing, "status": decision, "resolved_by": resolved_by}
+            try:
+                result = self._on_approve(row)
+                if result is not None and hasattr(result, "__await__"):
+                    await result
+            # guard-unknown-ok: the decision is stored; the answer names the failed action
+            except Exception:
+                logger.exception("event=approved_action_failed approval_id=%s", approval_id)
+                return CommandResult(True, detail="action_failed")
 
         return CommandResult(True)
 
@@ -251,6 +292,9 @@ class ApprovalService:
 
     def list(self, status: str | None = None, limit: int = 50) -> builtins.list[dict[str, Any]]:
         return self._db.list_approvals(status=status, limit=limit)
+
+    def for_case(self, case_id: str, action: str) -> builtins.list[dict[str, Any]]:
+        return self._db.list_case_approvals(case_id, action)
 
     def get(self, approval_id: str) -> dict[str, Any] | None:
         return self._db.get_approval(approval_id)

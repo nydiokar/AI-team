@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 # HTTP status codes from a push service that mean the subscription is permanently
 # gone and should be disabled rather than retried.
 _GONE_STATUS = {404, 410}
+# Key of a subscription row holding the DB write its failed send calls for.
+_ERROR_WRITE = "error_write"
 
 
 class _MalformedSubscription(Exception):
@@ -122,7 +124,7 @@ class PushService:
             # If subscribers exist but we're skipping for a config reason, the
             # operator is EXPECTING notifications and getting silence — make that
             # visible (WARNING), naming the missing env vars. Otherwise stay quiet.
-            sub_count = self._enabled_sub_count()
+            sub_count = await asyncio.to_thread(self._enabled_sub_count)
             if sub_count > 0:
                 missing = ""
                 try:
@@ -142,7 +144,7 @@ class PushService:
             return
 
         try:
-            subs = self._db.list_push_subscriptions(enabled_only=True)
+            subs = await asyncio.to_thread(self._db.list_push_subscriptions, enabled_only=True)
         except Exception as e:
             logger.warning("event=push_fanout_list_failed err=%s", e)
             return
@@ -165,9 +167,15 @@ class PushService:
                         timeout=float(getattr(push_cfg, "send_timeout_sec", 5.0)),
                     )
                 except TimeoutError:
-                    self._safe(self._db.mark_push_error, sub.get("endpoint"), "timeout")
+                    await asyncio.to_thread(
+                        self._safe, self._db.mark_push_error, sub.get("endpoint"), "timeout"
+                    )
                 except Exception as e:
                     self._handle_send_error(sub, e)
+                # The write the classification asked for, off the event loop.
+                write = sub.pop(_ERROR_WRITE, None)
+                if write is not None:
+                    await asyncio.to_thread(self._safe, *write)
 
         # Isolate every send; a single failure must not sink the batch.
         await asyncio.gather(*(_one(s) for s in subs), return_exceptions=True)
@@ -203,18 +211,20 @@ class PushService:
         )
 
     def _handle_send_error(self, sub: dict, err: Exception) -> None:
+        """Classify a failed send and leave its DB write in ``sub`` for the caller."""
         endpoint = sub.get("endpoint")
         # Malformed row = permanent; disable so it stops retrying every outcome.
         if isinstance(err, _MalformedSubscription):
             logger.warning("event=push_subscription_malformed endpoint=%s err=%s", endpoint, err)
-            self._safe(self._db.disable_push_subscription, endpoint)
+            sub[_ERROR_WRITE] = (self._db.disable_push_subscription, endpoint)
             return
         status = _status_of(err)
         if status in _GONE_STATUS:
             logger.info("event=push_subscription_gone endpoint=%s status=%s", endpoint, status)
-            self._safe(self._db.disable_push_subscription, endpoint)
+            sub[_ERROR_WRITE] = (self._db.disable_push_subscription, endpoint)
         else:
-            self._safe(self._db.mark_push_error, endpoint, f"{type(err).__name__}:{status or ''}")
+            reason = f"{type(err).__name__}:{status or ''}"
+            sub[_ERROR_WRITE] = (self._db.mark_push_error, endpoint, reason)
 
     @staticmethod
     def _safe(fn, *args) -> None:
