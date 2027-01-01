@@ -65,6 +65,7 @@ from . import delegated_assignment as _assignment
 # legacy import path, but the exception TYPES are needed for `except` clauses.
 from .job_completion import JOB_TERMINAL_SQL, JOB_TERMINAL_STATUSES
 from .request_keys import (
+    MAX_ANSWER_BYTES,
     PRUNE_BATCH,
     RETENTION_DAYS,
     RequestKey,
@@ -13627,6 +13628,52 @@ class MeshDB:
                 return approval_id
             raise _turn_backing_error("create_approval", e, approval_id=approval_id) from e
 
+    # ------------------------------------------------------------------
+    # Request keys (#452): for requests whose side effects span transactions.
+    # ------------------------------------------------------------------
+
+    def reserve_request_key(
+        self, request_key: RequestKey, resource_id: str | None
+    ) -> RequestKeyRecord | None:
+        """Reserve the key before the first side effect. None: reserved by this call.
+        Otherwise the record a repeat finds, with nothing written.
+        ``RequestKeyReused`` for a key used with another body."""
+        try:
+            with self._managed_write("reserve_request_key") as conn:
+                return _claim_request_key(
+                    conn, request_key, state="reserved", resource_id=resource_id, now=_now()
+                )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("reserve_request_key", e) from e
+
+    def complete_request_key(self, request_key: RequestKey, answer: dict[str, Any]) -> None:
+        """Store the answer of a reserved key. One over ``MAX_ANSWER_BYTES`` is not
+        stored, and the key stays reserved."""
+        encoded: str = json.dumps(answer)
+        if len(encoded) > MAX_ANSWER_BYTES:
+            logger.warning("event=request_key_answer_too_large bytes=%d", len(encoded))
+            return
+        try:
+            with self._managed_write("complete_request_key") as conn:
+                conn.execute(
+                    "UPDATE request_keys SET state = 'completed', answer_json = ?, "
+                    "updated_at = ? WHERE scope = ? AND key = ?",
+                    (encoded, _now(), request_key.scope, request_key.key),
+                )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("complete_request_key", e) from e
+
+    def release_request_key(self, request_key: RequestKey) -> None:
+        """Drop a reservation whose request definitely changed nothing."""
+        try:
+            with self._managed_write("release_request_key") as conn:
+                conn.execute(
+                    "DELETE FROM request_keys WHERE scope = ? AND key = ? AND state = 'reserved'",
+                    (request_key.scope, request_key.key),
+                )
+        except sqlite3.Error as e:
+            raise _turn_backing_error("release_request_key", e) from e
+
     def get_approval(self, approval_id: str) -> dict[str, Any] | None:
         row = (
             self._conn().execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
@@ -18383,7 +18430,7 @@ def _claim_request_key(
     request_key: RequestKey,
     *,
     state: str,
-    resource_id: str,
+    resource_id: str | None,
     now: str,
 ) -> RequestKeyRecord | None:
     """Inside the caller's write transaction: the stored record of a repeat, or None

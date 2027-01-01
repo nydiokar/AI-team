@@ -235,3 +235,155 @@ def test_upgrade_from_version_60_keeps_the_approvals(historical_mesh_db, tmp_pat
         assert conn.execute("SELECT COUNT(*) FROM request_keys").fetchone()[0] == 0
     finally:
         upgraded.close()
+
+
+# --- sessions -----------------------------------------------------------------
+
+
+def _create(client: TestClient, key: str | None, repo: Any, **extra: Any):
+    body = {"backend": "claude", "repo_path": str(repo), **extra}
+    return client.post("/api/sessions", headers=_headers(key), json=body)
+
+
+def _session_count() -> int:
+    return _rows("SELECT COUNT(*) FROM sessions")[0][0]
+
+
+def _fail_create(orch: _Orchestrator, monkeypatch, after: bool) -> None:
+    """The create dies once, before or after the session is stored."""
+    real = orch.session_service.create_session
+
+    def dies(**kwargs: Any) -> Any:
+        monkeypatch.setattr(orch.session_service, "create_session", real)
+        if after:
+            real(**kwargs)
+        raise RuntimeError("gateway died")
+
+    monkeypatch.setattr(orch.session_service, "create_session", dies)
+
+
+def test_session_repeat_after_restart_returns_the_stored_answer(tmp_path) -> None:
+    first = _create(_client(), "s1", tmp_path)
+
+    again = _create(_restart(), "s1", tmp_path)
+
+    assert again.status_code == 200
+    assert again.json() == first.json()
+    assert _session_count() == 1
+
+
+def test_session_concurrent_repeats_wait_for_the_first(tmp_path, monkeypatch) -> None:
+    orch = _Orchestrator()
+    client = _client(orch)
+    db_module.get_db()
+    real = orch.session_service.create_session
+    entered, go = threading.Event(), threading.Event()
+
+    def slow(**kwargs: Any) -> Any:
+        entered.set()
+        assert go.wait(10)
+        return real(**kwargs)
+
+    monkeypatch.setattr(orch.session_service, "create_session", slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(_create, client, "s1", tmp_path)
+        assert entered.wait(10)
+        second = pool.submit(_create, client, "s1", tmp_path)
+        assert not second.done()
+        # The reservation is durable while the side effect is still running.
+        assert _rows("SELECT state FROM request_keys")[0][0] == "reserved"
+        go.set()
+        assert first.result().json() == second.result().json()
+    assert _session_count() == 1
+
+
+def test_session_made_before_a_crash_is_found_by_the_repeat(tmp_path, monkeypatch) -> None:
+    orch = _Orchestrator()
+    client = _client(orch)
+    _fail_create(orch, monkeypatch, after=True)
+    assert _create(client, "s1", tmp_path).status_code == 500
+    made = _rows("SELECT session_id FROM sessions")[0][0]
+
+    again = _create(_restart(), "s1", tmp_path)
+
+    assert again.status_code == 200
+    assert again.json()["session"]["session_id"] == made
+    assert _session_count() == 1
+    assert _rows("SELECT state FROM request_keys")[0][0] == "completed"
+
+
+def test_session_unfinished_and_not_found_is_not_run_again(tmp_path, monkeypatch) -> None:
+    orch = _Orchestrator()
+    client = _client(orch)
+    _fail_create(orch, monkeypatch, after=False)
+    assert _create(client, "s1", tmp_path).status_code == 500
+    reserved = _rows("SELECT resource_id FROM request_keys")[0][0]
+
+    again = _create(_restart(), "s1", tmp_path)
+
+    assert again.status_code == 409
+    assert again.json()["detail"]["reason"] == "request_key_unfinished"
+    assert again.json()["detail"]["session_id"] == reserved
+    assert _session_count() == 0
+
+
+def test_session_refusal_that_changed_nothing_releases_the_key(tmp_path) -> None:
+    client = _client()
+    bad = _create(client, "s1", tmp_path, backend="nope")
+    assert bad.json()["detail"]["reason"] == "unknown_backend"
+
+    corrected = _create(client, "s1", tmp_path)
+
+    assert corrected.status_code == 200
+    assert _session_count() == 1
+    assert _rows("SELECT state FROM request_keys")[0][0] == "completed"
+
+
+def test_session_unknown_write_outcome_keeps_the_reservation(tmp_path, monkeypatch) -> None:
+    from src.services.session_service import CommandResult
+
+    orch = _Orchestrator()
+    client = _client(orch)
+    monkeypatch.setattr(
+        orch.session_service,
+        "create_session",
+        lambda **_: CommandResult(False, reason="outcome_unknown"),
+    )
+    assert _create(client, "s1", tmp_path).status_code >= 400
+
+    again = _create(_restart(), "s1", tmp_path)
+
+    assert again.json()["detail"]["reason"] == "request_key_unfinished"
+    assert _session_count() == 0
+
+
+def test_session_same_key_other_body_is_refused(tmp_path) -> None:
+    client = _client()
+    assert _create(client, "s1", tmp_path).status_code == 200
+
+    other = _create(_restart(), "s1", tmp_path, model="opus")
+
+    assert other.json()["detail"]["reason"] == "request_key_reused"
+    assert _session_count() == 1
+
+
+def test_session_without_a_key_is_made_each_time(tmp_path) -> None:
+    client = _client()
+    _create(client, None, tmp_path)
+    _create(client, None, tmp_path)
+    assert _session_count() == 2
+    assert _rows("SELECT COUNT(*) FROM request_keys")[0][0] == 0
+
+
+def test_session_with_a_key_and_no_database_does_nothing(tmp_path, monkeypatch) -> None:
+    orch = _Orchestrator()
+    client = _client(orch)
+    calls: list[Any] = []
+    monkeypatch.setattr(orch.session_service, "create_session", lambda **kw: calls.append(kw))
+    monkeypatch.setattr("src.control.routes._request_keys.get_db", lambda: None)
+
+    refused = _create(client, "s1", tmp_path)
+
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["reason"] == "request_key_store_unavailable"
+    assert calls == []

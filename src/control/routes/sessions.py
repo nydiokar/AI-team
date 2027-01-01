@@ -12,6 +12,7 @@ import asyncio
 import os
 import sqlite3
 import threading
+import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC
@@ -50,6 +51,8 @@ from src.control.control_api import (
     ModelBody,
     logger,
 )
+from src.control.request_keys import RequestKey, RequestKeyRecord
+from src.control.routes import _request_keys as request_keys
 from src.control.routes._responses import CommandResult, TokenTotals
 from src.control.turn_admission import run_bounded_async
 from src.control.turn_queue import BackingStoreError, CapacityError
@@ -1119,10 +1122,9 @@ def build_router(
                         status_code=403,
                         detail="Protected worker session creation requires Manager dispatch authority",
                     )
-        with idem_guard("create_session", idempotency_key) as cached:
-            if cached is not None:
-                return JSONResponse(cached)
-
+        key = request_keys.request_key("session", request, idempotency_key, body)
+        # The lock makes a concurrent repeat wait; the stored key is what answers it.
+        with idem_guard("create_session", request_keys.lock_name(key)):
             from src.control.session_node_resolver import resolve_unpinned_session_node
             from src.core.interfaces import SessionOrigin
 
@@ -1135,6 +1137,14 @@ def build_router(
                 or "__local__"
             )
 
+            session_id: str | None = None
+            if key is not None:
+                # Chosen before the insert, so that a repeat can find the session.
+                session_id = uuid.uuid4().hex[:12]
+                stored = request_keys.reserve(key, session_id)
+                if stored is not None:
+                    return _repeat_create_session(key, stored)
+
             result = orchestrator.session_service.create_session(
                 backend=body.backend,
                 repo_path=body.repo_path,
@@ -1144,12 +1154,31 @@ def build_router(
                 role_boot=body.role_boot,
                 continued_from=body.continued_from,
                 bind_chat=False,
+                session_id=session_id,
             )
             env = core._command_envelope(result)
             if not result.ok:
+                if key is not None and result.reason in request_keys.NOTHING_CHANGED:
+                    request_keys.release(key)
                 raise HTTPException(status_code=_REASON_STATUS.get(result.reason, 400), detail=env)
-            idem_put("create_session", idempotency_key, env)
+            if key is not None:
+                request_keys.complete(key, env)
             return JSONResponse(env)
+
+    def _repeat_create_session(key: RequestKey, stored: RequestKeyRecord) -> JSONResponse:
+        """The stored answer; for a reservation left unfinished, the session if it was
+        made. Never a second create."""
+        if stored.state == "completed":
+            return JSONResponse(stored.answer)
+        try:
+            session = orchestrator.session_service.store.get(str(stored.resource_id), strict=True)
+        except BackingStoreError as exc:
+            raise request_keys.store_unavailable() from exc
+        if session is None:
+            raise request_keys.unfinished(session_id=stored.resource_id)
+        env = core._command_envelope(CommandResultRecord(True, session=session))
+        request_keys.complete(key, env)
+        return JSONResponse(env)
 
     # REVISIT (2026-10-05): no caller; the web origin only echoes - validate what it is for.
     @router.post(
