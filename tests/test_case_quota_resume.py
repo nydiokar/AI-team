@@ -365,9 +365,6 @@ class _Orch:
             paused_task_id=paused_task_id,
         )
 
-    async def _resume_case(self, case_id, **kw):
-        return await TaskOrchestrator._resume_case(self, case_id, **kw)
-
     def _give_back_abandoned_lease(self, db, lease_id, host):
         TaskOrchestrator._give_back_abandoned_lease(self, db, lease_id, host)
 

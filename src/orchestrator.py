@@ -633,6 +633,32 @@ async def _await_to_end[T](work: asyncio.Future[T]) -> T:
         raise
 
 
+def _one_resume_per_case(
+    resume: Callable[..., Coroutine[Any, Any, dict[str, Any]]],
+) -> Callable[..., Coroutine[Any, Any, dict[str, Any]]]:
+    """One resume per Case at a time in this process. Because of that, a claim this
+    host still holds on the Case's resume lease belongs to no running resume and may
+    be given back."""
+
+    @functools.wraps(resume)
+    async def run(self: Any, case_id: str, **kwargs: Any) -> dict[str, Any]:
+        if case_id in self._resumes_running:
+            return {
+                "ok": False,
+                "reason": "resume_in_flight",
+                "case_id": case_id,
+                "mode": kwargs.get("mode") or "",
+                "session_id": None,
+            }
+        self._resumes_running.add(case_id)
+        try:
+            return await resume(self, case_id, **kwargs)
+        finally:
+            self._resumes_running.discard(case_id)
+
+    return run
+
+
 def _token_json(raw: Any) -> dict[str, Any]:
     """[A82 Stage 4e] A stored JSON column as a dict ({} when absent/garbled)."""
     if isinstance(raw, dict):
@@ -4236,33 +4262,6 @@ class TaskOrchestrator(ITaskOrchestrator):
             "by the harness — treat it exactly like an operator poke to continue the Case."
         )
 
-    async def resume_case(
-        self,
-        case_id: str,
-        *,
-        mode: str | None = None,
-        actor: str = "operator",
-        paused_task_id: str | None = None,
-    ) -> dict[str, Any]:
-        """One resume per Case at a time in this process; see :meth:`_resume_case`.
-        Because of that, a claim this host still holds on the Case's resume lease
-        belongs to no running resume and may be given back."""
-        if case_id in self._resumes_running:
-            return {
-                "ok": False,
-                "reason": "resume_in_flight",
-                "case_id": case_id,
-                "mode": mode or "",
-                "session_id": None,
-            }
-        self._resumes_running.add(case_id)
-        try:
-            return await self._resume_case(
-                case_id, mode=mode, actor=actor, paused_task_id=paused_task_id
-            )
-        finally:
-            self._resumes_running.discard(case_id)
-
     def _give_back_abandoned_lease(self, db: Any, lease_id: str, host: str) -> None:
         """Return a resume lease whose release failed (an outage). A token linked to
         a queued turn is not a lease and stays as it is."""
@@ -4270,7 +4269,8 @@ class TaskOrchestrator(ITaskOrchestrator):
         if token and token.get("status") == "claimed" and not token.get("producer_turn_id"):
             db.release_task(lease_id, host)
 
-    async def _resume_case(
+    @_one_resume_per_case
+    async def resume_case(
         self,
         case_id: str,
         *,
