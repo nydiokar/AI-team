@@ -6,6 +6,7 @@ Real orchestrator, real file-backed ``MeshDB``, no backend/CLI.
 """
 
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 
 from config import config
@@ -158,7 +159,12 @@ def test_worker_that_gets_a_turn_before_the_close_is_not_reaped(tmp_path, monkey
     admitted: list[str] = []
 
     def close_session_turns(*args, **kwargs):
-        admitted.append(str(_submit(o, operation_id="late-op")))
+        # Its own thread and loop: the close may run on the loop thread.
+        submit = threading.Thread(
+            target=lambda: admitted.append(str(_submit(o, operation_id="late-op")))
+        )
+        submit.start()
+        submit.join()
         return real(*args, **kwargs)
 
     monkeypatch.setattr(db, "close_session_turns", close_session_turns)
