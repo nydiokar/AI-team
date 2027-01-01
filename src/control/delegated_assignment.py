@@ -212,12 +212,20 @@ def require_reviewable(
     conn: sqlite3.Connection, case_id: str, task_id: str, event_type: str
 ) -> None:
     assignment = conn.execute(
-        "SELECT case_id,state FROM delegated_assignments WHERE assignment_id=?",
+        "SELECT a.case_id,a.state,s.status AS worker_status FROM delegated_assignments a "
+        "LEFT JOIN sessions s ON s.session_id=a.worker_session_id WHERE a.assignment_id=?",
         (task_id,),
     ).fetchone()
+    # A released worker can never report, so its assignment may be waived without one.
+    abandoned = (
+        assignment is not None
+        and event_type == "review.waived"
+        and assignment["state"] == "unresolved"
+        and assignment["worker_status"] in ("closed", "cancelled")
+    )
     if assignment is not None and (
         assignment["case_id"] != case_id
-        or assignment["state"] not in FINAL
+        or (assignment["state"] not in FINAL and not abandoned)
         or (event_type == "review.accepted" and assignment["state"] != "completed")
     ):
         raise OwnershipConflictError("assignment requires a matching final report before review")

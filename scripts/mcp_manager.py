@@ -2236,7 +2236,9 @@ _TOOLS = [
         "description": (
             "Authoritatively close the Manager's Case (A37 close_case) — the Decision surface. "
             "REFUSES (returns a reason, not an error) while completion_criteria are unreconciled, "
-            "a child flow is still open, or a required approval is pending: a finished worker Task "
+            "a child flow is still open, a required approval is pending, or a delegated assignment "
+            "is unfinished (an unresolved one whose worker is closed is accepted after "
+            "record_review verdict=waived on it): a finished worker Task "
             "does NOT close the Case, only this call does. Pass criteria_reconciliation to record "
             "each criterion met or waived-with-reason. continuation_plan is required: record the "
             "next jobs, monitoring/follow-up, research forks, or named existing jobs that remain "

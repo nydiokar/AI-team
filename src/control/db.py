@@ -297,6 +297,31 @@ REVIEW_VERDICT_EVENT_TYPES = {
 # The set of review.* event types the close-gate scans for the LATEST verdict.
 _REVIEW_EVENT_TYPES = frozenset(REVIEW_VERDICT_EVENT_TYPES.values())
 
+# An 'unresolved' delegated assignment (alias ``a``) that no longer blocks a Case
+# close: its worker is closed, so it cannot be resumed, and the Manager's latest
+# verdict on it is a waiver. 'accepted' does not count: nothing was delivered.
+_ABANDONED_ASSIGNMENT_SQL = (
+    "a.state='unresolved' "
+    "AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id=a.worker_session_id "
+    "AND s.status IN ('closed','cancelled')) "
+    "AND COALESCE((SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
+    "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
+    "AND e.event_type IN ('review.accepted','review.waived','review.rework_requested') "
+    "ORDER BY e.id DESC LIMIT 1),'')='review.waived'"
+)
+
+
+def _assignment_refusal(assignment_id: str, state: str, verdict: str) -> str:
+    """Why an unfinished assignment blocks a close, and what the Manager can do."""
+    if state != "unresolved":
+        return f"assignment {assignment_id} {verdict}"
+    return (
+        f"assignment {assignment_id} is unresolved: resume_assignment while its worker is open; "
+        "if nothing more will be delivered, release_worker it and record_review "
+        f"task_id={assignment_id} verdict=waived"
+    )
+
+
 _TRUTHY_FLAG_VALUES = ("1", "true", "yes", "on")
 
 # Write-transaction acquisition resilience. The worker daemon shares this SQLite
@@ -10933,8 +10958,9 @@ class MeshDB:
 
         if not force and outcome == "closed":
             unresolved_assignment = conn.execute(
-                "SELECT assignment_id FROM delegated_assignments a WHERE case_id=? AND ("
-                "a.state IN ('active','waiting','continuing','unresolved') OR "
+                "SELECT assignment_id, state FROM delegated_assignments a WHERE case_id=? AND ("
+                "a.state IN ('active','waiting','continuing') OR "
+                f"(a.state='unresolved' AND NOT ({_ABANDONED_ASSIGNMENT_SQL})) OR "
                 "(a.state IN ('completed','failed','decision_needed') AND COALESCE(("
                 "SELECT event_type FROM flow_events e WHERE e.flow_run_id=a.case_id "
                 "AND e.entity_type='task' AND e.entity_id=a.assignment_id "
@@ -10944,7 +10970,11 @@ class MeshDB:
             ).fetchone()
             if unresolved_assignment is not None:
                 raise CaseCloseBlocked(
-                    f"assignment {unresolved_assignment['assignment_id']} needs resolution or review"
+                    _assignment_refusal(
+                        unresolved_assignment["assignment_id"],
+                        unresolved_assignment["state"],
+                        "needs resolution or review",
+                    )
                 )
         changed = conn.execute(
             "UPDATE flow_runs SET status=?, updated_at=? WHERE flow_run_id=? "
@@ -11143,13 +11173,18 @@ class MeshDB:
                 ):
                     raise CaseCloseBlocked("Case lacks a fresh independent whole-outcome review")
                 active_assignment = conn.execute(
-                    "SELECT assignment_id FROM delegated_assignments WHERE case_id=? "
-                    "AND state IN ('active','waiting','continuing','unresolved') LIMIT 1",
+                    "SELECT assignment_id, state FROM delegated_assignments a WHERE case_id=? "
+                    "AND state IN ('active','waiting','continuing','unresolved') "
+                    f"AND NOT ({_ABANDONED_ASSIGNMENT_SQL}) LIMIT 1",
                     (case_id,),
                 ).fetchone()
                 if active_assignment is not None:
                     raise CaseCloseBlocked(
-                        f"assignment {active_assignment['assignment_id']} is still active"
+                        _assignment_refusal(
+                            active_assignment["assignment_id"],
+                            active_assignment["state"],
+                            "is still active",
+                        )
                     )
 
             status_changed = conn.execute(
