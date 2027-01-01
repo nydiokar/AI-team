@@ -15,6 +15,7 @@ gateway's mesh.db (the controller authority); workers never open it — they rea
 controller state over this server's API (docs/backend/DATABASE_AUTHORITY.md).
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -30,7 +31,8 @@ def main() -> None:
         from dotenv import load_dotenv
 
         _env = Path(__file__).resolve().parent / ".env"
-        if _env.exists():
+        # An explicit AI_TEAM_ENV_FILE is the only file read; config loads it.
+        if not os.getenv("AI_TEAM_ENV_FILE") and _env.exists():
             load_dotenv(_env, override=False)
     except ImportError:
         pass

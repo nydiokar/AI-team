@@ -591,6 +591,15 @@ def kill_recipient(
     return ids
 
 
+def refers_to_session(conn: sqlite3.Connection, session_id: str) -> bool:
+    """True when any message, settled or not, names this session as a party."""
+    row = conn.execute(
+        "SELECT 1 FROM agent_inbox WHERE recipient_session_id = ? OR sender_session_id = ? LIMIT 1",
+        (session_id, session_id),
+    ).fetchone()
+    return row is not None
+
+
 def readdress(
     conn: sqlite3.Connection,
     from_session_id: str,

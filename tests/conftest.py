@@ -15,12 +15,16 @@ burning tokens. This conftest makes that impossible:
   4. ``e2e`` tests are deselected by default; run them explicitly with
      ``pytest --run-e2e`` (and, for a real OpenCode run, also set
      ``AI_TEAM_ALLOW_OPENCODE_E2E=1``). Claude/Codex are never reachable.
+  5. No ``.env`` file is read, and settings exported by the calling shell are
+     dropped, so a run on a configured host sees what CI sees.
 
-These guards are set BEFORE any test imports config, so they win over .env.
+These guards are set BEFORE any test imports config.
 """
 
+import ast
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -33,7 +37,35 @@ import pytest
 if TYPE_CHECKING:
     from src.control.db import MeshDB
 
-# --- 1–2. Force safe env as early as possible (import time) -----------------
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _app_env_keys() -> set[str]:
+    """Every setting name in config/settings.py and .env.example. Read as text: importing
+    settings would build config from the shell first."""
+    name = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
+    tree = ast.parse((_ROOT / "config" / "settings.py").read_text(encoding="utf-8"))
+    strings = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    keys = {text for text in strings if name.fullmatch(text)}
+    if "DASHBOARD_TOKEN" not in keys:
+        raise RuntimeError("no setting names found in config/settings.py")
+    example = (_ROOT / ".env.example").read_text(encoding="utf-8")
+    keys.update(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", example, re.MULTILINE))
+    return keys | {"WORKER_STATE_DIR"}  # read by the worker only, documented nowhere
+
+
+# --- 1–2, 5. Force safe env as early as possible (import time) --------------
+for _key in _app_env_keys():
+    os.environ.pop(_key, None)
+# Naming a file that never exists stops the .env search in every loader, here and in
+# child processes. An empty file would not do: settings then clears every managed key
+# it does not list, including the ones a test hands to its child.
+os.environ["AI_TEAM_ENV_FILE"] = str(_ROOT / "tests" / "no-env-file-under-pytest")
+os.environ["CLAUDE_SKIP_PERMISSIONS"] = "true"  # as CI sets it
 os.environ["AI_TEAM_TEST_MODE"] = "1"
 os.environ["MESH_ENABLED"] = "false"
 
