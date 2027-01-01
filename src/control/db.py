@@ -8249,22 +8249,45 @@ class MeshDB:
                 (current_stage, _now(), flow_run_id),
             )
 
-    def update_flow_run(self, flow_run_id: str, **fields: str | None) -> None:
+    def update_flow_run(
+        self,
+        flow_run_id: str,
+        *,
+        reopen_by: str | None = None,
+        reopen_reason: str = "",
+        **fields: str | None,
+    ) -> str | None:
         """Update any subset of the §11/lineage columns (and/or current_stage).
 
         Only the passed fields are written; each update stamps updated_at. A
         RECORD write only — nothing reads these fields to drive execution.
+
+        ``reopen_by`` returns the Case to open instead, in one transaction with its
+        event, and returns the status it had (None ⇒ no such Case). A closed or
+        already open Case is left as it is, so a concurrent close is never undone.
         """
         allowed = set(self._FLOW_EXTRA_FIELDS) | {"current_stage", "objective_lock"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown flow_run field(s): {sorted(unknown)}")
+        if reopen_by is not None:
+            fields["status"] = None
         if not fields:
-            return
+            return None
         set_cols = list(fields.keys())
         assignments = ", ".join(f"{c} = ?" for c in set_cols) + ", updated_at = ?"
         params = [fields[c] for c in set_cols] + [_now(), flow_run_id]
+        before: str | None = None
         with self._write() as conn:
+            if reopen_by is not None:
+                current = conn.execute(
+                    "SELECT status FROM flow_runs WHERE flow_run_id=?", (flow_run_id,)
+                ).fetchone()
+                if current is None:
+                    return None
+                before = str(current["status"] or "").strip().lower()
+                if not before or before in self._CLOSED_STATUSES:
+                    return before
             if fields.get("status") in self._CLOSED_STATUSES:
                 protected = conn.execute(
                     "SELECT protected_case FROM flow_runs WHERE flow_run_id=?",
@@ -8285,6 +8308,20 @@ class MeshDB:
                 f"UPDATE flow_runs SET {assignments} WHERE flow_run_id = ?",
                 params,
             )
+            if reopen_by is not None:
+                conn.execute(
+                    "INSERT INTO flow_events (flow_run_id, event_type, actor, from_state, "
+                    "to_state, payload_json, created_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+                    (
+                        flow_run_id,
+                        "flow.unblocked" if before == "blocked" else "flow.status_changed",
+                        reopen_by,
+                        before,
+                        json.dumps({"reason": reopen_reason}),
+                        _now(),
+                    ),
+                )
+        return before
 
     def get_flow_run(self, flow_run_id: str) -> dict[str, Any] | None:
         """Read a single flow_runs row by id, or None if absent."""
@@ -10744,6 +10781,7 @@ class MeshDB:
         criteria_reconciliation: list[dict[str, Any]] | None = None,
         resolve_pending_approvals: bool = False,
         force: bool = False,
+        require_dead_manager: str | None = None,
     ) -> bool:
         """[A37] Authoritatively close a Case — the ONLY status→terminal write path.
 
@@ -10761,6 +10799,9 @@ class MeshDB:
         ``_CLOSED_STATUSES``). Returns True iff this call performed the close.
         Distinct from a task ending — ``Task finished != Case completed``; a task's
         terminal outcome NEVER reaches here.
+
+        ``require_dead_manager`` (orphan cleanup) refuses when that session is no
+        longer the Case's closed or cancelled Manager.
 
         Every check, the approval cancellation, the terminal status, its event and
         the inbox/token retirement are one transaction: a refusal or a failure
@@ -10786,6 +10827,7 @@ class MeshDB:
                 actor=actor,
                 resolve_pending_approvals=resolve_pending_approvals,
                 force=force,
+                require_dead_manager=require_dead_manager,
             )
 
         try:
@@ -10798,6 +10840,7 @@ class MeshDB:
                     criteria_reconciliation=criteria_reconciliation,
                     resolve_pending_approvals=resolve_pending_approvals,
                     force=force,
+                    require_dead_manager=require_dead_manager,
                 )
         except sqlite3.Error as e:
             raise _turn_backing_error("close_case", e, case_id=flow_run_id) from e
@@ -10812,6 +10855,7 @@ class MeshDB:
         criteria_reconciliation: list[dict[str, Any]] | None,
         resolve_pending_approvals: bool,
         force: bool,
+        require_dead_manager: str | None,
     ) -> bool:
         """The body of ``close_case``, inside its open write transaction.
 
@@ -10824,6 +10868,8 @@ class MeshDB:
             raise ValueError(f"unknown case: {flow_run_id}")
         if (row.get("status") or "") in self._CLOSED_STATUSES:
             return False
+        if require_dead_manager is not None:
+            self._require_dead_manager(conn, flow_run_id, require_dead_manager)
         open_children = conn.execute(
             "SELECT COUNT(*) FROM flow_runs WHERE parent_flow_run_id=? "
             "AND COALESCE(status,'') NOT IN ('closed','cancelled')",
@@ -10943,6 +10989,20 @@ class MeshDB:
         _cancel_dispatch_tokens(conn, flow_run_id, now)
         return True
 
+    def _require_dead_manager(
+        self, conn: sqlite3.Connection, flow_run_id: str, session_id: str
+    ) -> None:
+        """Inside a close transaction: refuse when another session has become this
+        Case's Manager, or ``session_id``'s row is live again. A session with no row
+        is one the caller knows only from its JSON copy."""
+        row = conn.execute(
+            "SELECT status FROM sessions WHERE session_id=?", (session_id,)
+        ).fetchone()
+        if self.case_manager_session_id(flow_run_id) != session_id or (
+            row is not None and row["status"] not in ("closed", "cancelled")
+        ):
+            raise CaseCloseBlocked("manager_session_recovered")
+
     def block_interrupted_case(
         self, flow_run_id: str, *, actor: str, reason: str, cancelled_tasks: list[str]
     ) -> tuple[str, bool]:
@@ -10995,6 +11055,7 @@ class MeshDB:
         actor: str,
         resolve_pending_approvals: bool,
         force: bool,
+        require_dead_manager: str | None,
     ) -> bool:
         """Atomically close an enrolled Case only on fresh independent receipts."""
         if outcome not in {"closed", "cancelled"}:
@@ -11009,6 +11070,8 @@ class MeshDB:
                 raise ValueError("protected Case not found")
             if case["status"] in self._CLOSED_STATUSES:
                 return False
+            if require_dead_manager is not None:
+                self._require_dead_manager(conn, case_id, require_dead_manager)
             child = conn.execute(
                 "SELECT 1 FROM flow_runs WHERE parent_flow_run_id=? "
                 "AND COALESCE(status,'') NOT IN ('closed','cancelled') LIMIT 1",

@@ -40,9 +40,11 @@ class _KillOrch:
         self.emitted = []
         self._cancel_returns = cancel_returns
 
-    def cancel_task(self, tid):
+    async def _cancel_task_off_loop(self, tid):
         self.cancelled.append(tid)
         return self._cancel_returns
+
+    _cancel_case_workers = TaskOrchestrator._cancel_case_workers
 
     def _emit_event(self, name, _a, payload):
         self.emitted.append((name, payload))
