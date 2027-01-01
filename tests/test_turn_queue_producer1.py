@@ -85,6 +85,7 @@ def _setup(tmp_path, monkeypatch, *, enroll=True, machine="worker-a"):
     o.session_store = SessionStore()
     o.task_queue = SessionTaskQueue(50, lambda _t: "")
     o.active_tasks = {}
+    o._resumes_running = set()
     o._compact_injected_ids = set()
     o.events = []
     o._emit_event = lambda name, task, data=None: o.events.append(name)

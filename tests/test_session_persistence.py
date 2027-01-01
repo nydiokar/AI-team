@@ -1065,6 +1065,7 @@ def orch(store: SessionStore, service: SessionService, monkeypatch: pytest.Monke
     orch.session_store = store
     orch.session_service = service
     orch.active_tasks = {}
+    orch._resumes_running = set()
     orch._backends = {}
     orch.notifier = types.SimpleNamespace(notify_error=notify_error)
     monkeypatch.setattr(orch, "_emit_event", lambda *a, **k: None)
