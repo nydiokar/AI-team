@@ -14,6 +14,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "marker-from-an-env-file"
+EXPORTED = (
+    "GATEWAY_TELEGRAM_BOT_TOKEN",
+    "VAPID_PRIVATE_KEY",
+    "CONTROLLER_URL",
+    "QUOTA_DB_PATH",
+    "WORKER_NODE_ID",
+    "WORKER_STATE_DIR",
+)
 
 # Runs inside the child pytest: checks this process, a child that imports config,
 # and the task-server entry point.
@@ -25,7 +33,9 @@ CHECK = '''
 import os
 from config import config
 assert config.telegram.bot_token == "", "managed key reached config"
-assert os.getenv("GATEWAY_TELEGRAM_BOT_TOKEN") is None
+assert config.push.vapid_private_key == "", "unmanaged key reached config"
+left = [k for k, v in os.environ.items() if v == "marker-from-an-env-file"]
+assert not left, left
 assert os.getenv("AI_TEAM_PROBE_MARKER") is None, "an env file was read"
 assert config.claude.skip_permissions
 assert config.mesh.enabled is False
@@ -63,10 +73,13 @@ def test_no_env_file_or_shell_setting_reaches_config(route: str, tmp_path: Path)
     (project / "tests").mkdir()
     shutil.copy(ROOT / "tests" / "conftest.py", project / "tests")
     shutil.copy(ROOT / "server_main.py", project)
+    shutil.copy(ROOT / ".env.example", project)
     (project / "tests" / "test_probe.py").write_text(PROBE, encoding="utf-8")
 
     env = {k: v for k, v in os.environ.items() if k not in ("AI_TEAM_ENV_FILE", "PYTEST_ADDOPTS")}
-    env["GATEWAY_TELEGRAM_BOT_TOKEN"] = MARKER  # exported by the shell, not read from a file
+    # Exported by the shell, not read from a file: a worker passes its whole .env on.
+    for name in EXPORTED:
+        env[name] = MARKER
     env["PYTHONPATH"] = str(project)
     cwd = project
     if route == "AI_TEAM_ENV_FILE":
