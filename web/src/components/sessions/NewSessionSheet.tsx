@@ -25,6 +25,7 @@ import {
   useCreateSession,
   useInvokeManager,
 } from "../../hooks/useSessionActions";
+import { useIntentKey } from "../../hooks/useIntentKey";
 import { useModels, useProjects, useTargets } from "../../hooks/useLiveData";
 import { useForkStore } from "../../stores/forkStore";
 import { useManagerBootStore } from "../../stores/managerBootStore";
@@ -99,6 +100,7 @@ export function NewSessionSheet({
   const navigate = useNavigate();
   const create = useCreateSession();
   const invoke = useInvokeManager();
+  const intent = useIntentKey();
   const setCarry = useForkStore((s) => s.setCarry);
   const setBoot = useManagerBootStore((s) => s.setBoot);
 
@@ -191,19 +193,22 @@ export function NewSessionSheet({
       // lineage + the marked digest — but the context rides in server-side on the
       // Manager's first assignment turn (invoke_manager), NOT deferred to a Composer
       // send. So there is no setCarry here: the seed is delivered at boot.
+      const args = {
+        objective: obj,
+        repoPath: p,
+        backend,
+        model: model ?? undefined,
+        nodeId,
+        completionCriteria: criteria.trim() || undefined,
+        continuedFrom: isFork ? fork!.sourceSessionId : undefined,
+        continueInline: isFork ? fork!.digest : undefined,
+      };
       invoke.mutate(
+        { ...args, idempotencyKey: intent.keyFor(args) },
         {
-          objective: obj,
-          repoPath: p,
-          backend,
-          model: model ?? undefined,
-          nodeId,
-          completionCriteria: criteria.trim() || undefined,
-          continuedFrom: isFork ? fork!.sourceSessionId : undefined,
-          continueInline: isFork ? fork!.digest : undefined,
-        },
-        {
+          onError: intent.settle,
           onSuccess: (res) => {
+            intent.settle();
             // Stash an optimistic boot record so the session timeline shows the
             // assignment (goal + any forked prior context) IMMEDIATELY — the real
             // turn is delivered server-side and only lands in the transcript once
@@ -227,17 +232,20 @@ export function NewSessionSheet({
     // Bare / Worker / Fork all go through the ordinary create pipeline (mesh-capable).
     // A fork just adds `continuedFrom` (session lineage) and stashes the marked-message
     // digest so the new session's FIRST instruction carries it in.
+    const args = {
+      backend,
+      repoPath: p,
+      nodeId,
+      model: model ?? undefined,
+      roleBoot: role === "worker" ? "worker" : undefined,
+      continuedFrom: isFork ? fork!.sourceSessionId : undefined,
+    };
     create.mutate(
+      { ...args, idempotencyKey: intent.keyFor(args) },
       {
-        backend,
-        repoPath: p,
-        nodeId,
-        model: model ?? undefined,
-        roleBoot: role === "worker" ? "worker" : undefined,
-        continuedFrom: isFork ? fork!.sourceSessionId : undefined,
-      },
-      {
+        onError: intent.settle,
         onSuccess: (env) => {
+          intent.settle();
           const id = env.session?.session_id;
           if (id && isFork && fork) setCarry(id, { continueInline: fork.digest });
           onClose();

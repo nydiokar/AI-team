@@ -131,7 +131,7 @@ export function useCreateSession() {
       roleBoot?: string;
       /** [Session-fork] Source session id when this create is a fork. */
       continuedFrom?: string;
-      idempotencyKey?: string;
+      idempotencyKey: string;
     }) =>
       api.createSession(
         token,
@@ -143,10 +143,10 @@ export function useCreateSession() {
           roleBoot: vars.roleBoot,
           continuedFrom: vars.continuedFrom,
         },
-        vars.idempotencyKey ?? newIdempotencyKey(),
+        vars.idempotencyKey,
       ),
-    retry: (count, err) =>
-      !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
+    // Only a lost answer is retried: a server's refusal is what the user should read.
+    retry: (count, err) => !(err instanceof ApiError) && count < 2,
     onSettled: () => qc.invalidateQueries({ queryKey: ["sessions"] }),
   });
 }
@@ -174,7 +174,7 @@ export function useInvokeManager() {
       continuedFrom?: string;
       continueInline?: string;
       continues?: string;
-      idempotencyKey?: string;
+      idempotencyKey: string;
     }) =>
       api.invokeManager(
         token,
@@ -189,10 +189,10 @@ export function useInvokeManager() {
           continueInline: vars.continueInline,
           continues: vars.continues,
         },
-        vars.idempotencyKey ?? newIdempotencyKey(),
+        vars.idempotencyKey,
       ),
-    retry: (count, err) =>
-      !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
+    // Only a lost answer is retried: a server's refusal is what the user should read.
+    retry: (count, err) => !(err instanceof ApiError) && count < 2,
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["work-list"] });
       qc.invalidateQueries({ queryKey: ["sessions"] });

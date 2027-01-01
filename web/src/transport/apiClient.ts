@@ -6,7 +6,7 @@
  * stays stateless and takes it per-call.
  *
  * UI-2: write methods added (backend Move F / U3 landed). Each mutation carries
- * an Idempotency-Key the backend dedupes (control_api `_idem` cache), so a retry
+ * an Idempotency-Key the backend dedupes (docs/backend/CONTROL_CONTRACT.md), so a retry
  * after a flaky network never double-submits. Rejections come back as
  * {ok:false, reason} with a 4xx and no prose — the client owns the wording.
  */
