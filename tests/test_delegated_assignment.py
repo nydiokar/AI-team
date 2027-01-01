@@ -17,6 +17,7 @@ from config import config
 from scripts import mcp_jobs, mcp_manager
 from src.control import control_api, node_registry, task_server
 from src.control import db as db_module
+from src.control.turn_queue import OwnershipConflictError
 from tests.test_agent_inbox_delivery import _add_session, _drive, _env, _rows, _tick, _wakes
 from tests.test_turn_queue_4b import _pass
 from tests.test_turn_queue_producer1 import _submit
@@ -766,3 +767,116 @@ def test_report_writer_process_death_before_and_after_commit(harness):
     _drive(h.db, h.orchestrator)
     (wake,) = _wakes(h.db)
     assert "crash-safe artifact" in wake["prompt"]
+
+
+def test_waived_assignment_of_a_released_worker_no_longer_blocks_close(harness):
+    from tests.test_agent_inbox_delivery import _close
+
+    h = harness
+    assignment_id = h.dispatch()
+    h.finish(h.manager, h.manager_claim)
+    token, tool_args = h.start(assignment_id)
+    h.disposition(tool_args, "continue", summary="Compare results")
+    h.finish(assignment_id, token)
+    _close(h.orchestrator, "worker")
+    _drive(h.db, h.orchestrator)
+    h.monkeypatch.setenv("AI_TEAM_SESSION_ID", "sess-1")
+    close = {"case_id": h.case_id, "continuation_plan": "Finish"}
+
+    refused = mcp_manager._close_case(close)
+    assert "REFUSED" in refused and "verdict=waived" in refused
+    assert "Recorded" in mcp_manager._record_review(
+        {
+            "case_id": h.case_id,
+            "task_id": assignment_id,
+            "verdict": "waived",
+            "reason": "The worker is gone; nothing will be delivered",
+        }
+    )
+
+    assert "CLOSED" in mcp_manager._close_case(close)
+    assert h.db.assignment_for_turn(assignment_id)["state"] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    "state,worker,verdicts,closes",
+    [
+        ("unresolved", "closed", ["waived"], True),
+        ("unresolved", "cancelled", ["rework_requested", "waived"], True),
+        ("unresolved", "closed", [], False),
+        ("unresolved", "closed", ["accepted"], False),
+        ("unresolved", "closed", ["waived", "rework_requested"], False),
+        ("unresolved", "idle", ["waived"], False),
+        ("waiting", "closed", ["waived"], False),
+        ("continuing", "closed", ["waived"], False),
+        ("active", "closed", ["waived"], False),
+    ],
+)
+def test_close_gate_for_an_unfinished_assignment(tmp_path, state, worker, verdicts, closes):
+    db = db_module.MeshDB(str(tmp_path / "mesh.db"))
+    case_id = db.open_case("obj", "manager", role="manager")
+    with db._write() as conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, backend, repo_path, status, created_at, updated_at) "
+            "VALUES ('worker', 'claude', '/tmp', ?, '2026-12-01', '2026-12-01')",
+            (worker,),
+        )
+        conn.execute(
+            "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "
+            "worker_session_id, expected_deliverable, active_turn_id, state, updated_at) "
+            "VALUES ('a1', ?, 'manager', 'worker', 'findings', 'a1', ?, '2026-12-01')",
+            (case_id, state),
+        )
+    # Written directly: the close gate must hold even for a verdict that
+    # record_review would refuse. The last row keeps the Case-wide rework gate quiet.
+    with db._write() as conn:
+        for verdict, task in [*((v, "a1") for v in verdicts), ("waived", "another-task")]:
+            conn.execute(
+                "INSERT INTO flow_events (flow_run_id, event_type, actor, entity_type, "
+                "entity_id, created_at) VALUES (?, ?, 'manager', 'task', ?, '2026-12-02')",
+                (case_id, f"review.{verdict}", task),
+            )
+
+    if closes:
+        assert db.close_case(case_id) is True
+    else:
+        with pytest.raises(db_module.CaseCloseBlocked, match="assignment a1"):
+            db.close_case(case_id)
+
+
+@pytest.mark.parametrize(
+    "worker,verdict,allowed",
+    [
+        ("closed", "waived", True),
+        ("cancelled", "waived", True),
+        ("idle", "waived", False),
+        ("closed", "accepted", False),
+        ("closed", "rework_requested", False),
+    ],
+)
+def test_review_of_an_unresolved_assignment(tmp_path, worker, verdict, allowed):
+    db = db_module.MeshDB(str(tmp_path / "mesh.db"))
+    case_id = db.open_case("obj", "manager", role="manager")
+    with db._write() as conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, backend, repo_path, status, created_at, updated_at) "
+            "VALUES ('worker', 'claude', '/tmp', ?, '2026-12-01', '2026-12-01')",
+            (worker,),
+        )
+        conn.execute(
+            "INSERT INTO delegated_assignments (assignment_id, case_id, requester_session_id, "
+            "worker_session_id, expected_deliverable, active_turn_id, state, updated_at) "
+            "VALUES ('a1', ?, 'manager', 'worker', 'findings', 'a1', 'unresolved', '2026-12-01')",
+            (case_id,),
+        )
+
+    def review() -> None:
+        db.append_flow_event(
+            case_id, f"review.{verdict}", "manager", entity_type="task", entity_id="a1"
+        )
+
+    if allowed:
+        review()
+    else:
+        with pytest.raises(OwnershipConflictError, match="matching final report"):
+            review()

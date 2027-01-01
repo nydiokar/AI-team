@@ -207,6 +207,7 @@ class _Orch:
         self.affiliations = []
         self.active_tasks = {}
         self.running = True
+        self._resumes_running = set()
         self.managed_respawns = []
 
     # -- real implementations ------------------------------------------------
@@ -363,6 +364,9 @@ class _Orch:
             actor=actor,
             paused_task_id=paused_task_id,
         )
+
+    def _give_back_abandoned_lease(self, db, lease_id, host):
+        TaskOrchestrator._give_back_abandoned_lease(self, db, lease_id, host)
 
     def case_resume_state(self, case_id):
         return TaskOrchestrator.case_resume_state(self, case_id)
@@ -892,7 +896,7 @@ def test_manual_resume_without_a_pause_is_leased_per_poke(tmp_path, monkeypatch)
     orch = _Orch(_FakeStore(_FakeSession("mgr-1")), snapshots=_restored_snapshot())
     case_id = _case(db, "mgr-1")
 
-    # A concurrent caller already owns the lease for this poke.
+    # Another gateway host owns the lease for this poke.
     lease_id = quota_resume_task_id(case_id, "manual:0")
     db.enqueue_task(
         lease_id,
@@ -902,7 +906,7 @@ def test_manual_resume_without_a_pause_is_leased_per_poke(tmp_path, monkeypatch)
         action=QUOTA_RESUME_ACTION,
         payload={},
     )
-    assert db.claim_task(lease_id, socket.gethostname()) is True
+    assert db.claim_task(lease_id, "other-host") is True
 
     blocked = asyncio.run(orch.resume_case(case_id, mode="in_place"))
     assert blocked["ok"] is False and blocked["reason"] == "resume_in_flight"

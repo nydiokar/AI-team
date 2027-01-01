@@ -97,6 +97,8 @@ _REASON_STATUS = {
     "turn_queue_unavailable": 503,
     # The session store did not accept a command; nothing changed.
     "session_store_unavailable": 503,
+    # The Manager's Case could not be stored; its new session was closed.
+    "open_case_failed": 503,
     "session_closed": 409,
     # Move H — approvals
     "not_found": 404,
