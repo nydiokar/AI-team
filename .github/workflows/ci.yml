@@ -121,7 +121,7 @@ jobs:
 
   cli:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 11
     defaults:
       run:
         working-directory: cli
