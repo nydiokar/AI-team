@@ -93,6 +93,8 @@ def test_every_dependabot_group_can_be_merged_automatically() -> None:
     assert groups and all(name.endswith("-patch-minor") for name in groups)
     workflow = (REPO / ".github" / "workflows" / "merge-dependencies.yml").read_text()
     assert "'-patch-minor-'" in workflow
+    # Holds even while the ruleset does not yet require the gate.
+    assert workflow.index("check_name=workflow-gate") < workflow.index("gh pr merge")
 
 
 def test_dependabot_can_run_its_own_uv() -> None:

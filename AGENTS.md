@@ -80,7 +80,9 @@ When the objective is open-ended ("continue the project", "advance the work", "d
 - **Branch policy.** Every change, docs included, reaches `main` through a PR: the `Main quality gate`
   ruleset requires the `test` and `isolated-docker` checks and has no bypass. Cut one branch per change
   (`feat/<slug>`, `fix/<slug>` or `docs/<slug>`) and open a PR at close — never dangle a local branch, never
-  carry another loop's edits. **You own the full close: commit, push, open the PR, AND merge it to
+  carry another loop's edits. A change to `.github/workflows/` or
+  `.github/actions/` goes in its own PR, first; weakening a required check needs another account's approval
+  ([Workflow changes](docs/PYTHON_QUALITY.md#workflow-changes)). **You own the full close: commit, push, open the PR, AND merge it to
   `main` yourself. Do NOT sit on an open PR "awaiting operator sign-off" — pushing, opening, and
   merging PRs are yours, not the operator's. `--force` still stays out (§0 above), and don't carry
   another loop's unmerged edits into your merge.**
