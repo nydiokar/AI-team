@@ -12310,7 +12310,9 @@ Generated from user description: {description}
 
         sid = str(session.session_id)
         backend = str(session.backend or "claude")
-        carrier, offline = self._managed_admission_carrier(session, backend)
+        carrier, offline = await asyncio.to_thread(
+            self._managed_admission_carrier, session, backend
+        )
         turn_id = f"compact-{sid[:8]}-{uuid.uuid4().hex[:12]}"
         op = (operation_id or "").strip() or f"compact:{turn_id}"
         request = AdmissionRequest(
