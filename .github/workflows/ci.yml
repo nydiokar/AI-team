@@ -119,6 +119,9 @@ jobs:
           uv run --locked --extra telegram --group dev --group test pytest
           .claude/skills/architecture-pathway-audit/tests tests/test_registration_contracts.py --tb=short
 
+      - name: Trial step
+        run: echo trial
+
   cli:
     runs-on: ubuntu-latest
     timeout-minutes: 10
