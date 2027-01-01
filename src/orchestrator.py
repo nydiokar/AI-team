@@ -5498,6 +5498,9 @@ class TaskOrchestrator(ITaskOrchestrator):
                             require_dead_manager=manager_session_id,
                         )
                     )
+                    if not result.get("ok"):
+                        # The Case stays, but these workers are already cancelled.
+                        result = {**result, "cancelled_tasks": list(cancelled_tasks)}
                 else:
                     result = await self.interrupt_case(
                         case_id,

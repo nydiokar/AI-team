@@ -213,10 +213,15 @@ def test_manager_that_recovers_during_the_sweep_keeps_its_case(tmp_path, monkeyp
             with db._write() as conn:
                 conn.execute("UPDATE sessions SET status='idle' WHERE session_id='mgr'")
 
+    async def cancel(_task_id):
+        return True
+
+    monkeypatch.setattr(o, "_cancel_task_off_loop", cancel)
     _before(monkeypatch, db, "list_flow_links", recover)
     result = asyncio.run(o.sweep_orphaned_cases())
     assert result["cleaned"] == []
     assert [r["result"]["reason"] for r in result["refused"]] == ["manager_session_recovered"]
+    assert result["refused"][0]["result"]["cancelled_tasks"] == ["w1"]
     assert _status(db, case_id) is None
 
 
