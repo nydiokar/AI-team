@@ -12,16 +12,19 @@ success response lacks a meaningful schema.
 
 How to satisfy it when you add an endpoint
 ------------------------------------------
-Attach the shape to the decorator without changing the handler's return:
+Return the model, so that FastAPI enforces it:
 
-    @router.post("/api/thing", responses={200: {"model": ThingOut}})
-    def api_thing(...) -> JSONResponse:
-        return JSONResponse(ThingOut(...).model_dump())
+    @router.post("/api/thing")
+    def api_thing(...) -> ThingOut:
+        return ThingOut(...)
 
 Define ``ThingOut`` as a Pydantic model (reuse the shared primitives in
 ``src/control/routes/_responses.py`` where they fit). Do **not** paper over this
 with ``-> Dict[str, Any]`` / an empty model — the test rejects schemas with no
 properties precisely so the contract cannot be gamed.
+
+This test covers what the docs show. ``scripts/quality/check_route_contracts.py``
+fails a new route that only documents its model with ``responses=``.
 """
 
 from __future__ import annotations
