@@ -44,6 +44,7 @@ from src.core.process_utils import (
     reap_stale_worker_children,
     reap_unowned_worker_children,
 )
+from src.worker.managed_result_spool import wire_json
 from src.worker.watched_jobs import JobSupervisor
 
 _REGISTRATION_TIMEOUT_SECONDS = 30
@@ -157,7 +158,7 @@ class _HTTP:
             raise
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
-        data = json.dumps(body).encode() if body is not None else b""
+        data = wire_json(body) if body is not None else b""
         return self._request("POST", path, data=data, timeout=timeout)
 
     def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
@@ -1481,10 +1482,22 @@ class WorkerAgent:
         if orphans:
             logger.warning("event=managed_spool_orphan_tmps_removed count=%d", orphans)
         replayed = 0
+        settled = False
         # [A82 Stage 7] Lazy pass: one envelope in memory at a time (design §8).
-        for task_id, _claim_token, _envelope in self._result_spool.iter_spooled():
+        for task_id, claim_token, _envelope in self._result_spool.iter_spooled():
             self._pending_result_delivery.add(task_id)
             replayed += 1
+            # A crash between spooling a cut result and resolving its full copy:
+            # the spool now carries the delivery, so the copy bars no claims.
+            try:
+                artifact = self._result_spool.oversize_artifact_path(task_id, claim_token)
+                settled = self._result_spool.resolve_oversize(artifact) or settled
+            except Exception:
+                logger.error(
+                    "event=managed_oversize_resolve_failed task_id=%s", task_id, exc_info=True
+                )
+        if settled:
+            self._restore_managed_claims_block()
         if replayed:
             logger.info("event=managed_result_spool_replayed count=%d", replayed)
         return replayed
@@ -2170,35 +2183,34 @@ class WorkerAgent:
         and prune ONLY on a durable receipt matching task+token (design §6).
         Retains session ownership (``_pending_result_delivery``) until the receipt
         matches — a failed delivery is re-sent by :meth:`_redeliver_spooled_results`
-        (next poll pass / boot replay). Oversize/disk failure raises, leaving a
-        visible recovery obligation and blocking new managed claims (never a
-        truncated false success). Returns True iff acknowledged."""
+        (next poll pass / boot replay). An oversized result is delivered cut, with
+        its full copy kept (:meth:`_spool_result`). When that cannot be done, or on
+        a disk failure, raises, leaving a visible recovery obligation and blocking
+        new managed claims. Returns True iff acknowledged."""
         from src.worker.managed_result_spool import OversizeResultError, ResultSpoolError
 
         envelope = {"node_id": self.cfg.node_id, "claim_token": claim_token, **result}
         # Mark ownership held for delivery even if the backend slot returns.
         self._pending_result_delivery.add(task_id)
         try:
-            self._result_spool.commit(task_id, claim_token, envelope)
-        except OversizeResultError:
-            artifact_path = ""
-            try:
-                # [A82 Stage 4e] Record the deterministic artifact path BEFORE
-                # the write: a crash mid-write still leaves a held obligation
-                # that the reconciler routes to the operator (never auto-failed).
-                intended = str(self._result_spool.oversize_artifact_path(task_id, claim_token))
-                self._claim_record(task_id, oversize_artifact=intended)
-                artifact_path = str(
-                    self._result_spool.preserve_oversize(task_id, claim_token, envelope)
-                )
-            except ResultSpoolError:
-                logger.error("event=managed_oversize_artifact_failed task_id=%s", task_id)
-                try:
-                    self._claim_record(task_id, oversize_artifact=None)
-                except Exception:
-                    logger.warning("event=managed_oversize_record_failed task_id=%s", task_id)
-            # Keep the ownership hold; an artifact write failure is itself a
-            # recovery obligation, never a reason to report a truncated success.
+            spooled, artifact_path = self._spool_result(task_id, claim_token, envelope)
+        except ResultSpoolError as e:
+            self._managed_claims_blocked = f"spool_write_failed:{task_id}"
+            logger.error(
+                "event=managed_result_spool_write_failed task_id=%s — visible "
+                "recovery obligation, no ack; new managed claims stopped",
+                task_id,
+            )
+            self._pending_result_delivery.discard(task_id)
+            await self._enter_managed_recovery(
+                task_id,
+                claim_token,
+                f"managed_result_spool_write_failed: {e}"[:500],
+            )
+            raise
+        if spooled is None:
+            # Keep the ownership hold; a failure to keep the full copy or to
+            # spool the cut one is itself a recovery obligation.
             self._managed_claims_blocked = f"oversize_result:{task_id}"
             logger.error(
                 "event=managed_result_oversize task_id=%s — holding recovery "
@@ -2219,21 +2231,8 @@ class WorkerAgent:
                 f"{self._result_spool.max_envelope_bytes} bytes; output_chars="
                 f"{len(str(result.get('output') or ''))}",
             )
-            raise
-        except ResultSpoolError as e:
-            self._managed_claims_blocked = f"spool_write_failed:{task_id}"
-            logger.error(
-                "event=managed_result_spool_write_failed task_id=%s — visible "
-                "recovery obligation, no ack; new managed claims stopped",
-                task_id,
-            )
-            self._pending_result_delivery.discard(task_id)
-            await self._enter_managed_recovery(
-                task_id,
-                claim_token,
-                f"managed_result_spool_write_failed: {e}"[:500],
-            )
-            raise
+            raise OversizeResultError(f"managed result held: too large to deliver ({task_id})")
+        envelope = spooled
         self._delivering.add(task_id)
         try:
             return await self._post_managed_result_once(task_id, claim_token, envelope)
@@ -2305,16 +2304,84 @@ class WorkerAgent:
                 "raw_stdout": _bound_output(getattr(outcome, "raw_ndjson", "") or ""),
             }
             try:
-                self._result_spool.commit(tid, tok, envelope)
+                spooled, _artifact = self._spool_result(tid, tok, envelope)
             except Exception:
                 logger.error(
                     "event=managed_late_result_spool_failed task_id=%s", tid, exc_info=True
                 )
                 return False
+            if spooled is None:
+                self._managed_claims_blocked = f"oversize_result:{tid}"
+                logger.error("event=managed_late_result_oversize task_id=%s", tid)
+                return False
             self._pending_result_delivery.add(tid)
             logger.warning("event=managed_late_result_captured task_id=%s", tid)
             return True
         return False
+
+    def _spool_result(
+        self, task_id: str, claim_token: str, envelope: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Durably spool a result and return ``(envelope to deliver, "")``.
+
+        An oversized one is first kept whole as an artifact, then spooled cut to
+        fit. If either write fails nothing is to be delivered: ``(None, artifact
+        path or "")``, and the caller holds the attempt. Raises
+        ``ResultSpoolError`` when a result of normal size cannot be spooled."""
+        from src.worker.managed_result_spool import (
+            RESOLVED_SUFFIX,
+            OversizeResultError,
+            ResultSpoolError,
+            bound_envelope,
+        )
+
+        spool = self._result_spool
+        try:
+            spool.commit(task_id, claim_token, envelope)
+            return envelope, ""
+        except OversizeResultError:
+            pass
+        artifact: Path | None = None
+        try:
+            # [A82 Stage 4e] Record the deterministic artifact path BEFORE the
+            # write: a crash mid-write still leaves a held obligation that the
+            # reconciler routes to the operator (never auto-failed).
+            intended = str(spool.oversize_artifact_path(task_id, claim_token))
+            self._claim_record(task_id, oversize_artifact=intended)
+            artifact = spool.preserve_oversize(task_id, claim_token, envelope)
+            bounded = bound_envelope(
+                envelope,
+                max_bytes=spool.max_envelope_bytes,
+                node_id=self.cfg.node_id,
+                artifact_name=artifact.name + RESOLVED_SUFFIX,
+            )
+            spool.commit(task_id, claim_token, bounded)
+        except Exception:
+            logger.error(
+                "event=managed_oversize_artifact_failed task_id=%s", task_id, exc_info=True
+            )
+            if artifact is None:
+                try:
+                    self._claim_record(task_id, oversize_artifact=None)
+                except ResultSpoolError:
+                    logger.warning("event=managed_oversize_record_failed task_id=%s", task_id)
+            return None, str(artifact or "")
+        # The spooled envelope now carries the delivery. A failure below only
+        # delays settling the copy until the next boot replay.
+        try:
+            spool.resolve_oversize(artifact)
+            self._claim_record(task_id, oversize_artifact=None)
+        except Exception:
+            logger.warning(
+                "event=managed_oversize_settle_failed task_id=%s", task_id, exc_info=True
+            )
+        logger.warning(
+            "event=managed_result_cut task_id=%s — too large to send; delivering it cut, "
+            "full copy kept artifact=%s",
+            task_id,
+            artifact.name + RESOLVED_SUFFIX,
+        )
+        return bounded, ""
 
     def _backend_process_gone(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         """[A82 Stage 3 rework 5, B2/MINOR-3] Proof the recorded backend

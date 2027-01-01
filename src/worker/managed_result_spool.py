@@ -5,8 +5,10 @@ obligation**, not queued execution intent. It must be persisted to a bounded,
 carrier-local store BEFORE the result POST, replayed on boot and after transient
 failures, and removed ONLY on a durable accepted/stale **receipt that matches the
 task AND claim token** — never merely because an HTTP timeout elapsed or any 2xx
-arrived. Oversized results and disk failures leave a VISIBLE recovery obligation;
-they never truncate-and-claim-success.
+arrived. A result over the envelope cap is delivered CUT only after its complete
+copy is durably kept as an artifact, and every cut field says so: never without
+the full copy kept and the cut shown. When that copy or the cut envelope cannot be
+written, and on any other disk failure, a VISIBLE recovery obligation remains.
 
 Initial bounds (design §6):
   * 8 MiB serialized envelope per result;
@@ -36,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.services.result_text import extract_usage_from_ndjson
+
 logger = logging.getLogger("worker.managed_result_spool")
 
 # --- bounds (design §6) --------------------------------------------------- #
@@ -44,6 +48,9 @@ MAX_RETAINED_BYTES = 128 * 1024 * 1024  # 128 MiB retained per carrier
 MAX_CONCURRENT_DELIVERIES = 2  # informational; caller enforces
 MAX_DEAD_LETTERS = 256  # m3: bounded dead-letter count
 MAX_OVERSIZE_ARTIFACT_BYTES = 128 * 1024 * 1024
+# The server's own limit on this field (``ManagedResultPayload``), in characters.
+RAW_STDERR_MAX_CHARS = 1024 * 1024
+RESOLVED_SUFFIX = ".resolved"
 
 # Validated identifier syntax for spool paths — reject anything that could
 # escape the spool dir or collide. Task/token ids are server-minted opaque
@@ -76,6 +83,148 @@ class SpoolReservation:
     nbytes: int
 
 
+def wire_json(body: Any) -> bytes:
+    """The bytes a carrier sends, and measures, for a request body: UTF-8 JSON.
+
+    A lone surrogate has no UTF-8 form: a split pair is joined and a lone one
+    becomes U+FFFD. Valid text is unchanged."""
+    text: str = json.dumps(body, ensure_ascii=False)
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        joined: str = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        return joined.encode("utf-8")
+
+
+def _file_bytes(text: str) -> bytes:
+    """JSON text for a state file, lossless: a surrogate stays a JSON escape."""
+    return text.encode("utf-8", "backslashreplace")
+
+
+def _fitting_text(text: str, marker: str, allow: int, *, tail: bool = False) -> str:
+    """The most of ``text`` (its head, or its ``tail``) that encodes within
+    ``allow`` bytes together with ``marker``. Cuts between characters."""
+
+    def cut(n: int) -> str:
+        if tail:
+            return f"{marker}\n{text[len(text) - n :]}"
+        return f"{text[:n]}\n\n{marker}"
+
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(wire_json(cut(mid))) <= allow:
+            low = mid
+        else:
+            high = mid - 1
+    return cut(low)
+
+
+def _without_result_text(line: str) -> str | None:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(event, dict) or "result" not in event:
+        return None
+    del event["result"]
+    return json.dumps(event, ensure_ascii=False)
+
+
+def _fitting_ndjson(text: str, marker: str, allow: int) -> str:
+    """Whole NDJSON lines of ``text`` within ``allow`` encoded bytes, after a
+    marker line. The last line (the terminal record) is taken first, then error
+    and rate-limit events, then the newest. A record too large for what is left
+    keeps its fields without the reply text."""
+    lines: list[str] = [line for line in text.split("\n") if line.strip()]
+    head: str = json.dumps({"type": "ai_team_truncated", "message": marker}, ensure_ascii=False)
+    left: int = allow - len(wire_json(head))
+    errors = ('"rate_limit_event"', '"is_error": true', '"is_error":true', '"error"')
+    order: list[int] = sorted(
+        range(len(lines)),
+        key=lambda i: (i != len(lines) - 1, not any(m in lines[i] for m in errors), -i),
+    )
+    kept: dict[int, str] = {}
+    for index in order:
+        line: str | None = lines[index]
+        # One encoded line plus the escaped newline before it.
+        if len(wire_json(line)) > left:
+            line = _without_result_text(lines[index])
+        if line is not None and len(wire_json(line)) <= left:
+            kept[index] = line
+            left -= len(wire_json(line))
+    return "\n".join([head, *(kept[i] for i in sorted(kept))])
+
+
+def _fitting_items(items: list[str], marker: str, allow: int) -> list[str]:
+    left: int = allow - len(wire_json([marker]))
+    kept: list[str] = []
+    for item in items:
+        cost: int = len(wire_json(item)) + 2
+        if cost > left:
+            if not kept:
+                kept.append(_fitting_text(item, "[cut]", left - 2))
+            break
+        kept.append(item)
+        left -= cost
+    return [*kept, marker]
+
+
+def bound_envelope(
+    envelope: dict[str, Any], *, max_bytes: int, node_id: str, artifact_name: str
+) -> dict[str, Any]:
+    """A copy of ``envelope`` that fits ``max_bytes`` on the wire, for a result
+    whose complete copy is already kept. Raw diagnostics are cut before the reply,
+    each cut field names the original size, the node and the artifact, and the
+    success state is untouched. Raises :class:`OversizeResultError` if it still
+    does not fit."""
+    out: dict[str, Any] = json.loads(wire_json(envelope))
+    # The server reads usage from raw_stdout when the envelope has none.
+    if not out.get("usage"):
+        usage = extract_usage_from_ndjson(str(out.get("raw_stdout") or ""))
+        if usage:
+            out["usage"] = usage
+    original: dict[str, Any] = dict(out)
+
+    def marker(field: str) -> str:
+        value: Any = original[field]
+        unit: str = "chars" if isinstance(value, str) else "items"
+        return (
+            f"[{field} cut to fit the result limit: original {len(value)} {unit}, "
+            f"{len(wire_json(value))} bytes; full copy on node {node_id}, "
+            f"artifact {artifact_name}]"
+        )
+
+    stderr: str = out.get("raw_stderr") or ""
+    if len(stderr) > RAW_STDERR_MAX_CHARS:
+        note: str = marker("raw_stderr")
+        keep: int = RAW_STDERR_MAX_CHARS - len(note) - 1
+        out["raw_stderr"] = f"{note}\n{stderr[-keep:]}"
+    for field in ("raw_stderr", "raw_stdout", "files_modified", "errors", "output"):
+        excess: int = len(wire_json(out)) - max_bytes
+        if excess <= 0:
+            break
+        value: Any = out.get(field)
+        if not value:
+            continue
+        allow: int = len(wire_json(value)) - excess
+        cut: Any
+        if field == "raw_stderr":
+            cut = _fitting_text(value, marker(field), allow, tail=True)
+        elif field == "raw_stdout":
+            cut = _fitting_ndjson(value, marker(field), allow)
+        elif field == "output":
+            cut = _fitting_text(value, marker(field), allow)
+        else:
+            cut = _fitting_items(value, marker(field), allow)
+        if len(wire_json(cut)) < len(wire_json(value)):
+            out[field] = cut
+    size: int = len(wire_json(out))
+    if size > max_bytes:
+        raise OversizeResultError(f"bounded result envelope {size}B still exceeds {max_bytes}B")
+    return out
+
+
 def _fsync_dir(path: Path) -> None:
     """fsync a directory so a completed rename survives power loss (m4)."""
     try:
@@ -97,7 +246,7 @@ def _atomic_write_json(dir_path: Path, final: Path, body: dict[str, Any]) -> Non
         os.chmod(dir_path, 0o700)
     except OSError:
         pass
-    data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    data = _file_bytes(json.dumps(body, ensure_ascii=False, separators=(",", ":")))
     fd, tmp = tempfile.mkstemp(dir=str(dir_path), prefix=".spool-", suffix=".tmp")
     try:
         os.write(fd, data)
@@ -296,15 +445,19 @@ class ManagedResultSpool:
             "envelope": envelope,
         }
         # m3: size with the SAME serialization the carrier puts on the wire
-        # (`_HTTP.post` = `json.dumps(body)`: ASCII escapes, default separators),
-        # so an envelope that fits here also fits the server's byte cap.
-        wire_bytes = len(json.dumps(envelope).encode("utf-8"))
+        # (`_HTTP.post` = `wire_json`), so an envelope that fits here also fits
+        # the server's byte cap.
+        wire_bytes = len(wire_json(envelope))
         if wire_bytes > self.max_envelope_bytes:
             raise OversizeResultError(
                 f"managed result envelope {wire_bytes}B exceeds cap "
                 f"{self.max_envelope_bytes}B (task={task_id})"
             )
-        data = json.dumps(body).encode("utf-8")
+        if len(envelope.get("raw_stderr") or "") > RAW_STDERR_MAX_CHARS:
+            raise OversizeResultError(
+                f"managed result raw_stderr exceeds {RAW_STDERR_MAX_CHARS} chars (task={task_id})"
+            )
+        data = _file_bytes(json.dumps(body, ensure_ascii=False))
         try:
             self._ensure_dir()
         except OSError as e:
@@ -312,11 +465,11 @@ class ManagedResultSpool:
         final = self._path(task_id, claim_token)
         try:
             fd, tmp = tempfile.mkstemp(dir=str(self.dir), prefix=".spool-", suffix=".tmp")
-            try:
-                os.write(fd, data)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            # The stream writes all of ``data`` or raises; a bare write may not.
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, final)  # atomic on POSIX
             _fsync_dir(self.dir)  # m4: make the rename itself durable
@@ -334,9 +487,10 @@ class ManagedResultSpool:
         claim_token: str,
         envelope: dict[str, Any],
     ) -> Path:
-        """Keep the complete result for operator recovery when it cannot be POSTed.
+        """Keep the complete result for the operator when it is too large to POST.
 
-        One oversize result stops new managed claims on this carrier. The file is
+        It bars new managed claims until it is resolved: at once when a cut
+        envelope is spooled, by the operator otherwise. The file is
         separate from replayable envelopes so boot replay cannot send it through
         the bounded result route. Its name contains no raw claim credential.
         """
@@ -355,19 +509,20 @@ class ManagedResultSpool:
             # the temporary file there also bounds crash leftovers on restart.
             self._ensure_dir()
             fd, tmp = tempfile.mkstemp(dir=str(self.dir), prefix=".spool-", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            with os.fdopen(fd, "wb") as stream:
                 written: int = 0
                 for part in json.JSONEncoder(ensure_ascii=False).iterencode(envelope):
-                    data: bytes = part.encode("utf-8")
+                    data: bytes = _file_bytes(part)
                     written += len(data)
                     if written > available:
                         raise ResultSpoolError("oversize recovery artifact exceeds carrier budget")
-                    stream.write(part)
+                    stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, final)
             _fsync_dir(artifact_dir)
+            _fsync_dir(self.dir)  # the oversize directory may be new
             self._evict_resolved_oversize(artifact_dir)
             return final
         except (OSError, TypeError, ValueError) as exc:
@@ -391,14 +546,15 @@ class ManagedResultSpool:
         return self.dir / "oversize" / f"{task_id}.{digest}.json"
 
     def resolve_oversize(self, artifact: Path) -> bool:
-        """The attempt was resolved (operator / server-terminal): the artifact
+        """The attempt was resolved (operator / server-terminal), or its cut
+        result is durably spooled: the artifact
         stops barring claims but is RETAINED (``*.resolved``) until a later
         artifact needs its budget. Returns True iff an artifact was resolved."""
         path: Path = Path(artifact)
         if path.parent != self.dir / "oversize" or path.suffix != ".json":
             return False
         try:
-            os.replace(path, path.with_name(path.name + ".resolved"))
+            os.replace(path, path.with_name(path.name + RESOLVED_SUFFIX))
             _fsync_dir(path.parent)
         except FileNotFoundError:
             return False
@@ -419,8 +575,12 @@ class ManagedResultSpool:
         for old in resolved:
             if total <= MAX_OVERSIZE_ARTIFACT_BYTES:
                 break
-            total -= old.stat().st_size
+            size: int = old.stat().st_size
+            total -= size
             old.unlink()
+            logger.warning(
+                "event=managed_oversize_artifact_evicted name=%s bytes=%d", old.name, size
+            )
 
     def has_oversize_artifacts(self) -> bool:
         """An unresolved recovery file survives restart and bars new claims."""
