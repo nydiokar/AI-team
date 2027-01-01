@@ -8540,6 +8540,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                     completion_criteria=completion_criteria,
                 )
                 if not case_id:
+                    await asyncio.to_thread(self._abandon_manager_boot, session.session_id, None)
                     return {"ok": False, "reason": "open_case_failed"}
         assert case_id is not None
 

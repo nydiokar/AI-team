@@ -1138,7 +1138,7 @@ def get_pending_tasks(
     """
     db = get_db()
     if db is None:
-        return []
+        raise HTTPException(status_code=503, detail="Database unavailable")
     backend_list = [b.strip() for b in backends.split(",") if b.strip()] if backends else None
     rows = db.get_pending_tasks(
         node_id=node_id,
@@ -1340,7 +1340,7 @@ def get_pending_managed(
         return []
     db = get_db()
     if db is None:
-        return []
+        raise HTTPException(status_code=503, detail="Database unavailable")
     requested = (
         [b.strip() for b in backends.split(",") if b.strip()]
         if backends
