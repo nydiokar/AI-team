@@ -1081,7 +1081,8 @@ def build_router(
                 except HarnessAdmissionBlocked as blocked:
                     raise core._harness_blocked_http(blocked)
 
-            resp = {"ok": True, "task_id": task_id, "session": core._session_payload(session)}
+            # Only the one-off path gets here: it has no session.
+            resp = {"ok": True, "task_id": task_id, "session": None}
             idem_put("instructions", cached_key, resp)
             return JSONResponse(resp)
 
@@ -1421,12 +1422,12 @@ def build_router(
             )
             # With the body in, the store task owns the slot: it runs to completion
             # even if this request is cancelled, so nothing is left half-staged.
-            store = asyncio.ensure_future(
+            stored = asyncio.ensure_future(
                 _store_then_close(orchestrator, session, form, file, instruction)
             )
-            store.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
+            stored.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
             handed_over = True
-            return JSONResponse(await asyncio.shield(store))
+            return JSONResponse(await asyncio.shield(stored))
         finally:
             if not handed_over:
                 _UPLOAD_SLOTS.release()
@@ -1466,7 +1467,7 @@ def build_router(
     async def api_inspect(session_id: str, body: InspectBody) -> JSONResponse:
         """Run a repo inspection op routed to the session's owning node — the same
         NodeInspector path Telegram uses. Read-only."""
-        session = orchestrator.session_service.store.get(session_id)
+        session = await asyncio.to_thread(orchestrator.session_service.store.get, session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="session_not_found")
         params = {

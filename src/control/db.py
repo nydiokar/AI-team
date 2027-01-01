@@ -3481,10 +3481,12 @@ class MeshDB:
         result: dict[str, Any] | None = None,
         artifact_path: str | None = None,
         only_if_claimed_by: str | None = None,
+        only_if_open: bool = False,
     ) -> bool:
         """Mark a task as failed. status can be 'failed' or 'failed_node_offline'.
         With ``only_if_claimed_by`` nothing is written (False) unless that node
-        still holds the claim.
+        still holds the claim; with ``only_if_open``, unless the row is still
+        pending, claimed or running.
 
         Returns True only when the UPDATE committed. Callers that must not
         claim recovery before a commit (detached-turn reconciliation) check the
@@ -3501,6 +3503,7 @@ class MeshDB:
                         completed_at = ?, updated_at = ?
                     WHERE id = ? AND COALESCE(queue_protocol, 0) = 0
                       AND (? IS NULL OR (status = 'claimed' AND claimed_by = ?))
+                      AND (NOT ? OR status IN ('pending', 'claimed', 'running'))
                     """,
                     (
                         status,
@@ -3512,9 +3515,11 @@ class MeshDB:
                         task_id,
                         only_if_claimed_by,
                         only_if_claimed_by,
+                        only_if_open,
                     ),
                 )
-                if only_if_claimed_by and not conn.execute("SELECT changes()").fetchone()[0]:
+                guarded = only_if_claimed_by or only_if_open
+                if guarded and not conn.execute("SELECT changes()").fetchone()[0]:
                     return False
             return True
         except sqlite3.Error as e:

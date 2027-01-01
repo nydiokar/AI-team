@@ -9,6 +9,7 @@ import asyncio
 import sqlite3
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -62,10 +63,12 @@ async def _scheduler_pass(db, o) -> None:
     )
 
 
-def _gap_with_lock_after_commit(db, monkeypatch, coroutine_factory) -> float:
-    """Take the write lock right after the admission's last transaction, so the
-    work that follows the commit meets it. Returns the longest loop stall."""
-    real = db.finalize_turn_lineage
+def _gap_with_lock_after_commit(
+    db, monkeypatch, coroutine_factory, method: str = "finalize_turn_lineage"
+) -> float:
+    """Take the write lock right after ``method`` commits, so the work that
+    follows meets it. Returns the longest loop stall."""
+    real = getattr(db, method)
     holder = sqlite3.connect(db._path, isolation_level=None, check_same_thread=False)
     timers: list[threading.Timer] = []
 
@@ -76,7 +79,7 @@ def _gap_with_lock_after_commit(db, monkeypatch, coroutine_factory) -> float:
         timers[-1].start()
         return result
 
-    monkeypatch.setattr(db, "finalize_turn_lineage", finalize_then_lock)
+    monkeypatch.setattr(db, method, finalize_then_lock)
 
     async def run() -> float:
         gaps: list[float] = [0.0]
@@ -336,15 +339,51 @@ def test_successive_proactive_turns_each_advance_the_session(tmp_path, monkeypat
     assert [e["task_id"] for e in stored.task_history] == ["pro-1", "pro-2"]
 
 
-def test_refused_proactive_write_still_notifies(tmp_path, monkeypatch):
+def _refuse_writes(db, monkeypatch):
+    """The store refuses every session write until the returned call."""
+    outage = monkeypatch.context()
+    patched = outage.__enter__()
+
+    def refuse(session_id, change):
+        raise BackingStoreError("database is locked", session_id=session_id)
+
+    patched.setattr(db, "write_session", refuse)
+    return lambda: outage.__exit__(None, None, None)
+
+
+def test_refused_proactive_write_is_stored_when_the_store_recovers(tmp_path, monkeypatch):
     db, o = _env(tmp_path, monkeypatch)
-
-    def refuse(session_id, edit, **kwargs):
-        raise BackingStoreError("disk full", session_id=session_id)
-
-    monkeypatch.setattr(o.session_store, "mutate", refuse)
+    recover = _refuse_writes(db, monkeypatch)
 
     _proactive(o)
 
     assert o.notifier.calls == ["pro-1"]
     assert db.get_session("sess-1")["backend_session_id"] == "native-1"
+    recover()
+    assert o.session_store.reconcile_pending() == 1
+    stored = o.session_store.get("sess-1")
+    assert db.get_session("sess-1")["backend_session_id"] == "native-2"
+    assert stored.last_result_summary == "done on my own"
+    assert [e["task_id"] for e in stored.task_history] == ["pro-1"]
+    assert o.session_store.reconcile_pending() == 0
+
+
+def test_turn_finished_before_the_replay_keeps_its_native_id_and_summary(tmp_path, monkeypatch):
+    db, o = _env(tmp_path, monkeypatch)
+    recover = _refuse_writes(db, monkeypatch)
+    _proactive(o)
+    recover()
+    finished_at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    _sql(
+        db,
+        "UPDATE sessions SET backend_session_id = 'native-newer', last_task_id = 'turn-9', "
+        "last_result_summary = 'the reply', last_summary = 'the reply', "
+        f"updated_at = '{finished_at}' WHERE session_id = 'sess-1'",
+    )
+
+    o.session_store.reconcile_pending()
+
+    stored = o.session_store.get("sess-1")
+    assert stored.backend_session_id == "native-newer"
+    assert stored.last_result_summary == stored.last_summary == "the reply"
+    assert [e["task_id"] for e in stored.task_history] == ["pro-1"]

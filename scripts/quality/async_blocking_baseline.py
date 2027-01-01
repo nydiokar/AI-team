@@ -3,13 +3,6 @@ python scripts/quality/check_async_blocking.py --reduce"""
 
 # fmt: off
 ENTRIES: list[tuple[str, str, str]] = [
-    ("src/control/node_inspector.py", "NodeInspector._run_remote", "db.fail_task"),
-    ("src/control/node_inspector.py", "NodeInspector._run_remote", "db.get_session"),
-    ("src/control/node_inspector.py", "NodeInspector._run_remote", "db.write_session"),
-    ("src/control/routes/admin.py", "build_router.api_push_subscribe", "db.upsert_push_subscription"),
-    ("src/control/routes/sessions.py", "build_router.api_inspect", "store.get"),
-    ("src/control/routes/sessions.py", "build_router.api_instructions", "_session_payload"),
-    ("src/control/routes/sessions.py", "build_router.api_upload_file", "store.add_done_callback"),
     ("src/orchestrator.py", "TaskOrchestrator._task_worker", "_record_quota_pause"),
     ("src/orchestrator.py", "TaskOrchestrator._task_worker", "_record_transient_pause"),
     ("src/orchestrator.py", "TaskOrchestrator._task_worker", "session_store.get"),
@@ -36,10 +29,6 @@ ENTRIES: list[tuple[str, str, str]] = [
     ("src/orchestrator.py", "TaskOrchestrator.sweep_orphaned_cases", "db.list_flow_links"),
     ("src/orchestrator.py", "TaskOrchestrator.sweep_orphaned_cases", "db.list_open_cases"),
     ("src/orchestrator.py", "TaskOrchestrator.sweep_orphaned_cases", "session_store.get"),
-    ("src/services/approval_service.py", "ApprovalService.resolve", "_db.get_approval"),
-    ("src/services/approval_service.py", "ApprovalService.resolve", "_db.get_approval"),
-    ("src/services/approval_service.py", "ApprovalService.resolve", "_db.resolve_approval"),
-    ("src/services/push_service.py", "PushService.fanout", "_db.list_push_subscriptions"),
     ("src/services/quota_window_coordinator.py", "QuotaWindowCoordinator._observe_adapter", "store.insert_snapshot"),
     ("src/services/quota_window_coordinator.py", "QuotaWindowCoordinator._observe_adapter", "store.insert_snapshot"),
     ("src/services/quota_window_coordinator.py", "QuotaWindowCoordinator._observe_adapter", "store.set_adapter_status"),
