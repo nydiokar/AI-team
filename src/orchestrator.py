@@ -4143,8 +4143,6 @@ class TaskOrchestrator(ITaskOrchestrator):
         attempt = int(pause.get("attempt") or 1)
         sid = str(session.session_id)
         token_id = transient_resume_task_id(case_id, paused_task_id, attempt)
-        host = socket.gethostname()
-        await _run_whole_step(lambda: self._give_back_abandoned_lease(db, token_id, host))
         token = await asyncio.to_thread(db.get_task, token_id)
         if token is not None and (
             token.get("producer_turn_id") or str(token.get("status") or "") != "pending"
