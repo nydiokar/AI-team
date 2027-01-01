@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from scripts.quality import check_route_contracts as gate
+from src.control.body_cap import BodyCapMiddleware
 
 
 class ThingOut(BaseModel):
@@ -72,6 +73,31 @@ def test_unenforced_response_models_are_reported() -> None:
 def test_a_route_without_an_auth_dependency_is_reported() -> None:
     found = {v for v in gate.violations("t", _app()) if v.startswith("auth ")}
     assert found == {"auth t GET /open"}
+
+
+def test_a_declared_body_without_a_cap_is_reported() -> None:
+    app = FastAPI()
+    app.add_middleware(BodyCapMiddleware, rules=[(r"/capped/[^/]+", 16)])
+
+    @app.post("/capped/{thing_id}")
+    def capped(thing_id: str, body: ThingOut) -> ThingOut:
+        return body
+
+    @app.put("/uncapped/{thing_id}")
+    def uncapped(thing_id: str, body: ThingOut) -> ThingOut:
+        return body
+
+    @app.post("/no-body")
+    def no_body() -> ThingOut:
+        return ThingOut(name="a")
+
+    found = {v for v in gate.violations("t", app) if v.startswith("body ")}
+    assert found == {"body t PUT /uncapped/{thing_id}"}
+
+
+def test_a_missing_body_cap_cannot_be_recorded() -> None:
+    entry = "body t PUT /uncapped"
+    assert gate.problems({entry}, {entry}, {entry}) == [f"new violation: {entry}"]
 
 
 def test_ratchet_accepts_only_what_is_recorded() -> None:

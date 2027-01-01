@@ -6,6 +6,9 @@ them.
 
 * ``auth``: a route has one of ``AUTH_DEPENDENCIES``, or is named in ``PUBLIC_ROUTES``.
   There is no baseline for this: a new open route is named there, with its reason.
+* ``body``: a route that declares a request body has a ``BodyCapMiddleware`` rule, or is
+  named in ``UNCAPPED_BODY_ROUTES``. FastAPI reads such a body before the auth dependency
+  runs. There is no baseline for this either.
 * ``response``: a route has a response model with declared fields, and its handler
   builds no ``Response`` of its own (FastAPI does not validate one). ``responses=`` only
   documents a shape, so it does not count.
@@ -16,7 +19,8 @@ broken (remove it with ``--reduce``). With ``--base`` the baseline may not have 
 that the baseline of that revision does not.
 
 Limits: a ``Response`` built by a helper that a handler calls is not seen, and an auth
-dependency is recognised by its name.
+dependency is recognised by its name. A handler that reads ``request`` itself declares no
+body, so its own limit is not checked.
 
 Exit status: 0 clean, 1 violations, 2 coverage error (a route could not be analyzed).
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 import argparse
 import ast
 import inspect
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -58,6 +63,13 @@ PUBLIC_ROUTES: frozenset[str] = frozenset(
         "control GET /api/agent/peers",
         "control GET /api/agent/capacity-requests",
         "control POST /api/agent/capacity-requests",
+    }
+)
+
+UNCAPPED_BODY_ROUTES: frozenset[str] = frozenset(
+    {
+        # File staging, sized by the upload limit: docs/backend/SERVICE_BOUNDARY_DEFERRALS.md.
+        "task POST /files",
     }
 )
 
@@ -120,6 +132,22 @@ def _builds_a_response(route: RouteContext) -> bool:
     raise CoverageError(f"no source for the handler of {route.path}")
 
 
+def _body_is_capped(app: FastAPI, method: str, path: str) -> bool:
+    from src.control.body_cap import BodyCapMiddleware
+
+    # Any value may fill a path parameter, so a rule has to match a made-up one.
+    scope: dict[str, object] = {
+        "type": "http",
+        "method": method,
+        "path": re.sub(r"\{[^}]+\}", "any-value", path),
+    }
+    return any(
+        BodyCapMiddleware(app, **item.kwargs)._rule_for(scope)[0] > 0
+        for item in app.user_middleware
+        if item.cls is BodyCapMiddleware
+    )
+
+
 def violations(name: str, app: FastAPI) -> set[str]:
     """``"<rule> <app> <METHOD> <path>"`` for every route that breaks a rule."""
     found: set[str] = set()
@@ -134,6 +162,12 @@ def violations(name: str, app: FastAPI) -> set[str]:
                 _dependency_names(route.dependant)
             ):
                 found.add(f"auth {key}")
+            if (
+                route.body_field is not None
+                and key not in UNCAPPED_BODY_ROUTES
+                and not _body_is_capped(app, method, route.path)
+            ):
+                found.add(f"body {key}")
             enforced: bool = route.status_code == 204 or (
                 _has_fields(route.response_model) and not _builds_a_response(route)
             )

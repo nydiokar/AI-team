@@ -7,6 +7,7 @@ stalled, cut off) and can see how much of it the gateway pulled.
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import threading
 import time
@@ -207,6 +208,56 @@ def test_chunked_oversize_upload_stops_at_the_cap(build, orch, staging, tmp_path
     assert b'"file_too_large"' in raw
     assert body.pulled <= 14  # 1 MiB limit + 2 MiB envelope, not 25 MiB
     assert _files(staging) == []
+
+
+SMALL, PATHS, COMMIT = (
+    control_api._SMALL_BODY_MAX_BYTES,
+    control_api._PATH_BODY_MAX_BYTES,
+    control_api._GIT_COMMIT_BODY_MAX_BYTES,
+)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "cap"),
+    [
+        ("PUT", "/api/flags/ANY", SMALL),
+        ("POST", "/api/push/unsubscribe", SMALL),
+        ("POST", "/api/git/commit", COMMIT),
+        ("POST", "/api/git/commit_all", COMMIT),
+        ("POST", "/api/sessions", PATHS),
+        ("POST", "/api/sessions/s1/cache-heartbeat", SMALL),
+        ("POST", "/api/sessions/s1/bind", SMALL),
+        ("POST", "/api/sessions/s1/model", SMALL),
+        ("POST", "/api/sessions/s1/inspect", PATHS),
+    ],
+)
+def test_declared_body_stops_at_the_cap_before_authentication(build, orch, method, path, cap):
+    app = build(orch)
+    over = Body([b"x" * 4096] * 1000)  # 4 MB
+    within = Body([b"x" * cap])
+
+    refused, raw = asyncio.run(_call(app, path, over, method=method, token="wrong"))
+    admitted, _ = asyncio.run(_call(app, path, within, method=method, token="wrong"))
+
+    assert (refused, b'"payload_too_large"' in raw) == (413, True)
+    assert over.pulled == cap // 4096 + 1
+    assert admitted != 413
+
+
+def test_largest_valid_commit_body_fits_the_cap():
+    text = "\U0001f600" * control_api._REASON_MAX  # 12 bytes a character when escaped
+    body = control_api.GitCommitBody(task_id="t" * 128, task_description=text)
+
+    assert len(json.dumps(body.model_dump())) <= COMMIT
+
+
+def test_create_session_with_the_longest_path_fits_the_cap(build, orch):
+    path = "/" + "ж" * 2047  # 4095 bytes, the most Linux accepts
+    body = json.dumps({"backend": "claude", "repo_path": path, "node_id": "n" * 128}).encode()
+
+    status, raw = asyncio.run(_call(build(orch), "/api/sessions", Body([body])))
+
+    assert status not in (413, 422), raw
 
 
 @pytest.mark.parametrize("route", ["keep", "effort"])

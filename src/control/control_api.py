@@ -444,6 +444,14 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/sessions/[^/]+/keep", _KEEP_BODY_MAX_BYTES),
             (r"/api/sessions/[^/]+/effort", _EFFORT_BODY_MAX_BYTES),
             (r"/api/sessions/[^/]+/turn-requests/(pause|resume|enroll|unenroll)", 16 * 1024, 4),
+            # A declared body is parsed before the auth dependency runs, so every
+            # route that has one needs a rule (check_route_contracts.py).
+            (r"/api/sessions", _PATH_BODY_MAX_BYTES),
+            (r"/api/sessions/[^/]+/inspect", _PATH_BODY_MAX_BYTES),
+            (r"/api/sessions/[^/]+/(bind|model|cache-heartbeat)", _SMALL_BODY_MAX_BYTES),
+            (r"/api/flags/[^/]+", _SMALL_BODY_MAX_BYTES),
+            (r"/api/push/unsubscribe", _SMALL_BODY_MAX_BYTES),
+            (r"/api/git/(commit|commit_all)", _GIT_COMMIT_BODY_MAX_BYTES),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
         # These routes used to consume the body before answering.
@@ -466,6 +474,13 @@ _EFFORT_BODY_MAX_BYTES = 256
 # The web client sends only {"decision": ...} to resolve.
 _APPROVAL_REQUEST_BODY_MAX_BYTES = 16 * 1024
 _APPROVAL_RESOLVE_BODY_MAX_BYTES = 4 * 1024
+# A few short values: a flag, a model name, a chat id, a push endpoint (which
+# subscribe limits to 4096 bytes) or a 500-character reason.
+_SMALL_BODY_MAX_BYTES = 16 * 1024
+# One filesystem path (at most 4096 bytes on Linux) plus short identifiers.
+_PATH_BODY_MAX_BYTES = 64 * 1024
+# The task description at its character limit in the longest JSON encoding.
+_GIT_COMMIT_BODY_MAX_BYTES = _JSON_MAX_BYTES_PER_CHAR * _REASON_MAX + 16 * 1024
 # Staged names are picked and reserved under this lock: uploads write in threads.
 _STAGE_NAME_LOCK = threading.Lock()
 
