@@ -1419,7 +1419,7 @@ export function SessionDetailScreen() {
             Also covers the fallback path where resume_case_id is set via the
             turn-queue block projection. */}
         {id && !closed && session?.currentCaseId && session.caseRole === "manager" && (
-          <CaseResumePanel caseId={session.currentCaseId} />
+          <CaseResumePanel caseId={session.currentCaseId} sessionId={id} />
         )}
 
         {activity?.contextEconomics && <ContextEconomicsPanel economics={activity.contextEconomics} />}

@@ -387,6 +387,7 @@ def enqueue_assignment(
     now: str,
     *,
     worker: bool = False,
+    not_before: str | None = None,
 ) -> None:
     recipient = assignment["worker_session_id"] if worker else assignment["requester_session_id"]
     if not worker:
@@ -401,8 +402,8 @@ def enqueue_assignment(
             recipient = seat["entity_id"]
     conn.execute(
         "INSERT INTO agent_inbox (message_id, recipient_session_id, sender_session_id, "
-        "about_task_id, case_id, kind, outcome, state, attempts, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,'pending',0,?,?) ON CONFLICT(message_id) DO NOTHING",
+        "about_task_id, case_id, kind, outcome, state, attempts, next_attempt_at, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,'pending',0,?,?,?) ON CONFLICT(message_id) DO NOTHING",
         (
             f"{kind}:{identity}",
             recipient,
@@ -411,6 +412,7 @@ def enqueue_assignment(
             assignment["case_id"],
             kind,
             outcome,
+            not_before,
             now,
             now,
         ),
@@ -437,7 +439,7 @@ def rearm_assignment_checkpoint(conn: sqlite3.Connection, turn_id: str, now: str
     conn.execute(
         "UPDATE agent_inbox SET state='pending', attempts=0, next_attempt_at=NULL, "
         "last_error=NULL, alerted_at=NULL, delivery_turn_id=NULL, updated_at=? "
-        "WHERE message_id=? AND state='dead'",
+        "WHERE message_id=? AND state IN ('dead', 'pending')",
         (now, f"{assignment.CONTINUE}:{turn_id}"),
     )
 

@@ -17,7 +17,9 @@ their error nowhere else.
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 # Wording that means the ACCOUNT's subscription window is spent (reopens hours
 # later): a quota PAUSE, never a quick retry. ``overagestatus`` is the key of a
@@ -185,3 +187,64 @@ def error_bearing_values(result: Any) -> list[Any]:
             elif value:
                 values.append(value)
     return values
+
+
+#: [quota-resume] The wall-clock reset instant the provider states IN WORDS on its
+#: own refusal: "You've hit your session limit · resets 8:20pm (Europe/Kiev)".
+#: Requires an explicit IANA zone in parentheses ON PURPOSE — a bare "resets
+#: 4:30pm" is printed in the timezone of whatever machine ran the CLI (often a
+#: remote node, not this gateway), so interpreting it here would silently invent a
+#: boundary hours off. Unqualified wording stays unparsed, exactly as before.
+_LIMIT_RESET_CLOCK_RE = re.compile(
+    r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*\(([A-Za-z]+/[A-Za-z_\-+]+)\)",
+    re.IGNORECASE,
+)
+
+#: A five-hour window can never reopen more than ~5h out, and no quota refusal
+#: names a boundary a day away. Anything beyond this is a misparse, not a reset.
+_LIMIT_RESET_MAX_AHEAD = timedelta(hours=25)
+
+
+def reset_at_from_limit_text(text: str, *, now: datetime | None = None) -> str | None:
+    """[quota-resume] The provider's own reset instant, recovered from the WORDS of
+    its refusal, as a UTC ISO string — or ``None``.
+
+    This exists because the structured ``rate_limit_event.resetsAt`` is NOT
+    present on every path (notably a turn executed on a remote mesh node), while
+    the human-readable phrase is. Live on 2026-08-19 the harness held
+    "resets 8:20pm (Europe/Kiev)" — i.e. 17:20Z, the correct answer to the second
+    — and used it only to render a label, so the Case recorded ``reset_at: null``
+    and proposed a resume an hour before quota actually returned.
+
+    The named zone is authoritative; the DATE is not stated, so the next
+    occurrence of that wall-clock time is taken (a small grace window means a
+    boundary that just passed reads as "now", not "tomorrow").
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    match = _LIMIT_RESET_CLOCK_RE.search(text)
+    if match is None:
+        return None
+    hour_s, minute_s, meridiem, zone_name = match.groups()
+    try:
+        zone = ZoneInfo(zone_name)
+    except (KeyError, ValueError, OSError):  # unknown, malformed or unreadable zone
+        return None
+    try:
+        hour = int(hour_s)
+        minute = int(minute_s or 0)
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= hour <= 12) or not (0 <= minute <= 59):
+        return None
+    if meridiem.lower() == "p":
+        hour = hour if hour == 12 else hour + 12
+    elif hour == 12:
+        hour = 0
+    current = (now or datetime.now(UTC)).astimezone(zone)
+    candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate < current - timedelta(minutes=5):
+        candidate += timedelta(days=1)
+    if candidate - current > _LIMIT_RESET_MAX_AHEAD:
+        return None
+    return candidate.astimezone(UTC).isoformat()

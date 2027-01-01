@@ -26,7 +26,8 @@
  * `resume_in_flight`.
  */
 import { useState } from "react";
-import { Clock, PauseCircle, PlayCircle, TriangleAlert } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight, Clock, PauseCircle, PlayCircle, TriangleAlert } from "lucide-react";
 import { Button } from "../ui/Button";
 import { useCaseResumeState, useResumeCase } from "../../hooks/useWork";
 import { useResolveApproval } from "../../hooks/useSessionActions";
@@ -92,7 +93,7 @@ const REASON_COPY: Record<string, string> = {
   deliver_failed: "The resume turn could not be delivered.",
 };
 
-export function CaseResumePanel({ caseId }: { caseId: string }) {
+export function CaseResumePanel({ caseId, sessionId }: { caseId: string; sessionId: string }) {
   const state = useCaseResumeState(caseId);
   const resume = useResumeCase(caseId);
   const resolveApproval = useResolveApproval();
@@ -100,6 +101,32 @@ export function CaseResumePanel({ caseId }: { caseId: string }) {
 
   const data = state.data;
   if (!data) return null;
+
+  // This window belongs to a Manager that was replaced: the Case's state and its
+  // decisions are in the new one.
+  if (data.manager_session_id && data.manager_session_id !== sessionId) {
+    return (
+      <div className="px-4 pt-6">
+        <div className="card-elev flex items-center justify-between gap-3 rounded-2xl px-4 py-4">
+          <div className="min-w-0">
+            <h3 className="text-[13px] font-semibold tracking-tight text-ink">
+              This Case continues in a new Manager session
+            </h3>
+            <p className="mt-1 text-[12px] text-ink-muted">
+              While the Case is open, messages you send here are delivered to that session.
+            </p>
+          </div>
+          <Link
+            to={`/sessions/${data.manager_session_id}`}
+            className="flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-accent"
+          >
+            Open Manager
+            <ArrowRight className="size-4" />
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   const paused = data.paused;
   const pendingId =

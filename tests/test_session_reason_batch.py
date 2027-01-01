@@ -174,6 +174,8 @@ def test_batched_pause_evidence_and_all_primary_states_match_single_case_helpers
             expected = None
         elif not open_case:
             expected = SessionReason("idle", "high")
+        elif s.case_role == "manager":  # "owner" holds this Case's Manager seat
+            expected = SessionReason("manager_replaced", "high", "owner")
         elif quota is not None:
             expected = SessionReason("paused_quota", "high")
         elif retry is not None:
