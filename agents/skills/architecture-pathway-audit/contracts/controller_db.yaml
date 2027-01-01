@@ -123,7 +123,7 @@ fields:
     any_column:
       - src/control/db.py::MeshDB.create_flow_run
       - src/control/db.py::MeshDB.get_or_create_task_flow_run
-      - src/control/db.py::MeshDB.update_flow_run  # its caller is limited below
+      - src/control/db.py::MeshDB.update_flow_run  # no caller outside MeshDB
     columns:
       '*': *db
       updated_at: *cases
@@ -131,6 +131,7 @@ fields:
         - src/control/db.py::MeshDB._close_ordinary_case
         - src/control/db.py::MeshDB._close_protected_case
         - src/control/db.py::MeshDB.block_interrupted_case
+        - src/control/db.py::MeshDB.unblock_case
         - src/control/db.py::MeshDB.open_protected_case
         - scripts/backfill_stale_cases.py::main
       disposition: [src/control/db.py::MeshDB._close_protected_case]
@@ -139,7 +140,8 @@ fields:
 callers:
   upsert_session: ['src/control/db.py::MeshDB.upsert_session', 'scripts/seed_db_from_json.py::main', 'scripts/session_metadata/validate.py::select_case', 'scripts/test_state_separation_phase1.py::<module>']
   write_session: ['src/control/db.py::MeshDB.write_session', 'src/services/session_store.py::SessionStore._commit', 'src/control/node_inspector.py::NodeInspector._run_remote']
-  update_flow_run: ['src/control/db.py::MeshDB.update_flow_run', 'src/orchestrator.py::TaskOrchestrator.set_case_state']
+  update_flow_run: ['src/control/db.py::MeshDB.update_flow_run']
+  unblock_case: ['src/control/db.py::MeshDB.unblock_case', 'src/orchestrator.py::TaskOrchestrator.set_case_state']
   _close_ordinary_case: ['src/control/db.py::MeshDB._close_ordinary_case', &close 'src/control/db.py::MeshDB.close_case']
   _close_protected_case: ['src/control/db.py::MeshDB._close_protected_case', *close]
   block_interrupted_case: ['src/control/db.py::MeshDB.block_interrupted_case', 'src/orchestrator.py::TaskOrchestrator.interrupt_case']

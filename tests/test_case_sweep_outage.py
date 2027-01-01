@@ -207,7 +207,11 @@ def test_case_closed_during_an_interrupt_stays_closed(
 ) -> None:
     (case_id,) = _orphans(db, orch, 1, SessionStatus.PINNED_NODE_OFFLINE)
     db.create_flow_link(case_id, "task", "w1", "task", created_by="manager")
-    monkeypatch.setattr(orch, "cancel_task", lambda _t: db.close_case(case_id))
+
+    async def close_meanwhile(_task_id: str) -> bool:
+        return db.close_case(case_id)
+
+    monkeypatch.setattr(orch, "_cancel_task_off_loop", close_meanwhile)
     response = client.post(f"/api/cases/{case_id}/interrupt", headers=AUTH, json={})
     assert response.status_code == 404
     assert response.json()["detail"]["reason"] == "case_closed"
@@ -226,7 +230,11 @@ def test_stopped_sweep_names_the_workers_it_already_cancelled(
     (case_id,) = _orphans(db, orch, 1, manager_status)
     for task_id in ("w1", "w2"):
         db.create_flow_link(case_id, "task", task_id, "task", created_by="manager")
-    monkeypatch.setattr(orch, "cancel_task", lambda task_id: task_id == "w1")
+
+    async def cancel_w1(task_id: str) -> bool:
+        return task_id == "w1"
+
+    monkeypatch.setattr(orch, "_cancel_task_off_loop", cancel_w1)
     _fail_writes_to(db, case_id)
     detail = _sweep(client).json()["detail"]
     assert detail["stopped_at"] == case_id

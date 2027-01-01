@@ -57,6 +57,7 @@ FEATURE FLAGS (runtime-gated, all default OFF unless noted)
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -70,7 +71,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -123,7 +124,7 @@ from src.validation.engine import ValidationEngine
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from src.control.db import MeshDB
+    from src.control.db import CaseObligationInput, MeshDB
     from src.control.turn_queue import StagedFileRef
     from src.control.turn_scheduler import PreparedTurn
 
@@ -604,7 +605,23 @@ def _reclassify_salvaged_turn_success(result: TaskResult) -> TaskResult:
 async def _run_whole_step[T](step: Callable[[], T]) -> T:
     """Run one consistent group of blocking calls in a thread. A cancelled caller sees
     the cancellation only after the step has ended, so what it cleans up is settled."""
-    work: asyncio.Future[T] = asyncio.ensure_future(asyncio.to_thread(step))
+    return await _await_to_end(asyncio.ensure_future(asyncio.to_thread(step)))
+
+
+def _runs_to_end[**P, T](
+    operation: Callable[P, Coroutine[Any, Any, T]],
+) -> Callable[P, Coroutine[Any, Any, T]]:
+    """For an operation of several committed steps: a cancelled caller sees the
+    cancellation only after the last one, so none is left without the next."""
+
+    @functools.wraps(operation)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        return await _await_to_end(asyncio.ensure_future(operation(*args, **kwargs)))
+
+    return run
+
+
+async def _await_to_end[T](work: asyncio.Future[T]) -> T:
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
@@ -5119,6 +5136,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             logger.debug("event=headless_case_escalate_failed case=%s err=%s", case_id, e)
         return recorded
 
+    @_runs_to_end
     async def interrupt_case(
         self,
         case_id: str,
@@ -5145,89 +5163,94 @@ class TaskOrchestrator(ITaskOrchestrator):
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
-        row = db.get_flow_run(case_id)
-        if row is None:
-            return {"ok": False, "reason": "case_not_found"}
-        status = str(row.get("status") or "").strip().lower()
-        if status in ("closed", "cancelled"):
-            # A terminal Case cannot be interrupted — it is already done.
-            return {"ok": False, "reason": "case_closed", "status": status}
-        if reason == "manager_session_unavailable":
+
+        def refusal() -> dict[str, Any] | None:
+            row = db.get_flow_run(case_id)
+            if row is None:
+                return {"ok": False, "reason": "case_not_found"}
+            status = str(row.get("status") or "").strip().lower()
+            if status in ("closed", "cancelled"):
+                # A terminal Case cannot be interrupted — it is already done.
+                return {"ok": False, "reason": "case_closed", "status": status}
+            if reason != "manager_session_unavailable":
+                return None
             manager_session_id = db.case_manager_session_id(case_id)
-            if manager_session_id:
-                try:
-                    manager = self.session_store.get(manager_session_id, strict=True)
-                except BackingStoreError as e:
-                    logger.warning(
-                        "event=interrupt_case_session_unreadable case=%s err=%s", case_id, e
-                    )
-                    return {"ok": False, "reason": "db_unavailable"}
-                if manager is not None:
-                    raw_status = getattr(manager, "status", "")
-                    manager_status = (
-                        raw_status.value
-                        if isinstance(raw_status, SessionStatus)
-                        else str(raw_status)
-                    )
-                    terminal_manager_statuses = {
-                        SessionStatus.CLOSED.value,
-                        SessionStatus.CANCELLED.value,
-                        SessionStatus.PINNED_NODE_OFFLINE.value,
-                    }
-                    if manager_status not in terminal_manager_statuses:
-                        return {
-                            "ok": False,
-                            "reason": "manager_session_active",
-                            "status": status or "open",
-                            "manager_session_id": manager_session_id,
-                            "manager_status": manager_status,
-                        }
-
-        # Cancel the in-flight WORKER tasks joined to this Case. A dispatched worker
-        # task is linked entity_type='task', role='task', created_by='manager' (the
-        # Manager's own-turn attach is created_by='system'; the root task is
-        # role='root_task') — so filter on created_by to target only workers.
-        # Best-effort; an already-cancelled/absent task returns False ⇒ idempotent.
-        # Cancel the in-flight WORKER tasks joined to this Case. A dispatched worker
-        # task is linked entity_type='task', role='task', created_by='manager' (the
-        # Manager's own-turn attach is created_by='system'; the root task is
-        # role='root_task') — so filter on created_by to target only workers.
-        # Best-effort; an already-cancelled/absent task returns False ⇒ idempotent.
-        cancelled: list[str] = []
-        try:
-            for link in db.list_flow_links(
-                flow_run_id=case_id,
-                entity_type="task",
-                role="task",
-                created_by="manager",
-                limit=1000,
-            ):
-                tid = str(link.get("entity_id") or "").strip()
-                if tid and self.cancel_task(tid):
-                    cancelled.append(tid)
-        except Exception as e:
-            logger.warning("event=interrupt_case_cancel_failed case=%s err=%s", case_id, e)
-
-        # A killed Case must not keep a dangling proposal that would later block a
-        # close ("unresolved required approval"). Cancel any pending approvals now;
-        # idempotent (no-op when there are none).
-        try:
-            db.cancel_case_pending_approvals(case_id, resolved_by=actor)
-        except Exception as e:
-            logger.warning("event=interrupt_case_approval_cancel_failed case=%s err=%s", case_id, e)
-
-        # Mark blocked (resumable) — a follow-up turn can re-enter the Case — and record
-        # the kill. Any prior operator kill counts as ``already``: a second one, even
-        # with a different reason label, must not double-write / double-escalate.
-        try:
-            status, already = db.block_interrupted_case(
-                case_id, actor=actor, reason=reason, cancelled_tasks=cancelled
+            if not manager_session_id:
+                return None
+            try:
+                manager = self.session_store.get(manager_session_id, strict=True)
+            except BackingStoreError as e:
+                logger.warning("event=interrupt_case_session_unreadable case=%s err=%s", case_id, e)
+                return {"ok": False, "reason": "db_unavailable"}
+            if manager is None:
+                return None
+            raw_status = getattr(manager, "status", "")
+            manager_status = (
+                raw_status.value if isinstance(raw_status, SessionStatus) else str(raw_status)
             )
-        except (sqlite3.Error, BackingStoreError) as e:
-            logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
-            return {"ok": False, "reason": "db_unavailable", "cancelled_tasks": cancelled}
-        if status in ("closed", "cancelled"):
-            return {"ok": False, "reason": "case_closed", "status": status}
+            terminal_manager_statuses = {
+                SessionStatus.CLOSED.value,
+                SessionStatus.CANCELLED.value,
+                SessionStatus.PINNED_NODE_OFFLINE.value,
+            }
+            if manager_status in terminal_manager_statuses:
+                return None
+            return {
+                "ok": False,
+                "reason": "manager_session_active",
+                "status": status or "open",
+                "manager_session_id": manager_session_id,
+                "manager_status": manager_status,
+            }
+
+        # One at a time, so the recorded kill lists every task it cancelled.
+        async with self.__dict__.setdefault("_case_interrupt_lock", asyncio.Lock()):
+            refused = await asyncio.to_thread(refusal)
+            if refused is not None:
+                return refused
+
+            # Cancel the in-flight WORKER tasks joined to this Case. Best-effort; an
+            # already-cancelled/absent task returns False ⇒ idempotent.
+            cancelled: list[str] = []
+            try:
+                await self._cancel_case_workers(db, case_id, cancelled)
+            except Exception as e:
+                logger.warning("event=interrupt_case_cancel_failed case=%s err=%s", case_id, e)
+
+            # A killed Case must not keep a dangling proposal that would later block a
+            # close ("unresolved required approval"). Cancel any pending approvals now;
+            # idempotent (no-op when there are none).
+            try:
+                await asyncio.to_thread(
+                    db.cancel_case_pending_approvals, case_id, resolved_by=actor
+                )
+            except Exception as e:
+                logger.warning(
+                    "event=interrupt_case_approval_cancel_failed case=%s err=%s", case_id, e
+                )
+
+            # Mark blocked (resumable) — a follow-up turn can re-enter the Case — and
+            # record the kill. Any prior operator kill counts as ``already``: a second
+            # one, even with a different reason label, must not double-write / escalate.
+            try:
+                status, already = await asyncio.to_thread(
+                    db.block_interrupted_case,
+                    case_id,
+                    actor=actor,
+                    reason=reason,
+                    cancelled_tasks=cancelled,
+                )
+            except (sqlite3.Error, BackingStoreError) as e:
+                logger.warning("event=interrupt_case_block_failed case=%s err=%s", case_id, e)
+                return {"ok": False, "reason": "db_unavailable", "cancelled_tasks": cancelled}
+            if status in ("closed", "cancelled"):
+                return {"ok": False, "reason": "case_closed", "status": status}
+
+            # A worker dispatched while the steps above ran is cancelled too.
+            try:
+                await self._cancel_case_workers(db, case_id, cancelled)
+            except (sqlite3.Error, BackingStoreError) as e:
+                logger.warning("event=interrupt_case_cancel_failed case=%s err=%s", case_id, e)
 
         if not already:
             self._emit_event(
@@ -5245,6 +5268,24 @@ class TaskOrchestrator(ITaskOrchestrator):
                 logger.debug("event=interrupt_case_escalate_failed case=%s err=%s", case_id, e)
 
         return {"ok": True, "cancelled_tasks": cancelled, "already": already, "status": "blocked"}
+
+    async def _cancel_case_workers(self, db: Any, case_id: str, cancelled: list[str]) -> None:
+        """Cancel the Case's worker tasks that ``cancelled`` does not hold yet. A
+        dispatched worker task is linked entity_type='task', role='task',
+        created_by='manager' (the Manager's own-turn attach is created_by='system';
+        the root task is role='root_task')."""
+        links = await asyncio.to_thread(
+            db.list_flow_links,
+            flow_run_id=case_id,
+            entity_type="task",
+            role="task",
+            created_by="manager",
+            limit=1000,
+        )
+        for link in links:
+            tid = str(link.get("entity_id") or "").strip()
+            if tid and tid not in cancelled and await self._cancel_task_off_loop(tid):
+                cancelled.append(tid)
 
     async def set_case_state(
         self,
@@ -5265,34 +5306,33 @@ class TaskOrchestrator(ITaskOrchestrator):
         db = get_db()
         if db is None:
             return {"ok": False, "reason": "db_unavailable"}
-        row = db.get_flow_run(case_id)
-        if row is None:
-            return {"ok": False, "reason": "case_not_found"}
 
-        current = str(row.get("status") or "").strip().lower()
         target = (state or "").strip().lower()
         note = (reason or "operator_state_change").strip()[:256] or "operator_state_change"
 
+        if target in ("open", "active", ""):
+            # One transaction: a Case closed in the meantime is not reopened.
+            before, changed = await asyncio.to_thread(
+                db.unblock_case, case_id, actor=actor, reason=note
+            )
+            if before is None:
+                return {"ok": False, "reason": "case_not_found"}
+            if before in ("closed", "cancelled"):
+                return {"ok": False, "reason": "case_terminal", "status": before}
+            if changed:
+                self._emit_event(
+                    "case_state_changed",
+                    None,
+                    {"case_id": case_id, "from": before, "to": "open"},
+                )
+            return {"ok": True, "changed": changed, "status": "open"}
+
+        row = await asyncio.to_thread(db.get_flow_run, case_id)
+        if row is None:
+            return {"ok": False, "reason": "case_not_found"}
+        current = str(row.get("status") or "").strip().lower()
         if current in ("closed", "cancelled"):
             return {"ok": False, "reason": "case_terminal", "status": current}
-        if target in ("open", "active", ""):
-            if current == "":
-                return {"ok": True, "changed": False, "status": "open"}
-            db.update_flow_run(case_id, status=None)
-            db.append_flow_event(
-                case_id,
-                "flow.unblocked" if current == "blocked" else "flow.status_changed",
-                actor,
-                from_state=current or "open",
-                to_state="open",
-                payload={"reason": note},
-            )
-            self._emit_event(
-                "case_state_changed",
-                None,
-                {"case_id": case_id, "from": current or "open", "to": "open"},
-            )
-            return {"ok": True, "changed": True, "status": "open"}
         if target == "blocked":
             return await self.interrupt_case(case_id, actor=actor, reason=note[:64])
         return {"ok": False, "reason": "invalid_state", "status": current or "open"}
@@ -5347,7 +5387,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         expired_approvals = 0
         if not dry_run:
             try:
-                expired_approvals = db.expire_stale_approvals()
+                expired_approvals = await asyncio.to_thread(db.expire_stale_approvals)
             except Exception as e:
                 logger.warning("event=sweep_expire_approvals_failed err=%s", e)
 
@@ -5368,9 +5408,15 @@ class TaskOrchestrator(ITaskOrchestrator):
         # is an orphan candidate but is interrupted→blocked, never force-closed.
         inactive_statuses = terminal_statuses | {SessionStatus.PINNED_NODE_OFFLINE.value}
 
+        def read_manager(case_id: str) -> tuple[str | None, Session | None]:
+            sid = db.case_manager_session_id(case_id)
+            return sid, self.session_store.get(sid, strict=True) if sid else None
+
         try:
-            for row in db.list_open_cases(
-                limit=scan_limit, include_protected=protected_operator is not None
+            for row in await asyncio.to_thread(
+                db.list_open_cases,
+                limit=scan_limit,
+                include_protected=protected_operator is not None,
             ):
                 case_id = str(row.get("flow_run_id") or "").strip()
                 if not case_id:
@@ -5380,13 +5426,12 @@ class TaskOrchestrator(ITaskOrchestrator):
                 cancelled_tasks = []
                 status = str(row.get("status") or "").strip().lower()
 
-                manager_session_id = db.case_manager_session_id(case_id)
+                manager_session_id, session = await asyncio.to_thread(read_manager, case_id)
                 orphan_reason: str | None = None
                 manager_status: str | None = None
                 if not manager_session_id:
                     orphan_reason = "missing_manager_link"
                 else:
-                    session = self.session_store.get(manager_session_id, strict=True)
                     if session is None:
                         orphan_reason = "manager_session_missing"
                     else:
@@ -5435,25 +5480,22 @@ class TaskOrchestrator(ITaskOrchestrator):
                     # Cancel any in-flight worker tasks first (best-effort), then force
                     # the criteria-gated close: no agent remains to satisfy the gates.
                     try:
-                        for link in db.list_flow_links(
-                            flow_run_id=case_id,
-                            entity_type="task",
-                            role="task",
-                            created_by="manager",
-                            limit=1000,
-                        ):
-                            tid = str(link.get("entity_id") or "").strip()
-                            if tid and self.cancel_task(tid):
-                                cancelled_tasks.append(tid)
+                        await self._cancel_case_workers(db, case_id, cancelled_tasks)
                     except Exception as e:
                         logger.warning(
                             "event=sweep_worker_cancel_failed case=%s err=%s", case_id, e
                         )
-                    result = self.close_case(
-                        case_id,
-                        outcome="cancelled",
-                        actor=actor,
-                        force=True,
+                    # The close re-checks, in its own transaction, that this
+                    # Manager is still the Case's and still gone.
+                    result = await _run_whole_step(
+                        functools.partial(
+                            self.close_case,
+                            case_id,
+                            outcome="cancelled",
+                            actor=actor,
+                            force=True,
+                            require_dead_manager=manager_session_id,
+                        )
                     )
                 else:
                     result = await self.interrupt_case(
@@ -7801,6 +7843,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         close_worker_sessions: bool = False,
         resolve_pending_approvals: bool = False,
         force: bool = False,
+        require_dead_manager: str | None = None,
     ) -> dict[str, Any]:
         """[A37] Orchestrator seam over ``db.close_case`` — authoritative closure.
 
@@ -7844,6 +7887,7 @@ class TaskOrchestrator(ITaskOrchestrator):
                 criteria_reconciliation=criteria_reconciliation,
                 resolve_pending_approvals=resolve_pending_approvals,
                 force=force,
+                require_dead_manager=require_dead_manager,
             )
         except CaseCloseBlocked as e:
             return {"ok": False, "closed": False, "reason": e.reason}
@@ -8237,6 +8281,7 @@ class TaskOrchestrator(ITaskOrchestrator):
     # itself (dispatch_worker → wait/arm → review → close_case).
     # ---------------------------------------------------------------------------
 
+    @_runs_to_end
     async def invoke_manager(
         self,
         objective: str,
@@ -8295,7 +8340,7 @@ class TaskOrchestrator(ITaskOrchestrator):
 
         protected_db = get_db() if protected_owner is not None else None
         protected_criteria: list[str] = [completion_criteria] if completion_criteria else []
-        protected_obligations: list[dict[str, Any]] = [
+        protected_obligations: list[CaseObligationInput | dict[str, Any]] = [
             {
                 "obligation_id": "owner-objective",
                 "requirement": objective,
@@ -8319,7 +8364,8 @@ class TaskOrchestrator(ITaskOrchestrator):
             ):
                 return {"ok": False, "reason": "protected_owner_identity_invalid"}
             try:
-                existing_invocation = protected_db.get_protected_case_invocation(
+                existing_invocation = await asyncio.to_thread(
+                    protected_db.get_protected_case_invocation,
                     protected_owner["invocation_id"],
                     objective=objective,
                     owner_input=objective,
@@ -8342,7 +8388,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             case_id = str(existing_invocation["case_id"])
             session_id = str(existing_invocation.get("manager_session_id") or "")
             session = (
-                self.session_service.store.get(session_id, strict=True) if session_id else None
+                await asyncio.to_thread(self.session_service.store.get, session_id, strict=True)
+                if session_id
+                else None
             )
             if session is None:
                 return {"ok": False, "reason": "protected_manager_session_unavailable"}
@@ -8366,19 +8414,19 @@ class TaskOrchestrator(ITaskOrchestrator):
                 try:
                     from src.control.session_node_resolver import resolve_unpinned_session_node
 
-                    resolved_node_id = (
-                        resolve_unpinned_session_node(
-                            backend=backend,
-                            repo_path=repo_path,
-                        )
-                        or node_id
+                    advertised = await asyncio.to_thread(
+                        resolve_unpinned_session_node,
+                        backend=backend,
+                        repo_path=repo_path,
                     )
+                    resolved_node_id = advertised or node_id
                 except (AttributeError, ImportError, TypeError, ValueError) as exc:
                     logger.warning(
                         "event=manager_node_autopin_failed repo_path=%s err=%s", repo_path, exc
                     )
 
-            result = self.session_service.create_session(
+            result = await asyncio.to_thread(
+                self.session_service.create_session,
                 backend=backend,
                 repo_path=repo_path,
                 model=model,
@@ -8397,28 +8445,42 @@ class TaskOrchestrator(ITaskOrchestrator):
         # session is closed, never left orphaned.
         try:
             if await session_enrollment(get_db(), session.session_id):
-                self._managed_admission_carrier(session, str(session.backend or backend))
+                await asyncio.to_thread(
+                    self._managed_admission_carrier, session, str(session.backend or backend)
+                )
         except TurnQueueError:
-            self._abandon_manager_boot(session.session_id, None)
+            await asyncio.to_thread(self._abandon_manager_boot, session.session_id, None)
             raise
 
         if existing_invocation is None:
             if protected_owner is not None:
+
+                def open_protected() -> str:
+                    opened = False
+                    try:
+                        new_case_id = protected_db.open_protected_case(
+                            objective,
+                            session.session_id,
+                            owner_input=objective,
+                            source_kind=protected_owner["source_kind"],
+                            source_ref=protected_owner["source_ref"],
+                            actor_identity=protected_owner["actor_identity"],
+                            invocation_id=protected_owner["invocation_id"],
+                            obligations=protected_obligations,
+                            completion_criteria=protected_criteria,
+                        )
+                        self._set_session_case_affiliation(
+                            session.session_id, new_case_id, role="manager"
+                        )
+                        opened = True
+                        return new_case_id
+                    finally:
+                        if not opened:
+                            self._abandon_manager_boot(session.session_id, None)
+
                 try:
-                    case_id = protected_db.open_protected_case(
-                        objective,
-                        session.session_id,
-                        owner_input=objective,
-                        source_kind=protected_owner["source_kind"],
-                        source_ref=protected_owner["source_ref"],
-                        actor_identity=protected_owner["actor_identity"],
-                        invocation_id=protected_owner["invocation_id"],
-                        obligations=protected_obligations,
-                        completion_criteria=protected_criteria,
-                    )
-                    self._set_session_case_affiliation(session.session_id, case_id, role="manager")
-                except Exception as exc:
-                    self._abandon_manager_boot(session.session_id, None)
+                    case_id = await asyncio.to_thread(open_protected)
+                except (sqlite3.Error, OSError, RuntimeError, ValueError, TurnQueueError) as exc:
                     logger.warning(
                         "event=protected_case_open_failed session_id=%s err=%s",
                         session.session_id,
@@ -8426,7 +8488,8 @@ class TaskOrchestrator(ITaskOrchestrator):
                     )
                     return {"ok": False, "reason": "protected_case_open_failed"}
             else:
-                case_id = self.open_case(
+                case_id = await asyncio.to_thread(
+                    self.open_case,
                     objective,
                     session.session_id,
                     role="manager",
@@ -8456,9 +8519,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             fork_meta = {"continues": continues.strip()}
         assignment = render_first_assignment(inv)
         if protected_owner is not None:
-            intake = protected_db.get_case_intake(case_id)
+            intake = await asyncio.to_thread(protected_db.get_case_intake, case_id)
             if intake is None:
-                self._abandon_manager_boot(session.session_id, case_id)
+                await asyncio.to_thread(self._abandon_manager_boot, session.session_id, case_id)
                 return {"ok": False, "reason": "protected_case_intake_unavailable"}
             protected_context: dict[str, Any] = {
                 "case_id": case_id,
@@ -8506,11 +8569,11 @@ class TaskOrchestrator(ITaskOrchestrator):
             # [A82 pre-cutover rework, F2] The first turn was refused: cancel
             # the Case and close the session (a retry starts clean). [Stage 8a]
             # A Level-3 admission block is the same refusal.
-            self._abandon_manager_boot(session.session_id, case_id)
+            await asyncio.to_thread(self._abandon_manager_boot, session.session_id, case_id)
             raise
         if protected_owner is not None:
             try:
-                protected_db.attach_case_source_task(case_id, str(task_id))
+                await asyncio.to_thread(protected_db.attach_case_source_task, case_id, str(task_id))
             except Exception:
                 # The durable first-turn idempotency key lets a retry converge on
                 # this task and complete the source-task CAS without creating a
@@ -10578,15 +10641,31 @@ created: {task.created}
         # read at all while no session is enrolled). This bool contract never
         # raises: a ledger failure cancels nothing and reports False (callers
         # such as interrupt_case iterate many ids).
+        managed = self._cancel_managed_outcome(task_id)
+        if managed is not None:
+            return managed
+        return self._cancel_local_task(task_id)
+
+    async def _cancel_task_off_loop(self, task_id: str) -> bool:
+        """``cancel_task`` for a caller on the loop: the ledger runs in a thread,
+        the in-memory task state stays here."""
+        managed = await asyncio.to_thread(self._cancel_managed_outcome, task_id)
+        if managed is not None:
+            return managed
+        return self._cancel_local_task(task_id)
+
+    def _cancel_managed_outcome(self, task_id: str) -> bool | None:
+        """The ledger half of ``cancel_task``; None ⇒ not a managed row."""
         from src.control.turn_queue import TurnQueueError
 
         try:
-            managed = self._cancel_managed_turn_if_managed(task_id)
+            return self._cancel_managed_turn_if_managed(task_id)
         except TurnQueueError as e:
             logger.warning("event=managed_turn_cancel_failed task_id=%s err=%s", task_id, e)
             return False
-        if managed is not None:
-            return managed
+
+    def _cancel_local_task(self, task_id: str) -> bool:
+        """The in-process half of ``cancel_task``: asyncio state, so loop only."""
         ev = self._task_cancel_events.get(task_id)
         if ev is None:
             # If task exists but no event yet (e.g., still queued elsewhere), create and set
