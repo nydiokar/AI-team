@@ -42,6 +42,7 @@ stores:
       - scripts/a104_seed_inbox.py::_apply_rows
       - scripts/test_worker_loopback.py::main
   approvals: {writers: [src/control/db.py, src/control/agent_capacity.py]}
+  request_keys: {writers: [src/control/db.py]}
   delegated_assignments: {writers: [src/control/db.py, src/control/delegated_assignment.py]}
   llm_events: {writers: &telemetry [src/control/telemetry_store.py]}
   llm_invocation_processes: {writers: *telemetry}
