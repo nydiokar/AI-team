@@ -29,6 +29,7 @@ Separation of concerns
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 import sqlite3
@@ -215,24 +216,27 @@ class ApprovalService:
         """
         if decision not in ("approved", "rejected"):
             return CommandResult(False, reason="invalid_decision")
-        try:
+
+        def decide() -> tuple[CommandResult | None, dict[str, Any]]:
+            """``(refusal, row as read)``: the read, the guarded transition and the
+            re-read of a lost race. Blocking."""
             existing = self._db.get_approval(approval_id)
             if existing is None:
-                return CommandResult(False, reason="not_found")
-            if existing.get("status") == "pending" and not self._db.resolve_approval(
-                approval_id, decision, resolved_by
-            ):
+                return CommandResult(False, reason="not_found"), {}
+            if existing.get("status") == "pending":
+                if self._db.resolve_approval(approval_id, decision, resolved_by):
+                    return None, existing
                 # Lost a race with a concurrent resolve.
                 existing = self._db.get_approval(approval_id) or existing
-                return CommandResult(
-                    False, reason="already_resolved", detail=str(existing.get("status") or "")
-                )
+            stored = str(existing.get("status") or "")
+            return CommandResult(False, reason="already_resolved", detail=stored), {}
+
+        try:
+            refused, existing = await asyncio.to_thread(decide)
         except (BackingStoreError, sqlite3.Error) as e:
             return _not_stored(e)
-        if existing.get("status") != "pending":
-            return CommandResult(
-                False, reason="already_resolved", detail=str(existing.get("status") or "")
-            )
+        if refused is not None:
+            return refused
 
         # Emit approval.granted (granted=False for a rejection) via the workflow
         # service — same event name M4 declared, decision carried as `granted`.
@@ -258,7 +262,8 @@ class ApprovalService:
         # guard-unknown-ok: names the Case for the history line only
         except Exception:
             resolved_case_id = None
-        self._record_approval_flow(
+        await asyncio.to_thread(
+            self._record_approval_flow,
             approval_id=approval_id,
             task_id=existing.get("task_id"),
             case_id=resolved_case_id,

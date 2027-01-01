@@ -182,7 +182,8 @@ class NodeInspector:
         params = params or {}
         repo_path = getattr(session, "repo_path", "") or ""
 
-        node_id = self.is_remote(session)  # may raise InspectError for offline node
+        # Reads the node row; may raise InspectError for an offline node.
+        node_id = await asyncio.to_thread(self.is_remote, session)
         if node_id is None:
             # Local path — byte-identical to the worker path via the shared module.
             from src.services.inspect_ops import run_inspect_op
@@ -210,8 +211,15 @@ class NodeInspector:
         # so remote inspection never depends on a prior shadow-write having run.
         try:
             session_id = getattr(session, "session_id", "")
-            if session_id and db.get_session(session_id) is None:
-                db.write_session(session_id, lambda row: None if row else session_columns(session))
+            if session_id:
+
+                def mirror() -> None:
+                    if db.get_session(session_id) is None:
+                        db.write_session(
+                            session_id, lambda row: None if row else session_columns(session)
+                        )
+
+                await asyncio.to_thread(mirror)
         except Exception:
             pass
 
@@ -273,8 +281,13 @@ class NodeInspector:
             if time.time() >= deadline:
                 # Mark the task failed so the reaper doesn't loop on it forever.
                 try:
-                    db.fail_task(
-                        task_id, f"inspect timed out waiting for node '{node_id}'", status="failed"
+                    # Only a still-open row: a result that just arrived stays.
+                    await asyncio.to_thread(
+                        db.fail_task,
+                        task_id,
+                        f"inspect timed out waiting for node '{node_id}'",
+                        status="failed",
+                        only_if_open=True,
                     )
                 except Exception:
                     pass

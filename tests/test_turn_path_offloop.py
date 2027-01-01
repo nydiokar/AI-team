@@ -63,10 +63,12 @@ async def _scheduler_pass(db, o) -> None:
     )
 
 
-def _gap_with_lock_after_commit(db, monkeypatch, coroutine_factory) -> float:
-    """Take the write lock right after the admission's last transaction, so the
-    work that follows the commit meets it. Returns the longest loop stall."""
-    real = db.finalize_turn_lineage
+def _gap_with_lock_after_commit(
+    db, monkeypatch, coroutine_factory, method: str = "finalize_turn_lineage"
+) -> float:
+    """Take the write lock right after ``method`` commits, so the work that
+    follows meets it. Returns the longest loop stall."""
+    real = getattr(db, method)
     holder = sqlite3.connect(db._path, isolation_level=None, check_same_thread=False)
     timers: list[threading.Timer] = []
 
@@ -77,7 +79,7 @@ def _gap_with_lock_after_commit(db, monkeypatch, coroutine_factory) -> float:
         timers[-1].start()
         return result
 
-    monkeypatch.setattr(db, "finalize_turn_lineage", finalize_then_lock)
+    monkeypatch.setattr(db, method, finalize_then_lock)
 
     async def run() -> float:
         gaps: list[float] = [0.0]
