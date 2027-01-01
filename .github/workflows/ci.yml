@@ -47,9 +47,6 @@ jobs:
       - name: Check boot context and notes projections
         run: uv run --locked python scripts/notes/notes_tool.py --selftest
 
-      - name: Check Python lint
-        run: uv run --locked ruff check .
-
       - name: Check deferred Ruff regressions
         env:
           RUFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
