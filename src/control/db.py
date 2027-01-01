@@ -112,6 +112,8 @@ class CaseReasonEvidence(BaseModel):
     status: str | None
     quota_paused: bool
     retry_paused: bool
+    resume_decision_pending: bool = False
+    manager_session_id: str | None = None
 
 
 class CaseEvidenceReference(BaseModel):
@@ -1122,10 +1124,10 @@ _STAGED_FILES_SQL = """
     ) END
 """
 
-# A queued human instruction remains visible on its original Manager session
-# when a Case is rebound (quota fresh-manager / crash respawn). It must never
-# execute as stale Case work on the former Manager. Worker sessions have no
-# manager-role link and are unaffected.
+# A queued human instruction never executes as stale Case work on a former Manager
+# when a Case is rebound (quota fresh-manager / crash respawn). It follows the seat
+# (``_owner_turns_follow_case_rebind``); this gate holds it where it is when nobody
+# could run it there. Worker sessions have no manager-role link and are unaffected.
 _MANAGED_CASE_BINDING_GATE_SQL = """
     NOT EXISTS (
         SELECT 1 FROM flow_links old
@@ -4146,6 +4148,8 @@ class MeshDB:
                         "COALESCE(length(CAST(prompt AS BLOB)), 0) WHERE id = ?",
                         (task_id,),
                     )
+                    # The owner may still write in the window of a replaced Manager.
+                    _owner_turns_follow_case_rebind(conn, flow_run_id, _now())
                 return changed
         except TurnQueueError:
             raise
@@ -8443,6 +8447,7 @@ class MeshDB:
                 # [A104 D4] The replaced seat holder's pending messages of
                 # this Case follow the rebind record to the new holder.
                 _agent_inbox.follow_case_rebind(conn, flow_run_id, _now())
+                _owner_turns_follow_case_rebind(conn, flow_run_id, _now())
             if cur.rowcount:
                 return int(cur.lastrowid)
             # Already existed (unique conflict ignored) — return the existing id.
@@ -12290,9 +12295,17 @@ class MeshDB:
                 self.withdraw_turn(turn_id, actor="scheduler:obsolete:manager_rebound")
             except TurnQueueError:
                 pass  # raced (activated / withdrawn): settlement owns it
-        if not stranded and not _agent_inbox.has_rebound_pending(conn, case_id):
+        owner_turns = conn.execute(
+            _OWNER_TURNS_ON_REPLACED_SEAT_SQL, (case_id, _case_latest_manager(conn, case_id) or "")
+        ).fetchone()
+        if (
+            not stranded
+            and owner_turns is None
+            and not _agent_inbox.has_rebound_pending(conn, case_id)
+        ):
             return 0  # the steady state: no write lock taken
         with self._write() as conn:
+            _owner_turns_follow_case_rebind(conn, case_id, _now())
             return _agent_inbox.follow_case_rebind(conn, case_id, _now())
 
     def inbox_kill_case(self, case_id: str, reason: str) -> int:
@@ -12852,6 +12865,8 @@ class MeshDB:
             # [A104 D4] Lineage is recorded (continued_from above) and the dead
             # Manager's pending messages of this Case follow the rebind.
             _agent_inbox.follow_case_rebind(conn, case_id, now)
+            _owner_turns_follow_case_rebind(conn, case_id, now)
+            quota_paused = self.case_quota_pause(case_id) is not None
             seen = conn.execute(
                 "SELECT id FROM flow_events WHERE flow_run_id = ? AND event_type = "
                 "'case.manager_respawned' AND entity_type = 'session' AND entity_id = ? LIMIT 1",
@@ -12871,7 +12886,7 @@ class MeshDB:
                         sid,
                         json.dumps(
                             {
-                                "reason": "manager_session_dead",
+                                "reason": "quota_pause" if quota_paused else "manager_session_dead",
                                 "dead_session_id": dead_session_id,
                                 "generation": int(generation),
                                 "node_id": node_id,
@@ -13049,10 +13064,17 @@ class MeshDB:
                         WHERE e.flow_run_id=f.flow_run_id AND e.event_type IN
                             ('flow.transient_paused', 'flow.transient_resumed',
                              'flow.transient_pause_exhausted', 'case.manager_respawned')
-                        ORDER BY e.id DESC LIMIT 1) AS retry_event
+                        ORDER BY e.id DESC LIMIT 1) AS retry_event,
+                       EXISTS (SELECT 1 FROM flow_links al JOIN approvals a ON a.id=al.entity_id
+                        WHERE al.flow_run_id=f.flow_run_id AND al.entity_type='approval'
+                          AND a.status='pending' AND a.action='case_resume'
+                          AND (a.expires_at IS NULL OR a.expires_at > ?)) AS resume_decision,
+                       (SELECT l.entity_id FROM flow_links l
+                        WHERE l.flow_run_id=f.flow_run_id AND l.entity_type='session'
+                          AND l.role='manager' ORDER BY l.id DESC LIMIT 1) AS manager
                 FROM flow_runs f WHERE f.flow_run_id IN ({marks})
                 """,
-                    chunk,
+                    [_now(), *chunk],
                 )
                 .fetchall()
             )
@@ -13061,6 +13083,8 @@ class MeshDB:
                     status=row["status"],
                     quota_paused=row["quota_event"] == "flow.quota_paused",
                     retry_paused=row["retry_event"] == "flow.transient_paused",
+                    resume_decision_pending=bool(row["resume_decision"]),
+                    manager_session_id=row["manager"],
                 )
         return out
 
@@ -17893,6 +17917,64 @@ def _require_mesh_peer(
         or target["status"] in ("closed", "cancelled")
     ):
         raise ScopeForbiddenError("recipient is not an eligible mesh peer")
+
+
+# Waiting owner messages of Case ``?`` on a session that no longer holds its Manager seat.
+_OWNER_TURNS_ON_REPLACED_SEAT_SQL = """
+    SELECT t.id, t.session_id, t.revision FROM flow_links l
+    JOIN mesh_tasks t INDEXED BY idx_mesh_turns_session_open ON t.session_id = l.entity_id
+    WHERE l.flow_run_id = ? AND l.entity_type = 'session' AND l.role = 'manager'
+      AND l.entity_id != ? AND t.flow_run_id = l.flow_run_id AND t.queue_protocol = 1
+      AND t.status IN ('queued', 'pending', 'claimed', 'running', 'recovery_required')
+      AND t.status = 'queued' AND t.turn_source = 'human' AND t.turn_kind = 'instruction'
+      AND COALESCE(t.lineage_state, '') != 'pending'
+    ORDER BY l.id, t.queue_sequence
+"""
+
+
+def _owner_turns_follow_case_rebind(
+    conn: sqlite3.Connection, case_id: str | None, now: str
+) -> list[str]:
+    """Move the owner's waiting messages of ``case_id`` from replaced Manager seats to the
+    session that holds the seat, behind what already waits there. Returns the turn ids.
+
+    The row itself moves, so its id and idempotency key still name one turn: it runs
+    once, and a repeated request finds it. Only a ``queued`` row moves; its execution
+    payload is built at activation, from the session it is then on. Nothing moves to a
+    session that cannot run it. Runs in the caller's write transaction."""
+    holder = _case_latest_manager(conn, case_id)
+    if holder is None:
+        return []
+    rows = conn.execute(_OWNER_TURNS_ON_REPLACED_SEAT_SQL, (case_id, holder)).fetchall()
+    if not rows:
+        return []
+    seat = conn.execute(
+        "SELECT s.backend, s.machine_id FROM sessions s JOIN flow_runs f ON f.flow_run_id = ? "
+        "WHERE s.session_id = ? AND s.turn_queue_enrolled = 1 "
+        "AND s.status NOT IN ('closed', 'cancelled') "
+        "AND COALESCE(f.status, '') NOT IN ('closed', 'cancelled')",
+        (case_id, holder),
+    ).fetchone()
+    if seat is None:
+        return []
+    last = conn.execute(
+        "SELECT MAX(queue_sequence) FROM mesh_tasks WHERE queue_protocol = 1 AND session_id = ?",
+        (holder,),
+    ).fetchone()[0]
+    for sequence, row in enumerate(rows, start=int(last or 0) + 1):
+        revision = int(row["revision"] or 1) + 1
+        conn.execute(
+            "UPDATE mesh_tasks SET session_id = ?, backend = ?, queue_sequence = ?, revision = ?, "
+            "blocked_reason = NULL, blocked_until = NULL, blocked_attempts = 0, updated_at = ? "
+            "WHERE id = ? AND queue_protocol = 1 AND status = 'queued'",
+            (holder, seat["backend"], sequence, revision, now, row["id"]),
+        )
+        conn.execute(
+            "INSERT INTO mesh_turn_revisions (task_id, revision, actor, change_kind, created_at) "
+            "VALUES (?, ?, ?, 'readdress', ?)",
+            (row["id"], revision, f"case_rebind:{row['session_id']}", now),
+        )
+    return [str(row["id"]) for row in rows]
 
 
 def _case_latest_manager(conn: sqlite3.Connection, case_id: str | None) -> str | None:

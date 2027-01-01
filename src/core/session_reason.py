@@ -27,7 +27,7 @@ Hard invariants (do not weaken):
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from src.core.interfaces import Session, SessionStatus
@@ -69,6 +69,7 @@ _REASON_KINDS = frozenset(
         "waiting_workers",
         "waiting_job",
         "open_case_idle",
+        "manager_replaced",
         "work_in_flight",
         "idle",
         "node_offline",
@@ -113,6 +114,10 @@ class _ReasonBatch:
     # session list AND the durable timeline panel from one batched read.
     live_task_sessions: frozenset = frozenset()
     unavailable_sessions: frozenset[str] = frozenset()
+    # paused Cases whose resume waits for the operator's decision.
+    case_resume_decision: frozenset[str] = frozenset()
+    # open case_id -> the session that holds its Manager seat.
+    case_managers: dict[str, str] = field(default_factory=dict)
 
 
 def build_reason_batch(
@@ -166,6 +171,8 @@ def build_reason_batch(
     open_cases: set[str] = set()
     case_quota_paused: set[str] = set()
     case_retry_paused: set[str] = set()
+    case_resume_decision: set[str] = set()
+    case_managers: dict[str, str] = {}
     case_waiting_workers: dict[str, bool] = {}  # kept for the batch shape; unused
     if case_ids:
         try:
@@ -183,6 +190,10 @@ def build_reason_batch(
                 case_quota_paused.add(cid)
             if case.retry_paused:
                 case_retry_paused.add(cid)
+            if case.resume_decision_pending:
+                case_resume_decision.add(cid)
+            if case.manager_session_id:
+                case_managers[cid] = case.manager_session_id
 
     return _ReasonBatch(
         running_job_sessions=frozenset(running_job_sessions),
@@ -193,6 +204,8 @@ def build_reason_batch(
         waiting_sessions=frozenset(waiting_sessions),
         live_task_sessions=frozenset(live_task_sessions),
         unavailable_sessions=frozenset(unavailable_sessions),
+        case_resume_decision=frozenset(case_resume_decision),
+        case_managers=case_managers,
     )
 
 
@@ -227,9 +240,18 @@ def derive_session_reason(
     case_id = str(getattr(session, "current_case_id", "") or "")
 
     # Priority order (spec §4), first match wins:
-    # 1. paused_quota
+    # 0. manager_replaced: the Case's state below is the new Manager's, not this
+    #    session's. detail = the session that holds the seat now.
+    holder = batch.case_managers.get(case_id)
+    if getattr(session, "case_role", None) == "manager" and holder not in (
+        None,
+        session.session_id,
+    ):
+        return SessionReason(kind="manager_replaced", confidence="high", detail=holder)
+    # 1. paused_quota; detail = "decision_needed" once it waits for the operator.
     if case_id and case_id in batch.case_quota_paused:
-        return SessionReason(kind="paused_quota", confidence="high")
+        decision = "decision_needed" if case_id in batch.case_resume_decision else None
+        return SessionReason(kind="paused_quota", confidence="high", detail=decision)
     # 2. paused_retry
     if case_id and case_id in batch.case_retry_paused:
         return SessionReason(kind="paused_retry", confidence="high")

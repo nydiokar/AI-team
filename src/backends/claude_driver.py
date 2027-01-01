@@ -293,8 +293,8 @@ def _build_salvaged_reply(error_class: str, salvaged: str, error_text: str = "")
         when = f" — resets {reset}" if reset else ""
         banner = (
             f"⏳ Claude usage limit reached{when}. This is NOT a task failure — the "
-            f"agent's full response so far is below, and the turn resumes automatically "
-            f"once the limit resets."
+            f"agent's full response so far is below. After the reset, a Case asks you to "
+            f"approve its resume; any other session continues when you send a message."
         )
     elif error_class == "upstream_error":
         banner = (

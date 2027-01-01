@@ -102,8 +102,11 @@ that matches.
   already allows it.)*
 
 ### AWAITING_INPUT / IDLE  → shows "waiting"/"idle", refined by reason (priority order)
+0. `manager_replaced` — `case_role=='manager'` and another session holds the open Case's seat.
+   Detail: that session's ID. **confidence high.**
 1. `paused_quota` — `case_quota_pause(case_id)` is non-`None`. **confidence high.** (Today this
    is invisible — looks like plain idle. High-value.)
+   Detail `decision_needed` once a `case_resume` approval waits for the operator.
 2. `paused_retry` — `transient_pause(case_id)` is non-`None`. **confidence high.**
 3. `waiting_workers` — `case_role=='manager'` AND its Case has an **unresolved** wait-group
    (last `worker.wait_pending` for a group not followed by `worker.wait_resolved`). **high.**

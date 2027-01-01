@@ -420,6 +420,7 @@ _REASON_SUMMARY: dict[str, str] = {
     "waiting_workers": "Waiting on workers",
     "waiting_job": "Waiting on a script",
     "open_case_idle": "Open case — nothing pending",
+    "manager_replaced": "Case continues in a new Manager session",
     "work_in_flight": "Work in flight",
     "idle": "Idle",
     "node_offline": "Held — node offline",

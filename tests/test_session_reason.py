@@ -403,6 +403,7 @@ def test_vocabulary_matches_spec():
         "waiting_workers",
         "waiting_job",
         "open_case_idle",
+        "manager_replaced",
         "work_in_flight",
         "idle",
         "node_offline",

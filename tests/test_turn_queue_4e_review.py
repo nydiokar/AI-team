@@ -280,30 +280,32 @@ def test_failed_continuation_wake_records_pause_with_operator_exit_flag_off(tmp_
     assert [r["id"] for r in db.select_eligible_turn_heads()] == ["human-b"]
 
 
-def test_queued_old_manager_work_stays_held_after_case_rebind(tmp_path):
+def test_queued_owner_message_follows_case_rebind_and_never_runs_on_old_manager(tmp_path):
     db = MeshDB(str(tmp_path / "mesh.db"))
     _session(db, "old-manager")
     _session(db, "new-manager")
     case_id = db.open_case("objective", "old-manager", role="manager")
     db.enqueue_turn("human-b", "old-manager", body="B", turn_source="human", flow_run_id=case_id)
-    assert [r["id"] for r in db.select_eligible_turn_heads()] == ["human-b"]
-    db.create_flow_link(case_id, "session", "new-manager", "manager")
-    db.append_flow_event(
-        case_id, "case.manager_respawned", "system", entity_type="session", entity_id="new-manager"
-    )
-    assert db.select_eligible_turn_heads() == []
-    assert (
-        db.activate_prepared_turn(
+    assert [r["session_id"] for r in db.select_eligible_turn_heads()] == ["old-manager"]
+
+    def activate(revision: int, session_id: str) -> str:
+        return db.activate_prepared_turn(
             "human-b",
-            expected_revision=1,
-            expected_config_revision=int(db.get_session("old-manager")["config_revision"]),
+            expected_revision=revision,
+            expected_config_revision=int(db.get_session(session_id)["config_revision"]),
             action="resume_session",
             payload={"prompt": "B"},
             machine_id="worker-a",
         )
-        == "ineligible"
-    )
+
+    db.create_flow_link(case_id, "session", "new-manager", "manager")
+    (head,) = db.select_eligible_turn_heads()
+    assert (head["id"], head["session_id"]) == ("human-b", "new-manager")
+    # An activation prepared for the former Manager before the rebind is refused.
+    assert activate(1, "old-manager") != "activated"
     assert db.get_task("human-b")["status"] == "queued"
+    assert activate(2, "new-manager") == "activated"
+    assert db.get_task("human-b")["session_id"] == "new-manager"
 
 
 @pytest.mark.parametrize("rebind_after_claim", [False, True])

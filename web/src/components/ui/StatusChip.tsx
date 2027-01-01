@@ -66,7 +66,9 @@ function healthMap(h: TargetHealth): { role: Role; label: string } {
 export function reasonSublabel(reason: SessionReason | null | undefined): string | null {
   if (!reason) return null;
   switch (reason.kind) {
-    case "paused_quota": return "paused: quota";
+    case "paused_quota":
+      return reason.detail === "decision_needed" ? "paused: quota · needs your decision" : "paused: quota";
+    case "manager_replaced": return "replaced · Case moved to a new Manager";
     case "paused_retry": return "paused: retry";
     case "waiting_workers": return "on workers";
     case "waiting_job": return "on a script";

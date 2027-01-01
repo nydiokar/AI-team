@@ -6,9 +6,12 @@ import hmac
 import json
 import sqlite3
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from src.core.failure_markers import reset_at_from_limit_text
 
 from .turn_queue import OwnershipConflictError, ScopeForbiddenError
 
@@ -21,6 +24,8 @@ REPORT = "assignment_report"
 CONTINUE = "assignment_continue"
 FINAL = ("completed", "failed", "decision_needed")
 PROTECTED_CONTEXT_MAX_BYTES = 256 * 1024
+# A usage limit that names no reset time: longer than the five-hour window.
+USAGE_LIMIT_BLIND_WAIT = timedelta(hours=5, minutes=30)
 
 
 class ProtectedCaseObligation(BaseModel):
@@ -158,11 +163,21 @@ def active_owner(
     return row
 
 
+def _recovery_not_before(error_class: str | None, error: str | None) -> str | None:
+    """When the one automatic recovery turn can succeed. A spent usage window refuses
+    every turn until it reopens, so an immediate recovery would only be used up."""
+    if error_class != "usage_limit":
+        return None
+    return reset_at_from_limit_text(error or "") or (
+        (datetime.now(UTC) + USAGE_LIMIT_BLIND_WAIT).isoformat()
+    )
+
+
 def settle_turn(conn: sqlite3.Connection, turn_id: str, status: str, now: str) -> bool:
     from . import agent_inbox
 
     row = conn.execute(
-        "SELECT a.* FROM mesh_tasks t "
+        "SELECT a.*, t.error_class, t.error FROM mesh_tasks t "
         "JOIN delegated_assignments a USING(assignment_id) WHERE t.id=?",
         (turn_id,),
     ).fetchone()
@@ -190,7 +205,16 @@ def settle_turn(conn: sqlite3.Connection, turn_id: str, status: str, now: str) -
             "UPDATE delegated_assignments SET recovery_used=1 WHERE assignment_id=?",
             (row["assignment_id"],),
         )
-        agent_inbox.enqueue_assignment(conn, row, CONTINUE, turn_id, reason, now, worker=True)
+        agent_inbox.enqueue_assignment(
+            conn,
+            row,
+            CONTINUE,
+            turn_id,
+            reason,
+            now,
+            worker=True,
+            not_before=_recovery_not_before(row["error_class"], row["error"]),
+        )
     return True
 
 

@@ -75,7 +75,6 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
@@ -106,6 +105,7 @@ from src.core.failure_markers import (
     mark_reply_mirror,
     stdout_is_reply_mirror,
 )
+from src.core.failure_markers import reset_at_from_limit_text as _reset_at_from_limit_text
 from src.core.interfaces import Session
 from src.core.session_task_queue import SessionTaskQueue
 from src.services import (
@@ -411,21 +411,6 @@ CASE_RESUME_MODES: tuple[str, ...] = ("in_place", "fresh_manager")
 RESUME_IN_PLACE_MAX_CACHE_TOKENS: int = 100_000
 
 
-#: [quota-resume] The wall-clock reset instant the provider states IN WORDS on its
-#: own refusal: "You've hit your session limit · resets 8:20pm (Europe/Kiev)".
-#: Requires an explicit IANA zone in parentheses ON PURPOSE — a bare "resets
-#: 4:30pm" is printed in the timezone of whatever machine ran the CLI (often a
-#: remote node, not this gateway), so interpreting it here would silently invent a
-#: boundary hours off. Unqualified wording stays unparsed, exactly as before.
-_LIMIT_RESET_CLOCK_RE = re.compile(
-    r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*\(([A-Za-z]+/[A-Za-z_\-+]+)\)",
-    re.IGNORECASE,
-)
-
-#: A five-hour window can never reopen more than ~5h out, and no quota refusal
-#: names a boundary a day away. Anything beyond this is a misparse, not a reset.
-_LIMIT_RESET_MAX_AHEAD = timedelta(hours=25)
-
 #: [quota-resume] How long a pause with NO recorded reset instant may wait for a
 #: telemetry reading younger than itself before it gives up and asks anyway.
 #: Longer than the five-hour window, short of the weekly one: past this, quota is
@@ -449,51 +434,6 @@ class _RespawnRetry(BaseModel):
     failures: int = 0
     not_before: float = 0.0
     escalated: bool = False
-
-
-def _reset_at_from_limit_text(text: str, *, now: datetime | None = None) -> str | None:
-    """[quota-resume] The provider's own reset instant, recovered from the WORDS of
-    its refusal, as a UTC ISO string — or ``None``.
-
-    This exists because the structured ``rate_limit_event.resetsAt`` is NOT
-    present on every path (notably a turn executed on a remote mesh node), while
-    the human-readable phrase is. Live on 2026-08-19 the harness held
-    "resets 8:20pm (Europe/Kiev)" — i.e. 17:20Z, the correct answer to the second
-    — and used it only to render a label, so the Case recorded ``reset_at: null``
-    and proposed a resume an hour before quota actually returned.
-
-    The named zone is authoritative; the DATE is not stated, so the next
-    occurrence of that wall-clock time is taken (a small grace window means a
-    boundary that just passed reads as "now", not "tomorrow").
-    """
-    if not isinstance(text, str) or not text.strip():
-        return None
-    match = _LIMIT_RESET_CLOCK_RE.search(text)
-    if match is None:
-        return None
-    hour_s, minute_s, meridiem, zone_name = match.groups()
-    try:
-        zone = ZoneInfo(zone_name)
-    except Exception:
-        return None
-    try:
-        hour = int(hour_s)
-        minute = int(minute_s or 0)
-    except (TypeError, ValueError):
-        return None
-    if not (1 <= hour <= 12) or not (0 <= minute <= 59):
-        return None
-    if meridiem.lower() == "p":
-        hour = hour if hour == 12 else hour + 12
-    elif hour == 12:
-        hour = 0
-    current = (now or datetime.now(UTC)).astimezone(zone)
-    candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate < current - timedelta(minutes=5):
-        candidate += timedelta(days=1)
-    if candidate - current > _LIMIT_RESET_MAX_AHEAD:
-        return None
-    return candidate.astimezone(UTC).isoformat()
 
 
 def _parse_iso_utc(value: Any) -> datetime | None:
@@ -5106,7 +5046,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             )
         return (
             "[respawn] You are resuming an EXISTING Case whose prior Manager session "
-            f"crashed/was lost. Case: {case_id}. Objective (unchanged, do NOT re-open "
+            f"ended or was replaced. Case: {case_id}. Objective (unchanged, do NOT re-open "
             f"or re-scope it): {objective}\n"
             "FIRST call get_case(case_id) / read your Case brief to reconstruct the full "
             "working state (dispatched workers, latest verdicts, what your inbox holds — "
@@ -5118,7 +5058,7 @@ class TaskOrchestrator(ITaskOrchestrator):
             "before rigor gate), then dispatch the next task / wait on remaining workers / "
             "close the Case if its completion_criteria are met. Do NOT open_case a new "
             "objective — this is a continuation of the SAME bounded Case. This turn was "
-            "delivered autonomously by the harness after a crash-respawn."
+            "delivered autonomously by the harness when it replaced that session."
         )
 
     async def _escalate_case_continuation_cap(

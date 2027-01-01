@@ -458,12 +458,22 @@ per assignment. `assignment_disposition` records a yield against that job, an
 analysis checkpoint for another turn, or a completed, failed or decision-needed
 report. Failed and decision-needed reports carry a next action. Case brief
 shows the current checkpoint and unresolved state. A missing disposition or
-failed worker turn gets one automatic same-worker recovery opportunity.
+failed worker turn gets one automatic same-worker recovery opportunity. After a
+usage limit that opportunity waits for the reset time in the provider's refusal, or
+5 h 30 min when it names none, because a spent window refuses every turn. The Manager
+is told at once and can lift the wait.
 `resume_assignment` lets the current Manager resume unresolved work on that
 same worker after checking the reason. It does not release an operator stop.
 Case cancellation fences further assignment work and inbox delivery. A
 detached process can still exit independently, and its job record keeps the
 process outcome.
+
+When the Manager seat moves to another session, the owner's messages of the Case that
+still wait on the former seat move with it, in order, behind the boot turn. So does a
+message sent to the former session later. The turn row itself moves, so its ID and
+operation ID still name one turn that runs once. `mesh_turn_revisions` records each
+move as `readdress`. Messages stay where they are while the new holder is closed or the
+Case is closed. Automation addressed to the former Manager is withdrawn, as before.
 
 Gateway and task-server must share the controller DB, with mesh admission and
 the inbox dispatcher enabled. Migration 51 is additive. Deploy both controller
