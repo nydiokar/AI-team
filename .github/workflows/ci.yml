@@ -70,6 +70,11 @@ jobs:
       - name: Check that the committed API schema matches the application
         run: uv run --locked python scripts/quality/check_openapi.py
 
+      - name: Check that routes authenticate and enforce their response model
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: uv run --locked python scripts/quality/check_route_contracts.py --base "$BASE"
+
       - name: Check that guards do not answer when they cannot tell
         run: uv run --locked python scripts/quality/check_guard_unknown.py
 
