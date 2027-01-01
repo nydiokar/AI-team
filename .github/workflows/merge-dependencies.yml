@@ -1,7 +1,7 @@
 name: Merge dependency updates
 
 # Merges Dependabot's grouped patch and minor updates once CI has passed on the
-# exact commit. Major updates stay open for review. Runs no code from the PR.
+# exact commit, and only if the workflow gate passed on it too. Major updates stay open for review. Runs no code from the PR.
 on:
   workflow_run:
     workflows: [CI]
@@ -21,6 +21,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      checks: read
     steps:
       - name: Merge the tested commit
         env:
@@ -33,6 +34,12 @@ jobs:
             --json number --jq '.[0].number // empty')
           if [ -z "$number" ]; then
             echo "No open Dependabot PR for $BRANCH"
+            exit 0
+          fi
+          passed=$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?check_name=workflow-gate&app_id=15368" \
+            --jq '.check_runs | length > 0 and all(.conclusion == "success")')
+          if [ "$passed" != "true" ]; then
+            echo "workflow-gate has not passed on $SHA; leaving PR $number open"
             exit 0
           fi
           gh pr merge "$number" --merge --match-head-commit "$SHA"
