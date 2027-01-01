@@ -1,0 +1,39 @@
+name: Workflow gate
+
+# Judges a pull request's workflow changes with the definition and the script main already
+# has. pull_request_target takes both from the base, so a pull request cannot edit its judge.
+# NEVER run, import, install or cache anything from the pull request here.
+on:
+  pull_request_target:
+    branches: [ main ]
+    types: [ opened, synchronize, reopened, edited ]
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the base branch only
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.14.0
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Read the head commit as data and judge it
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+          uv run --no-cache --no-config --no-project --with pyyaml==6.0.5 python \
+            scripts/quality/check_workflow_changes.py --base HEAD --head "$HEAD_SHA"

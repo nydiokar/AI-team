@@ -38,6 +38,72 @@ exercises the native agents against local fixtures. Use both PR checks for
 complete verification. Keep local pytest invocations targeted under the
 project test-cost guard.
 
+## Workflow changes
+
+A pull request may change CI workflows, but must not certify itself. **Put a
+change under `.github/workflows/` or `.github/actions/` in its own pull request,
+and merge it first.** Only other `.github` files, Markdown,
+`scripts/quality/check_workflow_changes.py` and its test may go with it. A job
+named `test`, `isolated-docker` or `workflow-gate` may exist only once, in the
+workflow that owns it, and a job name may not be computed by an expression.
+
+`workflow-gate.yml` enforces this. It runs on `pull_request_target`, so GitHub
+takes its definition from the default branch, and it reads the head commit as
+git data without running anything from it. A workflow-only change passes; its log
+and step summary list what it changes in the required jobs. Read that list before
+merging: **the gate does not judge whether a workflow change weakens CI.**
+
+To repeat the verdict locally:
+`uv run --locked python scripts/quality/check_workflow_changes.py --base origin/main --head HEAD`.
+
+### Making it binding (repository owner)
+
+The gate blocks nothing until the ruleset requires `workflow-gate`. Do this only
+after `workflow-gate.yml` is on `main`; open pull requests then need a new push
+or "Update branch" to get the check. This replaces the ruleset with its current
+values plus the third check (compare first with
+`gh api repos/nydiokar/AI-team/rulesets/29750816`):
+
+```bash
+gh api --method PUT repos/nydiokar/AI-team/rulesets/29750816 --input - <<'JSON'
+{
+  "name": "Main quality gate",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+  "rules": [
+    {"type": "deletion"},
+    {"type": "non_fast_forward"},
+    {"type": "required_status_checks", "parameters": {
+      "strict_required_status_checks_policy": true,
+      "do_not_enforce_on_create": false,
+      "required_status_checks": [
+        {"context": "test", "integration_id": 15368},
+        {"context": "isolated-docker", "integration_id": 15368},
+        {"context": "workflow-gate", "integration_id": 15368}
+      ]
+    }}
+  ]
+}
+JSON
+```
+
+### Limits
+
+- **Anyone with write access can forge a required check.** All three checks are
+  pinned to the GitHub Actions app, and a workflow on any branch or in the pull
+  request itself can request `checks: write` and report a check under a required
+  name. The name rule reads job names, not API calls. Forks get a read-only
+  token. Closing this needs the gate to report through its own GitHub App.
+- The repository owner can edit or disable the ruleset or the gate workflow.
+- A workflow-only pull request may empty a required job. A person has to read the
+  list before it merges.
+- `test` and `isolated-docker` still run code from the pull request: tests,
+  checkers under `scripts/`, `pyproject.toml`, package scripts and the Dockerfile.
+  A code-only change can weaken them and the gate passes it.
+- Third-party actions are referenced by tag, which its publisher can move.
+
 ## Baseline and remediation
 
 At `0f149e9`, Ruff had a Python target and line length but used its default
