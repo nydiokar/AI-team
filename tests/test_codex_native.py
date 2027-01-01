@@ -10,6 +10,7 @@ import queue
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -151,6 +152,23 @@ class Runtime(CodexAppServerClient):
             self.threads.pop(tid, None)
             return {"status": "archived"}
         raise AssertionError(method)
+
+
+# How long a test waits for a turn to start or end: only a broken turn takes this long.
+WAIT_SEC = 10
+
+
+@contextmanager
+def held_turns(runtime):
+    """A thread pool for turns the fake holds open. A failed assertion inside it
+    kills the fake runtime, which ends them; otherwise the pool would wait for ever."""
+    runtime.hold = True
+    with ThreadPoolExecutor() as pool:
+        try:
+            yield pool
+        except BaseException:
+            runtime.dead = True
+            raise
 
 
 @pytest.fixture
@@ -334,18 +352,11 @@ def test_native_failure_is_not_process_exit_success(native):
 
 def test_cancel_interrupts_exact_turn_and_does_not_poison_followup(native):
     backend, runtime, cwd = native
-    runtime.hold = True
-    with ThreadPoolExecutor() as pool:
+    with held_turns(runtime) as pool:
         future = pool.submit(run, backend, cwd)
-        try:
-            assert runtime.started.wait(2)
-            _cancel_task(backend, "task")
-            result = future.result(timeout=3)
-        finally:
-            # A failed timing assertion must not leave __exit__ joining an
-            # intentionally held fake turn forever.
-            if not future.done():
-                runtime.dead = True
+        assert runtime.started.wait(WAIT_SEC)
+        _cancel_task(backend, "task")
+        result = future.result(timeout=WAIT_SEC)
     assert result.errors == ["cancelled"]
     assert (
         "turn/interrupt",
@@ -372,43 +383,40 @@ def test_completion_wins_late_interrupt(native):
 
 def test_same_session_rejected_without_disrupting_active_turn(native):
     backend, runtime, cwd = native
-    runtime.hold = True
-    with ThreadPoolExecutor() as pool:
+    with held_turns(runtime) as pool:
         first = pool.submit(run, backend, cwd)
-        assert runtime.started.wait(2)
+        assert runtime.started.wait(WAIT_SEC)
         other = run(backend, cwd, task="other")
         assert not other.success and "thread_busy" in other.errors[0]
         assert not first.done()
         _cancel_task(backend, "task")
-        assert first.result(timeout=3).errors == ["cancelled"]
+        assert first.result(timeout=WAIT_SEC).errors == ["cancelled"]
 
 
 def test_distinct_sessions_run_concurrently(native):
     backend, runtime, cwd = native
-    runtime.hold = True
-    with ThreadPoolExecutor() as pool:
+    with held_turns(runtime) as pool:
         first = pool.submit(run, backend, cwd, "first", None, "first")
-        assert runtime.started.wait(2)
+        assert runtime.started.wait(WAIT_SEC)
         runtime.started.clear()
         second = pool.submit(run, backend, cwd, "second", None, "second")
-        assert runtime.started.wait(2)
+        assert runtime.started.wait(WAIT_SEC)
         assert not first.done() and not second.done()
         _cancel_task(backend, "first")
         _cancel_task(backend, "second")
         assert (
-            first.result(timeout=3).backend_session_id
-            != second.result(timeout=3).backend_session_id
+            first.result(timeout=WAIT_SEC).backend_session_id
+            != second.result(timeout=WAIT_SEC).backend_session_id
         )
 
 
 def test_death_during_turn_fails_without_replaying(native):
     backend, runtime, cwd = native
-    runtime.hold = True
-    with ThreadPoolExecutor() as pool:
+    with held_turns(runtime) as pool:
         future = pool.submit(run, backend, cwd)
-        assert runtime.started.wait(2)
+        assert runtime.started.wait(WAIT_SEC)
         runtime.dead = True
-        result = future.result(timeout=3)
+        result = future.result(timeout=WAIT_SEC)
     assert not result.success
     assert result.backend_session_id == "native-0"
     assert len([method for method, _ in runtime.calls if method == "turn/start"]) == 1
