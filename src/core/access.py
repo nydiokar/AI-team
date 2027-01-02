@@ -25,6 +25,14 @@ class AccessError(ValueError):
     """The level or its folder cannot be read. Never treat it as "no level"."""
 
 
+# Stored in place of a level once the engine broke it. It is no level, so every
+# reader refuses the session and it has to be replaced.
+VIOLATED_ACCESS: str = "violated"
+# Error text of a turn that a broken level ended. The controller retires the
+# session that reports it; other ``policy_not_enforced`` causes do not.
+REVOKED_PREFIX: str = "policy_not_enforced: session revoked"
+
+
 class AccessPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

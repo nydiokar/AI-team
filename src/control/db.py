@@ -53,7 +53,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from src.core.access import AccessError, parse_access
+from src.core.access import REVOKED_PREFIX, VIOLATED_ACCESS, AccessError, parse_access
 
 # A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
 # agent_inbox imports only pydantic/stdlib).
@@ -7050,7 +7050,13 @@ class MeshDB:
                         task_id=task_id,
                     )
                 cur_status = row["status"]
+                revoke_access: bool = _broke_access_level(error_class, result)
                 if cur_status in TERMINAL_STATUSES:
+                    if revoke_access and row["session_id"]:
+                        # A turn the operator resolved early still retires it.
+                        self._commit_completion_identity(
+                            conn, row["session_id"], revoke_access=True
+                        )
                     conn.execute(
                         """UPDATE native_turn_recoveries SET late_result=?, late_preview=?
                            WHERE task_id=? AND resolved_by='dashboard_operator' AND late_result IS NULL""",
@@ -7196,6 +7202,7 @@ class MeshDB:
                         native_session_id=native_session_id,
                         last_task_id=task_id,
                         driver_state=_reported_driver_state(row["action"], driver_state),
+                        revoke_access=revoke_access,
                     )
                 return CompletionResult(
                     task_id=task_id,
@@ -7215,6 +7222,7 @@ class MeshDB:
         native_session_id: str | None = None,
         last_task_id: str | None = None,
         driver_state: dict[str, Any] | None = None,
+        revoke_access: bool = False,
     ) -> None:
         """Field-scoped write of the completion-owned session identity columns,
         executed INSIDE the caller's transaction (design §6 atomicity).
@@ -7222,9 +7230,15 @@ class MeshDB:
         Sets ONLY the native/backend session id + last_task_id + a bumped
         config_revision — never the whole row — so a concurrent stale
         whole-session upsert cannot revert it and a queued model/pin/close change
-        is not clobbered. Mirrors the `set_session_case` field-ownership pattern."""
+        is not clobbered. Mirrors the `set_session_case` field-ownership pattern.
+
+        ``revoke_access`` (#475): a restricted session whose engine broke its
+        level never takes another turn, on any carrier."""
         sets = ["updated_at = ?", "config_revision = config_revision + 1"]
         params: list[Any] = [_now()]
+        if revoke_access:
+            sets.insert(0, "access = CASE WHEN access IS NULL THEN NULL ELSE ? END")
+            params.insert(0, VIOLATED_ACCESS)
         if native_session_id is not None:
             # [A82 Stage 4b] A session closed meanwhile keeps its cleared native
             # id (legacy close parity: no resume path may pick up a closed
@@ -9160,6 +9174,7 @@ class MeshDB:
         request_digest: str = hashlib.sha256(request_payload.encode("utf-8")).hexdigest()
         now: str = _now()
         with self._managed_write("open_protected_case") as conn:
+            _refuse_restricted_manager(conn, session)
             birth_authority = None
             if birth_capability_id:
                 birth_authority = conn.execute(
@@ -13055,6 +13070,7 @@ class MeshDB:
                     raise OwnershipConflictError(
                         "Manager came back before operator respawn", case_id=case_id
                     )
+            _refuse_restricted_manager(conn, sid)
             conn.execute(
                 "UPDATE sessions SET current_case_id = ?, case_role = 'manager', "
                 "continued_from = COALESCE(continued_from, ?), "
@@ -18350,6 +18366,22 @@ def _release_stop_hold(conn: sqlite3.Connection, session_id: str, now: str) -> N
         "AND (status = 'cancelled' OR turn_queue_hold IS NOT NULL)",
         (now, session_id),
     )
+
+
+def _broke_access_level(error_class: str | None, result: dict[str, Any]) -> bool:
+    """[#475] The engine itself broke a restricted session's level."""
+    return (error_class or "") == "policy_not_enforced" and any(
+        str(e).startswith(REVOKED_PREFIX) for e in result.get("errors") or []
+    )
+
+
+def _refuse_restricted_manager(conn: sqlite3.Connection, session_id: str) -> None:
+    """[#475] A restricted session is never made a Case Manager."""
+    from .turn_queue import ScopeForbiddenError
+
+    row = conn.execute("SELECT access FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is not None and row[0] is not None:
+        raise ScopeForbiddenError("a restricted session takes no Case", session_id=session_id)
 
 
 def _offers_access(recorded: object, backend: str, level: str) -> bool:

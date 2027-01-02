@@ -95,7 +95,7 @@ from src.core import (
     TaskStatus,
     TaskType,
 )
-from src.core.access import AccessError, parse_access
+from src.core.access import VIOLATED_ACCESS, AccessError, parse_access
 from src.core.failure_markers import (
     QUOTA_FAILURE_LABEL_MARKERS,
     RATE_LIMIT_MARKERS,
@@ -12798,9 +12798,9 @@ Generated from user description: {description}
 
         try:
             session, machine_id = await asyncio.to_thread(route)
-        except AccessUnavailableError:
+        except AccessUnavailableError as e:
             # [#475] A restricted turn never waits for a carrier: withdrawn.
-            raise TurnObsolete("access_unavailable") from None
+            raise TurnObsolete(e.code) from None
         action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
         if compaction:
             action = "compact_session"
@@ -13033,9 +13033,14 @@ Generated from user description: {description}
         root: object = getattr(session, "access_read_root", None)
         if level is None and root is None:
             return
-        from src.control.turn_queue import AccessUnavailableError
+        from src.control.turn_queue import AccessUnavailableError, AccessViolatedError
 
         sid = getattr(session, "session_id", None)
+        if level == VIOLATED_ACCESS:
+            raise AccessViolatedError(
+                "the engine broke this session's access level; replace the session",
+                session_id=sid,
+            )
         try:
             policy = parse_access(level, root)
         except AccessError as exc:

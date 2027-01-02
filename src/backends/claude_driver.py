@@ -75,7 +75,7 @@ from src.backends.tool_profile_source import (
     profile_tool_names,
     tool_profile_for_role,
 )
-from src.core.access import AccessError, AccessPolicy, parse_access
+from src.core.access import REVOKED_PREFIX, AccessError, AccessPolicy, parse_access
 from src.core.activity import ActivityTool
 from src.core.agent_credential import CREDENTIAL_FILE_ENV
 from src.core.failure_markers import RATE_LIMIT_MARKERS, USAGE_LIMIT_MARKERS
@@ -485,6 +485,11 @@ class _PendingTurn:
 class PolicyNotEnforcedError(RuntimeError):
     """A restricted session could not be shown to run under its access level.
     Nothing it produced may be returned (#475)."""
+
+
+class SessionRevokedError(PolicyNotEnforcedError):
+    """The engine itself broke the level. The session is finished: its transcript
+    may hold the discarded output, so it is never respawned or resumed."""
 
 
 class SDKStreamEndedError(RuntimeError):
@@ -1182,7 +1187,7 @@ class _SDKSession:
             if pending.abandoned:
                 pending.future.cancel()
             else:
-                pending.future.set_exception(PolicyNotEnforcedError(violation))
+                pending.future.set_exception(SessionRevokedError(violation))
 
     async def _async_run(self) -> None:
         try:
@@ -2706,6 +2711,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             # the pooled process (and its conversation) for the next one.
             gov_max_turns, gov_max_budget, cli_path = _read_spawn_settings()
             existing = self._sessions.get(key)
+            if existing is not None and getattr(existing, "policy_violation", None):
+                raise SessionRevokedError(existing.policy_violation)
             # A later turn never changes the level, also across a respawn.
             if (key in self._access_levels and self._access_levels[key] != access) or (
                 existing is not None and getattr(existing, "access", None) != access
@@ -2725,7 +2732,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                     )
                 resume_id = (
                     existing.backend_session_id
-                    or getattr(session, "backend_session_id", "")
+                    or (access is None and getattr(session, "backend_session_id", ""))
                     or None
                 )
                 if not native_next:
@@ -2761,7 +2768,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 # effort-change branch above uses.
                 resume_id = (
                     existing.backend_session_id
-                    or getattr(session, "backend_session_id", "")
+                    or (access is None and getattr(session, "backend_session_id", ""))
                     or None
                 )
                 logger.warning(
@@ -3079,7 +3086,11 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             return ExecutionResult(
                 success=False,
                 output="",
-                errors=[f"policy_not_enforced: {e}"],
+                errors=[
+                    f"{REVOKED_PREFIX}: {e}"
+                    if isinstance(e, SessionRevokedError)
+                    else f"policy_not_enforced: {e}"
+                ],
                 error_class="policy_not_enforced",
                 execution_time=time.time() - start,
             )
@@ -3189,6 +3200,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             slot = getattr(self, "_sender_slots", {}).pop(session.session_id, None)
             self._case_capabilities.pop(session.session_id, None)
             self._case_capability_births.discard(session.session_id)
+            # Closed for good; only an open session's level must be remembered.
+            getattr(self, "_access_levels", {}).pop(session.session_id, None)
         if slot is not None:
             slot.token = None  # [A82 Stage 5] closed session: no sender capability
         if sdk_sess is not None:
