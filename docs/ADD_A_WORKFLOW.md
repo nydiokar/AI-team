@@ -28,9 +28,11 @@ directory. It uses Python 3.10 or later and the standard library. Save the
 following as `daily_triage.py` next to it. Set `AI_TEAM_URL` to the gateway origin
 if it runs on another machine. Use HTTPS for a remote gateway. The client
 verifies the certificate and refuses redirects. For cleartext HTTP, it allows
-loopback and private IP literals by default. To use another HTTP address, pass
-`allow_insecure_http=True` explicitly. HTTP exposes the key and content to anyone
-who can observe that connection.
+`localhost` and loopback or private IP literals by default. A gateway on a VPN
+address in `100.64.0.0/10` requires explicit opt-in for HTTP. For example, use
+`RunsClient("http://100.64.1.2:9003", allow_insecure_http=True)` on a trusted
+connection. HTTP exposes the key and content to anyone who can observe that
+connection.
 
 ```python
 import json
@@ -65,14 +67,19 @@ print(json.dumps(result.output, ensure_ascii=False))
 ```
 
 A scheduled job should supply its own idempotency key, such as the job name and
-UTC date. Process restarts and scheduler retries then recover the same run.
-Keep the request identical for that key. A different body returns
-`409 idempotency_key_reused`. Without a supplied key, the client makes a fresh
-one for each create call and reuses it across that call's retries.
+UTC date. With the same body, the key always returns its first run, even if
+that run failed or was cancelled. A different body returns
+`409 idempotency_key_reused`. To start another run after a confirmed failure or
+cancellation, give it a new key such as `daily-triage:2027-01-02:attempt-2`.
+Keep that key fixed across retries of that attempt. Never use a new key just
+because a create reply was lost. Without a supplied key, the client generates
+one before the first send and reuses it across that call's retries.
 
 Use `client.create(request, idempotency_key=...)` to submit without waiting,
 `client.wait(run_id, timeout=120)` to wait separately, and
-`client.cancel(run_id)` to request cancellation. An active run may still report
+`client.cancel(run_id)` to request cancellation. Standalone create has a
+90-second budget. `run(..., timeout=120)` shares one 120-second budget across
+create and wait, with at most 90 seconds for create. An active run may still report
 `running` while it stops. For images, pass
 `images=(Image("image/png", Path("chart.png")),)` or use image bytes instead of
 the path. Import `Image` and `Path` from `app_runs_client` and `pathlib` respectively.
@@ -143,17 +150,19 @@ Vertex credentials.
 
 | Client error | What it means |
 |---|---|
-| `Refused` | Read `status` and `reason`. For example, `409 access_unavailable` means the operator needs to offer the requested level on a worker. `429 daily_limit_reached` is a daily cap. |
+| `Refused` | Read `status`, `reason`, and the bounded `message`. For example, `409 access_unavailable` means the operator needs to offer the requested level on a worker. `429 daily_limit_reached` is a daily cap. |
 | `RunFailed` | The run ended with `error_code`. Documented codes include `policy_not_enforced`, `invalid_output`, `engine_error`, `timed_out`, and `node_lost`. A new code still raises this error and sets `known_code` to false. |
 | `Cancelled` | The run ended in the cancelled state. |
-| `StillRunning` | The wait expired. The run continues. Call `wait(error.run_id, timeout=...)` later. |
-| `Unreachable` | A usable reply did not arrive within the retry budget. Resume waiting with `run_id` if available. If create lost its answer, resubmit the same body with `idempotency_key` from the error. |
+| `StillRunning` | The gateway confirmed that the run was pending when the wait budget ran out. Call `wait(error.run_id, timeout=...)` later. |
+| `Unreachable` | A usable reply did not arrive within the budget. The run may still exist. Resume waiting with `run_id` if available. If create lost its answer, resubmit the same body with `idempotency_key` from the error. |
 | `ProtocolError` | A reply could not be understood, such as a future run status or a reply larger than 8 MiB. |
 
 The client retries connection loss, HTTP `502`, `503`, and `504`, and the
-temporary `429` reasons `run_queue_full` and `too_many_waiters`. Backoff is
-bounded. A definite refusal ends the call. If the gateway has no stable
-refusal reason, the client reports `unknown_refusal` and keeps the HTTP status.
+temporary `429` reasons `run_queue_full` and `too_many_waiters`. It keeps
+retrying until the applicable deadline, with backoff capped at five seconds.
+A definite refusal ends the call. If the gateway has no stable refusal reason,
+the client reports `unknown_refusal` and keeps the HTTP status. Neither a
+wait deadline nor a lost response cancels a run.
 
 ## Request limits and retention
 

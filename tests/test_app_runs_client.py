@@ -158,8 +158,9 @@ def test_real_routes_create_repeat_wait_and_cancel(gateway, tmp_path):
     )
     assert any(query.startswith(b"wait=") and query != b"wait=0" for _, _, query in gateway.traffic)
 
-    waiting = runs.create(REQUEST)
+    waiting = runs.create(REQUEST, idempotency_key="cancelled")
     assert runs.cancel(waiting).status == "cancelled"
+    assert runs.create(REQUEST, idempotency_key="cancelled") == waiting
     assert runs.cancel(waiting).status == "cancelled"
     with pytest.raises(client.Cancelled) as cancelled:
         runs.wait(waiting, timeout=1)
@@ -168,8 +169,9 @@ def test_real_routes_create_repeat_wait_and_cancel(gateway, tmp_path):
 
 @pytest.mark.parametrize("error_code", ["invalid_output", "future_failure"])
 def test_failed_real_run_keeps_the_code(gateway, error_code):
-    run_id = gateway.runs.create(REQUEST)
+    run_id = gateway.runs.create(REQUEST, idempotency_key="failed")
     finish(gateway.db, run_id, error_code=error_code)
+    assert gateway.runs.create(REQUEST, idempotency_key="failed") == run_id
     with pytest.raises(client.RunFailed) as failed:
         gateway.runs.wait(run_id, timeout=1)
     assert (failed.value.run_id, failed.value.error_code) == (run_id, error_code)
@@ -304,12 +306,12 @@ def test_truncated_success_and_proxy_errors_are_retried():
     assert len(traffic) == 4
 
 
-def test_exhausted_create_retries_keep_recovery_key():
+def test_exhausted_create_retries_keep_recovery_key(clock):
     with fake_server(lambda handler, _: send(handler, 503, {})) as (origin, traffic):
         runs = client.RunsClient(origin, key=KEY)
         with pytest.raises(client.Unreachable) as unreachable:
             runs.create(REQUEST)
-    assert len(traffic) == 4
+    assert 4 < len(traffic) < 30 and clock.now == 90
     assert unreachable.value.idempotency_key == traffic[0][2]["Idempotency-Key"]
     assert unreachable.value.run_id is None
     assert KEY not in str(unreachable.value)
@@ -357,7 +359,7 @@ def test_slow_stream_cannot_extend_wait_or_cancel_run():
     with fake_server(drip) as (origin, traffic):
         runs = client.RunsClient(origin, key=KEY)
         started = time.monotonic()
-        with pytest.raises(client.StillRunning) as timeout:
+        with pytest.raises(client.Unreachable) as timeout:
             runs.wait(RUN_ID, timeout=0.25)
         elapsed = time.monotonic() - started
     assert elapsed < 1 and timeout.value.run_id == RUN_ID
@@ -454,3 +456,152 @@ def test_real_validation_refusal_has_no_reason_field(gateway):
             assert isinstance(json.loads(response.read())["detail"], list)
     finally:
         connection.close()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+
+    def advance(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(client, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=advance))
+    return clock
+
+
+def test_create_and_wait_survive_a_minute_of_outage(monkeypatch, clock):
+    runs = client.RunsClient("http://127.0.0.1", key=KEY)
+    created = {}
+    outage_calls = []
+    waiting_since = None
+
+    def once(method, path, body, idem, timeout):
+        nonlocal waiting_since
+        if method == "POST":
+            # The first request commits. Its answer is lost, then the gateway is down.
+            assert created.setdefault(idem, body) == body
+            if clock.now < 61:
+                outage_calls.append((method, clock.now))
+                return None
+            return 202, json.dumps({"run_id": RUN_ID, "status": "queued"}).encode()
+
+        if waiting_since is None:
+            waiting_since = clock.now
+        if clock.now - waiting_since < 61:
+            outage_calls.append((method, clock.now))
+            return None
+        return 200, json.dumps(
+            {
+                "run_id": RUN_ID,
+                "status": "completed",
+                "output": OUTPUT,
+                "model_used": None,
+                "usage": None,
+                "error_code": None,
+            }
+        ).encode()
+
+    monkeypatch.setattr(runs, "_once", once)
+    assert runs.create(REQUEST) == RUN_ID
+    assert 61 <= clock.now < 90
+    assert runs.wait(RUN_ID, timeout=70).output == OUTPUT
+    assert len(created) == 1
+    for method in ("POST", "GET"):
+        calls = [at for verb, at in outage_calls if verb == method]
+        assert 5 < len(calls) < 25
+        assert all(0.25 <= b - a <= 5 for a, b in zip(calls, calls[1:]))
+
+
+def test_run_uses_one_shared_deadline(monkeypatch, clock):
+    runs = client.RunsClient("http://127.0.0.1", key=KEY)
+
+    def once(method, path, body, idem, timeout):
+        if method == "POST":
+            clock.now += 4.5
+            return 202, json.dumps({"run_id": RUN_ID, "status": "queued"}).encode()
+        clock.now += timeout
+        return None
+
+    monkeypatch.setattr(runs, "_once", once)
+    with pytest.raises(client.Unreachable) as unavailable:
+        runs.run(REQUEST, timeout=5)
+    assert unavailable.value.run_id == RUN_ID
+    assert clock.now == 5
+
+
+def test_run_create_outage_uses_caller_deadline(monkeypatch, clock):
+    runs = client.RunsClient("http://127.0.0.1", key=KEY)
+    monkeypatch.setattr(runs, "_once", lambda *args: None)
+    with pytest.raises(client.Unreachable) as unavailable:
+        runs.run(REQUEST, timeout=3, idempotency_key="day-1")
+    assert clock.now == 3
+    assert unavailable.value.idempotency_key == "day-1"
+    assert unavailable.value.run_id is None
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            {"reason": "invalid_schema", "message": f"Missing required properties. {KEY}"},
+            "Missing required properties.",
+        ),
+        (
+            {"reason": "invalid_schema", "message": "Use a valid schema. " + "x" * 600 + KEY},
+            "Use a valid schema.",
+        ),
+        (
+            [
+                {
+                    "loc": ["body", "input", 0],
+                    "msg": f"Expected text. {TOKEN}",
+                    "input": "echoed input",
+                    "ctx": {"error": "echoed context"},
+                }
+            ],
+            "body.input.0: Expected text.",
+        ),
+        (
+            [{"loc": ["body", "input"], "msg": "Expected text.", "input": "x" * (64 * 1024)}],
+            "too large",
+        ),
+    ],
+)
+def test_refusal_details_are_bounded_and_do_not_echo_input(detail, expected):
+    def respond(handler, index):
+        send(handler, 422, {"detail": detail})
+
+    with fake_server(respond) as (origin, traffic):
+        with pytest.raises(client.Refused) as refused:
+            client.RunsClient(origin, key=KEY).create(REQUEST)
+    assert len(traffic) == 1
+    assert expected in refused.value.message and expected in str(refused.value)
+    assert len(refused.value.message) <= 512
+    assert all(
+        value not in str(refused.value) for value in (KEY, TOKEN, "echoed input", "echoed context")
+    )
+
+
+def test_cleartext_localhost_reaches_loopback():
+    def respond(handler, index):
+        send(handler, 202, {"run_id": RUN_ID, "status": "queued"})
+
+    with fake_server(respond) as (origin, traffic):
+        runs = client.RunsClient(origin.replace("127.0.0.1", "localhost"), key=KEY)
+        assert runs.create(REQUEST) == RUN_ID
+    assert len(traffic) == 1
+    with pytest.raises(ValueError, match="HTTPS"):
+        client.RunsClient("http://100.64.1.2", key=KEY)
+    client.RunsClient("http://100.64.1.2", key=KEY, allow_insecure_http=True)
+
+
+def test_real_schema_refusal_keeps_its_message(gateway):
+    request = client.RunRequest(
+        client.Engine("claude", "haiku"),
+        text="review this",
+        output_schema={"type": "string", "pattern": "x"},
+    )
+    with pytest.raises(client.Refused) as refused:
+        gateway.runs.create(request)
+    assert (refused.value.status, refused.value.reason) == (422, "invalid_schema")
+    assert "pattern is not supported" in refused.value.message

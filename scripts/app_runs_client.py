@@ -42,7 +42,9 @@ _PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(block)
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
-_ATTEMPTS = 4
+_CREATE_BUDGET = 90
+_MAX_BACKOFF = 5.0
+_MESSAGE_CHARS = 512
 _PAGE_WAIT = 30
 
 
@@ -51,10 +53,12 @@ class RunError(Exception):
 
 
 class Refused(RunError):
-    def __init__(self, status: int, reason: str) -> None:
+    def __init__(self, status: int, reason: str, message: str = "") -> None:
         self.status = status
         self.reason = reason
-        super().__init__(f"Gateway refused the request ({status}, {reason}).")
+        self.message = message[:_MESSAGE_CHARS]
+        description = f"Gateway refused the request ({status}, {reason})."
+        super().__init__(f"{description} {self.message}" if self.message else description)
 
 
 class RunFailed(RunError):
@@ -75,7 +79,7 @@ class Cancelled(RunError):
 class StillRunning(RunError):
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
-        super().__init__(f"Wait expired before run {run_id} reached a terminal state.")
+        super().__init__(f"Wait expired before a terminal result was read for run {run_id}.")
 
 
 class Unreachable(RunError):
@@ -214,13 +218,33 @@ def _timeout(value: float) -> float:
     return value
 
 
-def _refusal_reason(payload: bytes | None) -> object:
+def _refusal_details(payload: bytes | None) -> tuple[object, str]:
+    if not payload:
+        return None, ""
+    if len(payload) > _REFUSAL_BYTES:
+        return None, "The gateway's refusal details were too large to display."
     try:
-        data = json.loads(payload) if payload else None
+        data = json.loads(payload)
     except (ValueError, RecursionError):
-        return None
+        return None, ""
     detail = data.get("detail") if isinstance(data, dict) else None
-    return detail.get("reason") if isinstance(detail, dict) else None
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        return detail.get("reason"), message if isinstance(message, str) else ""
+    if isinstance(detail, list):
+        messages = []
+        for issue in detail[:3]:
+            if not isinstance(issue, dict) or not isinstance(message := issue.get("msg"), str):
+                continue
+            loc = issue.get("loc")
+            path = (
+                ".".join(str(part) for part in loc[:8] if type(part) in (str, int))
+                if isinstance(loc, list)
+                else ""
+            )
+            messages.append(f"{path}: {message}" if path else message)
+        return None, ". ".join(messages)
+    return None, ""
 
 
 # A status with no body means the response was lost after the headers.
@@ -257,11 +281,14 @@ class RunsClient:
             raise ValueError("Use a gateway origin URL without credentials, path or query.")
         if type(allow_insecure_http) is not bool:
             raise ValueError("allow_insecure_http must be a boolean.")
-        if origin.scheme == "http" and not (
-            allow_insecure_http or _private_literal(origin.hostname)
-        ):
-            raise ValueError("Use HTTPS or explicitly allow HTTP for this gateway.")
-        self._host = origin.hostname
+        host = origin.hostname
+        if origin.scheme == "http":
+            # Make localhost equivalent to a loopback literal without trusting DNS.
+            if host == "localhost":
+                host = "127.0.0.1"
+            if not (allow_insecure_http or _private_literal(host)):
+                raise ValueError("Use HTTPS or explicitly allow HTTP for this gateway.")
+        self._host = host
         self._port = port
         self._tls = None
         if origin.scheme == "https":
@@ -353,29 +380,30 @@ class RunsClient:
         run_id: str | None = None,
         body: bytes | None = None,
         idem: str | None = None,
-        server_wait: int = 0,
     ) -> dict[str, JsonValue]:
-        for attempt in range(_ATTEMPTS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            wire = self._once(method, path, body, idem, min(remaining, server_wait + 10))
+        delay = 0.25
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Leave time for the response to travel after the server's wait.
+            seconds = min(_PAGE_WAIT, max(0, int(remaining - 0.25))) if method == "GET" else 0
+            target = f"{path}?wait={seconds}" if method == "GET" else path
+            wire = self._once(method, target, body, idem, min(remaining, seconds + 10))
             if wire is not None:
                 status, payload = wire
                 if status == expected and payload is not None:
                     return self._decode(payload)
                 if status != expected and status not in _TEMPORARY_HTTP:
+                    code, message = _refusal_details(payload)
                     reason = self._code(
-                        _refusal_reason(payload)
-                        if payload and len(payload) <= _REFUSAL_BYTES
-                        else None,
-                        "redirect_refused" if 300 <= status < 400 else "unknown_refusal",
+                        code, "redirect_refused" if 300 <= status < 400 else "unknown_refusal"
                     )
                     if status != 429 or reason not in _TEMPORARY_429:
-                        raise Refused(status, reason)
-            if attempt + 1 < _ATTEMPTS:
-                delay = min(0.25 * 2**attempt, max(0.0, deadline - time.monotonic()))
-                time.sleep(delay)
+                        message = message.replace(self._key, "[redacted]").replace(
+                            self._secret, "[redacted]"
+                        )
+                        printable = "".join(char if char.isprintable() else " " for char in message)
+                        raise Refused(status, reason, printable.strip())
+            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(delay * 2, _MAX_BACKOFF)
         raise Unreachable(run_id, idem)
 
     def _decode(self, payload: bytes) -> dict[str, JsonValue]:
@@ -415,7 +443,10 @@ class RunsClient:
         )
 
     def create(self, request: RunRequest, *, idempotency_key: str | None = None) -> str:
-        """Create or recover a run and return its ID."""
+        """Create or recover a run and return its ID, with a 90-second budget."""
+        return self._create(request, idempotency_key, time.monotonic() + _CREATE_BUDGET)
+
+    def _create(self, request: RunRequest, idempotency_key: str | None, deadline: float) -> str:
         idem = uuid4().hex if idempotency_key is None else idempotency_key
         if (
             not isinstance(idem, str)
@@ -428,7 +459,7 @@ class RunsClient:
             raise ValueError("Use 1–200 printable ASCII characters for the idempotency key.")
         body = _request_body(request)
         data = self._request(
-            "POST", "/api/runs", expected=202, deadline=time.monotonic() + 45, body=body, idem=idem
+            "POST", "/api/runs", expected=202, deadline=deadline, body=body, idem=idem
         )
         run_id = self._validate_id(data.get("run_id"))
         self._status(data, run_id)
@@ -436,24 +467,13 @@ class RunsClient:
 
     def wait(self, run_id: str, *, timeout: float) -> RunResult:
         """Wait for a completed run. An expired wait leaves the run alone."""
-        run_id = self._validate_id(run_id)
-        deadline = time.monotonic() + _timeout(timeout)
-        while (remaining := deadline - time.monotonic()) > 0:
-            # Leave time for the response to travel after the server's wait.
-            seconds = min(_PAGE_WAIT, max(0, int(remaining - 0.25)))
-            try:
-                data = self._request(
-                    "GET",
-                    f"/api/runs/{run_id}?wait={seconds}",
-                    expected=200,
-                    deadline=deadline,
-                    run_id=run_id,
-                    server_wait=seconds,
-                )
-            except Unreachable:
-                if time.monotonic() >= deadline:
-                    break
-                raise
+        return self._wait(self._validate_id(run_id), time.monotonic() + _timeout(timeout))
+
+    def _wait(self, run_id: str, deadline: float) -> RunResult:
+        while time.monotonic() < deadline:
+            data = self._request(
+                "GET", f"/api/runs/{run_id}", expected=200, deadline=deadline, run_id=run_id
+            )
             result = self._result(data, run_id)
             if result.status == "completed":
                 return result
@@ -467,9 +487,11 @@ class RunsClient:
     def run(
         self, request: RunRequest, *, timeout: float, idempotency_key: str | None = None
     ) -> RunResult:
-        """Create a run, then wait up to timeout seconds for its result."""
-        _timeout(timeout)
-        return self.wait(self.create(request, idempotency_key=idempotency_key), timeout=timeout)
+        """Create and wait within one timeout, with at most 90 seconds for create."""
+        started = time.monotonic()
+        deadline = started + _timeout(timeout)
+        run_id = self._create(request, idempotency_key, min(deadline, started + _CREATE_BUDGET))
+        return self._wait(run_id, deadline)
 
     def cancel(self, run_id: str) -> RunResult:
         """Request cancellation and return the current state."""
