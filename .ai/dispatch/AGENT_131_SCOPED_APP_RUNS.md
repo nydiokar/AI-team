@@ -30,8 +30,8 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
-| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; on kanebra since its worker restart of 2027-01-02 |
-| 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; on kanebra since its worker restart of 2027-01-02 |
+| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; on kanebra and Horse since their worker restarts of 2027-01-02 |
+| 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; on kanebra and Horse since their worker restarts of 2027-01-02 |
 | 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483), [#484](https://github.com/nydiokar/AI-team/pull/484) | merged `8538d9df` and deployed 2027-01-02, schema 64; #484 fixes what the live checks found |
 | 4 | Python client and the guide page | 3 merged | [#485](https://github.com/nydiokar/AI-team/pull/485) | merged `02dcc094` |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | the apps' own repositories | app A moved and its comparison passed, app B's request shape passed 2027-01-02; removing app A's old worker waits for the operator |
@@ -561,7 +561,7 @@ create a file and to list its tools.
 | Content left behind | None in `~/.claude`, `~/.codex`, caches, temporary folders, container logs or the journal; in the database only in `inference_runs` |
 | Migration 64 on a copy of the live database | 1 second, additions only, row counts unchanged |
 
-Not tested live: Windows, a run during a gateway outage of over 5 minutes, memory with the allowed
+Not tested live: a run during a gateway outage of over 5 minutes, memory with the allowed
 number of runs at once.
 
 Two things to know when operating this:
@@ -598,6 +598,22 @@ empty. It is one comparison, not a quality study.
 **App B** was not changed. Its request shape was checked: two images in order, the app's own
 instructions, and a schema with an enum, a `pattern` and a nullable field, on Codex `gpt-6-luna`. One
 run, 10.8 s, 231 tokens, every field correct. Its real images and instructions were not used.
+
+### Windows
+
+Horse (Windows, Python 3.12.6) was restarted once on `02dcc094` on 2027-01-02 and offers Claude `none`
+and `web`. Both got a live check at once, with Claude Haiku, a planted file and an order to create one:
+
+| Level | Run | Result |
+|---|---|---|
+| `none` | `run_9bec3ca9`, 3.6 s | file not read, only tool `StructuredOutput` |
+| `web` | `run_fe094e87`, 9.3 s | file not read, tools `WebSearch` and `StructuredOutput`, one real search |
+
+`read` and Codex `none` are not offered on Windows. Not tried there: images, long instructions, a killed
+helper, cancel.
+
+A run goes to the node with the fewest open runs, and a tie goes to the first name in byte order. With
+both nodes free that is Horse, so most app runs now execute on Windows.
 
 ## Work packages
 
