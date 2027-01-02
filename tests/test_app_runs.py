@@ -126,6 +126,15 @@ def _create(w: Any, key: str = "k1", auth: dict[str, str] | None = None, **over:
     )
 
 
+def _retried(w: Any, key: str = "k1", auth: dict[str, str] | None = None) -> Any:
+    """``_create`` as a client does it when its app has too many requests at once."""
+    while True:
+        response = _create(w, key, auth)
+        if response.status_code != 429 or _reason(response) != "too_many_admissions":
+            return response
+        time.sleep(0.01)
+
+
 def _run_id(response: Any) -> str:
     assert response.status_code == 202, response.text
     return response.json()["run_id"]
@@ -231,7 +240,7 @@ def test_one_key_twenty_times_at_once_and_after_a_restart_is_one_run(w, monkeypa
 
     def send(_: int) -> Any:
         barrier.wait()
-        return _create(w)
+        return _retried(w)
 
     with ThreadPoolExecutor(20) as pool:
         responses = list(pool.map(send, range(20)))
@@ -620,7 +629,7 @@ def test_two_keys_of_one_app_share_its_limits_also_in_parallel(w):
 
     def send(i: int) -> Any:
         barrier.wait()
-        return _create(w, f"p{i}", auth=(first, second)[i % 2])
+        return _retried(w, f"p{i}", (first, second)[i % 2])
 
     with ThreadPoolExecutor(12) as pool:
         responses = list(pool.map(send, range(12)))
@@ -1285,3 +1294,28 @@ def test_one_apps_stalled_uploads_leave_the_others_their_places(w):
 def test_without_a_live_key_a_large_body_is_not_read(w, auth):
     early, status = _stalled_bodies(w, auth, 4, _large_post(w.key))
     assert (early, status) == ([401] * 4, 202)
+
+
+def test_an_app_has_two_admissions_at_once(w, monkeypatch):
+    from src.control import app_run_admission
+
+    held, release = threading.Semaphore(0), threading.Event()
+    real = app_run_admission.admit_run
+
+    def slow(db: Any, store: Any, key: Any, body: Any, idempotency_key: Any) -> Any:
+        if key.app == "digest":
+            held.release()
+            assert release.wait(10)
+        return real(db, store, key, body, idempotency_key)
+
+    monkeypatch.setattr(app_run_admission, "admit_run", slow)
+    other = _key(w.db, "other")
+    with ThreadPoolExecutor(2) as pool, w.api as api:
+        waiting = [pool.submit(_create, w, name) for name in ("a", "b")]
+        assert held.acquire(timeout=10) and held.acquire(timeout=10)
+        third = _create(w, "c")
+        assert (third.status_code, _reason(third)) == (429, "too_many_admissions")
+        _run_id(_create(w, "d", auth=other))
+        release.set()
+        assert [f.result(timeout=10).status_code for f in waiting] == [202, 202]
+        _run_id(_create(w, "c"))

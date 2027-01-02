@@ -37,6 +37,8 @@ from src.control.turn_scheduler import notify_turn_queue_changed, subscribe_turn
 MAX_WAIT_SEC = 30
 MAX_WAITERS_PER_APP = 8
 MAX_WAITERS = 32
+# Checking a request costs gateway threads, and a refused one counts against no limit.
+MAX_ADMISSIONS_PER_APP = 2
 # How often a waiter looks for a client that left, and re-reads without a signal.
 _SLICE_SEC = 0.5
 _REREAD_SEC = 2.0
@@ -111,6 +113,29 @@ class _Waiters:
                 self.per_app[app] -= 1
 
 
+class _Admissions:
+    """Requests being checked and stored, bounded per app."""
+
+    def __init__(self) -> None:
+        self.per_app: Counter[str] = Counter()
+
+    async def run[Result](self, app: str, operation: Callable[[], Result]) -> Result:
+        """``_stored(operation)``, or ``429``. The place is held until the thread
+        ends, also when the client has left."""
+        if self.per_app[app] >= MAX_ADMISSIONS_PER_APP:
+            raise _refusal(429, "too_many_admissions")
+        self.per_app[app] += 1
+        task = asyncio.ensure_future(_stored(operation))
+
+        def leave(done: asyncio.Future[Result]) -> None:
+            self.per_app[app] -= 1
+            if not done.cancelled():
+                done.exception()  # retrieved, also when nobody waits any more
+
+        task.add_done_callback(leave)
+        return await asyncio.shield(task)
+
+
 def _store() -> Any:
     db = core._db()
     if db is None:
@@ -133,6 +158,7 @@ async def _stored[Result](operation: Callable[[], Result]) -> Result:
 def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[None]]) -> APIRouter:
     router = APIRouter()
     waiters = _Waiters()
+    admissions = _Admissions()
 
     async def _require_app_key(
         request: Request,
@@ -172,20 +198,24 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         schema together to 262,144 characters. Other refusals: `403 not_allowed`,
         `409 access_unavailable`, `422 invalid_schema`, `422 invalid_image`,
         `422 unknown_model`, `429 daily_limit_reached`, `429 run_queue_full`.
+        Temporary, send the same request again: `429 too_many_admissions` (more than
+        two requests of this app are being checked) and, for a body over 256 KiB,
+        `429 concurrency_limit_reached` (two of its large bodies are being read).
 
         In `output_schema`, `pattern` uses Rust regex syntax (no look-around or
         back-references), with at most 256 characters, 1,000 parts after repetitions
         are expanded and 32 different patterns; a string over 10,000 characters does
         not satisfy it. `patternProperties` is refused."""
         db = _store()
-        record, _ = await _stored(
+        record, _ = await admissions.run(
+            key.app,
             lambda: app_run_admission.admit_run(
                 db,
                 orchestrator.session_service.store,
                 key,
                 body,
                 idempotency_key,
-            )
+            ),
         )
         return RunAccepted(run_id=record.run_id, status=record.status)
 
