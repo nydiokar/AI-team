@@ -8483,7 +8483,13 @@ class TaskOrchestrator(ITaskOrchestrator):
                 session_id=new_session_id,
             )
             if not getattr(result, "ok", False) or getattr(result, "session", None) is None:
-                return {"ok": False, "reason": getattr(result, "reason", "create_session_failed")}
+                refusal: dict[str, Any] = {
+                    "ok": False,
+                    "reason": getattr(result, "reason", "create_session_failed"),
+                }
+                if getattr(result, "detail", ""):
+                    refusal["detail"] = result.detail
+                return refusal
             session = result.session
 
         # [A82 pre-cutover rework, F2] An enrolled Manager session's first turn

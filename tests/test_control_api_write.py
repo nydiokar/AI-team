@@ -573,6 +573,27 @@ def test_keep_session_persists_note_through_close(client, orch, tmp_path):
     assert [s["session_id"] for s in kept_only] == [sid]
 
 
+def test_stored_unknown_model_still_opens_lists_and_runs(client, orch, tmp_path):
+    """#475: sessions written before the refusal keep working, with a notice."""
+    from src.orchestrator import _session_dispatch_payload
+
+    stored = orch.session_service.store.create(
+        backend="claude", repo_path=str(tmp_path), model="claude-sonnet-5-6"
+    )
+
+    detail = client.get(f"/api/sessions/{stored.session_id}", headers=_auth())
+    listed = client.get("/api/sessions", headers=_auth()).json()["sessions"]
+
+    assert detail.status_code == 200
+    session = detail.json()["session"]
+    assert session["model"] == "claude-sonnet-5-6"
+    assert session["model_replacement"] == session["default_model"]
+    assert [s["model_replacement"] for s in listed if s["session_id"] == stored.session_id] == [
+        session["model_replacement"]
+    ]
+    assert _session_dispatch_payload(stored)["model"] == session["model_replacement"]
+
+
 def test_keep_session_rejects_oversized_body(client, orch, tmp_path):
     res = orch.session_service.create_session(backend="claude", repo_path=str(tmp_path))
     sid = res.session.session_id

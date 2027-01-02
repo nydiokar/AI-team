@@ -14614,6 +14614,17 @@
             ],
             "title": "Default Model"
           },
+          "model_replacement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Replacement"
+          },
           "last_task_id": {
             "type": "string",
             "title": "Last Task Id"
@@ -14822,6 +14833,17 @@
               }
             ],
             "title": "Default Model"
+          },
+          "model_replacement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Replacement"
           },
           "last_task_id": {
             "type": "string",

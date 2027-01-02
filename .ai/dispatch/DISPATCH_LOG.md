@@ -53,6 +53,7 @@ rollout; a separate investigation job does not gate starting the build.
 
 | # | Dispatch | Date | Level | Status | One-line |
 |---|---|---|---|---|---|
+| A131 | `AGENT_131_SCOPED_APP_RUNS.md` | 2027-01-02 | 3 | active | **Let an app run one scoped, schema-checked AI turn.** [#475](https://github.com/nydiokar/AI-team/issues/475) · Five stages, one PR each: no silent fallbacks, access levels, runs with app keys, client and guide, first app moved. |
 | A130 | `AGENT_130_CODE_QUALITY_PROGRAMME.md` | 2026-12-30 | 3 | done — PRs #438–#454 `a16cef68` | **Repair recurring code-quality failures and enforce their controls.** [#325](https://github.com/nydiokar/AI-team/issues/325) · Closed the defects still open from the P1–P6 design and put each matching control in CI. [Disposition](evidence/A130_DISPOSITION.md). Remaining limits and four operator decisions: [#452](https://github.com/nydiokar/AI-team/issues/452). |
 | A129 | `AGENT_129_NATIVE_SESSION_INPUT.md` | 2026-12-29 | 3 | active | [#396](https://github.com/nydiokar/AI-team/issues/396) · Report native session activity and verify attributed delivery to a working agent. |
 | A128 | `AGENT_128_PRODUCTIZATION.md` | 2026-12-28 | 3 | active | **Install AI-Team and finish a first task in ten minutes.** Carries out the [productization plan](../../docs/PRODUCTIZATION_PLAN.md) with an implementation session and a VM validation session. Standalone ships first. |

@@ -24,6 +24,12 @@ it("shows the backend once", () => {
   expect(label("codex", null)).toBe("codex");
 });
 
+it("names a stored model that is replaced", () => {
+  const replaced = { backend: "claude", model: "claude-sonnet-5-6", defaultModel: "sonnet", modelReplacement: "sonnet" };
+  expect(modelLabel(replaced)).toBe("claude · claude-sonnet-5-6 (unknown, runs sonnet)");
+  expect(modelLabel({ ...replaced, model: "opus", modelReplacement: null })).toBe("claude · opus");
+});
+
 it("adds the year only to another year's date", () => {
   const now = new Date("2026-12-29T12:00:00").getTime();
   expect(relativeTime("2026-12-29T11:55:00", now)).toBe("5m ago");

@@ -750,6 +750,28 @@ async def _execute_task(
             "error_class": "managed_unsupported",
         }
 
+    if managed:
+        # The gateway already resolved the model. One this worker's catalog lacks
+        # would be silently replaced by the backend, so refuse the turn instead.
+        from config.models import unknown_model_detail
+
+        requested: dict[str, Any] = payload.get("session") or {}
+        refused: str | None = unknown_model_detail(
+            str(requested.get("backend") or task_row.get("backend") or ""),
+            str(requested.get("model") or ""),
+        )
+        if refused:
+            return {
+                "success": False,
+                "output": "",
+                "errors": [f"this worker's model catalog refused the turn: {refused}"],
+                "files_modified": [],
+                "execution_time": 0.0,
+                "timestamp": datetime.now(tz=UTC).isoformat(),
+                "return_code": 1,
+                "error_class": "unknown_model",
+            }
+
     # Fetch every file staged on the controller before backend execution
     staged_refs = _staged_refs(payload)
     for staged in staged_refs:
@@ -4166,6 +4188,15 @@ def main() -> None:
 
     _cfg = WorkerConfig.from_env()
     init_logging(node_id=_cfg.node_id, level="INFO")
+
+    from config import config
+    from config.settings import sdk_cli_path_problem
+
+    problem: str | None = sdk_cli_path_problem(config.claude.sdk_cli_path)
+    if problem:
+        # Before registration: a worker that would run another CLI takes no work.
+        logger.error("event=worker_config_invalid node_id=%s error=%s", _cfg.node_id, problem)
+        sys.exit(problem)
 
     # Diagnosability: the worker has died silently (exit code 1, no traceback)
     # while running long turns — see docs/INCIDENTS/HORSE_WORKER_RESTARTS.md.

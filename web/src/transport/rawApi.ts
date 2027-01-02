@@ -58,6 +58,9 @@ export interface RawSessionView {
   effort: string | null;
   /** The backend's default model — shown when `model` is null. */
   default_model: string | null;
+  /** The model that runs instead of a stored name the catalog lacks, else null.
+   *  Optional so an older cached payload still parses. */
+  model_replacement?: string | null;
   last_task_id: string;
   last_summary: string;
   navigation_metadata?: { title: string | null; summary: string | null; manual: boolean; editable: boolean; kind?: "fallback" | "missing" | null };

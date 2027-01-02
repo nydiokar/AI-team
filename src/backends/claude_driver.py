@@ -2422,6 +2422,29 @@ class _SDKSession:
             self._loop.call_soon_threadsafe(lambda: None)
 
 
+def _read_spawn_settings() -> tuple[int | None, float | None, str | None]:
+    """[A53] The SDK-driver governor ceilings (None ⇒ no cap) and the CLI path.
+
+    [A62] Ceilings resolve registry → env → no cap via the runtime-flag seam (the
+    controller snapshot on a worker). [#475] A failure raises: continuing would run
+    the bundled CLI without the configured ceilings.
+    """
+    try:
+        from config import config as _cfg
+        from src.control.db import sdk_governor_ceilings
+
+        ceilings = sdk_governor_ceilings()
+        return (
+            ceilings["sdk_max_turns"],
+            ceilings["sdk_max_budget_usd"],
+            _cfg.claude.sdk_cli_path,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"could not read the Claude SDK settings: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
 class ClaudeSDKClientDriver(ClaudeDriver):
     """Continuous multi-turn driver backed by claude-code-sdk.
 
@@ -2571,6 +2594,9 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         # spawns must continue the session's native conversation.
         resume_id: str | None = resume_if_new or None
         with self._lock:
+            # Read before the pool is touched: a failure fails this turn and leaves
+            # the pooled process (and its conversation) for the next one.
+            gov_max_turns, gov_max_budget, cli_path = _read_spawn_settings()
             existing = self._sessions.get(key)
             if existing is not None and existing.effort != effort:
                 native_next = _native_next_configured()
@@ -2649,24 +2675,6 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 # connected — dispatch_worker silently absent. Keeping "user" restores
                 # the MCP wiring while still loading the project CLAUDE.md.
                 setting_sources = ["user", "project"] if system_prompt is not None else None
-                # [A53] Resolve the SDK-driver governor ceilings (None ⇒ no cap ⇒
-                # byte-identical legacy boot). [A62] Registry → env → no cap via
-                # the runtime-flag seam (the controller snapshot on a worker), read
-                # here at session-process creation. Best-effort: a config glitch
-                # must never block a session boot.
-                gov_max_turns: int | None = None
-                gov_max_budget: float | None = None
-                cli_path: str | None = None
-                try:
-                    from config import config as _cfg
-                    from src.control.db import sdk_governor_ceilings
-
-                    _gov = sdk_governor_ceilings()
-                    gov_max_turns = _gov["sdk_max_turns"]
-                    gov_max_budget = _gov["sdk_max_budget_usd"]
-                    cli_path = getattr(_cfg.claude, "sdk_cli_path", None)
-                except Exception:
-                    pass
                 sdk_sess = _SDKSession(
                     key,
                     session.repo_path,

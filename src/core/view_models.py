@@ -75,17 +75,22 @@ class SessionView:
     # [A82 Stage 6] Ledger-derived queue overlay; None ⇒ not enrolled (or no db).
     turn_queue: SessionTurnQueueState | None = None
     native_status: NativeSessionView | None = None
+    # [#475] Set only when ``model`` is a stored name the catalog lacks: the model
+    # that actually runs instead of it.
+    model_replacement: str | None = None
 
     @classmethod
     def from_session(cls, s: Session | SessionListProjection) -> SessionView:
         origin = s.origin
+        model_replacement: str | None = None
         try:
             # The default the DRIVER will actually run (config default → catalog
             # default), not a static catalog guess — so the UI's "(default)"
             # label matches what really executes. Mirrors resolve_model().
-            from config.models import resolved_default_model as _resolved_default_model
+            from config.models import replacement_model, resolved_default_model
 
-            resolved_default = _resolved_default_model(s.backend)
+            resolved_default = resolved_default_model(s.backend)
+            model_replacement = replacement_model(s.backend, s.model)
         except Exception:
             resolved_default = None
         return cls(
@@ -105,6 +110,7 @@ class SessionView:
             model=s.model,
             effort=getattr(s, "effort", None),
             default_model=resolved_default,
+            model_replacement=model_replacement,
             last_task_id=s.last_task_id,
             last_summary=s.last_result_summary or s.last_summary,
             last_files_modified=list(s.last_files_modified or []),
