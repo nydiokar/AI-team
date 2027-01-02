@@ -165,13 +165,39 @@ Engine paths and a session with a level:
 | Model or effort change, respawn, resume, cache heartbeat | Same stored level; a changed level ends `policy_not_enforced` |
 | Web, Telegram and agent turns | Run under the stored level |
 
+Changes after the [Stage 2 review](evidence/A131_STAGE2_REVIEW.md):
+
+- B1: the JSON seed script keeps the level, and `upsert_session` raises for an object without it.
+- B2: when the engine breaks its level, the driver never respawns or resumes that session, and the
+  completion transaction replaces the stored level with `violated`. No layer can read that value, so
+  the next turn answers `409 policy_not_enforced`, also after a worker restart, and the session has to
+  be replaced. An old CLI or a missing folder does not retire a session. A restricted session resumes
+  only the conversation id that its own process reported, never the id on the row.
+- I1, I2: the CLI environment is an allow list in `claude_access._INHERITED`; every other inherited
+  name is blank. Bedrock and Vertex variables are not on it, so such a host fails to sign in. `init`
+  refuses a plugin whose path is not `builtin`.
+- U1: `read` is neither offered nor started on a host with a managed settings folder
+  (`/etc/claude-code`, `/Library/Application Support/ClaudeCode`, `C:\Program Files\ClaudeCode`).
+  Managed settings from MDM, the Windows registry or the server are not detected.
+- M6, M7: both other writers refuse a restricted Manager; closing a session drops its driver entry.
+
+Checked on the bundled CLI 2.1.358 with a scripted API on loopback and no model: all three levels
+start under the allow list, built-in plugins report `builtin`, a plugin named by
+`CLAUDE_CODE_PLUGIN_DIRS` and a tool from `CLAUDE_CODE_EXTRA_BODY` are kept out, and with the allow
+list disabled the `init` check refuses the plugin, whose hook has by then run.
+
+One gap remains: a violation while no turn is waiting is held only in the driver. If the worker
+restarts before the next turn, the session is not retired; that turn starts a new conversation, so
+the discarded output does not return.
+
 Weakest points:
 
-- `read` rests on a path check over tool inputs. No live turn has shown that Grep and Glob appear in
-  `init`, that the CLI's search does not follow symlinks inside the folder, or how the CLI expands
-  patterns (L2).
-- `init` does not report hooks, plugins or managed settings. Managed settings load despite
-  `setting_sources=[]`; `/etc/claude-code` does not exist on this host.
+- `read` rests on a path check over tool inputs. The review showed on CLI 2.1.358 for Linux, with a
+  scripted model, that Grep and Glob appear in `init` and the search does not follow symlinks. A hard
+  link inside the folder reads a file outside it (M2), and Windows is untested (U2, L2).
+- `init` does not report hooks or managed settings, and a plugin it refuses has already run its
+  hooks. Managed settings load despite `setting_sources=[]`; `/etc/claude-code` does not exist on
+  this host.
 - `init` detects after the prompt is sent, so one response can be under way when the process is killed.
 - A gateway or worker rolled back to older code ignores the level. Restricted sessions must be closed
   before such a rollback.
