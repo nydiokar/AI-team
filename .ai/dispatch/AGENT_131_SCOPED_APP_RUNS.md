@@ -31,7 +31,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
-| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | in progress |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | steps 1-8 and 10 built and pushed; step 9 (Codex) and the adversarial review are open |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -49,9 +49,9 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W2 | A stored session with an unknown name still opens and shows the replacement | 1 | `test_view_says_what_replaces_an_unknown_stored_model`, `test_stored_unknown_model_still_opens_lists_and_runs`, `test_telegram_shows_what_replaces_an_unknown_stored_model`, web `names a stored model that is replaced` |
 | W3 | Configured `CLAUDE_SDK_CLI_PATH` that does not exist stops the worker at start; unset means bundled CLI | 1 | `test_worker_exits_before_registering_on_a_bad_cli_path`, `test_missing_cli_path_is_kept_not_dropped`, `test_cli_path_must_be_an_executable_file`; real worker process on 2027-01-02 with a fake env file: exit 1 before registration |
 | W4 | An error reading the SDK settings fails the turn | 1 | `test_unreadable_sdk_settings_fail_the_turn_and_the_next_one_works` |
-| W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 | |
-| W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 | |
-| W7 | Advertising, admission check, claim check, engine-report check | 2 | |
+| W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 |`tests/test_access_levels.py`: `test_restricted_options_are_exactly_these`, `test_read_options_are_exactly_these`, `test_unreadable_level_raises_and_is_never_ordinary`. Claude only; Codex translation and the shared quota function are open (step 9) |
+| W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 |`tests/test_access_levels.py`: `test_whole_path_builds_the_restricted_options`; each step fails it or another test when the field is dropped (seeds 01-07, 13) |
+| W7 | Advertising, admission check, claim check, engine-report check | 2 |`tests/test_access_levels.py`: `test_admission_refuses_a_level_no_carrier_offers_and_stores_nothing`, `test_a_downgrade_between_admission_and_claim_is_refused_in_the_claim`, `test_a_turn_without_a_proven_policy_returns_nothing` (seeds 08-12, 27-29). No live engine run |
 | W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | |
 | W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | |
 | W10 | One slot left free for people; waiting and running counts per app | 3 | |
@@ -60,16 +60,16 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W13 | App A on `/api/runs`, one real cycle compared | 5 | |
 | W14 | App A's extra worker, clone and wrapper removed (after W13, operator approval) | 5 | |
 | W15 | App B's request fits: images, system prompt, schema, Codex | 5 | |
-| A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 | |
-| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 | |
-| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 | |
-| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 | |
+| A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 |`tests/test_access_levels.py`: the two option pins (seeds 17-25). Claude only; the Codex sandbox part is open |
+| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09). Stage 3 run API is open |
+| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex and Stage 3 are open |
+| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 |`tests/test_access_levels.py`: `test_later_turns_keep_the_level_and_cannot_widen_it`, `test_a_save_cannot_change_the_level`, `test_continuing_a_restricted_session_cannot_widen_it` (seeds 32, 46, 47). Codex and Stage 3 are open |
 | A5 | One key sent 20 times at once and again after a gateway restart gives one run | 3 | |
 | A6 | Worker restart during a run gives one result or one clear failure | 3 | |
 | A7 | App key: `403` on every other route (list generated from the app), `404` on another app's run | 3 | |
 | A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | |
 | A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | |
-| A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 | |
+| A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 |`tests/test_access_levels.py`: `test_unrestricted_session_options_are_unchanged` (literal lists); a dump of six session kinds on `8b1c8c1c` and the branch differed only in the checkout path of `mcp_manager.py` |
 | L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | |
 | L2 | Live: `read` on Claude reads inside the folder only, also through a symlink | after 3 | |
 | L3 | Live: `model_used` matches the requested model | after 3 | |
@@ -126,6 +126,49 @@ missing value as "no restriction".
 
 Order: steps 1 to 8 and 10 first (one worker), then step 9 (the worker that did the research), then an
 adversarial review by someone who built neither part.
+
+## Stage 2 as built (steps 1 to 8 and 10)
+
+Migration 63 is alone in `d338db53`, so that it can be renumbered (D11).
+
+Additions to and departures from the design:
+
+- `read` has no `allowed_tools` rule. An allow rule would open every path if the hook did not answer
+  (a failed hook does not block in the CLI). The hook approves each call, and the CLI's
+  working-folder boundary stays behind it.
+- A configured CLI older than 2.1.248 is refused before it starts, and again from `init`: older
+  versions ignore `verbatim_prompts`.
+- A restricted CLI gets no auto memory, no `CLAUDE.md` and blank identity and credential variables.
+- Refused for a restricted session: compaction (`verbatim_prompts` makes `/compact` plain text), a
+  Case or delegated-assignment turn, a role, and continuing it with another level.
+- No worktree snapshot, because git in the folder can run the folder's own hooks.
+- A turn refused at claim or activation ends `withdrawn`, reason `access_unavailable`.
+
+Engine paths and a session with a level:
+
+| Path | Behaviour |
+|---|---|
+| Managed create and resume (claimed turn) | Runs only if the adapter lists the level; Claude checks `init` on every turn |
+| Compaction | Refused by gateway, worker and driver |
+| Protocol 0 session task | On a worker: the gate refuses. In the gateway: session tasks no longer run locally (`LegacyExecutionRetiredError`). Admission answers `access_unavailable` |
+| One-off task (worker or gateway local) | Has no session and no level; a worker refuses a payload that names one |
+| OpenCode, Codex | List no level, so admission and the worker refuse |
+| Quota calls | Send no session content; unchanged until step 9 |
+| Title generation, `llama_mediator` | Local completion without tools; unchanged |
+| Cancel, close, inspect, file delivery, login, `watch_job` | Start no engine for the session; a restricted session has no jobs tool |
+| Model or effort change, respawn, resume, cache heartbeat | Same stored level; a changed level ends `policy_not_enforced` |
+| Web, Telegram and agent turns | Run under the stored level |
+
+Weakest points:
+
+- `read` rests on a path check over tool inputs. No live turn has shown that Grep and Glob appear in
+  `init`, that the CLI's search does not follow symlinks inside the folder, or how the CLI expands
+  patterns (L2).
+- `init` does not report hooks, plugins or managed settings. Managed settings load despite
+  `setting_sources=[]`; `/etc/claude-code` does not exist on this host.
+- `init` detects after the prompt is sent, so one response can be under way when the process is killed.
+- A gateway or worker rolled back to older code ignores the level. Restricted sessions must be closed
+  before such a rollback.
 
 ## Work packages
 
