@@ -100,6 +100,9 @@ def session_columns(session: object) -> dict[str, Any]:
         "current_case_id": get("current_case_id") or None,
         "case_role": get("case_role") or None,
         "role_boot": get("role_boot") or None,
+        # Never ``or None``: "" is an unreadable level, not "no level" (#475).
+        "access": get("access"),
+        "access_read_root": get("access_read_root"),
         "continued_from": get("continued_from") or None,
         "keep_pinned": 1 if get("keep_pinned") else 0,
         "keep_note": get("keep_note") or "",
@@ -161,6 +164,8 @@ def session_values(d: dict[str, object]) -> dict[str, object]:
         "current_case_id": d.get("current_case_id") or None,
         "case_role": d.get("case_role") or None,
         "role_boot": d.get("role_boot") or None,
+        "access": d.get("access"),
+        "access_read_root": d.get("access_read_root"),
         "continued_from": d.get("continued_from") or None,
         "keep_pinned": bool(d.get("keep_pinned", False)),
         "keep_note": d.get("keep_note") or "",

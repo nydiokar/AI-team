@@ -30,8 +30,8 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
-| 1 | No silent model or CLI fallback | - | `feat/i475-s1-no-silent-fallbacks` | in progress |
-| 2 | Access levels, enforced in three checks | 1 merged | | research started |
+| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | built, reviewed by Opus, findings fixed; PR open |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -49,9 +49,9 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W2 | A stored session with an unknown name still opens and shows the replacement | 1 | `test_view_says_what_replaces_an_unknown_stored_model`, `test_stored_unknown_model_still_opens_lists_and_runs`, `test_telegram_shows_what_replaces_an_unknown_stored_model`, web `names a stored model that is replaced` |
 | W3 | Configured `CLAUDE_SDK_CLI_PATH` that does not exist stops the worker at start; unset means bundled CLI | 1 | `test_worker_exits_before_registering_on_a_bad_cli_path`, `test_missing_cli_path_is_kept_not_dropped`, `test_cli_path_must_be_an_executable_file`; real worker process on 2027-01-02 with a fake env file: exit 1 before registration |
 | W4 | An error reading the SDK settings fails the turn | 1 | `test_unreadable_sdk_settings_fail_the_turn_and_the_next_one_works` |
-| W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 | |
-| W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 | |
-| W7 | Advertising, admission check, claim check, engine-report check | 2 | |
+| W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 |`tests/test_access_levels.py`: `test_restricted_options_are_exactly_these`, `test_read_options_are_exactly_these`, `test_unreadable_level_raises_and_is_never_ordinary`. Codex and quota share `start_confined_thread`, pinned by `test_codex_confined_request_and_authority` and `test_quota_prewarm_pins_luna_low_at_standard_speed` |
+| W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 |`tests/test_access_levels.py`: `test_whole_path_builds_the_restricted_options`; each step fails it or another test when the field is dropped (seeds 01-07, 13) |
+| W7 | Advertising, admission check, claim check, engine-report check | 2 |`tests/test_access_levels.py`: `test_admission_refuses_a_level_no_carrier_offers_and_stores_nothing`, `test_a_downgrade_between_admission_and_claim_is_refused_in_the_claim`, `test_a_turn_without_a_proven_policy_returns_nothing` (seeds 08-12, 27-29). No live engine run |
 | W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | |
 | W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | |
 | W10 | One slot left free for people; waiting and running counts per app | 3 | |
@@ -60,16 +60,16 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W13 | App A on `/api/runs`, one real cycle compared | 5 | |
 | W14 | App A's extra worker, clone and wrapper removed (after W13, operator approval) | 5 | |
 | W15 | App B's request fits: images, system prompt, schema, Codex | 5 | |
-| A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 | |
-| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 | |
-| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 | |
-| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 | |
+| A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 |`tests/test_access_levels.py`: the two option pins (seeds 17-25). Codex request pin and four independent request mutations under [Codex as built](#codex-as-built-step-9) |
+| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09). Stage 3 run API is open |
+| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex `test_codex_confined_discards_in_flight_output`; Stage 3 is open |
+| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 |`tests/test_access_levels.py`: `test_later_turns_keep_the_level_and_cannot_widen_it`, `test_a_save_cannot_change_the_level`, `test_continuing_a_restricted_session_cannot_widen_it` (seeds 32, 46, 47). Codex continuation, dropped policy and staged-reference tests below; Stage 3 is open |
 | A5 | One key sent 20 times at once and again after a gateway restart gives one run | 3 | |
 | A6 | Worker restart during a run gives one result or one clear failure | 3 | |
 | A7 | App key: `403` on every other route (list generated from the app), `404` on another app's run | 3 | |
 | A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | |
 | A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | |
-| A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 | |
+| A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 |`tests/test_access_levels.py`: `test_unrestricted_session_options_are_unchanged` (literal lists); a dump of six session kinds on `8b1c8c1c` and the branch differed only in the checkout path of `mcp_manager.py`. Codex `test_codex_ordinary_request_matches_main` pins start, cold resume and turn requests against `3734a505` |
 | L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | |
 | L2 | Live: `read` on Claude reads inside the folder only, also through a symlink | after 3 | |
 | L3 | Live: `model_used` matches the requested model | after 3 | |
@@ -83,16 +83,340 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D3 | A worker that receives a Claude model it does not know fails the turn. | The gateway already resolved the name. An older worker would replace it silently. |
 | D4 | The gateway process still starts when the CLI path is missing. Only the worker stops. | It runs no sessions in production and may share an env file with the host. |
 | D5 | The `read` row on Claude and the `web` row on Codex are not advertised until their live check passes. | The issue marks both as not tested. |
+| D6 | Codex `web` is not offered, which differs from the issue's table. | Codex search can also open a page address the model chooses, and no setting limits it to searching. The issue leaves out `WebFetch` for that reason. The operator can overrule this. |
+| D7 | Codex `none` uses `isolatedDynamicTools`, not today's quota settings. | The quota settings still load the home `AGENTS.md`. Checked twice on CLI 0.180.0, without a model turn. |
+| D8 | Codex `none` is not advertised before its live check either. | The isolation mode has only been checked at thread start, not during a turn. |
+| D9 | Live checks use a separate canary worker on the branch code. It may offer unproven levels through an explicit setting. | The levels can be tested through the gateway before any production worker offers them. |
+| D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
+| D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
+| D12 | Workers are restarted once, after Stage 3, not after each stage. | The worker code for Stages 1 to 3 takes effect together, and live sessions are interrupted once. The live checks use the canary worker of D9 before that. |
+| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `pattern` are refused. | Safe repeats depend on the key. A hostile pattern can block the gateway process. |
+
+## Stage 2 design
+
+Evidence: [Codex access facts](evidence/A131_CODEX_ACCESS_FACTS.md), and the seams read on `6bcd0259`.
+
+**The main hazard is a field that gets lost.** A session without an access level has full access, as
+today. So an old worker that ignores the field, or a typo that reads as "not set", would run
+untrusted input with every tool. Each step below therefore refuses instead of treating an unknown or
+missing value as "no restriction".
+
+1. **Policy.** One module, `src/core/access.py`: the levels `none`, `web` and `read`, and a frozen
+   model that holds the level and, for `read`, the folder. An unknown level raises. No level means an
+   ordinary session.
+2. **Session.** Insert-only columns for the level and the folder (`SESSION_INSERT_ONLY`). They travel
+   through the projection, `_session_dispatch_payload` and `_make_session_from_payload`.
+3. **Advertising.** A worker registers the levels per backend, next to `managed_backends`. A missing
+   field means none.
+4. **Admission.** No live node that offers the level: `409 access_unavailable`, nothing stored. A
+   restricted turn is not queued for an offline carrier.
+5. **Claim.** `claim_turn` compares the session's level with the node's registered levels inside its
+   own transaction. The poll filter alone is not a guard. This check is what stops an old worker.
+6. **Worker.** Before any backend call, a session with a level goes only to a driver that implements
+   that level. Every other path refuses, including OpenCode, protocol 0 and one-off tasks.
+7. **No added authority.** A restricted session gets no role, Manager server, sender tool, Case
+   capability or agent credential. The gateway does not mint them and the driver does not attach them.
+8. **Claude.** One builder turns the policy into options, as in the issue's table. For `read`, a
+   `PreToolUse` hook also resolves the real path and refuses anything outside the folder. The `init`
+   message must list exactly the expected tools (plus `StructuredOutput` when a schema is set), no MCP
+   server, and `dontAsk`. A reply that arrives without a checked `init` is refused.
+9. **Codex.** One public function builds the confined thread for quota calls and runs. It uses
+   `isolatedDynamicTools: true` with an empty tool list: an allow list, where today's quota settings are
+   a deny list. The thread response is checked before the turn is sent. Any item other than
+   `userMessage`, `reasoning` or `agentMessage` stops the turn.
+10. **Mismatch.** The turn stops, its output is discarded, and the error code is `policy_not_enforced`.
+
+Order: steps 1 to 8 and 10 first (one worker), then step 9 (the worker that did the research), then an
+adversarial review by someone who built neither part.
+
+## Stage 2 as built (steps 1 to 8 and 10)
+
+Migration 63 is alone in `d338db53`, so that it can be renumbered (D11).
+`origin/main` with #479 (schema 62) is merged into the branch (`024cc810`), so 63 now follows 62.
+The agent credential that #479 added is not issued to a restricted session, and its variables are
+blanked in the CLI environment.
+
+Additions to and departures from the design:
+
+- `read` has no `allowed_tools` rule. An allow rule would open every path if the hook did not answer
+  (a failed hook does not block in the CLI). The hook approves each call, and the CLI's
+  working-folder boundary stays behind it.
+- A configured CLI older than 2.1.248 is refused before it starts, and again from `init`: older
+  versions ignore `verbatim_prompts`.
+- A restricted CLI gets no auto memory, no `CLAUDE.md` and blank identity and credential variables.
+- Refused for a restricted session: compaction (`verbatim_prompts` makes `/compact` plain text), a
+  Case or delegated-assignment turn, a role, and continuing it with another level.
+- No worktree snapshot, because git in the folder can run the folder's own hooks.
+- A turn refused at claim or activation ends `withdrawn`, reason `access_unavailable`.
+
+Engine paths and a session with a level:
+
+| Path | Behaviour |
+|---|---|
+| Managed create and resume (claimed turn) | Runs only if the adapter lists the level; Claude checks `init` on every turn |
+| Compaction | Refused by gateway, worker and driver |
+| Protocol 0 session task | On a worker: the gate refuses. In the gateway: session tasks no longer run locally (`LegacyExecutionRetiredError`). Admission answers `access_unavailable` |
+| One-off task (worker or gateway local) | Has no session and no level; a worker refuses a payload that names one |
+| OpenCode | Lists no level, so admission and the worker refuse |
+| Codex | See [Codex as built](#codex-as-built-step-9) |
+| Quota calls | Send no session content. Codex shares the step 9 startup builder |
+| Title generation, `llama_mediator` | Local completion without tools; unchanged |
+| Cancel, close, inspect, file delivery, login, `watch_job` | Start no engine for the session; a restricted session has no jobs tool |
+| Model or effort change, respawn, resume, cache heartbeat | Same stored level; a changed level ends `policy_not_enforced` |
+| Web, Telegram and agent turns | Run under the stored level |
+
+Changes after the [Stage 2 review](evidence/A131_STAGE2_REVIEW.md):
+
+- B1: the JSON seed script keeps the level, and `upsert_session` raises for an object without it.
+- B2: when the engine breaks its level, the driver never respawns or resumes that session, and the
+  completion transaction replaces the stored level with `violated`. No layer can read that value, so
+  the next turn answers `409 policy_not_enforced`, also after a worker restart, and the session has to
+  be replaced. An old CLI or a missing folder does not retire a session. A restricted session resumes
+  only the conversation id that its own process reported, never the id on the row.
+- I1, I2: the CLI environment is an allow list in `claude_access._INHERITED`; every other inherited
+  name is blank. Bedrock and Vertex variables are not on it, so such a host fails to sign in. `init`
+  refuses a plugin whose path is not `builtin`.
+- U1: `read` is neither offered nor started on a host with a managed settings folder
+  (`/etc/claude-code`, `/Library/Application Support/ClaudeCode`, `C:\Program Files\ClaudeCode`).
+  Managed settings from MDM, the Windows registry or the server are not detected.
+- M6, M7: both other writers refuse a restricted Manager; closing a session drops its driver entry.
+
+Checked on the bundled CLI 2.1.358 with a scripted API on loopback and no model: all three levels
+start under the allow list, built-in plugins report `builtin`, a plugin named by
+`CLAUDE_CODE_PLUGIN_DIRS` and a tool from `CLAUDE_CODE_EXTRA_BODY` are kept out, and with the allow
+list disabled the `init` check refuses the plugin, whose hook has by then run.
+
+One gap remains: a violation while no turn is waiting is held only in the driver. If the worker
+restarts before the next turn, the session is not retired; that turn starts a new conversation, so
+the discarded output does not return.
+
+Weakest points:
+
+- `read` rests on a path check over tool inputs. The review showed on CLI 2.1.358 for Linux, with a
+  scripted model, that Grep and Glob appear in `init` and the search does not follow symlinks. A hard
+  link inside the folder reads a file outside it (M2), and Windows is untested (U2, L2).
+- `init` does not report hooks or managed settings, and a plugin it refuses has already run its
+  hooks. Managed settings load despite `setting_sources=[]`; `/etc/claude-code` does not exist on
+  this host.
+- `init` detects after the prompt is sent, so one response can be under way when the process is killed.
+- A gateway or worker rolled back to older code ignores the level. Restricted sessions must be closed
+  before such a rollback.
+
+## Codex as built (step 9)
+
+Implementation commit `5f438b69`. Quota activation and Codex `none` use [the same startup builder](../../src/backends/codex_app_server.py).
+It uses a fresh empty cwd and checks the effective sandbox, approval policy, isolation flag,
+ephemeral state, environments, instruction sources, cwd, model/provider and complete empty MCP
+inventory before submitting input. The request lets Codex apply the cwd's configured model
+provider and keeps model fallback disabled. The reply must include a non-empty provider. Verifying
+its name against the effective configuration would require a separate config RPC.
+Quota keeps Luna, low effort, standard speed and the
+`ok` / `uncertain` / `quiet` / `error` result. A CLI that rejects the explicit startup request
+fails with `codex_confined_start_unavailable`. A CLI that silently ignores isolation fails with
+`codex_isolated_dynamic_tools_unverified`. Both are `policy_not_enforced` and submit zero turns.
+The existing generic managed-protocol availability check still handles CLIs older than that protocol.
+
+The driver interrupts the owned turn on an unexpected item, hook activity, a request for client
+authority, or a model reroute. Scoped server requests receive a denial on the shared connection.
+A reroute uses reason `codex_model_rerouted` under `policy_not_enforced` because the reply's model
+deviated from the preflight policy. Output and partial text stay private until successful completion.
+The restricted path emits usage counters and omits item content telemetry. A rejected response has
+empty text, raw transcript, parsed output and file changes. Unconfirmed interruption keeps the
+existing native ownership fence.
+
+| Path | Codex `none` behavior |
+| --- | --- |
+| First submission with no native binding | Starts and attests a fresh isolated thread. Model and effort apply to this one turn. Role, Case and per-agent credentials are excluded from the thread request. |
+| Resume, a second turn after unload, or a model/effort change after the first turn | Refused with `policy_not_enforced`. An ephemeral thread has no resumable history, so a follow-up needs a new session. |
+| App-server or worker restart | The host ownership ledger preserves the thread binding and the confined access marker. A stale payload with an empty native ID or a dropped level cannot reattach through the ordinary path. The marker uses the existing workspace-affinity store with a separate key prefix. |
+| Compaction, `web`, or `read` | Refused with `access_unavailable`. D8/D9 allow only `none` under explicit worker opt-in. The default advertisement is empty. |
+| Stage 3 inputs | `ConfinedTurnOptions` carries developer instructions, an output schema and inline image data URLs. Typed local/remote image references and worker-staged references are rejected before any engine RPC. Plain text, including `@path`, is sent without attachment spans. Stage 3 owns decoded image and app request limits. |
+
+The one-shot refusal preserves history semantics because Codex cannot resume an explicitly isolated
+ephemeral thread. A two-line worker change closes the staging path that otherwise fetched files
+before the Codex driver could refuse them. Ordinary request fields remain pinned against
+`origin/main` at `3734a505`.
+
+**Verification.** The installed 0.180.0 startup probe exercised the real public builder for
+`gpt-6-luna` at standard speed with a synthetic home instruction file, temporary credential-free
+`CODEX_HOME` and closed loopback provider endpoint. It reported attested isolation, empty MCP,
+empty thread history and no environments. The probe unloaded its thread and reaped its server.
+No provider turn ran.
+
+```bash
+uv run --locked pytest tests/test_codex_native.py tests/test_codex_app_server.py tests/test_codex_managed_turns.py tests/test_codex_managed_carrier_integration.py tests/test_codex_ownership.py tests/test_access_levels.py tests/test_worker_quota_observation.py tests/test_quota_scheduler.py -n 4 --tb=short
+uv run --locked pytest tests/test_codex_native.py tests/test_codex_app_server.py -n 4 --tb=short
+uv run --locked pytest tests/test_model_picker.py -k codex --tb=short
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked python scripts/quality/check_ruff_debt.py
+uv run --locked python scripts/quality/check_types.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/policy_gate.py --policy-rev origin/main
+```
+
+The eight-file run passed all 325 tests. The final transport and driver rerun passed 92 tests.
+The Codex model-picker slice passed six tests.
+Lint, formatting, Ruff debt and both ownership policy runs passed. Type checking reported only the
+two known Telegram `union-attr` findings at `src/telegram/interface.py:761,764`. That file is unchanged
+from `5203fa16`.
+
+**Regression seeds.** An import-time mutation loader in temporary scratch applied each seed to
+the production module in an isolated pytest process. Each test was invoked with
+`uv run --locked pytest tests/<file>.py::<test> --tb=short` and checked for exit 1 and the named
+assertion failures. The normal verification loaded the original production modules. The 17-seed run produced 55
+expected failures. The additional quota pin run produced two expected failures.
+
+| Seed | Observed assertion failures |
+| --- | --- |
+| Add one dynamic tool, add one MCP server, enable ambient hooks, or loosen the sandbox | One confined request pin failure for each of the four seeds. |
+| Change the ordinary sandbox | One ordinary request pin failure. |
+| Trust startup metadata and the MCP response without checking them | All 20 startup mismatch cases submitted and failed the refusal assertion. Both quota model/tier fallback cases failed the same way. |
+| Fall back to an ordinary start or trust a missing isolation flag on an older CLI | Both quota compatibility cases failed. |
+| Ignore forbidden events, or put already-emitted text back in the error reply | All seven in-flight cases failed per seed, including hook, reroute, server request and embedded terminal item variants. |
+| Allow resume, drop the compaction gate, or ignore the persisted confined marker | One lifecycle/dropped-level failure per seed. The marker seed also failed after switching to the existing affinity store. |
+| Accept unsupported or unreadable access levels, or advertise `none` by default | Three driver refusal failures and one advertising failure. |
+| Accept inline image references without validation, or allow staged references | Five image reference failures and one worker refusal failure. |
+| Fail the transport for a scoped approval request instead of issuing a denial | One shared-connection isolation failure. |
+
+**Weakest point.** The app-server attests its dynamic-only tool policy, while the shared host still
+controls managed hooks and extensions. An item event can report an effect after it happened.
+Canary eligibility needs the managed configuration review and the reserved live turn on a target
+worker. Serving-model identity also remains inferred in turns without provider reroute telemetry.
+
+The stdio boundary retains eight concurrent turn slots, 4 MiB frames, a 16 MiB shared event
+buffer and bounded per-thread queues. Thread start, MCP discovery and interrupt have existing RPC
+deadlines. Missing or malformed security evidence fails closed, and transport loss uses the existing
+ownership hold/proof path. The worker's staged-reference check runs before it fetches backing files.
+
+**After the Stage 2 review** (`72560456`):
+
+- I3: a timeout or a full request queue during startup keeps its own type, so the turn goes back to the
+  queue. A late start reply has its thread unloaded and is never used. Once the prompt is sent, the
+  outcome stays uncertain and nothing is sent again.
+- M1: if Codex refuses `turn/start`, the unused thread is forgotten and the next attempt starts a fresh
+  confined one. The marker that keeps the session confined stays.
+- M7: quota calls no longer write a marker.
+
+**Provider routing and native smoke (PR #481).** The original startup pin forced `openai`, overriding
+the worker's provider configuration and sending the quota turn toward the public endpoint instead
+of the fixture's `loopback` provider. The unit fake echoed the requested provider and the original
+local CLI probe stopped at startup, so neither exercised routing. The offline native smoke now also
+runs a confined `none` session through `CodexBackend.create_session` with ambient `AGENTS.md` and MCP
+configuration planted. It checks one loopback request, the scripted answer, zero tools, no
+instruction marker and no MCP process start. The fixture closes Codex before the Claude probe.
+When the fixture runs as PID 1, it reaps exited CLI helpers before checking Claude quiescence.
+
+The complete smoke passed in a loopback-only network and PID namespace with a cleared environment
+and an empty AI-Team env file. Keeping the original provider override reproduced
+`recovery_required` in the quota probe. Forcing it only for the confined session left quota green
+and reproduced `recovery_required` at the new smoke assertion. The updated request pin rejects
+that override, and the response tests reject missing, blank and non-string providers. All 320 tests
+across the five targeted modules passed.
+
+**Manager check of the combined branch `3e219a16`, 2027-01-02.** The reviewer's scripts for B2, I1, I2 and
+the claim races were run again on the real CLI with a scripted model: every one is refused, and no
+planted variable reaches the CLI. Access, driver, Codex, quota, session and queue tests pass.
+`test_S8_04b` took 10.4 s against its 10 s limit under parallel load and passes alone.
+
+## Stage 3 design
+
+Draft of 2027-01-02, written against `f134be82`. Findings of the Stage 2 review may change it.
+
+**Shape.** A run is a row in `inference_runs`. Each attempt is a new restricted session with one managed
+turn, recorded in `inference_run_attempts`. The first attempt is created in the same transaction as
+the run. A retry always uses a new session, because a confined Codex thread cannot be resumed.
+
+**Content lives in one place.** Instructions, input, images, schema and output are stored only in
+`inference_runs`. The turn's prompt is a fixed label such as `app run run_...`. The claim transaction
+adds the content to the claim response. So the content stays out of the 2 MiB turn cap, the poll view,
+session history, titles, notifications, logs and JSON mirrors, and retention clears one row.
+
+**Steps**
+
+1. **Migration 64** (next free number at merge): `app_keys`, `inference_runs`,
+   `inference_run_attempts`, `nodes.app_runs` (the worker's run protocol, default 0).
+   `(app, idempotency_key)` is unique. The body digest is stored with it. The writes stay in `db.py`.
+2. **App keys.** Bearer `aitk_<id>_<secret>`. Only the SHA-256 is stored, compared in constant time.
+   A key carries its app, levels, backends with models, `read` folders as (node, path), maximum
+   parallel runs and maximum runs per day. Limits count all runs of the app, so a second key does not
+   reset them. Revoking works at once. A local script creates, lists and revokes keys and works inside
+   the gateway container.
+3. **Scope.** An ASGI middleware answers `403 app_key_scope` to any request with the `aitk_` prefix
+   outside `/api/runs`, before routing, so routes with their own login are covered too. The task
+   server gets the same middleware. `/api/runs` takes only app keys: the owner, agents and shared
+   tokens get `403 app_key_required`. Another app's run is `404`.
+4. **Admission.** `Idempotency-Key` is required. Body limit 4 MiB through the body cap, with a limit on
+   how many such bodies are read at once. Text, instructions and schema together stay under 262,144
+   characters. Images are inline base64: PNG, JPEG, WebP or GIF. Everything is checked before a write.
+   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, and no `pattern` or
+   `patternProperties`, because Python's regex engine can hang on a hostile pattern. For Codex, every
+   object must set `additionalProperties: false` and require all its properties.
+   Codes: `access_unavailable` (409), `idempotency_key_reused` (409), `run_queue_full` (429),
+   `daily_limit_reached` (429), `not_allowed` (403, outside the key's limits).
+5. **Separate waiting room.** Waiting runs have their own limits, per app and in total. They do not
+   count towards the waiting limit of people's turns, and the other way round. People's turn heads
+   are selected first, so waiting runs cannot use up the limit of 25 heads per pass.
+6. **The free slot.** A run is activated in the activation transaction only if, on its node, all
+   active turns plus this one fit the slots, and active runs plus this one are at most
+   `max(1, slots - 1)`. The run stays `queued` otherwise. The app's parallel limit is checked there too.
+7. **Node choice.** An online node that offers the level and `app_runs`, with the fewest active runs.
+   `read` uses the folder's node. The choice is made again at each attempt.
+8. **The worker.** Advertises `app_runs` only if the code supports it. It makes a new empty folder,
+   builds the options from the Stage 2 functions, passes instructions as the system prompt, input as
+   marked data, images and the schema, and returns the structured output and the served model. It
+   then ends the engine process, deletes the folder and the engine's own transcript, and clears
+   leftovers at start. Content telemetry is off.
+9. **Settling.** `complete_turn` stores an app run's output in `inference_runs` and only status and
+   usage in `mesh_tasks`. The existing effects queue then settles the run outside the write
+   transaction, in place of history, title and notification: it checks the output against the schema,
+   checks the served model, and sets the final state. A restart in between repeats the step safely.
+10. **Retry.** One more attempt for a lost outcome only: `recovery_required`, or a claimed or running
+    attempt whose node is offline past the normal limit. The old attempt is closed first, in the
+    transaction that creates the new one, so its late result is dropped. A second loss is `node_lost`.
+    `invalid_output`, `policy_not_enforced` and `engine_error` are final.
+11. **Time.** A run that waits longer than its queue limit, or whose engine makes no progress by
+    `turn_liveness`, ends as `timed_out`. There is no wall-clock limit on a working turn.
+12. **Reading.** `GET` returns status, output, error code, model, usage, attempts. `?wait=` up to 30 s
+    uses the turn signal, with a limit on waiters per app and in total (`429 too_many_waiters`).
+    Cancel withdraws a waiting run or uses the existing interrupt path, and may be repeated.
+13. **Out of sight.** `SessionOrigin(channel="api", kind="app")`. Session lists, search and home counts
+    leave these sessions out unless a filter asks for them. A run's session refuses every other turn,
+    from any caller, so its access cannot be widened.
+14. **Retention.** After 30 days the content columns are cleared and its sessions are removed. Status,
+    usage and cost stay, and so does the key, so a repeat still returns the same run.
+15. **Counts.** Waiting and running runs per app on an owner route, and in the key script.
+
+**Contract between gateway and worker** (`src/core/app_run.py`, written first, frozen Pydantic models):
+`AppRunRequest` (`run_id`, `attempt`, `instructions`, `text` parts, `images` as media type and base64,
+`output_schema`) travels as `payload["app_run"]`. `AppRunResult` (`output` as JSON or text,
+`model_used`) travels in the turn result as `app_run`.
+
+**Packages**
+
+| Package | Owns | Model |
+|---|---|---|
+| S3-contract and worker side: steps 8 and the contract | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | claude / sonnet |
+| S3-gateway: steps 1 to 7 and 9 to 15 | `src/control/*`, `src/orchestrator.py`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet, in two parts: admission and keys, then scheduling and settling |
+| S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
+
+Both workers commit to one branch from separate worktrees. The contract is committed first.
 
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
 |---|---|---|---|---|---|
-| S1-build | claude / sonnet | Bounded fix with known seams | | | |
-| S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | | | |
+| S1-build | claude / sonnet | Bounded fix with known seams | `task_f76d33d6` / `763d5ab63676` | 1 | accepted, `4fea4bb9`..`0a39bbd7` |
+| S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | `task_ee5c833e` / `633249d011e6` | 1 | accepted, up to `5203fa16` |
+| S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | `task_b5ef33fb` / `ed15f10d7311` | 1 | accepted, `5f438b69`, `f134be82` |
+| S2-review: adversarial, first attempt | codex / gpt-6.2-sol | The provider that did not build the core | `task_f9806d18` / `234f9dbae0fe` | 1 | waived: the provider's filter refused the work, no result |
+| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | accepted, [2 blocking, 3 important](evidence/A131_STAGE2_REVIEW.md); ledger says `waived` because its report tool failed |
+| S2-fix-core: B1, B2, I1, I2, U1, M6, M7 | claude / sonnet | Wrote the code | `task_4c6580d8` / `633249d011e6` | 1 | accepted, `41be639e`..`70069f11` |
+| S2-fix-codex: I3, M1, M7 | codex / gpt-6.2-sol | Wrote the code | `task_f239d8f6` / `ed15f10d7311` | 1 | accepted, `72560456` |
+| S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
-Security-sensitive stages (2 and 3) get an independent adversarial review on the other provider than
-the one that built them.
+Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
+of the code. Codex refuses that work, so Claude Opus does it.
 
 ## RESERVED DECISIONS (operator)
 
@@ -108,7 +432,7 @@ session is building on `feat/caller-identity`.
 
 ## Milestone (burndown)
 
-- [ ] Stage 1 merged, issue updated
+- [x] Stage 1 merged, issue updated
 - [ ] Stage 2 merged, issue updated
 - [ ] Stage 3 merged, issue updated
 - [ ] Live checks run, unproven combinations not advertised

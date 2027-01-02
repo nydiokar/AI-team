@@ -18,6 +18,7 @@ from typing import Any
 
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
 from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
+from src.core.access import AccessError, parse_access
 from src.core.interfaces import Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
 from src.services.native_session_status import native_session_views
@@ -116,6 +117,8 @@ class SessionService:
         continued_from: str | None = None,
         bind_chat: bool = True,
         session_id: str | None = None,
+        access: str | None = None,
+        access_read_root: str | None = None,
     ) -> CommandResult:
         """Faithful extraction of TelegramInterface._create_and_bind_session.
 
@@ -154,6 +157,26 @@ class SessionService:
         # A11: pass the pin into create() so the very first written row already
         # names the target node — no transient window where it says the local host.
         pin = node_id if (node_id and node_id != "__local__") else None
+        # [#475] A level that cannot be read is refused, never dropped.
+        try:
+            policy = parse_access(access, access_read_root)
+            if continued_from:
+                source = self.store.get(continued_from, strict=True)
+                if (
+                    source is not None
+                    and source.access is not None
+                    and parse_access(source.access, source.access_read_root) != policy
+                ):
+                    # The continuation carries the source's untrusted context.
+                    return CommandResult(False, reason="access_widening")
+        except AccessError as e:
+            return CommandResult(False, reason="invalid_access", detail=str(e))
+        except BackingStoreError as e:
+            return _not_stored(e)
+        if policy is not None and role_boot:
+            return CommandResult(
+                False, reason="invalid_access", detail="a restricted session gets no role"
+            )
         # One insert carries everything fixed at creation. role_boot (the explicit opt-in
         # role-boot signal, distinct from case_role) and continued_from (session→session
         # lineage of a fork) are never updated later.
@@ -169,6 +192,8 @@ class SessionService:
                 model=model,
                 role_boot=role_boot,
                 continued_from=continued_from,
+                access=access,
+                access_read_root=access_read_root,
             )
         except BackingStoreError as e:
             return _not_stored(e)

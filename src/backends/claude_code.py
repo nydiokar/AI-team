@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Shared helper lives in claude_driver (single source of truth for stream-json
 # parsing — kept for the backend `_parse` delegator + telemetry retry tests).
+from src.backends.claude_access import offered_levels  # noqa: E402
 from src.backends.claude_driver import _parse_print_resume  # noqa: E402
 
 
@@ -190,6 +191,12 @@ def _compute_turn_changes(
     return changes
 
 
+def _snapshots(session: Session) -> bool:
+    """A restricted session cannot write, and git in its folder may run the
+    folder's own hooks, so its worktree is never snapshotted (#475)."""
+    return bool(session.repo_path) and session.access is None
+
+
 class ClaudeCodeBackend(CodingBackend):
     """CodingBackend implementation for the Claude Code CLI.
 
@@ -271,7 +278,7 @@ class ClaudeCodeBackend(CodingBackend):
         cache state, diff the worktree, and emit telemetry."""
         self._observe_driver_state(session, result)
         result = self._observe_cache_health(session, result)
-        if session.repo_path:
+        if _snapshots(session):
             after_snapshot = _snapshot_worktree(session.repo_path)
             result.file_changes = _compute_turn_changes(
                 session.repo_path, before_snapshot, after_snapshot
@@ -291,7 +298,7 @@ class ClaudeCodeBackend(CodingBackend):
         assert_live_calls_allowed("claude")
         self._log_driver_turn("create_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
-        before_snapshot = _snapshot_worktree(session.repo_path) if session.repo_path else {}
+        before_snapshot = _snapshot_worktree(session.repo_path) if _snapshots(session) else {}
 
         result = self._driver.start_session(
             session,
@@ -324,7 +331,7 @@ class ClaudeCodeBackend(CodingBackend):
         assert_live_calls_allowed("claude")
         self._log_driver_turn("resume_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
-        before_snapshot = _snapshot_worktree(session.repo_path) if session.repo_path else {}
+        before_snapshot = _snapshot_worktree(session.repo_path) if _snapshots(session) else {}
 
         result = self._driver.send_turn(
             session,
@@ -347,7 +354,7 @@ class ClaudeCodeBackend(CodingBackend):
         assert_live_calls_allowed("claude")
         self._log_driver_turn("compact_session", session.session_id or "")
         proc_env = self._build_proc_env(session.session_id, telemetry_context)
-        before_snapshot = _snapshot_worktree(session.repo_path) if session.repo_path else {}
+        before_snapshot = _snapshot_worktree(session.repo_path) if _snapshots(session) else {}
 
         result = self._driver.compact_session(
             session,
@@ -358,6 +365,9 @@ class ClaudeCodeBackend(CodingBackend):
             proc_env=proc_env,
         )
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
+
+    def access_levels(self, *, unproven: bool = False) -> tuple[str, ...]:
+        return offered_levels(unproven=unproven)
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Per-session sender tool on the SDK driver only."""

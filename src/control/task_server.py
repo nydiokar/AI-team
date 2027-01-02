@@ -576,6 +576,8 @@ class _Capabilities(BaseModel):
     # [A82 Stage 3 rework] Backends on this carrier with a real managed
     # execution path; protocol-1 rows for any other backend are never offered.
     managed_backends: list[str] = Field(default_factory=list)
+    # [#475] Access levels each backend enforces. An older worker sends none.
+    access_levels: dict[str, list[str]] = Field(default_factory=dict, max_length=16)
 
 
 class NodeRegisterPayload(BaseModel):
@@ -983,6 +985,7 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
             models=dict(payload.capabilities.models),
             queue_protocols=list(payload.capabilities.queue_protocols),
             managed_backends=list(payload.capabilities.managed_backends),
+            access_levels=dict(payload.capabilities.access_levels),
         ),
         incarnation_id=payload.incarnation_id or None,
     )
@@ -1474,6 +1477,7 @@ def _claim_managed_impl(task_id: str, payload: ManagedClaimPayload) -> dict[str,
             "expired",
             "not_idle",
             "case_manager_rebound",
+            "access_unavailable",
         ):
             _hint_turn_scheduler()  # [A82 Stage 4d] expired optional turn freed the slot
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))

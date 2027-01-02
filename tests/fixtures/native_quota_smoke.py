@@ -1,4 +1,4 @@
-"""Run the real Claude and Codex quota turns against loopback inference.
+"""Run native quota and confined Codex turns against scripted loopback responses.
 
 Run explicitly outside pytest with PYTHONPATH set to the repo root. The fixture
 provides a fake key and the only model endpoint. It never uses existing auth.
@@ -11,12 +11,15 @@ import json
 import os
 import tempfile
 import threading
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from src.backends.codex_native import CodexBackend
+from src.core.interfaces import Session, SessionStatus
+from src.core.turn_liveness import TurnControl, TurnLimits
 from src.services.claude_usage_control import (
     QUOTA_ACTIVATION_PROMPT,
     claude_quota_turn_quiet,
@@ -144,6 +147,8 @@ def main() -> None:
             smoke_home = Path(root)
             os.environ["CODEX_HOME"] = root
             os.environ["AI_TEAM_NATIVE_QUOTA_TEST_KEY"] = "mock-key"
+            instruction_marker = "native-smoke-ambient-instruction"
+            (smoke_home / "AGENTS.md").write_text(f"{instruction_marker}\n")
             (smoke_home / "config.toml").write_text(f"""
 model_provider = "loopback"
 model = "gpt-5.4-mini"
@@ -176,6 +181,38 @@ args = ["-c", "touch {root}/mcp-started"]
                 assert not backend._loaded, "quota thread remained in the carrier's loaded set"
                 print("Codex native quota turn passed: one request, zero tools, no MCP, quiescent")
                 requests.clear()
+                session_id = uuid4().hex
+                session = Session(
+                    session_id=session_id,
+                    backend="codex",
+                    repo_path=root,
+                    status=SessionStatus.IDLE,
+                    created_at="",
+                    updated_at="",
+                    access="none",
+                    model="gpt-5.4-mini",
+                    effort="low",
+                    last_user_message="Reply with the scripted smoke answer.",
+                )
+                turn = TurnControl(
+                    turn_uuid=session_id, limits=TurnLimits(stall_sec=30, hard_cap_sec=30)
+                )
+                confined = backend.create_session(session, turn=turn)
+                assert confined.success, (confined.error_class, confined.errors)
+                assert confined.output == "0", confined.output
+                assert len(requests) == 1, len(requests)
+                provider, request = requests[0]
+                assert provider == "codex", provider
+                assert request["model"] == session.model, request["model"]
+                assert request.get("tools") in (None, []), request.get("tools")
+                assert session.last_user_message in json.dumps(request["input"])
+                assert instruction_marker not in json.dumps(request)
+                assert not (smoke_home / "mcp-started").exists()
+                print(
+                    "Codex native confined turn passed: one request, zero tools, no AGENTS.md or MCP"
+                )
+                backend.terminate_active_processes()
+                requests.clear()
                 claude_settings = {
                     "CLAUDE_CONFIG_DIR": str(smoke_home / "claude"),
                     "ANTHROPIC_AUTH_TOKEN": "mock-key",
@@ -196,6 +233,12 @@ args = ["-c", "touch {root}/mcp-started"]
                 assert provider == "claude", provider
                 assert not request.get("tools")
                 assert QUOTA_ACTIVATION_PROMPT in json.dumps(request["messages"])
+                if os.getpid() == 1:
+                    # Docker and unshare can give the fixture orphaned CLI helpers.
+                    # Both native clients have closed, so reap any exited children.
+                    with suppress(ChildProcessError):
+                        while os.waitpid(-1, os.WNOHANG)[0]:
+                            continue
                 assert claude_quota_turn_quiet(run_id)
                 print("Claude native quota turn passed: one request, zero tools, child reaped")
             finally:

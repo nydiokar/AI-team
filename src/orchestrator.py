@@ -95,6 +95,7 @@ from src.core import (
     TaskStatus,
     TaskType,
 )
+from src.core.access import VIOLATED_ACCESS, AccessError, parse_access
 from src.core.failure_markers import (
     QUOTA_FAILURE_LABEL_MARKERS,
     RATE_LIMIT_MARKERS,
@@ -789,6 +790,9 @@ def _session_dispatch_payload(session: Any) -> dict[str, Any]:
         "case_role": getattr(session, "case_role", None) or None,
         "current_case_id": getattr(session, "current_case_id", None) or None,
         "role_boot": getattr(session, "role_boot", None) or None,
+        # [#475] Raw on purpose: the claim compares these with the session row.
+        "access": getattr(session, "access", None),
+        "access_read_root": getattr(session, "access_read_root", None),
     }
 
 
@@ -12374,6 +12378,11 @@ Generated from user description: {description}
 
         sid = str(session.session_id)
         backend = str(session.backend or "claude")
+        if getattr(session, "access", None) is not None:
+            from src.control.turn_queue import AccessUnavailableError
+
+            # [#475] ``verbatim_prompts`` turns "/compact" into ordinary text.
+            raise AccessUnavailableError("a restricted session cannot be compacted", session_id=sid)
         carrier, offline = await asyncio.to_thread(
             self._managed_admission_carrier, session, backend
         )
@@ -12726,6 +12735,7 @@ Generated from user description: {description}
         CURRENT revision's intent, assemble restart/compact context ONCE for it,
         and build the carrier payload against the session's configuration AT
         ACTIVATION. Runs outside any DB transaction; never mutates the row."""
+        from src.control.turn_queue import AccessUnavailableError
         from src.control.turn_scheduler import PreparedTurn, TurnObsolete
 
         reason = await self._managed_turn_obsolete(row)
@@ -12786,7 +12796,11 @@ Generated from user description: {description}
             # that deregistered makes the head back off instead of activating).
             return session, self._managed_carrier_assignment(session, str(row.get("backend") or ""))
 
-        session, machine_id = await asyncio.to_thread(route)
+        try:
+            session, machine_id = await asyncio.to_thread(route)
+        except AccessUnavailableError as e:
+            # [#475] A restricted turn never waits for a carrier: withdrawn.
+            raise TurnObsolete(e.code) from None
         action, payload = self._mesh_dispatch_payload(task, sid, session, socket.gethostname())
         if compaction:
             action = "compact_session"
@@ -12996,6 +13010,7 @@ Generated from user description: {description}
                 session_id=getattr(session, "session_id", None),
             )
         db = get_db()
+        self._require_access_carrier(db, session, target, backend)
         if db is None or backend not in db.node_managed_backends(target):
             if db is not None and self._queue_turns_for_offline_carrier(db, target, backend):
                 raise CarrierOfflineError(
@@ -13009,6 +13024,38 @@ Generated from user description: {description}
                 node_id=target,
             )
         return target
+
+    def _require_access_carrier(self, db: Any, session: Any, node_id: str, backend: str) -> None:
+        """[#475] Refuse a restricted session's turn unless the assigned carrier
+        is live and enforces its level. This comes before the offline-carrier
+        policy, so such a turn is never queued for a carrier nobody can check."""
+        level: object = getattr(session, "access", None)
+        root: object = getattr(session, "access_read_root", None)
+        if level is None and root is None:
+            return
+        from src.control.turn_queue import AccessUnavailableError, AccessViolatedError
+
+        sid = getattr(session, "session_id", None)
+        if level == VIOLATED_ACCESS:
+            raise AccessViolatedError(
+                "the engine broke this session's access level; replace the session",
+                session_id=sid,
+            )
+        try:
+            policy = parse_access(level, root)
+        except AccessError as exc:
+            raise AccessUnavailableError(str(exc), session_id=sid) from exc
+        if (
+            policy is None
+            or db is None
+            or not db.node_offers_access(node_id, backend, policy.level.value)
+        ):
+            raise AccessUnavailableError(
+                f"carrier '{node_id}' does not enforce access level "
+                f"'{policy.level.value if policy else ''}' for backend '{backend}'",
+                session_id=sid,
+                node_id=node_id,
+            )
 
     # [A82 Stage 8a] No-carrier policy — the ONE switch (operator decision
     # pending). True: with MESH_ENABLED=false (single box, no task server, so

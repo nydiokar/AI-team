@@ -27,9 +27,13 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from src.backends.codex_app_server import (
     CodexAppServerClient,
+    CodexPolicyError,
     CodexProtocolError,
     CodexRPCError,
     CodexRPCTimeout,
+    ConfinedTurnOptions,
+    EventChannel,
+    confined_event_violation,
 )
 from src.backends.codex_failures import MISSING_TURN_REASON, codex_failure
 from src.backends.codex_ownership import CodexOwnership
@@ -46,6 +50,7 @@ from src.backends.manager_mcp import (
 )
 from src.control.telemetry_sink import NullTelemetrySink
 from src.core import agent_credential
+from src.core.access import AccessError, AccessLevel, parse_access
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
     ensure_node_on_path,
@@ -79,7 +84,9 @@ _SUBMITTABLE_STATES = frozenset({"idle", "systemError"})
 # retried after ``_PROBE_RETRY_SEC`` (fail closed meanwhile).
 _PROTOCOL_PROBES: dict[tuple[str, int, int], tuple[bool, bool, float]] = {}
 _PROBE_RETRY_SEC = 300.0
-_PRE_SUBMIT_CONFLICTS = frozenset({"codex_thread_busy", "codex_capacity_exceeded"})
+_PRE_SUBMIT_CONFLICTS = frozenset(
+    {"codex_thread_busy", "codex_capacity_exceeded", "codex_rpc_capacity_exceeded"}
+)
 # [A82 pre-cutover, N1] An app-server that leaves a request unanswered this long
 # while alive is hung: it is recycled once no live turn runs on it (held turns
 # on it then resolve by process-death proof) — never a session wedged until a
@@ -200,7 +207,9 @@ class _ManagedCall(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     turn: TurnControl
     session_key: str = ""
-    isolated: bool = False
+    confined: ConfinedTurnOptions | None = None
+    quota: bool = False
+    policy_violation: str = ""
     lock: Any = Field(default_factory=threading.Lock)  # a threading.Lock
     submitted: bool = False
     abandoned: bool = False
@@ -285,6 +294,12 @@ def _recovery_required(native_id: str, reason: str) -> ExecutionResult:
     )
 
 
+def _policy_refusal(reason: str, native_id: str = "") -> ExecutionResult:
+    return ExecutionResult(
+        False, "", native_id, errors=[reason], error_class="policy_not_enforced", return_code=1
+    )
+
+
 def _resolve_model(session: Session) -> str | None:
     from config.models import resolve_model
 
@@ -303,6 +318,7 @@ class CodexBackend(CodingBackend):
         self._runtime_lock = threading.Lock()
         self._client: CodexAppServerClient | None = None
         self._loaded: dict[str, str] = {}
+        self._confined_loaded: set[str] = set()
         self._active: dict[str, ActiveTurn] = {}
         self._capacity = threading.BoundedSemaphore(8)
         # [A82 Stage 5] session_key → current sender capability (memory only),
@@ -386,6 +402,7 @@ class CodexBackend(CodingBackend):
                 except CodexProtocolError:
                     self._client.close()
                     self._loaded.clear()
+                    self._confined_loaded.clear()
             env = ensure_node_on_path()
             for key in (
                 "SESSION_ID",
@@ -425,8 +442,17 @@ class CodexBackend(CodingBackend):
         """
         return self._runtime().read_rate_limits(timeout=timeout)
 
+    def access_levels(self, *, unproven: bool = False) -> tuple[str, ...]:
+        return (AccessLevel.NONE.value,) if unproven else ()
+
     def create_session(
-        self, session: Session, *, turn: TurnControl, telemetry_context=None, telemetry_sink=None
+        self,
+        session: Session,
+        *,
+        turn: TurnControl,
+        telemetry_context=None,
+        telemetry_sink=None,
+        confined: ConfinedTurnOptions | None = None,
     ) -> ExecutionResult:
         """Start the native session if needed and run the first prompt
         (``session.last_user_message``) tagged with ``turn.turn_uuid``."""
@@ -437,6 +463,7 @@ class CodexBackend(CodingBackend):
             telemetry_context,
             telemetry_sink,
             compact=False,
+            confined=confined,
         )
 
     def resume_session(
@@ -482,30 +509,28 @@ class CodexBackend(CodingBackend):
 
     def prewarm_quota(self, run_id: str, message: str, timeout: float = 90) -> dict[str, object]:
         """Run an ephemeral, read-only turn on the already owned app-server."""
-        with tempfile.TemporaryDirectory(prefix="ai-team-codex-quota-") as cwd:
-            session = Session(
-                session_id=f"quota-{run_id}",
-                backend="codex",
-                repo_path=cwd,
-                status=SessionStatus.IDLE,
-                created_at="",
-                updated_at="",
-                model="gpt-6-luna",
-                effort="low",
-            )
-            turn = TurnControl(
-                turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout)
-            )
-            result = self._run_turn(
-                session, message, turn, None, None, compact=False, isolated=True
-            )
-            uncertain = result.error_class == "recovery_required"
-            return {
-                "ok": result.success,
-                "uncertain": uncertain,
-                "quiet": not uncertain and self.quota_prewarm_quiet(run_id),
-                "error": result.error_class or ("" if result.success else "codex_prewarm_failed"),
-            }
+        session = Session(
+            session_id=f"quota-{run_id}",
+            backend="codex",
+            repo_path="",
+            status=SessionStatus.IDLE,
+            created_at="",
+            updated_at="",
+            model="gpt-6-luna",
+            effort="low",
+            access=AccessLevel.NONE.value,
+        )
+        turn = TurnControl(
+            turn_uuid=run_id, limits=TurnLimits(stall_sec=timeout, hard_cap_sec=timeout)
+        )
+        result = self._run_turn(session, message, turn, None, None, compact=False, quota=True)
+        uncertain = result.error_class == "recovery_required"
+        return {
+            "ok": result.success,
+            "uncertain": uncertain,
+            "quiet": not uncertain and self.quota_prewarm_quiet(run_id),
+            "error": result.error_class or ("" if result.success else "codex_prewarm_failed"),
+        }
 
     def quota_prewarm_quiet(self, run_id: str) -> bool:
         session = Session(
@@ -521,21 +546,22 @@ class CodexBackend(CodingBackend):
         with self._lock:
             thread_id = self._pending_close.get(session.session_id)
         if thread_id:
-            return self._unload_quota_thread(session.session_id, thread_id)
+            client = self._client if thread_id in self._confined_loaded else None
+            return self._unload_confined_thread(session.session_id, thread_id, client)
         return True
 
-    def _unload_quota_thread(self, key: str, thread_id: str) -> bool:
+    def _unload_confined_thread(
+        self, key: str, thread_id: str, client: CodexAppServerClient | None
+    ) -> bool:
+        if client is not None and not client.failure:
+            try:
+                client.unload(thread_id)
+            except CodexProtocolError:
+                with self._lock:
+                    self._pending_close[key] = thread_id
+                return False
         with self._runtime_lock:
-            if self._client:
-                try:
-                    self._client.unload(thread_id)
-                except CodexProtocolError:
-                    with self._lock:
-                        self._pending_close[key] = thread_id
-                    return False
-                self._loaded.pop(thread_id, None)
-                self._sender_attached.pop(thread_id, None)
-                self._case_attached.pop(thread_id, None)
+            self._forget_loaded(thread_id)
         with self._lock:
             self._pending_close.pop(key, None)
         return True
@@ -593,6 +619,9 @@ class CodexBackend(CodingBackend):
         thread_id = session.backend_session_id
         with self._lock:
             self._pending_close.pop(session.session_id, None)
+        if thread_id in self._confined_loaded:
+            self._unload_confined_thread(session.session_id, thread_id, self._client)
+            return
         # [#236] A cleanly closed session archives its thread (stops the
         # per-thread MCP servers) instead of merely unsubscribing.
         self._archive_thread(thread_id)
@@ -615,7 +644,10 @@ class CodexBackend(CodingBackend):
         archive the thread that a held/forgotten turn had kept loaded."""
         with self._lock:
             thread_id = self._pending_close.pop(key, None)
-        self._archive_thread(thread_id)
+        if thread_id in self._confined_loaded:
+            self._unload_confined_thread(key, thread_id, self._client)
+        else:
+            self._archive_thread(thread_id)
 
     def terminate_active_processes(self) -> None:
         """Compatibility spelling for the existing carrier shutdown hook."""
@@ -633,6 +665,7 @@ class CodexBackend(CodingBackend):
                 self._client.close()
                 self._client = None
             self._loaded.clear()
+            self._confined_loaded.clear()
             self._sender_attached.clear()
             self._case_attached.clear()
 
@@ -669,7 +702,8 @@ class CodexBackend(CodingBackend):
         telemetry_sink,
         *,
         compact: bool,
-        isolated: bool = False,
+        confined: ConfinedTurnOptions | None = None,
+        quota: bool = False,
     ) -> ExecutionResult:
         """Run ONE turn: submit ``message`` (or a compaction) tagged with the
         turn uuid on a worker thread, and await progress under ``turn``'s clock.
@@ -679,6 +713,24 @@ class CodexBackend(CodingBackend):
         gateway-local path / a one-off) gets a self-owned ``turn_control``."""
         from src.control.turn_queue import ManagedUnsupportedError, OwnershipConflictError
 
+        try:
+            access = parse_access(session.access, session.access_read_root)
+        except AccessError:
+            return _policy_refusal("codex_invalid_access")
+        if access is not None:
+            if access.level is not AccessLevel.NONE or compact:
+                return ExecutionResult(
+                    False,
+                    "",
+                    errors=["codex_access_unavailable"],
+                    error_class="access_unavailable",
+                    return_code=1,
+                )
+            if session.backend_session_id:
+                return _policy_refusal("codex_confined_thread_cannot_resume")
+            confined = confined if confined is not None else ConfinedTurnOptions()
+        elif confined is not None:
+            return _policy_refusal("codex_confined_input_requires_access_none")
         if not runtime_available():
             raise ManagedUnsupportedError(
                 "codex app-server is not available on this carrier", backend=type(self).__name__
@@ -694,8 +746,11 @@ class CodexBackend(CodingBackend):
                 "managed Codex turn needs the carrier turn uuid",
                 task_id=getattr(ownership, "task_id", None),
             )
-        self._note_case_role(session)
-        call = _ManagedCall(turn=turn, session_key=session.session_id or "", isolated=isolated)
+        if confined is None:
+            self._note_case_role(session)
+        call = _ManagedCall(
+            turn=turn, session_key=session.session_id or "", confined=confined, quota=quota
+        )
         box: dict[str, Any] = {}
 
         def target() -> None:
@@ -746,8 +801,10 @@ class CodexBackend(CodingBackend):
         native_id = session.backend_session_id or ""
         if not submitted:
             return _managed_conflict(native_id, "managed turn deadline expired before submission")
-        if isolated:
+        if confined is not None:
             self.cancel(session, turn_uuid)
+            if call.policy_violation:
+                return _policy_refusal(call.policy_violation, native_id)
         logger.warning(
             "event=codex_managed_turn_deadline turn_uuid=%s — not interrupted; held", turn_uuid
         )
@@ -860,6 +917,7 @@ class CodexBackend(CodingBackend):
                         continue
                     self._client = None
                     self._loaded.clear()
+                    self._confined_loaded.clear()
                     self._sender_attached.clear()
                     self._case_attached.clear()
             process = client.process
@@ -1084,48 +1142,6 @@ class CodexBackend(CodingBackend):
             native_id, f"{exc}: outcome not attributable; not interrupted"
         ), True
 
-    def _quota_thread_config(self, client: CodexAppServerClient, cwd: str) -> dict[str, JsonValue]:
-        return {
-            # Native config merges tables recursively. An empty table does not
-            # remove the user layer, so disable each effective server by name.
-            "mcp_servers": {name: {"enabled": False} for name in client.effective_mcp_servers(cwd)},
-            "web_search": "disabled",
-            "project_doc_max_bytes": 0,
-            "orchestrator.skills.enabled": False,
-            "orchestrator.mcp.enabled": False,
-            "skills.include_instructions": False,
-            "skills.bundled.enabled": False,
-            "service_tier": "default",
-            "thread_unload_delay_secs": 0,
-            "tools.experimental_request_user_input.enabled": False,
-            "tools.update_plan.enabled": False,
-            **{
-                f"features.{name}": False
-                for name in (
-                    "shell_tool",
-                    "apply_patch_freeform",
-                    "view_image",
-                    "apps",
-                    "plugins",
-                    "hooks",
-                    "codex_hooks",
-                    "plugin_hooks",
-                    "multi_agent",
-                    "multi_agent_v2",
-                    "memory_tool",
-                    "image_generation",
-                    "computer_use",
-                    "browser_use",
-                    "tool_search",
-                    "code_mode",
-                    "request_permissions_tool",
-                    "goals",
-                    "deferred_executor",
-                    "default_mode_request_user_input",
-                )
-            },
-        }
-
     def _thread_config(self, session_id: str) -> dict[str, JsonValue]:
         identity: dict[str, JsonValue] = {
             "SESSION_ID": session_id,
@@ -1218,6 +1234,7 @@ class CodexBackend(CodingBackend):
 
     def _forget_loaded(self, native_id: str) -> None:
         self._loaded.pop(native_id, None)
+        self._confined_loaded.discard(native_id)
         self._sender_attached.pop(native_id, None)
         self._case_attached.pop(native_id, None)
 
@@ -1267,7 +1284,10 @@ class CodexBackend(CodingBackend):
         release_safe = True
         output: dict[str, str] = {}
         output_size = 0
-        isolation_violation = False
+        confined = call.confined
+        confined_workspace: tempfile.TemporaryDirectory[str] | None = None
+        confined_thread = False
+        channel: EventChannel | None = None
         usage: dict[str, int] = {}
         seen_usage: set[str] = set()
         diagnostic: dict[str, JsonValue] = {}
@@ -1283,7 +1303,15 @@ class CodexBackend(CodingBackend):
                 active = ActiveTurn(session_id=key, task_id=task_id, turn_uuid=call.turn_uuid)
                 self._active[key] = active
             ownership = CodexOwnership()
-            workspace = str(Path(cwd or os.getcwd()).resolve(strict=True))
+            if confined is not None:
+                if native_id or ownership.thread_for(key):
+                    return _policy_refusal("codex_confined_thread_cannot_resume")
+                if not model:
+                    return _policy_refusal("codex_confined_model_unavailable")
+                confined_workspace = tempfile.TemporaryDirectory(prefix="ai-team-codex-confined-")
+                workspace = str(Path(confined_workspace.name).resolve(strict=True))
+            else:
+                workspace = str(Path(cwd or os.getcwd()).resolve(strict=True))
             # [A82 step 4a] The app-server that will run the turn is known BEFORE
             # ownership: its identity is the only basis on which a successor may
             # clear this owner's no-TTL rows.
@@ -1298,7 +1326,12 @@ class CodexBackend(CodingBackend):
             try:
                 try:
                     native_id = ownership.acquire(
-                        key, native_id, workspace, process=identity or None
+                        key,
+                        native_id,
+                        workspace,
+                        process=identity or None,
+                        confined=confined is not None,
+                        remember_confined=not call.quota,
                     )
                 except RuntimeError as exc:
                     if not (
@@ -1308,18 +1341,36 @@ class CodexBackend(CodingBackend):
                         )
                     ):
                         raise
-                    native_id = ownership.acquire(key, native_id, workspace, process=identity)
+                    native_id = ownership.acquire(
+                        key,
+                        native_id,
+                        workspace,
+                        process=identity,
+                        confined=confined is not None,
+                        remember_confined=not call.quota,
+                    )
             except RuntimeError as exc:
                 # Durable gateway ownership failures are expected adapter
                 # outcomes, not an unclassified implementation exception.
                 if str(exc).startswith("codex_thread_busy"):
                     raise _NotSubmitted("codex_thread_busy") from exc
+                if str(exc) in (
+                    "codex_confined_thread_cannot_resume",
+                    "codex_confined_access_changed",
+                ):
+                    raise CodexPolicyError(str(exc)) from exc
                 raise CodexProtocolError(str(exc)) from exc
             if compact and not native_id:
                 raise CodexProtocolError("codex_compaction_requires_existing_thread")
             if active.cancel.is_set() or ownership.cancelled(task_id):
                 raise _NotSubmitted("cancelled before submission")
-            if native_id in self._loaded and self._thread_mcp_config_changed(native_id, key):
+            if confined is None and native_id in self._confined_loaded:
+                return _policy_refusal("codex_confined_thread_cannot_resume")
+            if (
+                confined is None
+                and native_id in self._loaded
+                and self._thread_mcp_config_changed(native_id, key)
+            ):
                 # [A82 Stage 5] A session capability changed: re-attach (no turn
                 # is active for this key) so its tool config is current.
                 # [#236] KNOWN LEAK (deferred): ``unload`` here unsubscribes but
@@ -1329,17 +1380,25 @@ class CodexBackend(CodingBackend):
                 # archive descendant threads. This is a capability refresh.
                 client.unload(native_id)
                 self._forget_loaded(native_id)
-            verify_tools = not compact and not call.isolated
-            if native_id not in self._loaded:
-                if call.isolated:
-                    settings = self._quota_thread_config(client, workspace)
-                    response = client.attach_thread(
-                        native_id, workspace, model, settings, isolated=True
-                    )
-                else:
-                    response = client.attach_thread(
-                        native_id, workspace, model, self._thread_config(key)
-                    )
+            verify_tools = confined is None and not compact
+            if confined is not None:
+                assert model is not None
+                native_id = client.start_confined_thread(
+                    workspace,
+                    model,
+                    developer_instructions=confined.developer_instructions,
+                    standard_speed=call.quota,
+                )
+                if native_id in self._loaded:
+                    return _policy_refusal("codex_confined_thread_identity_reused")
+                ownership.record_thread(native_id)
+                self._loaded[native_id] = workspace
+                self._confined_loaded.add(native_id)
+                confined_thread = True
+            elif native_id not in self._loaded:
+                response = client.attach_thread(
+                    native_id, workspace, model, self._thread_config(key)
+                )
                 thread = response["thread"]
                 returned_id = str(thread["id"])
                 if native_id and returned_id != native_id:
@@ -1356,14 +1415,6 @@ class CodexBackend(CodingBackend):
                     verify_tools = False
                 native_id = returned_id
                 ownership.record_thread(native_id)
-                if call.isolated and (
-                    thread.get("ephemeral") is not True or thread.get("environments") != []
-                ):
-                    raise _NotSubmitted("codex_quota_isolation_unavailable")
-                if call.isolated and (
-                    response.get("model") != model or response.get("serviceTier") != "default"
-                ):
-                    raise _NotSubmitted("codex_quota_model_or_speed_mismatch")
                 if str(Path(thread["cwd"]).resolve()) != workspace:
                     raise CodexProtocolError("codex_workspace_mismatch")
                 if thread["status"]["type"] not in _SUBMITTABLE_STATES:
@@ -1388,7 +1439,11 @@ class CodexBackend(CodingBackend):
                     self._forget_loaded(native_id)
                     raise
             active.thread_id = native_id
-            channel = client.subscribe(native_id)
+            channel = (
+                client.subscribe(native_id, confined=True)
+                if confined
+                else client.subscribe(native_id)
+            )
 
             def emit(events: list) -> None:
                 try:
@@ -1416,8 +1471,23 @@ class CodexBackend(CodingBackend):
                         effort,
                         call.turn_uuid,
                         on_late=start_reply.put_nowait,
-                        **({"isolated": True} if call.isolated else {}),
+                        confined=confined,
+                        pin_model=call.quota,
                     )
+            except CodexRPCError as exc:
+                if confined is None:
+                    raise
+                if channel.turn_observed or channel.policy_violation:
+                    raise CodexProtocolError("codex_turn_start_rejection_after_activity") from exc
+                if not ownership.reject_confined_start(call.turn_uuid):
+                    raise
+                release_safe = True
+                with call.lock:
+                    call.submitted = False
+                error_class, _ = codex_failure(exc.error) or ("backend_error", "")
+                return ExecutionResult(
+                    False, "", errors=[error_class], error_class=error_class, return_code=1
+                )
             except CodexRPCTimeout as exc:
                 awaiting_reply = start_reply  # [M1] the prompt may still be accepted, late
                 awaiting_id = exc.request_id
@@ -1425,9 +1495,27 @@ class CodexBackend(CodingBackend):
             if not compact:
                 active.turn_id = response["turn"]["id"]
                 ownership.bind_native_turn(call.turn_uuid, active.turn_id)
+                if confined is not None:
+                    call.policy_violation = channel.policy_violation or confined_event_violation(
+                        "turn/started", response
+                    )
+                    if call.policy_violation:
+                        active.cancel.set()
             active.status = "inProgress"
             interrupted_at: float | None = None
             next_cancel_poll = 0.0
+
+            def interrupt() -> None:
+                nonlocal interrupted_at
+                if interrupted_at is None and active.turn_id:
+                    interrupted_at = time.monotonic()
+                    try:
+                        client.interrupt(native_id, active.turn_id)
+                    except (CodexRPCError, CodexRPCTimeout):
+                        # A queued completion can win. Keep ownership until the
+                        # event loop or native status settles the attributed turn.
+                        pass
+
             while True:
                 now = time.monotonic()
                 if now >= next_cancel_poll:
@@ -1436,15 +1524,8 @@ class CodexBackend(CodingBackend):
                         active.cancel.set()
                 # No wall-clock cut-off here: the caller's ``turn`` deadline holds
                 # and NEVER interrupts; only an explicit cancel interrupts.
-                if active.cancel.is_set() and active.turn_id and interrupted_at is None:
-                    interrupted_at = now
-                    try:
-                        client.interrupt(native_id, active.turn_id)
-                    except (CodexRPCError, CodexRPCTimeout):
-                        # Completion may already be queued; its status wins. A
-                        # slow interrupt never fails the shared app-server: the
-                        # confirmation deadline below decides (hold, never kill).
-                        pass
+                if active.cancel.is_set():
+                    interrupt()
                 if interrupted_at is not None and now - interrupted_at > 10:
                     raise CodexProtocolError("codex_interrupt_unconfirmed")
                 try:
@@ -1472,6 +1553,17 @@ class CodexBackend(CodingBackend):
                         ownership.bind_native_turn(call.turn_uuid, turn_id)
                 if turn_id and turn_id != active.turn_id:
                     raise CodexProtocolError("codex_turn_identity_mismatch")
+                if confined is not None:
+                    call.policy_violation = (
+                        call.policy_violation
+                        or channel.policy_violation
+                        or confined_event_violation(method, params)
+                    )
+                    if call.policy_violation:
+                        active.cancel.set()
+                        interrupt()
+                        if method != "turn/completed":
+                            continue
                 if (
                     method == "item/started"
                     and params["item"].get("type") == "userMessage"
@@ -1513,19 +1605,13 @@ class CodexBackend(CodingBackend):
                             )
                 if method in ("item/started", "item/completed"):
                     item = params["item"]
-                    if call.isolated and item["type"] not in (
-                        "userMessage",
-                        "agentMessage",
-                        "reasoning",
-                    ):
-                        isolation_violation = True
-                        active.cancel.set()
-                    _publish_codex_activity(telemetry_context, method, item)
+                    if confined is None:
+                        _publish_codex_activity(telemetry_context, method, item)
                     if method == "item/completed" and item["type"] == "agentMessage":
                         text = item["text"]
                         output_size += len(text.encode())
-                        if call.isolated and output_size > 1024:
-                            isolation_violation = True
+                        if call.quota and output_size > 1024:
+                            call.policy_violation = "codex_confined_output_limit"
                             active.cancel.set()
                             continue
                         if output_size > MAX_OUTPUT:
@@ -1535,7 +1621,7 @@ class CodexBackend(CodingBackend):
                         for change in item["changes"]:
                             path, kind = change["path"], change["kind"]
                             file_changes[path] = {"path": path, "kind": kind}
-                    if adapter:
+                    if adapter and confined is None:
                         mapping = {
                             "commandExecution": "command_execution",
                             "fileChange": "file_change",
@@ -1555,10 +1641,13 @@ class CodexBackend(CodingBackend):
                     terminal = True
                     release_safe = True
                     active.status = turn["status"]
+                    if call.policy_violation:
+                        ownership.finish_managed(call.turn_uuid, "policy_not_enforced")
+                        return _policy_refusal(call.policy_violation, native_id)
                     ownership.finish_managed(call.turn_uuid, active.status)
                     diagnostic = {
                         "status": active.status,
-                        "error": turn.get("error"),
+                        "error": turn.get("error") if confined is None else None,
                         "usage": usage,
                     }
                     error_class, errors = "", []
@@ -1580,12 +1669,16 @@ class CodexBackend(CodingBackend):
                     # Raw stdout is sent to the carrier and may become a stored
                     # diagnostic tail. Expose only the normalized provider reason.
                     stream = {**projection, "error": {"message": errors[0]} if errors else None}
-                    if isolation_violation:
-                        error_class, errors = (
-                            "codex_quota_isolation_violation",
-                            ["quota turn exceeded its isolation bound"],
+                    success = active.status == "completed"
+                    if confined is not None and not success:
+                        return ExecutionResult(
+                            False,
+                            "",
+                            native_id,
+                            errors=[error_class],
+                            error_class=error_class,
+                            return_code=1,
                         )
-                    success = active.status == "completed" and not isolation_violation
                     result = ExecutionResult(
                         success,
                         projection["output"],
@@ -1601,6 +1694,21 @@ class CodexBackend(CodingBackend):
                     )
                     return result
         except Exception as exc:
+            if isinstance(exc, CodexPolicyError):
+                return _policy_refusal(str(exc), native_id)
+            if confined is not None:
+                if channel is not None:
+                    call.policy_violation = call.policy_violation or channel.policy_violation
+                if str(exc) == "codex_unsupported_server_request":
+                    call.policy_violation = "codex_unexpected_confined_activity"
+            if not isinstance(
+                exc,
+                (CodexProtocolError, _NotSubmitted, _Unattributable, ManagerToolsUnavailableError),
+            ):
+                # Native exceptions can include input and output in their text.
+                logger.exception(
+                    "event=codex_adapter_failed type=%s", type(exc).__name__, exc_info=False
+                )
             failure: tuple[str, str] | None = None
             if isinstance(exc, CodexRPCError):
                 diagnostic = {"error": exc.error}
@@ -1622,10 +1730,18 @@ class CodexBackend(CodingBackend):
                         late_reply=awaiting_reply,
                         late_id=awaiting_id,
                     )
-                return outcome
+                return (
+                    _policy_refusal(call.policy_violation, native_id)
+                    if call.policy_violation
+                    else outcome
+                )
             if outcome is not None:
                 release_safe = True  # nothing of ours runs (never submitted / provably stopped)
-                return outcome
+                return (
+                    _policy_refusal(call.policy_violation, native_id)
+                    if call.policy_violation
+                    else outcome
+                )
             # Transport ambiguity must not release a mutation-capable runtime.
             if client and not terminal and getattr(client, "failure", ""):
                 client.close()  # transport already lost: closing makes the stop provable
@@ -1654,6 +1770,18 @@ class CodexBackend(CodingBackend):
                     )
             elif isinstance(exc, CodexRPCError):
                 release_safe = True
+            if call.policy_violation:
+                return _policy_refusal(call.policy_violation, native_id)
+            if confined is not None:
+                error_class = failure[0] if failure else "backend_error"
+                return ExecutionResult(
+                    False,
+                    "",
+                    native_id,
+                    errors=[error_class],
+                    error_class=error_class,
+                    return_code=1,
+                )
             error_class, reason = failure or (
                 "",
                 str(exc) if isinstance(exc, CodexProtocolError) else "codex_adapter_failed",
@@ -1669,11 +1797,11 @@ class CodexBackend(CodingBackend):
                 return_code=1,
             )
         finally:
-            if client and native_id:
+            if client and channel is not None:
                 client.unsubscribe(native_id)
-            if client and native_id and call.isolated:
+            if client and confined_thread:
                 if release_safe:
-                    self._unload_quota_thread(key, native_id)
+                    self._unload_confined_thread(key, native_id, client)
                 else:
                     with self._lock:
                         self._pending_close[key] = native_id
@@ -1683,6 +1811,8 @@ class CodexBackend(CodingBackend):
                 if active and self._active.get(key) is active:
                     self._active.pop(key, None)
             self._capacity.release()
+            if confined_workspace is not None:
+                confined_workspace.cleanup()
             try:
                 sink.flush()
             except Exception:

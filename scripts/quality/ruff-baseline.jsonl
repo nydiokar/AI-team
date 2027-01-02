@@ -286,7 +286,6 @@
 ["src/backends/codex_native.py", "BLE001", "Do not catch blind exception: `BaseException`", "ca436ff9fa5d2e65189393fceabf9a72ce2bcdf83e564167140326c5a2e55af9"]
 ["src/backends/codex_native.py", "BLE001", "Do not catch blind exception: `Exception`", "38e3d52386518fe54aebbb8d938efeeb87404dc3c2793c045d011ffd6e5b95ed"]
 ["src/backends/codex_native.py", "BLE001", "Do not catch blind exception: `Exception`", "8a3d3fbe01a08191853723178bfedbe771cd0c99c3064fae820cb716b6de60d1"]
-["src/backends/codex_native.py", "BLE001", "Do not catch blind exception: `Exception`", "b3234ca6d89c314280995363b9f90b7b69798b83f1674a84122572866df4ad26"]
 ["src/backends/codex_native.py", "BLE001", "Do not catch blind exception: `Exception`", "bff5bf43fae37dcf80c29ddfc7919cbc8c00d5ebce54c406b4acb02385ab9b6c"]
 ["src/backends/codex_ownership.py", "BLE001", "Do not catch blind exception: `Exception`", "7a194e4174bf84b197490593cc98fdaac9388f14a4993505e23eafbe3788a0fe"]
 ["src/backends/opencode.py", "BLE001", "Do not catch blind exception: `Exception`", "0075247cc6088a3cef042a2392ab3b2aef5b70cb97b918108a3b45550f68a905"]

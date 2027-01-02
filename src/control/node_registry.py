@@ -27,6 +27,8 @@ class NodeCapabilities:
     # Default legacy-only; protocol-1 rows are offered only for managed_backends.
     queue_protocols: list[int] = field(default_factory=lambda: [0])
     managed_backends: list[str] = field(default_factory=list)
+    # [#475] Access levels each backend enforces, as REGISTERED. Missing ⇒ none.
+    access_levels: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -380,6 +382,11 @@ class NodeRegistry:
                         list(node.capabilities.managed_backends or [])
                         if 1 in set(node.capabilities.queue_protocols or [])
                         else []
+                    ),
+                    access_levels=(
+                        dict(node.capabilities.access_levels)
+                        if 1 in set(node.capabilities.queue_protocols or [])
+                        else {}
                     ),
                 )
                 node.incarnation_id = incarnation_id
