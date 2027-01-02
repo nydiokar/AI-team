@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import stat
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -732,3 +736,31 @@ def test_a_session_always_reads_its_current_credential(worker_env):
 def test_a_session_id_never_leaves_the_directory(worker_env, session_id):
     path = agent_credential.session_file(session_id)
     assert path is not None and path.parent == (worker_env / "agent_credentials").resolve()
+
+
+@pytest.mark.parametrize(
+    ("server", "call", "expected"),
+    [
+        ("mcp_manager", "_authorizations()", "['AITeamSender mine', 'Bearer carrier']"),
+        ("mcp_jobs", "_agent_header()", "{'X-AI-Team-Agent': 'mine'}"),
+    ],
+)
+def test_tool_servers_find_their_credential_on_an_older_python(tmp_path, server, call, expected):
+    """A host's own configuration may start them with a Python that ``src`` refuses."""
+    own = tmp_path / "credential"
+    own.write_text("mine")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for file in (scripts / f"{server}.py", scripts.parent / "src" / "core" / "agent_credential.py"):
+        ast.parse(file.read_text(encoding="utf-8"), feature_version=(3, 11))
+    code = (
+        f"import sys; sys.path.insert(0, {str(scripts)!r}); import {server}; "
+        f"sys.version_info = (3, 11, 2, 'final', 0); print({server}.{call}); "
+        "assert 'src' not in sys.modules"
+    )
+    env = {"PATH": os.environ["PATH"], "WORKER_TOKEN": "carrier"}
+    env[agent_credential.CREDENTIAL_FILE_ENV] = str(own)
+    answer = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert answer.returncode == 0, answer.stderr
+    assert answer.stdout.strip() == expected

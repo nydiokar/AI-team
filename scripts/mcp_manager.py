@@ -31,7 +31,9 @@ LINEAGE (A32): POST /api/instructions now accepts an optional parent_flow_run_id
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -40,6 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -114,13 +117,23 @@ def _base_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
+@functools.cache
+def _agent_credential() -> ModuleType:
+    """``src/core/agent_credential.py``, loaded by path. A host may start this server with
+    an older Python, which the ``src`` package refuses; that file needs none of it."""
+    path = Path(__file__).resolve().parents[1] / "src" / "core" / "agent_credential.py"
+    spec = importlib.util.spec_from_file_location("ai_team_agent_credential", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _authorizations() -> list[str]:
     """``Authorization`` values to try in order: this agent's own credential, read now
     because the worker replaces it, then the shared WORKER_TOKEN for a session that has
     none or a gateway that does not know the scheme yet."""
-    from src.core.agent_credential import authorizations
-
-    return authorizations()
+    return list(_agent_credential().authorizations())
 
 
 def _self_session_id() -> str:
