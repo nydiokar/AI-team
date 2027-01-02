@@ -26,6 +26,8 @@ from src.control.control_api import (
     PushUnsubscribeBody,
     RuntimeFlagBody,
 )
+from src.control.request_keys import RequestKeyReused
+from src.control.routes import _request_keys as request_keys
 from src.control.routes._responses import CommandResult
 
 # --- OpenAPI success-response models (documentation only; handlers still
@@ -166,8 +168,6 @@ def build_router(
     orchestrator: Any,
     *,
     require_auth: Callable[..., Any],
-    idem_put: Callable[..., Any],
-    idem_guard: Callable[..., Any],
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -341,16 +341,16 @@ def build_router(
     )
     def api_request_approval(
         body: ApprovalRequestBody,
+        request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         """Record a pending approval (the seam a gated action calls). Exposed so the
         queue is exercisable end-to-end before a backend emits these natively."""
-        with idem_guard("request_approval", idempotency_key) as cached:
-            if cached is not None:
-                return JSONResponse(cached)
-            svc = _approval_service()
-            if svc is None:
-                raise HTTPException(status_code=503, detail="approvals_unavailable")
+        key = request_keys.request_key("approval", request, idempotency_key, body)
+        svc = _approval_service()
+        if svc is None:
+            raise HTTPException(status_code=503, detail="approvals_unavailable")
+        try:
             result = svc.request(
                 action=body.action,
                 session_id=body.session_id,
@@ -358,16 +358,17 @@ def build_router(
                 risk=body.risk,
                 reversible=body.reversible,
                 requested_by=body.requested_by,
+                request_key=key,
             )
-            if not result.ok:
-                raise HTTPException(
-                    status_code=_REASON_STATUS.get(result.reason, 400),
-                    detail={"ok": False, "reason": result.reason},
-                )
-            approval_id = result.reason  # request() carries the id on reason
-            resp = {"ok": True, "approval": svc.get(approval_id)}
-            idem_put("request_approval", idempotency_key, resp)
-            return JSONResponse(resp)
+        except RequestKeyReused:
+            raise request_keys.reused() from None
+        if not result.ok:
+            raise HTTPException(
+                status_code=_REASON_STATUS.get(result.reason, 400),
+                detail={"ok": False, "reason": result.reason},
+            )
+        approval_id = result.reason  # request() carries the id on reason
+        return JSONResponse({"ok": True, "approval": svc.get(approval_id)})
 
     @router.post(
         "/api/approvals/{approval_id}/resolve",

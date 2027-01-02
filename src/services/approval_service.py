@@ -37,6 +37,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from src.control.request_keys import RequestKey
 from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.services.session_service import CommandResult
 from src.services.workflow_service import WorkflowService
@@ -86,12 +87,16 @@ class ApprovalService:
         payload: dict[str, Any] | None = None,
         expires_at: str | None = None,
         case_id: str | None = None,
+        request_key: RequestKey | None = None,
     ) -> CommandResult:
         """Record a pending approval and emit ``approval.requested``.
 
         ``case_id`` links the approval directly to a Case's ledger when the
         gated action has no ``task_id`` to derive one from (e.g. a Case-level
         decision like crash-respawn) — see ``_record_approval_flow``.
+
+        A repeat of ``request_key`` returns the approval made the first time and
+        emits nothing; the key with another body raises ``RequestKeyReused``.
 
         Returns CommandResult(ok, reason) with the new id in ``reason`` is wrong —
         ``reason`` is for codes; the id rides on the returned approval dict via
@@ -104,7 +109,7 @@ class ApprovalService:
         approval_id = f"appr_{uuid.uuid4().hex[:12]}"
         try:
             flow_run_id = case_id or self._case_of_task(task_id)
-            self._db.create_approval(
+            stored_id = self._db.create_approval(
                 approval_id=approval_id,
                 action=action,
                 session_id=session_id,
@@ -115,9 +120,12 @@ class ApprovalService:
                 payload=payload,
                 expires_at=expires_at,
                 flow_run_id=flow_run_id,
+                **({} if request_key is None else {"request_key": request_key}),
             )
         except (BackingStoreError, sqlite3.Error) as e:
             return _not_stored(e)
+        if request_key is not None and stored_id != approval_id:
+            return CommandResult(True, reason=stored_id)
         # Emit the M4 event via the stateless workflow service (one source of
         # truth for the event name + correlation).
         if session_id:
