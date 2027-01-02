@@ -74,7 +74,8 @@ import {
   activityStatusView,
   type ActivityTone,
 } from "../lib/sessionActivityPresentation";
-import type { Artifact, RemoteFile, SessionActivityItem } from "../domain/models";
+import type { Artifact, RemoteFile, Session, SessionActivityItem } from "../domain/models";
+import { replacedModelLabel } from "../lib/sessionPresentation";
 import type { RawCacheHeartbeat, RawJob } from "../transport/rawApi";
 import { isTerminalJob } from "../lib/jobStatus";
 
@@ -86,9 +87,11 @@ function projectName(p: string): string {
 }
 
 /** Display the concrete model the session uses; avoid UI-only "default" labels. */
-function modelLabel(model: string | null, defaultModel: string | null): string {
-  if (model) return model;
-  if (defaultModel) return defaultModel;
+function modelLabel(session: Pick<Session, "model" | "defaultModel" | "modelReplacement">): string {
+  const replaced = replacedModelLabel(session);
+  if (replaced) return replaced;
+  if (session.model) return session.model;
+  if (session.defaultModel) return session.defaultModel;
   return "(model unavailable)";
 }
 
@@ -513,7 +516,7 @@ function SessionInfoTab({
         "(not yet captured)",
     },
     { label: "Backend", value: session.backend },
-    { label: "Model", value: modelLabel(session.model, session.defaultModel) },
+    { label: "Model", value: modelLabel(session) },
     { label: "Machine", value: session.workspace.targetId },
     { label: "Path", value: session.workspace.path },
     ...(session.lastTaskId ? [{ label: "Last task", value: session.lastTaskId }] : []),
@@ -917,7 +920,7 @@ export function SessionDetailScreen() {
         backend: session.backend,
         nodeId: session.workspace.targetId || "__local__",
         repoPath: session.workspace.path,
-        model: session.model,
+        model: session.modelReplacement ?? session.model,
       }
     : null;
 
@@ -939,7 +942,7 @@ export function SessionDetailScreen() {
             subtitle={
               session ? (
                 <span className="font-mono text-[11px] text-ink-muted">
-                  {session.backend} · {modelLabel(session.model, session.defaultModel)}
+                  {session.backend} · {modelLabel(session)}
                   {session.effort && <span className="text-ink-muted"> · think:{session.effort}</span>}
                 </span>
               ) : loading ? (
@@ -1098,7 +1101,7 @@ export function SessionDetailScreen() {
               subtitle={
                 session ? (
                   <span className="font-mono text-[11px] text-ink-muted">
-                    {session.backend} · {modelLabel(session.model, session.defaultModel)}
+                    {session.backend} · {modelLabel(session)}
                     {session.effort && <span className="text-ink-muted"> · think:{session.effort}</span>}
                   </span>
                 ) : loading ? (

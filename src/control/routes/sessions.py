@@ -144,6 +144,7 @@ class SessionOut(BaseModel):
     model: str | None = None
     effort: str | None = None
     default_model: str | None = None
+    model_replacement: str | None = None
     last_task_id: str
     last_summary: str
     navigation_metadata: NavigationMetadataOut | None = None

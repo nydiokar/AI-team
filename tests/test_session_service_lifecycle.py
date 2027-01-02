@@ -160,3 +160,37 @@ def test_mark_cancelled_sets_status(svc):
     svc.mark_busy(s.session_id)
     res = svc.mark_cancelled(s.session_id)
     assert res.ok and svc.store.get(s.session_id).status == SessionStatus.CANCELLED
+
+
+# --- unknown model refusal (#475) -------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["claude-sonnet-5-6", "claude-haiku-5-5"])
+def test_create_session_refuses_unknown_claude_model_and_stores_nothing(svc, name):
+    before = len(svc.store.list_all())
+
+    res = svc.create_session(backend="claude", repo_path="/tmp", model=name)
+
+    assert not res.ok and res.reason == "unknown_model"
+    assert "sonnet, opus, haiku, fable" in res.detail
+    assert len(svc.store.list_all()) == before
+
+
+@pytest.mark.parametrize("backend", ["codex", "opencode-server"])
+def test_create_session_passes_other_backends_models_through(svc, backend):
+    assert _make(svc, backend=backend, model="some/custom-model").model == "some/custom-model"
+
+
+@pytest.mark.parametrize(("given", "stored"), [("opus", "opus"), (None, None), ("", None)])
+def test_create_session_keeps_known_and_empty_models(svc, given, stored):
+    assert _make(svc, model=given).model == stored
+
+
+def test_set_model_refusal_lists_accepted_names(svc):
+    s = _make(svc, backend="claude", model="opus")
+
+    res = svc.set_model(s.session_id, "claude-sonnet-5-6")
+
+    assert res.reason == "unknown_model"
+    assert "sonnet, opus, haiku, fable" in res.detail
+    assert svc.store.get(s.session_id).model == "opus"

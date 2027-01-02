@@ -45,10 +45,10 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 
 | ID | Requirement | Stage | Proof |
 |---|---|---|---|
-| W1 | Unknown Claude model refused with the accepted names on `POST /api/sessions` and wherever a model is set | 1 | |
-| W2 | A stored session with an unknown name still opens and shows the replacement | 1 | |
-| W3 | Configured `CLAUDE_SDK_CLI_PATH` that does not exist stops the worker at start; unset means bundled CLI | 1 | |
-| W4 | An error reading the SDK settings fails the turn | 1 | |
+| W1 | Unknown Claude model refused with the accepted names on `POST /api/sessions` and wherever a model is set | 1 | `test_create_session_refuses_unknown_claude_model_and_stores_nothing`, `test_set_model_refusal_lists_accepted_names`, `test_refused_model_on_session_create_releases_the_key`, `test_manager_unknown_model_stores_nothing_and_releases_the_key`, `test_model_the_gateway_catalog_lacks_is_refused_before_storing`; worker side (D3): `test_worker_fails_a_turn_for_a_model_its_catalog_lacks` |
+| W2 | A stored session with an unknown name still opens and shows the replacement | 1 | `test_view_says_what_replaces_an_unknown_stored_model`, `test_stored_unknown_model_still_opens_lists_and_runs`, `test_telegram_shows_what_replaces_an_unknown_stored_model`, web `names a stored model that is replaced` |
+| W3 | Configured `CLAUDE_SDK_CLI_PATH` that does not exist stops the worker at start; unset means bundled CLI | 1 | `test_worker_exits_before_registering_on_a_bad_cli_path`, `test_missing_cli_path_is_kept_not_dropped`, `test_cli_path_must_be_an_executable_file`; real worker process on 2027-01-02 with a fake env file: exit 1 before registration |
+| W4 | An error reading the SDK settings fails the turn | 1 | `test_unreadable_sdk_settings_fail_the_turn_and_the_next_one_works` |
 | W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 | |
 | W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 | |
 | W7 | Advertising, admission check, claim check, engine-report check | 2 | |

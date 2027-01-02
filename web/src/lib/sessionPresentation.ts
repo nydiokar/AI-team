@@ -10,8 +10,18 @@ export function shortPath(path: string): string {
   return path.replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/, "~");
 }
 
+/** Names a stored model the catalog lacks and what runs instead, else null. */
+export function replacedModelLabel(session: Pick<Session, "model" | "modelReplacement">): string | null {
+  if (!session.model || !session.modelReplacement) return null;
+  return `${session.model} (unknown, runs ${session.modelReplacement})`;
+}
+
 /** "codex · gpt-6", or only the model when its id already names the backend. */
-export function modelLabel(session: Pick<Session, "backend" | "model" | "defaultModel">): string {
+export function modelLabel(
+  session: Pick<Session, "backend" | "model" | "defaultModel" | "modelReplacement">,
+): string {
+  const replaced = replacedModelLabel(session);
+  if (replaced) return `${session.backend} · ${replaced}`;
   const model = session.model ?? session.defaultModel;
   if (!model) return session.backend;
   const provider = model.split("/")[0];

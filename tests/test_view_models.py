@@ -143,3 +143,23 @@ def test_active_view_returns_bound_session(service, tmp_path):
 
 def test_active_view_none_when_unbound(service):
     assert service.active_view(999999) is None
+
+
+@pytest.mark.parametrize(
+    ("backend", "model", "replacement"),
+    [
+        ("claude", "claude-sonnet-5-6", "sonnet"),
+        ("claude", "opus", None),
+        ("claude", None, None),
+        ("codex", "some/custom-model", None),
+    ],
+)
+def test_view_says_what_replaces_an_unknown_stored_model(monkeypatch, backend, model, replacement):
+    """#475: a stored session with an unknown name still renders, with the substitute."""
+    monkeypatch.setattr("config.config.claude.default_model", None)
+    session = _make_session(SessionStatus.IDLE, backend=backend, model=model)
+
+    view = SessionView.from_session(session).to_dict()
+
+    assert view["model"] == model
+    assert view["model_replacement"] == replacement

@@ -144,6 +144,12 @@ class MalformedTurnError(TurnQueueError):
     code = "malformed_turn"
 
 
+class UnknownModelError(MalformedTurnError):
+    """422 — a model name the catalog does not offer for the backend."""
+
+    code = "unknown_model"
+
+
 class CapacityError(TurnQueueError):
     """429 — capacity / rate limit (design §8)."""
 
