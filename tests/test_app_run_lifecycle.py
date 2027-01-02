@@ -686,6 +686,29 @@ def test_every_write_of_a_run_row_zeroes_what_it_frees():
     assert bare == []
 
 
+def test_one_run_that_fails_to_settle_does_not_stop_the_others(g, monkeypatch):
+    other = _key(g.db, "other")
+    _sql(g, "UPDATE nodes SET max_concurrent = 5")
+    broken = _post(g, "a")
+    finished = _post(g, "b", other)
+    _start(g, broken)
+    token = _start(g, finished)
+    _sql(
+        g,
+        "UPDATE mesh_tasks SET status = 'recovery_required' WHERE id = ?",
+        _attempts(g, broken)[0]["task_id"],
+    )
+    _report(g, finished, token, _envelope(g))
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("store")
+
+    monkeypatch.setattr(g.store, "insert_on", fail)
+    _settle(g)
+    assert g.db.get_app_run("other", finished).status == "completed"
+    assert g.db.get_app_run("digest", broken).status in ("queued", "running")
+
+
 def _revoke(g: Any) -> None:
     assert g.db.revoke_app_key(app_keys.key_id_of(g.key["Authorization"].split()[1]))
 

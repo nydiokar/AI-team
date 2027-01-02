@@ -81,6 +81,11 @@ def settle_app_runs(
         except TurnQueueError as e:
             # The row stays as it is; a later pass reads it again.
             logger.warning("event=app_run_settle_failed run_id=%s code=%s", found.run_id, e.code)
+        except Exception as e:  # noqa: BLE001 - one run must not stop the pass
+            # The type only: a message could quote the run's content.
+            logger.warning(
+                "event=app_run_settle_failed run_id=%s err=%s", found.run_id, type(e).__name__
+            )
         if time.monotonic() - started >= PASS_BUDGET_SEC:
             break
     return changed
