@@ -2596,12 +2596,11 @@ class MeshDB:
         session_ids: list[str] | None = None,
         app_runs: bool = False,
     ) -> list[dict[str, Any]]:
-        """View/reason columns only; app run sessions only when ``app_runs`` asks,
-               or when named in ``session_ids``.
-        full lifecycle reads stay in list_sessions.
+        """View/reason columns only; full lifecycle reads stay in list_sessions.
 
-               cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
-               no task history, user-message or artifact blobs are materialized.
+        cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
+        no task history, user-message or artifact blobs are materialized.
+        App run sessions (#475) are left out unless ``app_runs`` or ``session_ids`` asks.
         """
         conditions: list[str] = []
         params: list[int | str] = []

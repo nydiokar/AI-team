@@ -91,6 +91,8 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
 | D12 | Workers are restarted once, after Stage 3, not after each stage. | The worker code for Stages 1 to 3 takes effect together, and live sessions are interrupted once. The live checks use the canary worker of D9 before that. |
 | D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `pattern` are refused. | Safe repeats depend on the key. A hostile pattern can block the gateway process. |
+| D14 | Each run uses one short-lived helper process on the worker, although the issue asked for no extra process. | It keeps the content out of the worker's own logs and lets a cancel end everything the run started. Measured cost: about 2 s and 86 MiB per run, before the engine. |
+| D15 | The policy entry for the changed session search goes in first, as PR #482, opened by the Manager. Putting the run content into the claimed payload belongs to gateway part 2. | Answers the open decision of `task_fc5a7717`; nothing else of gateway part 1 is open. |
 
 ## Stage 2 design
 
@@ -464,6 +466,23 @@ uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract
 It adds one line to `dynamic_sql.jsonl` (tried in a throwaway worktree on `4fe428a0`; with it the
 gate passes). Without it the gate reports that one finding on this branch.
 
+## Stage 3 as built (worker, step 8)
+
+Merged from `feat/i475-s3-worker` (`7f7f73b5`). Tests: `tests/test_worker_app_runs.py`; the offline run
+against the real CLIs is `tests/fixtures/native_quota_smoke.py`. No model was called.
+
+- `AppRunRunner` in `src/worker/app_runs.py` starts `python -m src.worker.app_runs` for each run, sends
+  the request on standard input and reads one reply. The helper's environment has no AI-Team setting
+  or credential. Its error output is discarded.
+- Claude goes through `src/backends/claude_app_run.py`, Codex through `CodexBackend(private=True)`.
+  `none` and `web` work in a new empty folder, `read` in the allowed folder.
+- The turn's result carries `app_run` (`output`, `model_used`) and numeric usage. Without a result,
+  `error_class` is one of `policy_not_enforced`, `invalid_output`, `engine_error`, `timed_out`,
+  `recovery_required`, `cancelled`, `access_unavailable`, `invalid_task_payload`. For `engine_error`,
+  `errors[1]` is one of `auth`, `usage_limit`, `rate_limit`, `upstream_error`, `invalid_request`,
+  `cli_missing`, `unknown`.
+- Codex reports the model of the thread it started. It gives no separate proof of the model that served.
+
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
@@ -477,6 +496,9 @@ gate passes). Without it the gate reports that one finding on this branch.
 | S2-fix-codex: I3, M1, M7 | codex / gpt-6.2-sol | Wrote the code | `task_f239d8f6` / `ed15f10d7311` | 1 | accepted, `72560456` |
 | S2-fix-provider: CI found a forced model provider | codex / gpt-6.2-sol | Wrote the code | `task_6ee4d23f` / `ed15f10d7311` | 1 | accepted, `b92c8353` |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
+| S3-worker: contract and step 8 | codex / gpt-6.2-sol | Wrote the Codex half; separate quota | `task_7f997799` / `ed15f10d7311` | 1 | rework: 4 findings (stall code, read folder, helper env, failure reason) |
+| S3-worker-fix | codex / gpt-6.2-sol | Wrote the code | `task_12815756` / `ed15f10d7311` | 1 | accepted, `c97cb0e5`, `7f7f73b5` |
+| S3-gateway-1: steps 1 to 4, 7, 12, 13, 15 | claude / sonnet | The design is fixed; a large but bounded build | `task_fc5a7717` / `801e6c2310c0` | 1 | reviewed, no defect, `9a5ff120`..`8af88f5a` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
 of the code. Codex refuses that work, so Claude Opus does it.
