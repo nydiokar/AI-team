@@ -853,6 +853,19 @@ def _leaves(g: Any, node_id: str) -> None:
     _activate(g.db, g.o)
 
 
+def _sleeps(g: Any, node_id: str) -> None:
+    """Still marked online, but its heartbeat is old."""
+    _sql(g, "UPDATE nodes SET last_heartbeat = ? WHERE node_id = ?", _ago(seconds=200), node_id)
+    _activate(g.db, g.o)
+
+
+def _sleeps_with_the_turn_pending(g: Any, node_id: str) -> None:
+    _activate(g.db, g.o)
+    _sleeps(g, node_id)  # this pass takes the turn back from the silent node
+    _sql(g, "UPDATE mesh_tasks SET blocked_until = NULL")
+    _activate(g.db, g.o)
+
+
 def _stops_taking_runs(g: Any, node_id: str) -> None:
     """The node registers without runs after the turn was activated for it."""
     _activate(g.db, g.o)
@@ -867,7 +880,11 @@ def _stops_taking_runs(g: Any, node_id: str) -> None:
         g.db.claim_turn(task_id, node_id, "worker_daemon", incarnation)
 
 
-@pytest.mark.parametrize("leave", [_leaves, _stops_taking_runs], ids=["offline", "claim"])
+@pytest.mark.parametrize(
+    "leave",
+    [_leaves, _sleeps, _sleeps_with_the_turn_pending, _stops_taking_runs],
+    ids=["offline", "asleep", "asleep-while-pending", "claim"],
+)
 def test_a_run_whose_node_leaves_before_the_claim_runs_on_another(g, leave):
     _register(g.db, FIRST)
     run_id = _post(g)
