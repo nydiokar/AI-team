@@ -1213,3 +1213,75 @@ def test_a_claude_schema_must_fit_the_command_line(w):
     assert (refused.status_code, _reason(refused)) == (422, "invalid_schema")
     assert "command line" in refused.json()["detail"]["message"]
     _run_id(_create(w, output_schema=schema, engine={"backend": "codex", "model": "gpt-6-luna"}))
+
+
+def _stalled_bodies(w: Any, auth: dict[str, str], count: int, then: Callable[[Any], Any]) -> Any:
+    """``then(client)`` while ``count`` uploads of 4 MB that send nothing hold on."""
+
+    async def go() -> tuple[list[int], Any]:
+        answers: list[int] = []
+        release = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await release.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            if "status" in message:
+                answers.append(message["status"])
+
+        headers = [(b"content-length", b"4000000")]
+        headers += [(k.lower().encode(), v.encode()) for k, v in auth.items()]
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/runs",
+            "raw_path": b"/api/runs",
+            "query_string": b"",
+            "headers": headers,
+            "http_version": "1.1",
+            "scheme": "http",
+            "client": ("127.0.0.1", 1),
+            "server": ("t", 80),
+            "root_path": "",
+        }
+        tasks = [asyncio.create_task(w.api.app(scope, receive, send)) for _ in range(count)]
+        await asyncio.sleep(0.3)
+        transport = httpx.ASGITransport(app=w.api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            result = await then(client)
+        early = list(answers)
+        release.set()
+        await asyncio.gather(*tasks)
+        return early, result
+
+    return asyncio.run(go())
+
+
+def _large_post(auth: dict[str, str]) -> Callable[[Any], Any]:
+    body = json.dumps(_body(instructions="x" * 200_000, input=_png_as("image/png") * 16))
+    body += " " * 300_000
+
+    async def post(client: Any) -> int:
+        headers = {**auth, "Idempotency-Key": "big", "Content-Type": "application/json"}
+        return (await client.post("/api/runs", content=body, headers=headers)).status_code
+
+    return post
+
+
+def test_one_apps_stalled_uploads_leave_the_others_their_places(w):
+    other = _key(w.db, "other")
+    early, status = _stalled_bodies(w, w.key, 4, _large_post(other))
+    assert (early, status) == ([429, 429], 202)
+    early, status = _stalled_bodies(w, w.key, 2, _large_post(w.key))
+    assert (early, status) == ([], 429)
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [{}, {"Authorization": "Bearer aitk_" + "0" * 16 + "_" + "a" * 43}],
+    ids=["none", "unknown-key"],
+)
+def test_without_a_live_key_a_large_body_is_not_read(w, auth):
+    early, status = _stalled_bodies(w, auth, 4, _large_post(w.key))
+    assert (early, status) == ([401] * 4, 202)

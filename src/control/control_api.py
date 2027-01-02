@@ -436,6 +436,11 @@ def _parse_json_model[Model: BaseModel](
 _RUN_BODY_UNGATED_BYTES: int = 256 * 1024
 
 
+def _app_key_records() -> Any:
+    db = _db()
+    return None if db is None else db.app_key_record
+
+
 def _preparse_byte_guard(app: Any) -> None:
     """[A82 Stage 4a] Install the streamed pre-parse byte gate (design §8):
     bytes are counted as RECEIVED (chunked included) and a structured 413 is
@@ -443,6 +448,7 @@ def _preparse_byte_guard(app: Any) -> None:
     ``/api/instructions`` admission route; a stalled body read fails at the
     deadline instead of holding the request open. The upload route is too large
     to buffer here and applies ``capped_receive`` itself."""
+    from src.control.app_keys import AppBodyPlaces
     from src.control.app_runs import MAX_BODY_BYTES as MAX_RUN_BODY_BYTES
     from src.control.body_cap import BodyCapMiddleware
 
@@ -484,8 +490,14 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/flags/[^/]+", _SMALL_BODY_MAX_BYTES),
             (r"/api/push/unsubscribe", _SMALL_BODY_MAX_BYTES),
             (r"/api/owner/name", _SMALL_BODY_MAX_BYTES),
-            # [#475] Four large run bodies are read at once; small ones are not gated.
-            (r"/api/runs", MAX_RUN_BODY_BYTES, 4, _RUN_BODY_UNGATED_BYTES),
+            # [#475] Two large run bodies per app, for a live key only; small ones
+            # are not gated.
+            (
+                r"/api/runs",
+                MAX_RUN_BODY_BYTES,
+                AppBodyPlaces(_app_key_records, per_app=2),
+                _RUN_BODY_UNGATED_BYTES,
+            ),
             (r"/api/git/(commit|commit_all)", _GIT_COMMIT_BODY_MAX_BYTES),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,

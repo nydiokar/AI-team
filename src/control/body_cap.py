@@ -14,7 +14,9 @@ import json
 import re
 import threading
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import Any, Protocol
+
+from pydantic import BaseModel
 
 Scope = dict[str, Any]
 Message = MutableMapping[str, Any]
@@ -110,37 +112,62 @@ async def _call_draining(
     await app(scope, tracked, draining)
 
 
+class Refused(BaseModel):
+    """A request that gets no place, answered before its body is read."""
+
+    status: int
+    reason: str
+
+
+class Places(Protocol):
+    async def take(self, scope: Scope) -> Callable[[], None] | Refused:
+        """A place, as the function that frees it, or why there is none."""
+        ...
+
+
+class _SharedPlaces:
+    """``count`` places for everyone who reaches the route."""
+
+    def __init__(self, count: int) -> None:
+        self.gate = threading.BoundedSemaphore(count)
+
+    async def take(self, scope: Scope) -> Callable[[], None] | Refused:
+        if not self.gate.acquire(blocking=False):
+            return Refused(status=429, reason="concurrency_limit_reached")
+        return self.gate.release
+
+
 class BodyCapMiddleware:
     """``rules`` is a list of ``(path_regex, max_bytes)``; the first matching
     rule for a POST/PUT/PATCH request applies. Other requests pass through
     untouched (streamed, unbuffered). ``drain`` lists the paths whose refusals
     wait for the body (see ``DRAIN_MAX_BYTES``), capped here or in the route.
 
-    A rule is ``(path_regex, max_bytes[, concurrency[, ungated_bytes]])``. With
-    ``ungated_bytes``, a body that declares at most that size is read without
-    taking one of the ``concurrency`` places."""
+    A rule is ``(path_regex, max_bytes[, places[, ungated_bytes]])``; ``places``
+    is how many bodies are read at once, or a :class:`Places` that decides. With
+    ``ungated_bytes``, a body that declares at most that size takes no place."""
 
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
-        rules: list[tuple[str, int] | tuple[str, int, int] | tuple[str, int, int, int]],
+        rules: list[
+            tuple[str, int] | tuple[str, int, int | Places] | tuple[str, int, int | Places, int]
+        ],
         read_deadline_sec: float | None = None,
         drain: list[str] | None = None,
     ) -> None:
         self.app = app
         self.drain: list[re.Pattern[str]] = [re.compile(path) for path in drain or []]
-        self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None, int]] = []
+        self.rules: list[tuple[re.Pattern[str], int, Places | None, int]] = []
         for rule in rules:
             path_pattern, max_bytes = rule[:2]
-            concurrency = rule[2] if len(rule) > 2 else None
+            places = rule[2] if len(rule) > 2 else None
             ungated = rule[3] if len(rule) > 3 else -1
             self.rules.append(
                 (
                     re.compile(path_pattern),
                     int(max_bytes),
-                    threading.BoundedSemaphore(int(concurrency))
-                    if concurrency is not None
-                    else None,
+                    _SharedPlaces(places) if isinstance(places, int) else places,
                     ungated,
                 )
             )
@@ -148,7 +175,7 @@ class BodyCapMiddleware:
         # (design §8 "Body-read deadline"); None keeps the prior behavior.
         self.read_deadline_sec = read_deadline_sec
 
-    def _rule_for(self, scope: Scope) -> tuple[int, threading.BoundedSemaphore | None]:
+    def _rule_for(self, scope: Scope) -> tuple[int, Places | None]:
         if scope.get("type") != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
             return 0, None
         path = scope.get("path") or ""
@@ -169,14 +196,18 @@ class BodyCapMiddleware:
         if not cap:
             await self.app(scope, receive, send)
             return
-        if gate is not None and not gate.acquire(blocking=False):
-            await _reject(send, status=429, reason="concurrency_limit_reached")
-            return
+        release: Callable[[], None] | None = None
+        if gate is not None:
+            taken = await gate.take(scope)
+            if isinstance(taken, Refused):
+                await _reject(send, status=taken.status, reason=taken.reason)
+                return
+            release = taken
         try:
             await self._receive_and_call(scope, receive, send, cap)
         finally:
-            if gate is not None:
-                gate.release()
+            if release is not None:
+                release()
 
     async def _receive_and_call(self, scope: Scope, receive: Receive, send: Send, cap: int) -> None:
         for name, value in scope.get("headers") or []:

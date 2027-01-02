@@ -143,14 +143,11 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         if not value:
             raise _refusal(401, "not_authenticated")
         if value.lower().startswith(app_keys.KEY_PREFIX):
-            key_id = app_keys.key_id_of(value) if scheme.casefold() == "bearer" else None
-            found = None
-            if key_id is not None:
-                db = _store()
-                found = await _stored(lambda: db.app_key_record(key_id))
-            if found is None or found[0].revoked_at or not app_keys.key_matches(value, found[1]):
+            db = _store()
+            authorization = request.headers["authorization"]
+            key = await _stored(lambda: app_keys.live_key(db.app_key_record, authorization))
+            if key is None:
                 raise _refusal(401, "invalid_app_key")
-            key = found[0]
             request.state.caller = Caller(kind="app", id=key.key_id, name=key.app)
             return key
         # Some other credential: a live one learns that these routes are not for it.

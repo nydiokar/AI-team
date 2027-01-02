@@ -9,17 +9,22 @@ routing, so routes with their own login are covered too.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import re
 import secrets
+import sqlite3
+import threading
+from collections import Counter
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 from urllib.parse import parse_qsl
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.control.body_cap import Refused
 from src.core.access import AccessLevel, parse_access
 
 KEY_PREFIX = "aitk_"
@@ -97,6 +102,57 @@ def key_id_of(raw: str) -> str | None:
 
 def key_matches(raw: str, stored_hash: str) -> bool:
     return hmac.compare_digest(key_hash(raw), stored_hash)
+
+
+#: ``MeshDB.app_key_record``: the key and its stored hash.
+KeyRecords = Callable[[str], tuple[AppKey, str] | None]
+
+
+def live_key(records: KeyRecords, authorization: str) -> AppKey | None:
+    """Blocking. The unrevoked key that ``Authorization`` carries, else None."""
+    scheme, _, value = authorization.partition(" ")
+    value = value.strip()
+    key_id = key_id_of(value) if scheme.casefold() == "bearer" else None
+    found = None if key_id is None else records(key_id)
+    if found is None or found[0].revoked_at or not key_matches(value, found[1]):
+        return None
+    return found[0]
+
+
+class AppBodyPlaces:
+    """Places for large run bodies (``body_cap.Places``). Only a live key takes one,
+    and each app has its own, so nobody else's stalled upload can use them up."""
+
+    def __init__(self, records: Callable[[], KeyRecords | None], per_app: int) -> None:
+        self.records = records
+        self.per_app = per_app
+        self.lock = threading.Lock()
+        self.taken: Counter[str] = Counter()
+
+    async def take(self, scope: Scope) -> Callable[[], None] | Refused:
+        headers = dict(scope.get("headers") or [])
+        authorization = headers.get(b"authorization", b"").decode("latin-1")
+        if not authorization.partition(" ")[2].strip().lower().startswith(KEY_PREFIX):
+            return Refused(status=401, reason="not_authenticated")
+        records = self.records()
+        if records is None:
+            return Refused(status=503, reason="run_store_unavailable")
+        try:
+            key = await asyncio.to_thread(live_key, records, authorization)
+        except sqlite3.Error:
+            return Refused(status=503, reason="run_store_unavailable")
+        if key is None:
+            return Refused(status=401, reason="invalid_app_key")
+        with self.lock:
+            if self.taken[key.app] >= self.per_app:
+                return Refused(status=429, reason="concurrency_limit_reached")
+            self.taken[key.app] += 1
+
+        def release() -> None:
+            with self.lock:
+                self.taken[key.app] -= 1
+
+        return release
 
 
 # ------------------------------------------------------------------ scope
