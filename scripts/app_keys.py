@@ -3,10 +3,12 @@
 
 In production, inside the gateway container:
 
-    docker compose exec gateway python scripts/app_keys.py create news-digest \
+    docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py create news-digest \
         --access web --engine claude:sonnet --max-parallel 2 --max-per-day 50
-    docker compose exec gateway python scripts/app_keys.py list
-    docker compose exec gateway python scripts/app_keys.py revoke <key_id>
+    docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py list
+    docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py revoke <key_id>
+
+Run as the account that owns the data directory so the database is writable.
 
 ``create`` prints the raw key once, alone on standard output. It is stored nowhere:
 only its SHA-256 is kept. ``--engine`` and ``--read-folder`` can be repeated.
@@ -15,6 +17,7 @@ only its SHA-256 is kept. ``--engine`` and ``--read-folder`` can be repeated.
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -92,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, ValidationError, TurnQueueError) as error:
         print(error, file=sys.stderr)
         return 2
+    except sqlite3.OperationalError:
+        print(
+            "gateway database is not writable by this account; run the command as the account that owns the data directory",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
