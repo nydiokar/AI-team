@@ -275,17 +275,12 @@ def test_S8_03_legacy_execution_refused_at_insert_and_claim_unconditionally(tmp_
 # S8-04 — migration 43
 # --------------------------------------------------------------------------- #
 def _seed_pre_cutover(db: MeshDB) -> None:
+    # Plain SQL: the current session writer names columns this old schema lacks.
     for sid, status in (("s-idle", "idle"), ("s-busy", "busy"), ("s-closed", "closed")):
-        db.upsert_session(
-            Session(
-                session_id=sid,
-                backend="claude",
-                repo_path="/tmp/repo",
-                status=SessionStatus(status),
-                created_at=NOW,
-                updated_at=NOW,
-                machine_id="worker-a",
-            )
+        db._conn().execute(
+            "INSERT INTO sessions (session_id, backend, repo_path, status, created_at, "
+            "updated_at, machine_id) VALUES (?, 'claude', '/tmp/repo', ?, ?, ?, 'worker-a')",
+            (sid, status, NOW, NOW),
         )
     _raw_legacy_row(db, "pend-resume", "s-idle")
     _raw_legacy_row(db, "pend-create", "s-idle", action="create_session")

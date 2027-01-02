@@ -175,6 +175,15 @@ class CarrierRequiredError(CarrierUnavailableError):
     code = "carrier_required"
 
 
+class AccessUnavailableError(TurnQueueError):
+    """409 — no live carrier enforces the session's access level, so the turn is
+    refused (#475). Never queued for an offline carrier: a carrier that cannot
+    show the level must not receive the turn."""
+
+    status_code = 409
+    code = "access_unavailable"
+
+
 class BackendRetiredError(TurnQueueError):
     """[A82 Stage 8a] 410 — the session's backend is retired
     (``src.backends.registry.RETIRED_BACKENDS``): no new turn or compaction is

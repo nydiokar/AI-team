@@ -53,6 +53,8 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from src.core.access import AccessError, parse_access
+
 # A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
 # agent_inbox imports only pydantic/stdlib).
 from . import agent_capacity as _agent_capacity
@@ -73,6 +75,7 @@ from .request_keys import (
     RequestKeyReused,
 )
 from .turn_queue import (
+    AccessUnavailableError,
     BackingStoreError,
     ByteCapError,
     CapacityError,
@@ -1744,7 +1747,17 @@ CREATE INDEX IF NOT EXISTS idx_llm_turns_session
 # Session columns no save may change: fixed when the row is inserted, or owned by
 # ``MeshDB.set_session_case``.
 SESSION_INSERT_ONLY = frozenset(
-    {"session_id", "created_at", "current_case_id", "case_role", "role_boot", "continued_from"}
+    {
+        "session_id",
+        "created_at",
+        "current_case_id",
+        "case_role",
+        "role_boot",
+        "continued_from",
+        # [#475] The access level is fixed when the session is created.
+        "access",
+        "access_read_root",
+    }
 )
 
 
@@ -2210,6 +2223,7 @@ class MeshDB:
                         driver_type, driver_status, cache_health, cache_unhealthy_count,
                         previous_backend_session_ids,
                         current_case_id, case_role, role_boot, continued_from,
+                        access, access_read_root,
                         keep_pinned, keep_note, turn_queue_enrolled
                     ) VALUES (
                         :session_id, :backend, :repo_path, :status,
@@ -2222,6 +2236,7 @@ class MeshDB:
                         :driver_type, :driver_status, :cache_health, :cache_unhealthy_count,
                         :previous_backend_session_ids,
                         :current_case_id, :case_role, :role_boot, :continued_from,
+                        :access, :access_read_root,
                         :keep_pinned, :keep_note, 1
                     )
                     ON CONFLICT(session_id) DO UPDATE SET
@@ -2307,6 +2322,8 @@ class MeshDB:
                         "case_role": getattr(session, "case_role", None) or None,
                         "role_boot": getattr(session, "role_boot", None) or None,
                         "continued_from": getattr(session, "continued_from", None) or None,
+                        "access": getattr(session, "access", None),
+                        "access_read_root": getattr(session, "access_read_root", None),
                         "keep_pinned": 1 if bool(getattr(session, "keep_pinned", False)) else 0,
                         "keep_note": getattr(session, "keep_note", "") or "",
                     },
@@ -2403,8 +2420,10 @@ class MeshDB:
                 now = _now()
                 conn.execute(
                     "UPDATE sessions SET current_case_id = ?, case_role = ?, "
-                    "updated_at = ? WHERE session_id = ?",
-                    (cid, rol, now, sid),
+                    "updated_at = ? WHERE session_id = ? "
+                    # [#475] A restricted session joins no Case (clearing is allowed).
+                    "AND (? IS NULL OR access IS NULL)",
+                    (cid, rol, now, sid, cid),
                 )
         except Exception as e:
             logger.warning(
@@ -3786,8 +3805,8 @@ class MeshDB:
                     mesh_depth = 0
                     # 3. Canonical recipient + durable enrollment marker.
                     srow = conn.execute(
-                        "SELECT backend, status, turn_queue_enrolled, owner_user_id, current_case_id, case_role FROM sessions "
-                        "WHERE session_id = ?",
+                        "SELECT backend, status, turn_queue_enrolled, owner_user_id, current_case_id, "
+                        "case_role, access FROM sessions WHERE session_id = ?",
                         (sid,),
                     ).fetchone()
                     if require_enrolled:
@@ -3803,6 +3822,17 @@ class MeshDB:
                                 "session is closed; admission refused",
                                 session_id=sid,
                             )
+                    if (
+                        srow is not None
+                        and srow["access"] is not None
+                        and (flow_run_id or expected_deliverable is not None)
+                    ):
+                        # [#475] A Case turn or a delegated assignment would add
+                        # role text and authority to a restricted session.
+                        raise ScopeForbiddenError(
+                            "a restricted session takes no Case or delegated assignment",
+                            session_id=sid,
+                        )
                     if turn_source == "agent" or sender_session_id is not None:
                         mesh_depth = _next_mesh_depth(conn, sender)
                         if mesh_depth > _agent_capacity.MAX_MESH_DEPTH:
@@ -5456,7 +5486,8 @@ class MeshDB:
                 row = conn.execute(
                     "SELECT t.session_id, t.claim_token, t.claimed_by, t.claim_incarnation, "
                     "t.status, s.status AS session_status, s.current_case_id, s.case_role, "
-                    "s.turn_queue_enrolled, n.incarnation_id AS node_incarnation "
+                    "s.turn_queue_enrolled, s.access AS session_access, "
+                    "n.incarnation_id AS node_incarnation "
                     "FROM mesh_tasks t JOIN sessions s ON s.session_id = t.session_id "
                     "JOIN nodes n ON n.node_id = t.claimed_by "
                     "WHERE t.id = ? AND t.queue_protocol = 1",
@@ -5479,9 +5510,11 @@ class MeshDB:
                 sid: str = row["session_id"]
                 case_id: str | None = row["current_case_id"] or None
                 role: str | None = row["case_role"] or None
-                eligible: bool = bool(row["turn_queue_enrolled"]) and row["session_status"] not in (
-                    "closed",
-                    "cancelled",
+                # [#475] A restricted session gets no sender capability.
+                eligible: bool = (
+                    bool(row["turn_queue_enrolled"])
+                    and row["session_status"] not in ("closed", "cancelled")
+                    and row["session_access"] is None
                 )
                 if not eligible:
                     _revoke_sender_caps(conn, now, sid)
@@ -5757,6 +5790,20 @@ class MeshDB:
         except (TypeError, ValueError):
             return False
         return isinstance(state, dict) and state.get(feature) is True
+
+    def node_offers_access(self, node_id: str, backend: str, level: str) -> bool:
+        """Whether this LIVE carrier registered that it enforces ``level`` for
+        ``backend`` (#475). An unknown node or an unreadable record offers none."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT access_levels FROM nodes WHERE node_id = ? "
+                "AND status = 'online' AND last_heartbeat >= ?",
+                (node_id, _carrier_fresh_cutoff()),
+            )
+            .fetchone()
+        )
+        return row is not None and _offers_access(row[0], backend, level)
 
     def live_managed_backends(self) -> dict[str, list[str]]:
         """Every live carrier's managed backends (``node_managed_backends`` in one read)."""
@@ -6398,7 +6445,7 @@ class MeshDB:
             with self._write() as conn:
                 row = conn.execute(
                     "SELECT id, session_id, status, queue_protocol, payload, machine_id, "
-                    "expires_at, turn_source, revision, flow_run_id, assignment_id "
+                    "expires_at, turn_source, revision, flow_run_id, assignment_id, backend "
                     "FROM mesh_tasks WHERE id = ?",
                     (task_id,),
                 ).fetchone()
@@ -6443,14 +6490,27 @@ class MeshDB:
                     )
                 if withdraw_reason is None:
                     _require_registered_incarnation(conn, node_id, incarnation_id, task_id)
-                if withdraw_reason is not None:
+                # [#475] Decided inside this transaction: the carrier may have
+                # registered again without the level since admission.
+                restricted, access_refusal = _claim_access(conn, row, node_id)
+                if access_refusal and withdraw_reason is None:
+                    withdraw_reason = "access_unavailable"
+                    logger.warning(
+                        "event=claim_access_refused task_id=%s node_id=%s detail=%s",
+                        task_id,
+                        node_id,
+                        access_refusal,
+                    )
+                if withdraw_reason == "access_unavailable":
+                    _withdraw_unenforceable_turn(conn, row, access_refusal, now)
+                elif withdraw_reason is not None:
                     pass  # deactivated above (rebound); refused after commit
                 elif status == "pending" and row["expires_at"] and row["turn_source"] != "human":
                     if str(row["expires_at"]) <= now:
                         withdraw_reason = "expired"
                     elif not _session_idle_for_optional_turn(conn, row["session_id"], task_id):
                         withdraw_reason = "not_idle"
-                if withdraw_reason is not None and withdraw_reason != "case_manager_rebound":
+                if withdraw_reason not in (None, "case_manager_rebound", "access_unavailable"):
                     # [A82 Stage 4d] Optional automation (a deadline-carrying
                     # heartbeat) is never started late, nor ahead of real work
                     # admitted behind it after activation: withdrawn here,
@@ -6511,7 +6571,8 @@ class MeshDB:
                     # guard-unknown-ok: the payload is data and does not decide the claim
                     except Exception:
                         payload = {}
-                    if row["assignment_id"]:
+                    # A restricted session is handed no agent credential.
+                    if row["assignment_id"] and not restricted:
                         # Scope a tool proof to this live claim without exposing
                         # the raw queue token or persisting the proof in intent.
                         prompt = (
@@ -6540,6 +6601,12 @@ class MeshDB:
         if withdraw_reason == "case_manager_rebound":
             raise OwnershipConflictError(
                 "Case Manager changed before claim",
+                task_id=task_id,
+                reason=withdraw_reason,
+            )
+        if withdraw_reason == "access_unavailable":
+            raise AccessUnavailableError(
+                "the turn's access level cannot be enforced; turn withdrawn",
                 task_id=task_id,
                 reason=withdraw_reason,
             )
@@ -9406,6 +9473,7 @@ class MeshDB:
                 "SELECT t.session_id, t.claim_token, t.claimed_by, t.claim_incarnation, t.status, "
                 "t.assignment_id, t.flow_run_id, s.status AS session_status, s.current_case_id, "
                 "s.case_role, s.turn_queue_enrolled, f.protected_case, f.active_revision, f.status AS case_status, "
+                "s.access AS session_access, "
                 "t.turn_source, t.actor_identity, t.prompt, "
                 "n.incarnation_id AS node_incarnation "
                 "FROM mesh_tasks t JOIN sessions s ON s.session_id=t.session_id "
@@ -9424,6 +9492,8 @@ class MeshDB:
                 or row["node_incarnation"] != incarnation_id
             ):
                 raise InvalidCredentialError("current carrier ownership required", task_id=task_id)
+            if row["session_access"] is not None:
+                return None  # [#475] no Case authority for a restricted session
             case_id: str = str(row["current_case_id"] or "")
             case_is_active_protected: bool = bool(
                 case_id
@@ -13808,6 +13878,7 @@ class MeshDB:
         models: dict[str, list[dict]] | None = None,
         incarnation_id: str | None = None,
         managed_backends: list[str] | None = None,
+        access_levels: dict[str, list[str]] | None = None,
     ) -> str:
         """Upsert a node record and return the new incarnation_id.
 
@@ -13827,8 +13898,8 @@ class MeshDB:
                         (node_id, tailscale_ip, api_port, backends, max_concurrent,
                          status, last_heartbeat, registered_at, updated_at,
                          projects_root, repos, model_capabilities, incarnation_id,
-                         managed_backends)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         managed_backends, access_levels)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
                         tailscale_ip   = excluded.tailscale_ip,
                         api_port       = excluded.api_port,
@@ -13841,7 +13912,8 @@ class MeshDB:
                         repos          = excluded.repos,
                         model_capabilities = excluded.model_capabilities,
                         incarnation_id = excluded.incarnation_id,
-                        managed_backends = excluded.managed_backends
+                        managed_backends = excluded.managed_backends,
+                        access_levels = excluded.access_levels
                     """,
                     (
                         node_id,
@@ -13858,6 +13930,7 @@ class MeshDB:
                         json.dumps(models or {}),
                         incarnation_id,
                         json.dumps(list(managed_backends or [])),
+                        json.dumps(access_levels or {}),
                     ),
                 )
                 # [A82 Stage 5] Carrier replacement: a new registered incarnation
@@ -18089,6 +18162,77 @@ def _release_stop_hold(conn: sqlite3.Connection, session_id: str, now: str) -> N
         "AND (status = 'cancelled' OR turn_queue_hold IS NOT NULL)",
         (now, session_id),
     )
+
+
+def _offers_access(recorded: object, backend: str, level: str) -> bool:
+    """Whether a node's ``access_levels`` column lists ``level`` for ``backend``.
+    Anything unreadable offers nothing."""
+    try:
+        offered = json.loads(str(recorded or "{}")).get(backend)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return isinstance(offered, list) and level in offered
+
+
+def _claim_access(
+    conn: sqlite3.Connection, row: sqlite3.Row, node_id: str
+) -> tuple[bool, str | None]:
+    """[#475] ``(restricted, refusal)`` for a turn being claimed. The session row
+    is the authority; the frozen payload must carry the same level, and the
+    claiming carrier must currently offer it."""
+    session = conn.execute(
+        "SELECT access, access_read_root FROM sessions WHERE session_id = ?",
+        (row["session_id"],),
+    ).fetchone()
+    level, root = (session["access"], session["access_read_root"]) if session else (None, None)
+    try:
+        sent = json.loads(row["payload"] or "{}").get("session") or {}
+        sent_level, sent_root = sent.get("access"), sent.get("access_read_root")
+    except (TypeError, ValueError, AttributeError):
+        sent_level, sent_root = None, None
+    if level is None and root is None and sent_level is None and sent_root is None:
+        return False, None
+    try:
+        policy = parse_access(level, root)
+        if policy is None or parse_access(sent_level, sent_root) != policy:
+            return True, "the turn's payload does not carry the session's access level"
+    except AccessError as e:
+        return True, str(e)
+    node = conn.execute("SELECT access_levels FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+    if node is None or not _offers_access(node[0], str(row["backend"] or ""), policy.level.value):
+        return True, (
+            f"carrier {node_id} does not enforce {policy.level.value!r} "
+            f"for backend {row['backend']}"
+        )
+    return True, None
+
+
+def _withdraw_unenforceable_turn(
+    conn: sqlite3.Connection, row: sqlite3.Row, detail: str | None, now: str
+) -> None:
+    """[#475] A turn whose level cannot be enforced never runs and does not wait:
+    it ends ``withdrawn`` with a visible reason, in the claim's transaction."""
+    task_id: str = row["id"]
+    new_rev = int(row["revision"] or 1) + 1
+    conn.execute(
+        """
+        UPDATE mesh_tasks
+        SET status = 'withdrawn', revision = ?, completed_at = ?, updated_at = ?,
+            effects_state = 'telemetry', blocked_reason = ?
+        WHERE id = ? AND queue_protocol = 1 AND status IN ('pending', 'claimed')
+        """,
+        (new_rev, now, now, f"access_unavailable: {detail or ''}"[:500], task_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO mesh_turn_revisions
+            (task_id, revision, actor, change_kind, body, attachments_json, created_at)
+        VALUES (?, ?, 'claim:access_unavailable', 'withdraw', NULL, NULL, ?)
+        """,
+        (task_id, new_rev, now),
+    )
+    _assignment.settle_turn(conn, task_id, "withdrawn", now)
+    _agent_inbox.settle_turn(conn, task_id, "withdrawn", now)
 
 
 def _require_registered_incarnation(

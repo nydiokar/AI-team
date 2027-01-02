@@ -261,6 +261,8 @@ class SessionStore:
         model: str | None = None,
         role_boot: str | None = None,
         continued_from: str | None = None,
+        access: str | None = None,
+        access_read_root: str | None = None,
     ) -> Session:
         """Insert a session with everything fixed at creation. Raises
         ``BackingStoreError`` when it could not be stored. An explicit ``session_id``
@@ -289,6 +291,8 @@ class SessionStore:
             model=model or None,
             role_boot=role_boot or None,
             continued_from=continued_from or None,
+            access=access,
+            access_read_root=access_read_root,
         )
         columns = session_columns(session)
         try:
@@ -298,6 +302,11 @@ class SessionStore:
                 f"session not stored: {e}", session_id=session.session_id
             ) from e
         stored = self._from_row(row or columns)
+        if (stored.access, stored.access_read_root) != (access, access_read_root):
+            # A session that lost its level on the way to disk would have full access.
+            raise BackingStoreError(
+                "session stored without its access level", session_id=session.session_id
+            )
         self._emit_status_change(stored)
         logger.info(
             f"session_created id={session.session_id} backend={backend} path={repo_path} machine_id={pinned}"
@@ -977,6 +986,8 @@ class SessionStore:
             "cache_unhealthy_count": s.cache_unhealthy_count,
             "previous_backend_session_ids": s.previous_backend_session_ids or [],
             "continued_from": s.continued_from,
+            "access": s.access,
+            "access_read_root": s.access_read_root,
             "keep_pinned": bool(getattr(s, "keep_pinned", False)),
             "keep_note": getattr(s, "keep_note", "") or "",
         }

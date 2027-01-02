@@ -249,6 +249,12 @@ class Session:
     # worker into a role-ful boot. None ⇒ byte-identical legacy default.
     role_boot: str | None = None  # "worker" | None
 
+    # Access level (#475): what the engine may touch. Fixed at create time. None
+    # is an ordinary session with full access; read it only through
+    # ``src.core.access.parse_access``, which refuses anything it cannot read.
+    access: str | None = None
+    access_read_root: str | None = None  # the folder of level "read"
+
     # [Session-fork] Session→session lineage. When a session is forked (continue a
     # stalled thread as a fresh session), the new session records the id of the one
     # it continues here. Purely a SESSION-axis pointer for a navigable thread — it
@@ -316,6 +322,13 @@ class ExecutionResult:
 
 class CodingBackend(ABC):
     """Protocol for coding agent backends (Claude Code, Codex, …)."""
+
+    def access_levels(self, *, unproven: bool = False) -> tuple[str, ...]:
+        """The access levels this adapter enforces (#475). A worker advertises
+        these, and gives a restricted session only to an adapter that lists its
+        level. ``unproven`` adds the levels that still lack a live check. An
+        adapter listing a level must refuse to run rather than widen it."""
+        return ()
 
     @abstractmethod
     def create_session(
