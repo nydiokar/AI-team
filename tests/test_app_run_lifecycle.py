@@ -11,6 +11,7 @@ import logging
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from src.control import control_api
+from src.control import control_api, turn_scheduler
 from src.control import turn_queue as tq
 from src.control.app_run_output import served_model_matches, valid_output
 from src.control.app_run_settle import clear_expired_app_runs, settle_app_runs
@@ -516,6 +517,20 @@ def test_a_running_turn_has_no_time_limit(g):
     assert _settle(g) == 0
     assert _get(g, run_id)["status"] == "running"
     assert [(c.waiting, c.running) for c in g.db.app_run_counts()] == [(0, 1)]
+
+
+def test_an_open_wait_returns_when_the_run_is_settled(g):
+    run_id = _post(g)
+    _run(g, run_id)
+    with ThreadPoolExecutor(1) as pool:
+        started = time.monotonic()
+        waiting = pool.submit(g.api.get, f"/api/runs/{run_id}?wait=30", headers=g.key)
+        time.sleep(0.3)
+        assert not waiting.done()
+        assert asyncio.run(g.o._app_run_pass(g.db)) == 1
+        turn_scheduler.notify_turn_queue_changed()
+        assert waiting.result(timeout=10).json()["status"] == "completed"
+    assert time.monotonic() - started < 10
 
 
 # --------------------------------------------------------------------------- #

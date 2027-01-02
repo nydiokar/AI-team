@@ -18541,6 +18541,8 @@ def _get_migrations() -> list[tuple]:
                 ON inference_runs(app, created_at);
             CREATE INDEX IF NOT EXISTS idx_inference_runs_status
                 ON inference_runs(status, app);
+            CREATE INDEX IF NOT EXISTS idx_inference_runs_uncleared
+                ON inference_runs(completed_at) WHERE content_cleared_at IS NULL;
             CREATE TABLE IF NOT EXISTS inference_run_attempts (
                 run_id      TEXT NOT NULL REFERENCES inference_runs(run_id),
                 attempt     INTEGER NOT NULL,

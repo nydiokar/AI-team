@@ -72,9 +72,15 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
 - **Commands.** Run where the database is; in production:
   `docker compose exec gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
   then `... list` and `... revoke <key_id>`.
-- **Content.** Instructions, input, images and schema are stored only in the run's row, not
-  in the turn, session history or logs. The run's session is hidden from session lists and
-  takes no other turn from anyone.
+- **Content.** Instructions, input, images, schema and output are stored only in the run's
+  row, not in the turn, session history, notifications or logs. The worker gets the content
+  in the claim response; of its result the gateway keeps the output, and on the turn only
+  status, error codes and usage numbers. Content and output are deleted 30 days after the
+  run ends, with its sessions and turns; telemetry (token counts, cost) stays. The run's
+  session is hidden from session lists and takes no other turn from anyone.
+- **Capacity.** Waiting runs have their own limits (50 per app, 200 in all) and take nothing
+  from people's. A run starts only into a free slot, and on a node with more than one slot
+  the runs leave one to people.
 - **If a key leaks.** Revoke it and make a new one. Its holder could spend the app's daily
   allowance on the listed engines and levels, and read or cancel the app's runs, including
   their answers. With `read` access that includes the listed folders. It is not a way to

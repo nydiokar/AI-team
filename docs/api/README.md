@@ -63,6 +63,25 @@ these three routes and nowhere else. The owner creates keys with `scripts/app_ke
 | `GET /api/runs/{run_id}?wait=30` | Returns status, output, model and usage |
 | `POST /api/runs/{run_id}/cancel` | Cancels it |
 
+`status` is `queued` (waiting for a free slot), `running` (also while the answer is being
+checked), `completed`, `failed` or `cancelled`. `output` and `model_used` are set only on
+`completed`. With an `output_schema` the output satisfies it; without one it is text. A
+`failed` run carries one `error_code`:
+
+| `error_code` | Meaning |
+|---|---|
+| `access_unavailable` | No worker could enforce the requested access |
+| `policy_not_enforced` | The engine broke the access level, or another model answered |
+| `invalid_output` | The answer did not satisfy the request, was over 1 MiB, or took over 2 s to check |
+| `engine_error` | The engine failed (sign-in, quota, rate limit, upstream, request) |
+| `timed_out` | It waited over 60 minutes for a slot, or the engine stopped making progress |
+| `node_lost` | The worker was lost twice, or once with no other worker to take it |
+
+A run whose worker is lost is tried once more, as a second entry in `attempts`. A cancelled
+run never becomes `completed`. Each app may have 50 runs waiting, all apps together 200
+(`429 run_queue_full`). After 30 days the content and output are deleted; status, usage and
+the idempotency key stay, so a repeat still returns the same run.
+
 ## Live "try it" console
 
 The static reference above is for browsing offline. For an authenticated
