@@ -25,13 +25,10 @@ from src.control.app_runs import (
 )
 from src.control.turn_scheduler import notify_turn_queue_changed
 from src.core.access import AccessLevel
-from src.core.interfaces import SessionOrigin
+from src.core.interfaces import APP_RUN_ORIGIN_KIND, SessionOrigin
 from src.services.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
-
-# The origin that marks a run's session.
-RUN_ORIGIN_KIND = "app"
 
 
 def _idempotency_key(raw: str | None) -> str:
@@ -73,7 +70,7 @@ def session_inserter(
             # Level ``read`` works in the folder; the worker makes one for the others.
             read_root or "",
             machine_id=node_id,
-            origin=SessionOrigin(channel="api", kind=RUN_ORIGIN_KIND),
+            origin=SessionOrigin(channel="api", kind=APP_RUN_ORIGIN_KIND),
             model=model,
             access=access,
             access_read_root=read_root,

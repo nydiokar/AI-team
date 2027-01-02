@@ -28,7 +28,7 @@ from src.core.app_run import AppRunResult
 from src.services.session_service import SessionService
 from src.worker.app_runs import _Reply, app_result
 from tests.test_access_levels import NODE, _activate, _claude_worker, _gateway, _work
-from tests.test_app_runs import _key, _register
+from tests.test_app_runs import OWNER, _key, _register
 
 OUT = "SECRET-OUTPUT"
 SCHEMA = {
@@ -638,6 +638,28 @@ def test_turns_parked_for_the_owner_take_no_run_slot(g):
     run_id = _post(g)
     _activate(g.db, g.o)
     assert _turn(g, run_id)["status"] == "pending"
+
+
+@pytest.mark.parametrize("change", [("model", "opus"), ("effort", "max")], ids=lambda c: c[0])
+def test_the_model_and_effort_of_a_runs_session_are_fixed(g, change, monkeypatch):
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: OWNER)
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: OWNER)
+    name, value = change
+    run_id = _post(g)
+    session_id = _attempts(g, run_id)[0]["session_id"]
+    before = g.db.get_session(session_id)
+    response = g.api.post(
+        f"/api/sessions/{session_id}/{name}",
+        json={name: value},
+        headers={"Authorization": f"Bearer {OWNER}"},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["reason"] == "app_run_session"
+    service = SessionService(g.store)
+    refused = (service.set_model if name == "model" else service.set_effort)(session_id, value)
+    assert (refused.ok, refused.reason) == (False, "app_run_session")
+    after = g.db.get_session(session_id)
+    assert (after["model"], after["effort"]) == (before["model"], before["effort"])
 
 
 def _revoke(g: Any) -> None:

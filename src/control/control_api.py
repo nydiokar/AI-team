@@ -127,6 +127,8 @@ _REASON_STATUS = {
     # The Manager's Case could not be stored; its new session was closed.
     "open_case_failed": 503,
     "session_closed": 409,
+    # [#475] An app run's session takes no model or effort change.
+    "app_run_session": 409,
     # Move H — approvals
     "not_found": 404,
     "already_resolved": 409,

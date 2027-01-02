@@ -188,6 +188,10 @@ class SessionStatus(Enum):
     PINNED_NODE_OFFLINE = "pinned_node_offline"
 
 
+#: ``SessionOrigin.kind`` of the session of one app-run attempt (#475).
+APP_RUN_ORIGIN_KIND = "app"
+
+
 @dataclass(frozen=True)
 class SessionOrigin:
     """Transport-neutral tag describing where a session came from.
