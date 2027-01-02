@@ -94,6 +94,7 @@ def test_registration_allows_for_gateway_side_sqlite_work() -> None:
     assert posted[0][0] == "/nodes/register"
     assert posted[0][2] == agent_mod._REGISTRATION_TIMEOUT_SECONDS == 30
     assert posted[0][1]["capabilities"]["models"] == worker._model_capabilities
+    assert posted[0][1]["capabilities"]["app_runs"] == 1
 
 
 def test_codex_advertisement_uses_persistent_runtime(monkeypatch) -> None:

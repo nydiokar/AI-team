@@ -231,7 +231,8 @@ class EventChannel:
 
 
 class CodexAppServerClient:
-    def __init__(self, executable: str, env: dict[str, str]) -> None:
+    def __init__(self, executable: str, env: dict[str, str], *, private: bool = False) -> None:
+        self.private = private
         self.executable = executable
         self.env = env
         self.lock = threading.RLock()
@@ -255,8 +256,26 @@ class CodexAppServerClient:
         self.windows_job: int | None = None
 
     def start(self) -> None:
+        args = [self.executable, "app-server", "--stdio"]
+        if self.private:
+            # Exporters are initialized at process startup. Override only the
+            # dedicated app-run process, leaving the model provider configured.
+            args.extend(
+                [
+                    "-c",
+                    'otel.exporter="none"',
+                    "-c",
+                    'otel.trace_exporter="none"',
+                    "-c",
+                    'otel.metrics_exporter="none"',
+                    "-c",
+                    "otel.log_user_prompt=false",
+                    "-c",
+                    "analytics.enabled=false",
+                ]
+            )
         self.process = subprocess.Popen(
-            [self.executable, "app-server", "--stdio"],
+            args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
