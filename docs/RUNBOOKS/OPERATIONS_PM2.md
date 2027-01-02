@@ -213,8 +213,7 @@ pm2 describe ai-team-worker                       # status online, sane restart 
 curl -s http://127.0.0.1:9003/health              # gateway ok
 curl -s http://<controller-ip>:9002/health        # task-server ok (nodes_online)
 # Confirm THIS node heartbeats fresh in the controller read model:
-curl -s -H "Authorization: Bearer $DASHBOARD_TOKEN" \
-  http://127.0.0.1:9003/api/nodes | jq '.[] | {node_id,status,last_heartbeat}'
+.venv/bin/python scripts/agent_api.py GET /api/nodes | jq '.[] | {node_id,status,last_heartbeat}'
 ```
 
 A healthy worker: exactly one **online** entry for this node with a fresh

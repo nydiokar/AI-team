@@ -365,10 +365,7 @@ def build_router(
     orphan_sweep_slot = threading.BoundedSemaphore(1)
 
     def dashboard_operator(request: Request) -> str | None:
-        authorization: str = request.headers.get("authorization", "")
-        if not core._is_explicit_dashboard_credential(authorization):
-            return None
-        return "operator:web:" + hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:24]
+        return core._owner_actor_identity(request.headers.get("authorization", ""))
 
     def case_store() -> Any:
         from src.control.db import get_db
@@ -459,8 +456,8 @@ def build_router(
                     status_code=422,
                     detail="Protected Case admission requires a bounded Idempotency-Key",
                 )
-            authorization: str = request.headers.get("authorization", "")
-            if not core._is_explicit_dashboard_credential(authorization):
+            owner_identity: str | None = dashboard_operator(request)
+            if owner_identity is None:
                 raise HTTPException(
                     status_code=403,
                     detail="Protected Case admission requires an explicit dashboard credential",
@@ -478,9 +475,8 @@ def build_router(
                     sort_keys=True,
                 ).encode("utf-8"),
             ).hexdigest()
-            credential_digest: str = hashlib.sha256(authorization.encode("utf-8")).hexdigest()
             manager_cache_key = hashlib.sha256(
-                f"{credential_digest}:{idempotency_key}:{body_digest}".encode(),
+                f"{owner_identity}:{idempotency_key}:{body_digest}".encode(),
             ).hexdigest()
 
         async with idem_guard_async("manager", manager_cache_key) as cached:
@@ -504,14 +500,8 @@ def build_router(
                     continues=body.continues,
                 )
                 if config.mesh.protected_cases_enabled:
-                    operator_identity: str = (
-                        "operator:web:"
-                        + hashlib.sha256(
-                            authorization.encode("utf-8"),
-                        ).hexdigest()[:24]
-                    )
                     invoke_args["protected_owner"] = {
-                        "actor_identity": operator_identity,
+                        "actor_identity": owner_identity,
                         "source_kind": "web",
                         "source_ref": idempotency_key,
                         "invocation_id": idempotency_key,
@@ -658,7 +648,7 @@ def build_router(
             case_row = db.get_flow_run(case_id) if db is not None else None
         except sqlite3.Error as exc:
             raise close_unavailable() from exc
-        actor: str = "manager"
+        actor: str = core._manager_actor(request)
         if case_row and case_row.get("protected_case"):
             capability = require_case_capability(request, case_id, "manager", "close")
             if body.outcome != "closed":
@@ -705,7 +695,7 @@ def build_router(
 
         db = get_db()
         case_row = db.get_flow_run(case_id) if db is not None else None
-        actor: str = "manager"
+        actor: str = core._manager_actor(request)
         if case_row and case_row.get("protected_case"):
             capability = require_case_capability(request, case_id, "manager", "record_review")
             actor = capability.principal_id
@@ -966,13 +956,8 @@ def build_router(
                 operator_identity = capability.principal_id
             else:
                 raise HTTPException(status_code=403, detail="Contract revision capability required")
-        elif core._is_explicit_dashboard_credential(request.headers.get("authorization")):
-            operator_identity = (
-                "operator:web:"
-                + hashlib.sha256(
-                    request.headers.get("authorization", "").encode("utf-8"),
-                ).hexdigest()[:24]
-            )
+        elif (owner_identity := dashboard_operator(request)) is not None:
+            operator_identity = owner_identity
         else:
             raise HTTPException(
                 status_code=403, detail="Contract revision requires an attributable operator"
@@ -1166,7 +1151,9 @@ def build_router(
             kind=body.kind,
             title=body.title,
             uri=body.uri,
-            actor=capability.principal_id if capability is not None else "manager",
+            actor=capability.principal_id
+            if capability is not None
+            else core._manager_actor(request),
             metadata=body.metadata,
         )
         return JSONResponse(result)
@@ -1194,7 +1181,9 @@ def build_router(
             body.spec_id,
             body.body,
             title=body.title,
-            actor=capability.principal_id if capability is not None else "manager",
+            actor=capability.principal_id
+            if capability is not None
+            else core._manager_actor(request),
         )
         return JSONResponse(result)
 
@@ -1247,7 +1236,9 @@ def build_router(
             case_id,
             body.spec_id,
             body.tasks,
-            actor=capability.principal_id if capability is not None else "manager",
+            actor=capability.principal_id
+            if capability is not None
+            else core._manager_actor(request),
         )
         if not result.get("ok"):
             # A blocked decomposition (unapproved spec / cyclic / malformed DAG) is a
@@ -1344,13 +1335,17 @@ def build_router(
             }
         },
     )
-    async def api_interrupt_case(case_id: str, body: CaseInterruptBody) -> JSONResponse:
+    async def api_interrupt_case(
+        case_id: str, body: CaseInterruptBody, request: Request
+    ) -> JSONResponse:
         """[A53] KILL path: cancel a Case's in-flight worker task(s), mark it
         blocked (resumable), record flow.interrupted, escalate once. NOT flag-gated
         — a safety valve must always be reachable. Idempotent. 404 for an unknown
         or already-terminal Case; 200 with ``{ok, cancelled_tasks, already}``."""
         reason = (body.reason or "operator_kill").strip()[:64] or "operator_kill"
-        result = await orchestrator.interrupt_case(case_id, actor="operator", reason=reason)
+        result = await orchestrator.interrupt_case(
+            case_id, actor=core._operator_or_agent(request), reason=reason
+        )
         if not result.get("ok"):
             code = 404 if result.get("reason") in ("case_not_found", "case_closed") else 503
             raise HTTPException(status_code=code, detail=result)
@@ -1400,7 +1395,9 @@ def build_router(
             }
         },
     )
-    async def api_set_case_state(case_id: str, body: CaseStateBody) -> JSONResponse:
+    async def api_set_case_state(
+        case_id: str, body: CaseStateBody, request: Request
+    ) -> JSONResponse:
         """Operator Case state control for non-terminal Cases.
 
         Service boundary checklist: bounded tiny JSON body, no bulk reads, no
@@ -1411,7 +1408,7 @@ def build_router(
         result = await orchestrator.set_case_state(
             case_id,
             state=body.state,
-            actor="operator",
+            actor=core._operator_or_agent(request),
             reason=body.reason or "operator_state_change",
         )
         if not result.get("ok"):
@@ -1457,7 +1454,7 @@ def build_router(
             }
         },
     )
-    async def api_case_resume(case_id: str, body: CaseResumeBody) -> JSONResponse:
+    async def api_case_resume(case_id: str, body: CaseResumeBody, request: Request) -> JSONResponse:
         """[quota-resume] Resume a Case NOW — the operator's manual equivalent of
         the automatic quota-restore path, deliberately the SAME leased
         ``resume_case`` call so the two can never race into two Managers.
@@ -1469,7 +1466,7 @@ def build_router(
         result = await orchestrator.resume_case(
             case_id,
             mode=body.mode,
-            actor="operator",
+            actor=core._operator_or_agent(request),
         )
         if not result.get("ok"):
             code = {
@@ -1515,7 +1512,7 @@ def build_router(
             case = db.get_flow_run(case_id)
         except sqlite3.Error as exc:
             raise close_unavailable() from exc
-        actor: str = "operator"
+        actor: str = core._operator_or_agent(request)
         if case is not None and case.get("protected_case"):
             capability = getattr(request.state, "case_capability", None)
             explicit_actor: str | None = dashboard_operator(request)

@@ -31,6 +31,7 @@ import src.control.task_server as ts
 import src.worker.agent as agent_mod
 from src.control import agent_sender, control_api
 from src.control.db import MeshDB
+from src.control.routes import _request_keys  # noqa: F401 — binds get_db before a test patches it
 from src.control.turn_queue import InvalidCredentialError
 from src.core.interfaces import Session, SessionStatus
 from src.orchestrator import TaskOrchestrator
@@ -490,7 +491,17 @@ def test_AUTH03b_agent_fanout_rate_bound(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # AUTH04 — shared credentials are not agent identity; capability is send-only
 # --------------------------------------------------------------------------- #
-def test_AUTH04_shared_credential_not_scoped_sender_and_capability_is_send_only(
+def _human_turn(w, body, op):
+    r = w.api.post(
+        f"/api/sessions/{MGR}/turn-requests",
+        json={"body": body, "operation_id": op},
+        headers={"Authorization": f"Bearer {ADMIN}"},
+    )
+    assert r.status_code == 202, r.text
+    return r.json()["turn_id"]
+
+
+def test_AUTH04_shared_credential_not_scoped_sender_and_capability_never_acts_as_the_owner(
     tmp_path, monkeypatch
 ):
     w = _mk_world(tmp_path, monkeypatch)
@@ -513,15 +524,18 @@ def test_AUTH04_shared_credential_not_scoped_sender_and_capability_is_send_only(
         ("POST", "/api/sessions", {"backend": "claude", "repo_path": "/tmp/repo"}),
         ("POST", f"/api/cases/{w.case_a}/close", {}),
     ]
+    for method, path, body in forbidden:
+        r = w.api.request(
+            method, path, json=body, headers={"Authorization": f"Bearer {cap}", "If-Match": "1"}
+        )
+        assert r.status_code == 401, (method, path, r.status_code)
+    # As itself the agent may use the API, but it cannot write a turn in the owner's name.
+    as_agent = {"Authorization": f"AITeamSender {cap}", "If-Match": "1"}
+    human = _human_turn(w, "the owner's words", "h0")
+    edit = w.api.patch(f"/api/turn-requests/{human}", json={"body": "forged"}, headers=as_agent)
+    assert edit.status_code == 403 and edit.json()["detail"]["reason"] == "owner_required"
+    assert w.db.get_task(human)["prompt"] == "the owner's words"
     for scheme in ("Bearer", "AITeamSender"):
-        for method, path, body in forbidden:
-            r = w.api.request(
-                method,
-                path,
-                json=body,
-                headers={"Authorization": f"{scheme} {cap}", "If-Match": "1"},
-            )
-            assert r.status_code == 401, (scheme, method, path, r.status_code)
         # Carrier routes (claims, results, staging, minting) take the worker token only.
         for path in (
             "/tasks/w-t1/claim-managed",

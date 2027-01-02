@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 import src.control.db as db_mod
 from src.control import control_api
@@ -170,8 +171,12 @@ def test_review_route_idempotency_key_dedupes_retry(monkeypatch, client, db):
         task_id="task_abc123",
     )
 
-    first = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
-    second = endpoint(fid, body, request=None, idempotency_key="review-case-task-verdict")
+    first = endpoint(
+        fid, body, request=Request({"type": "http"}), idempotency_key="review-case-task-verdict"
+    )
+    second = endpoint(
+        fid, body, request=Request({"type": "http"}), idempotency_key="review-case-task-verdict"
+    )
 
     assert first.status_code == 200, first.body
     assert second.status_code == 200, second.body
@@ -199,7 +204,7 @@ def test_review_route_db_failure_is_structured_retryable(monkeypatch, db):
     r = endpoint(
         fid,
         control_api.CaseReviewBody(verdict="accepted", reason="ok"),
-        request=None,
+        request=Request({"type": "http"}),
         idempotency_key=None,
     )
 

@@ -45,6 +45,7 @@ from src.backends.manager_mcp import (
     required_tools,
 )
 from src.control.telemetry_sink import NullTelemetrySink
+from src.core import agent_credential
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
     ensure_node_on_path,
@@ -1129,6 +1130,7 @@ class CodexBackend(CodingBackend):
         identity: dict[str, JsonValue] = {
             "SESSION_ID": session_id,
             "AI_TEAM_SESSION_ID": session_id,
+            **agent_credential.session_env(session_id),
         }
         config: dict[str, JsonValue] = {"shell_environment_policy.set": identity}
         root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")

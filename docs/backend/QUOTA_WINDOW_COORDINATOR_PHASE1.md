@@ -80,7 +80,7 @@ QUOTA_DIGEST_INTERVAL_SEC=3600
 
 ```http
 GET /api/quota-windows
-Authorization: Bearer <DASHBOARD_TOKEN>
+Authorization: Bearer <device credential or WORKER_TOKEN>
 ```
 
 Response shape:

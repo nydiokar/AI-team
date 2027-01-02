@@ -157,6 +157,7 @@ def test_API_operator_manager_turn_request_carries_protected_owner_identity(
         "_is_explicit_dashboard_credential",
         lambda candidate: candidate == f"Bearer {TOKEN}",
     )
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: TOKEN)
     expected_actor = (
         "operator:web:"
         + hashlib.sha256(

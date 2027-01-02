@@ -6,6 +6,8 @@ boundary), and delegates to ``orchestrator.arm_wait_group``. These assert the ro
 contract; the db-layer arming is covered by ``test_case_continuation``.
 """
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -87,6 +89,9 @@ def client(monkeypatch, orch):
             if case_id == "c1":
                 return {"flow_run_id": case_id, "protected_case": False}
             return None
+
+        def record_caller_audit(self, _entry: object) -> None:
+            raise sqlite3.OperationalError("this double stores no audit")
 
     from src.control import db as control_db
 

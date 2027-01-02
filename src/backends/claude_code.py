@@ -21,6 +21,7 @@ from typing import Any
 
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
+from src.core import agent_credential
 from src.core.interfaces import CodingBackend, ExecutionResult, Session
 from src.core.process_utils import ensure_node_on_path
 from src.core.telemetry import TelemetryContext, new_telemetry_id, telemetry_subprocess_env
@@ -501,6 +502,7 @@ class ClaudeCodeBackend(CodingBackend):
         proc_env = ensure_node_on_path()
         if session_id:
             proc_env["SESSION_ID"] = session_id
+            proc_env.update(agent_credential.session_env(session_id))
         proc_env.update(telemetry_subprocess_env(telemetry_context))
         return proc_env
 

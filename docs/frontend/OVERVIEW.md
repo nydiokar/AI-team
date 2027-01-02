@@ -83,7 +83,8 @@ web/src/
    is a **display feed**, not state authority — see `DATA_FLOW.md` "Two timelines".
 3. **Client/local state** — Zustand stores in `src/stores/`, each with a single
    narrow reason to exist:
-   - `authStore.ts` — the Bearer `DASHBOARD_TOKEN`, persisted to `localStorage`.
+   - `authStore.ts` — this device's owner credential, persisted to `localStorage`.
+     The owner token is only exchanged for it at sign-in.
      Injected as `window.__DASHBOARD_TOKEN__` when the gateway serves the UI
      itself (skips the token-entry gate for a trusted device).
    - `draftStore.ts` — per-session composer text, so navigating away doesn't

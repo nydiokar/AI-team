@@ -74,6 +74,7 @@ class SessionView:
     reason: SessionReason | None = None
     # [A82 Stage 6] Ledger-derived queue overlay; None ⇒ not enrolled (or no db).
     turn_queue: SessionTurnQueueState | None = None
+    agent_name: str | None = None  # how records name this session (caller_identity)
     native_status: NativeSessionView | None = None
     # [#475] Set only when ``model`` is a stored name the catalog lacks: the model
     # that actually runs instead of it.
@@ -149,6 +150,11 @@ class SessionView:
 
         return replace(self, turn_queue=SessionTurnQueueState(**state) if state else None)
 
+    def with_agent_name(self, name: str | None) -> SessionView:
+        from dataclasses import replace
+
+        return replace(self, agent_name=name)
+
     def with_native_status(self, status: NativeSessionView | None) -> SessionView:
         from dataclasses import replace
 
@@ -160,6 +166,8 @@ class SessionView:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = asdict(self)  # JSON-ready for a future Web UI / WebSocket
+        if self.agent_name is None:
+            del out["agent_name"]
         if self.turn_queue is None:
             # [A82 Stage 6 F5a] unenrolled ⇒ the legacy payload stays byte-identical.
             del out["turn_queue"]

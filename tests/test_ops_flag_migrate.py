@@ -60,8 +60,17 @@ def gateway(monkeypatch):
     thread.join(timeout=10)
 
 
-def _ops_flag(url: str, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GATEWAY_URL": url, "DASHBOARD_TOKEN": TOKEN}
+def test_a_refused_own_credential_falls_back_to_the_shared_token(gateway, tmp_path):
+    own = tmp_path / "credential"
+    own.write_text("revoked")
+    answer = _ops_flag(gateway, "get", "CACHE_HEARTBEAT_ACTIVE", AI_TEAM_AGENT_CREDENTIAL_FILE=own)
+    assert answer.returncode == 0, answer.stderr
+    assert "CACHE_HEARTBEAT_ACTIVE" in answer.stdout
+
+
+def _ops_flag(url: str, *args: str, **extra: object) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GATEWAY_URL": url, "WORKER_TOKEN": TOKEN}
+    env.update({name: str(value) for name, value in extra.items()})
     return subprocess.run(
         ["bash", str(REPO / "scripts" / "ops_flag.sh"), *args],
         env=env,

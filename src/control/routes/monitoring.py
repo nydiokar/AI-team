@@ -830,6 +830,13 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
     # Honest fields: every value is served exactly as the DB holds it, so a NULL
     # §11 column serializes as JSON null — never a fabricated default.
 
+    def stream(since: int, request: Request) -> StreamingResponse:
+        return StreamingResponse(
+            core.event_stream_frames(since=since, is_disconnected=request.is_disconnected),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @router.get("/api/events/stream")
     async def api_events_stream(
         request: Request,
@@ -847,15 +854,15 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         """
         if not core._dashboard_token():
             raise HTTPException(status_code=500, detail="DASHBOARD_TOKEN not configured")
+        scheme, _, credential = (request.headers.get("authorization") or "").partition(" ")
+        if token is None and scheme.casefold() == core._SENDER_AUTH_SCHEME.casefold():
+            await core._agent_caller(credential.strip())
+            return stream(since, request)
         supplied = token or core._bearer_from_header(request)
-        if not core._token_accepted(supplied):
+        if not supplied or not core._token_accepted(supplied):
             raise HTTPException(status_code=401, detail="Invalid token")
-
-        return StreamingResponse(
-            core.event_stream_frames(since=since, is_disconnected=request.is_disconnected),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        core._bearer_caller(request, supplied)
+        return stream(since, request)
 
     # ----------------------------------------------------------------------
     # Write surface (U3) — thin adapters over the same services Telegram calls.
@@ -1127,9 +1134,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Any]) -> APIR
         if (
             db is not None
             and isinstance(runtime, MetadataRuntime)
-            and core._is_explicit_dashboard_credential(
-                request.headers.get("authorization"),
-            )
+            and core._owner_or_agent_itself(request)
         ):
             try:
                 current["session_metadata"] = {**runtime.model_dump(), **queue_health(db)}

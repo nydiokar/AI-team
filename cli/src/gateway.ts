@@ -15,10 +15,34 @@ export interface Gateway {
 
 const FAILED = ['failed', 'cancelled', 'failed_node_offline', 'withdrawn']
 
+const signedIn = new Map<string, Promise<string>>()
+
+/** The owner token signs this CLI in; every other call uses what it gets back. */
+function credential(gateway: Gateway): Promise<string> {
+  const key = `${gateway.url} ${gateway.token}`
+  const known = signedIn.get(key)
+  if (known) return known
+  const asked = (async () => {
+    const response = await fetch(`${gateway.url}/api/owner/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${gateway.token}` },
+      signal: AbortSignal.timeout(30_000),
+    })
+    // A gateway from before sign-in existed takes the token itself.
+    if (response.status === 404 || response.status === 405) return gateway.token
+    if (!response.ok) throw new SetupError(`The gateway refused this sign-in (${response.status}).`)
+    return ((await response.json()) as { credential: string }).credential
+  })()
+  signedIn.set(key, asked)
+  asked.catch(() => signedIn.delete(key))
+  return asked
+}
+
 async function call<T>(gateway: Gateway, path: string, body?: object): Promise<T> {
+  const token = path === '/health' ? gateway.token : await credential(gateway)
   const response = await fetch(gateway.url + path, {
     method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${gateway.token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     ...(body && { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(30_000),
   })

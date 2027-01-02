@@ -11,6 +11,7 @@ import uuid
 from contextlib import nullcontext
 
 import pytest
+from starlette.requests import Request
 
 from config import config
 from src.control.db import MeshDB
@@ -330,7 +331,10 @@ def test_job_endpoint_functions(tmp_path):
 
         # Auth failure
         with pytest.raises(HTTPException) as exc:
-            _require_auth(HTTPAuthorizationCredentials(scheme="Bearer", credentials="wrong-token"))
+            _require_auth(
+                Request({"type": "http", "headers": []}),
+                HTTPAuthorizationCredentials(scheme="Bearer", credentials="wrong-token"),
+            )
         assert exc.value.status_code == 401
 
     finally:

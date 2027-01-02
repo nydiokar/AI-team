@@ -78,16 +78,17 @@ On a tailnet device (phone with Tailscale connected):
 http://<tailscale-ip>:<DASHBOARD_PORT>/        e.g. http://100.x.y.z:9003/
 ```
 
-The page loads **token-authenticated with no prompt** — the gateway injects
-`window.__DASHBOARD_TOKEN__` into the served `index.html` and the `authStore` reads it
-and skips `TokenGate`. The token is readable by anyone who can load the page; that is
-acceptable precisely because only tailnet devices can reach the port.
+The page loads **signed in with no prompt** — the gateway injects a device credential
+(`window.__DASHBOARD_TOKEN__`, never the token itself) into the served `index.html` and the
+`authStore` reads it and skips `TokenGate`. A device that hosts agents gets none and signs in
+once with the token. Anyone who can load the page elsewhere is signed in; that is acceptable
+precisely because only tailnet devices can reach the port.
 
 ## 5. Verify (smoke checklist)
 
 ```bash
-TOKEN=<DASHBOARD_TOKEN>
 HOST=<tailscale-ip>:9003
+TOKEN=$(curl -s -X POST -H "Authorization: Bearer <DASHBOARD_TOKEN>" http://$HOST/api/owner/session | jq -r .credential)
 
 curl -s http://$HOST/health                         # {"status":"ok"} — open, no auth
 curl -s http://$HOST/api/sessions                    # 401/403 WITHOUT a token

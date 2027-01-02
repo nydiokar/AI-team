@@ -69,6 +69,7 @@ from src.backends.tool_profile_source import (
     tool_profile_for_role,
 )
 from src.core.activity import ActivityTool
+from src.core.agent_credential import CREDENTIAL_FILE_ENV
 from src.core.failure_markers import RATE_LIMIT_MARKERS, USAGE_LIMIT_MARKERS
 from src.core.interfaces import ExecutionResult, Session
 from src.core.native_session_status import (
@@ -687,6 +688,7 @@ _AGENT_IDENTITY_KEYS: frozenset[str] = frozenset(
         "AI_TEAM_SESSION_ID",
         "AI_TEAM_TURN_ID",
         "AI_TEAM_INVOCATION_ID",
+        CREDENTIAL_FILE_ENV,
     }
 )
 

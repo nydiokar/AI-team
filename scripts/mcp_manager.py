@@ -11,8 +11,8 @@ orchestrate a *worker* session, per docs/M3_MANAGER_INVOCATION_SPEC.md §2.2 / �
 
 Modeled EXACTLY on scripts/mcp_jobs.py (stdio JSON-RPC MCP server; loads the
 project .env; bearer-token urllib to the gateway). The one difference: these tools
-talk to the CONTROL API (default 127.0.0.1:9003, DASHBOARD_TOKEN) — NOT the :9002
-task server that mcp_jobs uses (WORKER_TOKEN).
+talk to the CONTROL API (default 127.0.0.1:9003) as the calling agent — NOT the :9002
+task server that mcp_jobs uses.
 
 Design invariants (why this is safe for the F4 spike):
   * wait_for_worker is a pure read-only long-poll from THIS subprocess. It never
@@ -84,6 +84,7 @@ def _bootstrap() -> None:
 
 
 _bootstrap()
+os.environ.pop("DASHBOARD_TOKEN", None)  # the owner's, and never used here
 
 # ---------------------------------------------------------------------------
 # Config
@@ -113,26 +114,13 @@ def _base_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _token() -> str:
-    """Control API bearer token — DASHBOARD_TOKEN, falling back to WORKER_TOKEN
-    (mirrors control_api._dashboard_token())."""
-    return os.environ.get("DASHBOARD_TOKEN", "") or os.environ.get("WORKER_TOKEN", "")
+def _authorizations() -> list[str]:
+    """``Authorization`` values to try in order: this agent's own credential, read now
+    because the worker replaces it, then the shared WORKER_TOKEN for a session that has
+    none or a gateway that does not know the scheme yet."""
+    from src.core.agent_credential import authorizations
 
-
-def _token_candidates() -> list[str]:
-    """Ordered, de-duplicated bearer credentials to try against the control API.
-
-    A Manager on a mesh node may hold EITHER the gateway-local DASHBOARD_TOKEN or
-    only the shared mesh WORKER_TOKEN. We can't know which one the gateway will
-    accept from here, so we try DASHBOARD_TOKEN first (the local/gateway happy path)
-    and fall back to WORKER_TOKEN on a 401. The control API accepts both mesh-internal
-    secrets, so whichever this node actually shares with the gateway authenticates —
-    no token ever has to be copied between nodes."""
-    out: list[str] = []
-    for tok in (os.environ.get("DASHBOARD_TOKEN", ""), os.environ.get("WORKER_TOKEN", "")):
-        if tok and tok not in out:
-            out.append(tok)
-    return out
+    return authorizations()
 
 
 def _self_session_id() -> str:
@@ -216,10 +204,8 @@ def _api_request(
     Raises RuntimeError with a clean message on any failure (never leaks a bare
     urllib traceback into the MCP reply).
 
-    On a 401 (Invalid token) it retries once with the alternate configured token, so
-    a node that holds only the shared mesh WORKER_TOKEN (and not the gateway-local
-    DASHBOARD_TOKEN) still authenticates. See _token_candidates()."""
-    tokens = _token_candidates()
+    On a 401 it retries once with the shared token. See _authorizations()."""
+    candidates = _authorizations()
     url = f"{_base_url()}{path}"
     data = json.dumps(payload).encode() if payload is not None else None
     req_headers = {
@@ -266,11 +252,14 @@ def _api_request(
             raise RuntimeError(f"HTTP {e.code} on {method} {path}: {detail}") from e
         except Exception as e:
             raise RuntimeError(f"Could not reach control API at {url}: {e}") from e
-    if not tokens:
-        raise RuntimeError("DASHBOARD_TOKEN/WORKER_TOKEN not set — cannot reach control API")
+    if not candidates:
+        raise RuntimeError("no agent credential or WORKER_TOKEN — cannot reach control API")
     last_auth_error: str | None = None
-    for token in tokens:
-        req_headers["Authorization"] = f"Bearer {token}"
+    if own_session := _self_session_id():
+        # Lets a repeat with the other credential find the first attempt's answer.
+        req_headers["X-AI-Team-Session-ID"] = own_session
+    for authorization in candidates:
+        req_headers["Authorization"] = authorization
         req = urllib.request.Request(
             url,
             data=data,
@@ -283,7 +272,7 @@ def _api_request(
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")
-            if e.code == 401 and token is not tokens[-1]:
+            if e.code == 401 and authorization is not candidates[-1]:
                 # Try the next candidate credential before giving up.
                 last_auth_error = f"HTTP {e.code} on {method} {path}: {detail}"
                 continue

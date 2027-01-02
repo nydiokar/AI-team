@@ -157,6 +157,7 @@ class SessionOut(BaseModel):
     continued_from: str | None = None
     keep_pinned: bool
     keep_note: str
+    agent_name: str | None = None
     reason: SessionReasonOut | None = None
     turn_queue: TurnQueueOut | None = None
     native_status: NativeSessionView | None = None
@@ -385,11 +386,21 @@ async def _receive_upload(
 
 
 async def _store_then_close(
-    orchestrator: Any, session: Any, form: FormData, file: FormFile, instruction: str | None
+    orchestrator: Any,
+    session: Any,
+    form: FormData,
+    file: FormFile,
+    instruction: str | None,
+    source: str,
 ) -> dict[str, Any]:
     try:
         return await core._store_session_upload(
-            orchestrator, session, file.filename or "upload", file.file, instruction=instruction
+            orchestrator,
+            session,
+            file.filename or "upload",
+            file.file,
+            instruction=instruction,
+            source=source,
         )
     finally:
         await form.close()
@@ -410,11 +421,7 @@ def build_router(
         # [A83] Reason evidence remains on the batched read path.
         views = orchestrator.session_service.list_views(db=db, read_result=read)
         sessions = [v.to_dict() for v in views]
-        if (
-            db is not None
-            and read.source == "database"
-            and core._is_explicit_dashboard_credential(request.headers.get("authorization"))
-        ):
+        if db is not None and read.source == "database" and core._owner_or_agent_itself(request):
             editable = os.getenv("SESSION_METADATA_ENABLED") == "1"
             metadata = display_metadata(db, [v.session_id for v in views])
             for entry in sessions:
@@ -513,9 +520,7 @@ def build_router(
                     backend=backend,
                     limit=limit,
                     cursor=cursor,
-                    navigation=core._is_explicit_dashboard_credential(
-                        request.headers.get("authorization")
-                    ),
+                    navigation=core._owner_or_agent_itself(request),
                 ),
             )
             with db.read_snapshot():
@@ -596,7 +601,7 @@ def build_router(
         request: Request,
         session_id: str = Path(min_length=1, max_length=_ID_STR_MAX),
     ) -> JSONResponse:
-        if not core._is_explicit_dashboard_credential(request.headers.get("authorization")):
+        if not core._owner_or_agent_itself(request):
             raise HTTPException(status_code=403, detail="dashboard_credential_required")
         if os.getenv("SESSION_METADATA_ENABLED") != "1":
             raise HTTPException(status_code=404, detail="navigation_metadata_disabled")
@@ -975,6 +980,15 @@ def build_router(
                     detail="assignment_requires_shared_controller_and_wake_dispatcher",
                 )
 
+        caller = core._caller(request)
+        if not core._speaks_for_owner(request):
+            # A message that is not the owner's is never shown or treated as theirs.
+            principal = core.AUTOMATION_PRINCIPAL
+        if caller is not None and caller.kind == "agent":
+            if body.requester_session_id and body.requester_session_id != caller.id:
+                raise HTTPException(
+                    status_code=403, detail={"ok": False, "reason": "requester_is_not_the_caller"}
+                )
         protected_actor_identity: str | None = None
         if body.case_id:
             from src.control.db import get_db
@@ -1279,11 +1293,10 @@ def build_router(
         # operation id (only consulted for an enrolled session).
         idem = (request.headers.get("Idempotency-Key") or "").strip()[:256] or None
         try:
-            result = await (
-                orchestrator.compact_session(session_id, operation_id=idem)
-                if idem
-                else orchestrator.compact_session(session_id)
-            )
+            options: dict[str, Any] = {"operation_id": idem} if idem else {}
+            if not core._speaks_for_owner(request):
+                options["for_owner"] = False
+            result = await orchestrator.compact_session(session_id, **options)
         except TurnQueueError as err:
             raise core._turn_queue_http(err)
         body: dict[str, Any] = {
@@ -1462,8 +1475,9 @@ def build_router(
             )
             # With the body in, the store task owns the slot: it runs to completion
             # even if this request is cancelled, so nothing is left half-staged.
+            source = "web_session" if core._speaks_for_owner(request) else "automation_session"
             stored = asyncio.ensure_future(
-                _store_then_close(orchestrator, session, form, file, instruction)
+                _store_then_close(orchestrator, session, form, file, instruction, source)
             )
             stored.add_done_callback(lambda _done: _UPLOAD_SLOTS.release())
             handed_over = True
