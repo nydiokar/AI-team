@@ -713,6 +713,8 @@ def _access_refusal(
         backends.get(name), offer_unproven_access
     ):
         return f"access_unavailable: backend {name[:40]!r} does not enforce {policy.level.value!r}"
+    if name == "codex" and _staged_refs(payload):
+        return "access_unavailable: confined Codex accepts no file references"
     return None
 
 

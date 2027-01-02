@@ -15,10 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from src.backends.codex_app_server import CodexAppServerClient, CodexProtocolError, CodexRPCError
 from src.backends.codex_native import CodexBackend, _ManagedCall
-from src.core.interfaces import CodingBackend
+from src.core.interfaces import CodingBackend, Session, SessionStatus
 from src.core.telemetry import TelemetryContext
 from src.core.turn_liveness import turn_control
 
@@ -26,6 +27,7 @@ from src.core.turn_liveness import turn_control
 class Channel:
     def __init__(self, runtime):
         self.runtime = runtime
+        self.policy_violation = ""
         self.queue = queue.Queue()
 
     def get(self):
@@ -56,7 +58,7 @@ class Runtime(CodexAppServerClient):
         if self.dead:
             raise CodexProtocolError("codex_runtime_lost")
 
-    def subscribe(self, thread_id):
+    def subscribe(self, thread_id, *, confined=False):
         assert thread_id not in self.channels
         channel = Channel(self)
         self.channels[thread_id] = channel
@@ -93,8 +95,8 @@ class Runtime(CodexAppServerClient):
             raise CodexRPCError(
                 {"code": -32000, "message": "native rejected", "data": {"reason": "test"}}
             )
-        if method == "config/read":
-            return {"config": {}}
+        if method == "mcpServerStatus/list":
+            return {"data": [], "nextCursor": None}
         if method in ("thread/start", "thread/resume"):
             tid = params.get("threadId", "native-" + str(len(self.threads)))
             self.threads[tid] = params["cwd"]
@@ -105,9 +107,17 @@ class Runtime(CodexAppServerClient):
                     "status": {"type": "idle"},
                     "ephemeral": params.get("ephemeral"),
                     "environments": params.get("environments"),
+                    "turns": [],
                 },
                 "model": params["model"],
                 "serviceTier": params["config"].get("service_tier"),
+                "isolatedDynamicTools": params.get("isolatedDynamicTools"),
+                "modelProvider": params.get("modelProvider"),
+                "instructionSources": [],
+                "runtimeWorkspaceRoots": [],
+                "approvalPolicy": params["approvalPolicy"],
+                "sandbox": {"type": "readOnly", "networkAccess": False},
+                "cwd": params["cwd"],
             }
         tid = params["threadId"]
         if method == "thread/read":
@@ -618,3 +628,397 @@ def test_read_account_rate_limits_reuses_runtime_without_a_turn(monkeypatch):
 
     assert calls == [5.0]
     assert limits["primary"]["used_percent"] == 31.0
+
+
+def _restricted(cwd, **fields):
+    return Session(
+        session_id="restricted",
+        backend="codex",
+        repo_path=cwd,
+        status=SessionStatus.IDLE,
+        created_at="",
+        updated_at="",
+        access="none",
+        model="gpt-6.2-sol",
+        effort="medium",
+        last_user_message="Read @/local/file and answer.",
+        **fields,
+    )
+
+
+def test_codex_confined_request_and_authority(native, monkeypatch):
+    from src.backends.codex_app_server import ConfinedTurnOptions
+
+    backend, runtime, cwd = native
+    monkeypatch.setattr(backend, "_note_case_role", lambda _: pytest.fail("role attached"))
+    backend.provision_case_capability("restricted", "case-secret", birth=True)
+    backend.provision_sender_capability("restricted", "sender-secret")
+    monkeypatch.setenv("AI_TEAM_AGENT_CREDENTIAL_DIR", "/secret/agent-creds")
+    session = _restricted(cwd, case_role="manager", role_boot="worker", current_case_id="case")
+    schema = {"type": "object", "additionalProperties": False}
+    turn = turn_control("confined-turn")
+    result = backend.create_session(
+        session,
+        turn=turn,
+        confined=ConfinedTurnOptions(
+            developer_instructions="Summarize.",
+            inline_images=("data:image/png;base64,AA==",),
+            output_schema=schema,
+        ),
+    )
+    assert result.success, result.errors
+    method, params = runtime.calls[0]
+    workspace = params["cwd"]
+    assert workspace != cwd and not Path(workspace).exists()
+    assert (method, params) == (
+        "thread/start",
+        {
+            "cwd": workspace,
+            "model": "gpt-6.2-sol",
+            "modelProvider": "openai",
+            "allowProviderModelFallback": False,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "ephemeral": True,
+            "environments": [],
+            "runtimeWorkspaceRoots": [],
+            "isolatedDynamicTools": True,
+            "dynamicTools": [],
+            "baseInstructions": "Answer using only the supplied input.",
+            "developerInstructions": "Summarize.",
+            "config": {
+                "web_search": "disabled",
+                "features.hooks": False,
+                "thread_unload_delay_secs": 0,
+            },
+        },
+    )
+    assert runtime.calls[1:] == [
+        (
+            "mcpServerStatus/list",
+            {
+                "threadId": result.backend_session_id,
+                "detail": "toolsAndAuthOnly",
+            },
+        ),
+        (
+            "turn/start",
+            {
+                "threadId": result.backend_session_id,
+                "input": [
+                    {"type": "text", "text": session.last_user_message, "text_elements": []},
+                    {"type": "image", "url": "data:image/png;base64,AA=="},
+                ],
+                "environments": [],
+                "effort": "medium",
+                "outputSchema": schema,
+                "clientUserMessageId": "confined-turn",
+            },
+        ),
+        ("thread/unsubscribe", {"threadId": result.backend_session_id}),
+    ]
+
+
+def test_codex_ordinary_request_matches_main(native):
+    backend, runtime, cwd = native
+    first = backend._run(
+        cwd,
+        "hello",
+        None,
+        "gateway",
+        call=_ManagedCall(
+            turn=turn_control("normal-first"),
+            session_key="gateway",
+        ),
+    )
+    assert first.success
+    start = {
+        "cwd": cwd,
+        "model": None,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
+        "config": {
+            "shell_environment_policy.set": {
+                "SESSION_ID": "gateway",
+                "AI_TEAM_SESSION_ID": "gateway",
+            }
+        },
+    }
+    submit = {
+        "threadId": first.backend_session_id,
+        "input": [{"type": "text", "text": "hello"}],
+        "cwd": cwd,
+        "model": None,
+        "effort": None,
+        "clientUserMessageId": "normal-first",
+    }
+    assert runtime.calls == [("thread/start", start), ("turn/start", submit)]
+    backend._loaded.clear()  # The same durable ID needs a cold attach after restart.
+    again = backend._run(
+        cwd,
+        "again",
+        first.backend_session_id,
+        "gateway",
+        call=_ManagedCall(
+            turn=turn_control("normal-again"),
+            session_key="gateway",
+        ),
+    )
+    assert again.success and again.backend_session_id == first.backend_session_id
+    assert runtime.calls[2:] == [
+        ("thread/resume", {**start, "threadId": first.backend_session_id, "excludeTurns": True}),
+        (
+            "turn/start",
+            {
+                **submit,
+                "input": [{"type": "text", "text": "again"}],
+                "clientUserMessageId": "normal-again",
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scope", "field", "value"),
+    [
+        ("start", "isolatedDynamicTools", None),
+        ("start", "approvalPolicy", "on-request"),
+        ("start", "instructionSources", ["ambient/AGENTS.md"]),
+        ("start", "runtimeWorkspaceRoots", ["/elsewhere"]),
+        ("start", "sandbox", {"type": "readOnly", "networkAccess": True}),
+        ("start", "sandbox", {"type": "dangerFullAccess"}),
+        ("start", "sandbox", {"type": "readOnly", "networkAccess": 0}),
+        ("start", "model", "gpt-6-luna"),
+        ("start", "modelProvider", "other"),
+        ("start", "cwd", "/elsewhere"),
+        ("thread", "cwd", "/elsewhere"),
+        ("thread", "ephemeral", False),
+        ("thread", "environments", None),
+        ("thread", "environments", [{"environmentId": "local"}]),
+        ("thread", "turns", [{"id": "old"}]),
+        ("thread", "status", {"type": "systemError"}),
+        ("mcp", "data", [{"name": "hidden", "tools": {}}]),
+        ("mcp", "data", None),
+        ("mcp", "nextCursor", "next"),
+        ("mcp", "nextCursor", None),
+    ],
+)
+def test_codex_confined_requires_complete_startup_evidence(
+    native, monkeypatch, scope, field, value
+):
+    backend, runtime, cwd = native
+    request = runtime.request
+
+    def unproven(method, params, timeout=30, on_late=None):
+        reply = request(method, params, timeout, on_late)
+        if method == "thread/start" and scope in ("start", "thread"):
+            reply_part = reply if scope == "start" else reply["thread"]
+        elif method == "mcpServerStatus/list" and scope == "mcp":
+            reply_part = reply
+        else:
+            return reply
+        if value is None:
+            reply_part.pop(field)
+        else:
+            reply_part[field] = value
+        return reply
+
+    monkeypatch.setattr(runtime, "request", unproven)
+    result = backend.create_session(_restricted(cwd), turn=turn_control("startup"))
+    assert not result.success and result.error_class == "policy_not_enforced"
+    assert not result.output and not result.raw_stdout
+    assert all(method != "turn/start" for method, _ in runtime.calls)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "item/started",
+        "item/completed",
+        "turn/completed",
+        "model/rerouted",
+        "hook/started",
+        "hook/completed",
+        "codex/serverRequest",
+    ],
+)
+def test_codex_confined_discards_in_flight_output(native, monkeypatch, event):
+    backend, runtime, cwd = native
+    monkeypatch.setattr(
+        "src.backends.codex_native._publish_codex_activity",
+        lambda *_: pytest.fail("confined item published"),
+    )
+    emitted: list = []
+    sink = SimpleNamespace(emit_many=emitted.extend, flush=lambda: None)
+    context = TelemetryContext(
+        turn_id="task",
+        invocation_id="inv",
+        node_id="node",
+        session_id="restricted",
+        backend="codex",
+    )
+    with held_turns(runtime) as pool:
+        future = pool.submit(
+            backend.create_session,
+            _restricted(cwd),
+            turn=turn_control("isolated-event"),
+            telemetry_context=context,
+            telemetry_sink=sink,
+        )
+        assert runtime.started.wait(WAIT_SEC)
+        thread_id, turn_id = next(iter(runtime.active.items()))
+        forbidden = {"type": "commandExecution", "command": "private-tool-payload"}
+        if event == "turn/completed":
+            runtime.emit(
+                thread_id, event, turn={"id": turn_id, "status": "completed", "items": [forbidden]}
+            )
+        else:
+            runtime.emit(thread_id, event, turnId=turn_id, item=forbidden)
+            runtime.complete(thread_id)
+        result = future.result(timeout=WAIT_SEC)
+    assert not result.success and result.error_class == "policy_not_enforced"
+    assert result.errors == (
+        ["codex_model_rerouted"]
+        if event == "model/rerouted"
+        else [
+            "codex_unexpected_confined_activity",
+        ]
+    )
+    assert not result.output and not result.raw_stdout and not result.raw_stderr
+    assert "native answer" not in repr(emitted)
+    assert "private-tool-payload" not in repr(emitted)
+    assert result.parsed_output is None and not result.files_modified and not result.file_changes
+    assert ("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}) in runtime.calls
+
+
+def test_codex_confined_never_continues_or_compacts(native, monkeypatch):
+    backend, runtime, cwd = native
+    session = _restricted(cwd)
+    first = backend.create_session(session, turn=turn_control("first"))
+    assert first.success, first.errors
+    session.backend_session_id = first.backend_session_id
+    session.model, session.effort = "gpt-6-luna", "low"
+    after_first = list(runtime.calls)
+    assert backend.resume_session(session, "again", turn=turn_control("resume")).error_class == (
+        "policy_not_enforced"
+    )
+    assert backend.compact_session(session, turn=turn_control("compact")).error_class == (
+        "access_unavailable"
+    )
+    # A new carrier has no memory or usable native ID. The ownership ledger still binds the key.
+    replacement = CodexBackend()
+    session.backend_session_id = ""
+    monkeypatch.setattr(replacement, "_runtime", lambda: runtime)
+    assert replacement.create_session(session, turn=turn_control("restart")).error_class == (
+        "policy_not_enforced"
+    )
+    assert runtime.calls == after_first
+
+
+def test_codex_previously_confined_key_refuses_dropped_level_after_restart(native, monkeypatch):
+    backend, runtime, cwd = native
+    session = _restricted(cwd)
+    first = backend.create_session(session, turn=turn_control("first"))
+    assert first.success
+    calls = list(runtime.calls)
+    session.access = None
+    replacement = CodexBackend()
+    monkeypatch.setattr(replacement, "_runtime", lambda: runtime)
+    result = replacement.create_session(session, turn=turn_control("lost-access"))
+    assert result.error_class == "policy_not_enforced"
+    assert result.errors == ["codex_confined_access_changed"]
+    assert runtime.calls == calls
+
+
+@pytest.mark.parametrize("level", ["web", "read", "unknown"])
+def test_codex_refuses_unsupported_access_at_driver(native, level):
+    backend, runtime, cwd = native
+    session = _restricted(cwd)
+    session.access = level
+    if level == "read":
+        session.access_read_root = cwd
+    assert backend.create_session(session, turn=turn_control("wrong-level")).error_class == (
+        "policy_not_enforced" if level == "unknown" else "access_unavailable"
+    )
+    assert not runtime.calls
+
+
+def test_codex_advertises_only_opted_in_none(native):
+    backend, _, _ = native
+    assert backend.access_levels() == ()
+    assert backend.access_levels(unproven=True) == ("none",)
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://example.com/image.png",
+        "/local/image.png",
+        "file:///local/image.png",
+        "file_123",
+        "data:image/png;base64,%%%",
+    ],
+)
+def test_codex_rejects_non_inline_image_before_rpc(native, reference):
+    from src.backends.codex_app_server import ConfinedTurnOptions
+
+    backend, runtime, cwd = native
+    with pytest.raises(ValidationError, match="inline image"):
+        backend.create_session(
+            _restricted(cwd),
+            turn=turn_control("image"),
+            confined=ConfinedTurnOptions(inline_images=(reference,)),
+        )
+    assert not runtime.calls
+
+
+@pytest.mark.parametrize("old_cli", ["reject", "ignore"])
+def test_quota_on_older_codex_never_sends_prompt(native, monkeypatch, old_cli):
+    backend, runtime, _ = native
+    request = runtime.request
+
+    def without_isolation(method, params, timeout=30, on_late=None):
+        if method != "thread/start":
+            return request(method, params, timeout, on_late)
+        if old_cli == "reject" and params.get("isolatedDynamicTools"):
+            raise CodexRPCError({"code": -32600, "message": "unknown isolatedDynamicTools"})
+        response = request(method, params, timeout, on_late)
+        response.pop("isolatedDynamicTools", None)
+        return response
+
+    monkeypatch.setattr(runtime, "request", without_isolation)
+    result = backend.prewarm_quota("older-cli", "private prompt")
+    assert result == {
+        "ok": False,
+        "uncertain": False,
+        "quiet": True,
+        "error": "policy_not_enforced",
+    }
+    assert all(method != "turn/start" for method, _ in runtime.calls)
+
+
+def test_codex_worker_refuses_staged_reference_before_fetch(native):
+    from src.worker.agent import _access_refusal
+
+    backend, _, cwd = native
+    payload = {
+        "session": {
+            "session_id": "restricted",
+            "repo_path": cwd,
+            "backend": "codex",
+            "model": "gpt-6.2-sol",
+            "access": "none",
+        },
+        "metadata": {"staged_files": [{"file_id": "file_ref", "filename": "private.png"}]},
+    }
+    assert (
+        _access_refusal(
+            {"backend": "codex"},
+            payload,
+            "create_session",
+            {"codex": backend},
+            object(),
+            True,
+        )
+        == "access_unavailable: confined Codex accepts no file references"
+    )

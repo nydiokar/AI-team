@@ -8,6 +8,8 @@ knowledge. Unknown backend notifications are intentionally ignored here.
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import logging
 import os
@@ -18,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 MAX_FRAME = 4 * 1024 * 1024
 MAX_BUFFER = 16 * 1024 * 1024
@@ -43,7 +45,6 @@ REQUEST_METHODS = frozenset(
         "model/list",
         "thread/read",
         "account/rateLimits/read",
-        "config/read",
         "mcpServerStatus/list",
     }
 )
@@ -57,6 +58,62 @@ CONSUMED_NOTIFICATIONS = frozenset(
         "error",
     }
 )
+
+
+_CONFINED_NOTIFICATIONS = frozenset({"model/rerouted", "hook/started", "hook/completed"})
+_CONFINED_ITEMS = frozenset({"userMessage", "reasoning", "agentMessage"})
+_CONFINED_SANDBOX = {"type": "readOnly", "networkAccess": False}
+_INLINE_IMAGE_TYPES = frozenset(
+    f"data:image/{kind};base64" for kind in ("png", "jpeg", "webp", "gif")
+)
+
+
+class ConfinedTurnOptions(BaseModel):
+    """Instructions and app-supplied data for one answer-only Codex turn."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    developer_instructions: str = "Answer directly in one short reply."
+    output_schema: dict[str, JsonValue] | None = None
+    inline_images: tuple[str, ...] = ()
+
+    @field_validator("inline_images")
+    @classmethod
+    def validate_inline_images(cls, images: tuple[str, ...]) -> tuple[str, ...]:
+        if sum(map(len, images)) >= MAX_FRAME:
+            raise ValueError("inline image payload exceeds the Codex frame limit")
+        for image in images:
+            media, _, encoded = image.partition(",")
+            if media not in _INLINE_IMAGE_TYPES or not encoded:
+                raise ValueError("expected an inline image data URL")
+            try:
+                base64.b64decode(encoded, validate=True)
+            except ValueError as exc:
+                raise ValueError("invalid inline image base64") from exc
+        return images
+
+
+def confined_event_violation(method: JsonValue, params: JsonValue) -> str:
+    """Only normal input and answer items are allowed, including embedded items."""
+    if method == "model/rerouted":
+        return "codex_model_rerouted"
+    if method in ("codex/serverRequest", "hook/started", "hook/completed"):
+        return "codex_unexpected_confined_activity"
+    items: JsonValue
+    if method in ("item/started", "item/completed"):
+        items = [params.get("item")] if isinstance(params, dict) else None
+    elif method in ("turn/started", "turn/completed"):
+        turn = params.get("turn") if isinstance(params, dict) else None
+        items = turn.get("items", []) if isinstance(turn, dict) else None
+    else:
+        return ""
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("type"), str)
+        or item["type"] not in _CONFINED_ITEMS
+        for item in items
+    ):
+        return "codex_unexpected_confined_activity"
+    return ""
 
 
 def _create_windows_job(process: subprocess.Popen[bytes]) -> int:
@@ -125,6 +182,10 @@ class CodexProtocolError(RuntimeError):
     """Protocol/transport failure; possibly executed calls must not be replayed."""
 
 
+class CodexPolicyError(CodexProtocolError):
+    """The engine did not establish the requested answer-only policy."""
+
+
 class CodexRPCTimeout(CodexProtocolError):
     """[A82 step 4 rework, M1] One request's reply deadline expired. Request-
     scoped: the shared app-server and every other thread on it stay healthy;
@@ -152,8 +213,10 @@ class CodexRPCError(CodexProtocolError):
 
 
 class EventChannel:
-    def __init__(self, client: CodexAppServerClient) -> None:
+    def __init__(self, client: CodexAppServerClient, *, confined: bool = False) -> None:
         self.client = client
+        self.confined = confined
+        self.policy_violation = ""
         self.events: queue.Queue[tuple[dict[str, JsonValue], int]] = queue.Queue(256)
 
     def get(self, timeout: float = 0.1) -> dict[str, JsonValue]:
@@ -268,18 +331,6 @@ class CodexAppServerClient:
         self.rate_limits = limits
         return dict(limits)
 
-    def effective_mcp_servers(self, cwd: str) -> tuple[str, ...]:
-        result = self.request("config/read", {"cwd": cwd}, timeout=5.0)
-        config = result.get("config")
-        if not isinstance(config, dict):
-            raise CodexProtocolError("codex_quota_config_unavailable")
-        servers = config.get("mcp_servers")
-        if servers is None:
-            return ()
-        if not isinstance(servers, dict):
-            raise CodexProtocolError("codex_quota_mcp_config_invalid")
-        return tuple(servers)
-
     def mcp_server_status(
         self, thread_id: str, server: str, timeout: float
     ) -> dict[str, JsonValue] | None:
@@ -302,8 +353,6 @@ class CodexAppServerClient:
         cwd: str,
         model: str | None,
         config: dict[str, JsonValue],
-        *,
-        isolated: bool = False,
     ) -> dict[str, JsonValue]:
         """Attach the exact thread under the caller's ownership, restoring it if archived."""
         params: dict[str, JsonValue] = {
@@ -313,16 +362,6 @@ class CodexAppServerClient:
             "sandbox": "danger-full-access",
             "config": config,
         }
-        if isolated:
-            params.update(
-                {
-                    "sandbox": "read-only",
-                    "ephemeral": True,
-                    "environments": [],
-                    "baseInstructions": "Answer directly in one short reply.",
-                    "developerInstructions": "Do not call tools.",
-                }
-            )
         if not thread_id:
             return self.request("thread/start", params, timeout=RPC_TIMEOUT)
         params.update({"threadId": thread_id, "excludeTurns": True})
@@ -345,6 +384,93 @@ class CodexAppServerClient:
             raise CodexProtocolError("codex_thread_identity_mismatch")
         return attach_request("thread/resume", params)
 
+    def start_confined_thread(
+        self,
+        cwd: str,
+        model: str,
+        *,
+        developer_instructions: str,
+        standard_speed: bool = False,
+    ) -> str:
+        """Start and attest a fresh answer-only thread before sending user input."""
+        config: dict[str, JsonValue] = {
+            "web_search": "disabled",
+            "features.hooks": False,
+            "thread_unload_delay_secs": 0,
+        }
+        if standard_speed:
+            config["service_tier"] = "default"
+        try:
+            response = self.request(
+                "thread/start",
+                {
+                    "cwd": cwd,
+                    "model": model,
+                    "modelProvider": "openai",
+                    "allowProviderModelFallback": False,
+                    "approvalPolicy": "never",
+                    "sandbox": "read-only",
+                    "ephemeral": True,
+                    "environments": [],
+                    "runtimeWorkspaceRoots": [],
+                    "isolatedDynamicTools": True,
+                    "dynamicTools": [],
+                    "baseInstructions": "Answer using only the supplied input.",
+                    "developerInstructions": developer_instructions,
+                    "config": config,
+                },
+                timeout=RPC_TIMEOUT,
+            )
+        except CodexProtocolError as exc:
+            raise CodexPolicyError("codex_confined_start_unavailable") from exc
+        thread = response.get("thread")
+        if not isinstance(thread, dict):
+            raise CodexPolicyError("codex_confined_thread_unverified")
+        thread_id = thread.get("id")
+        if not isinstance(thread_id, str) or not thread_id:
+            raise CodexPolicyError("codex_confined_thread_unverified")
+        try:
+            if response.get("isolatedDynamicTools") is not True:
+                raise CodexPolicyError("codex_isolated_dynamic_tools_unverified")
+            sandbox = response.get("sandbox")
+            if (
+                thread.get("ephemeral") is not True
+                or thread.get("environments") != []
+                or thread.get("turns") != []
+                or thread.get("status") != {"type": "idle"}
+                or thread.get("cwd") != cwd
+                or response.get("cwd") != cwd
+                or response.get("runtimeWorkspaceRoots") != []
+                or response.get("instructionSources") != []
+                or response.get("approvalPolicy") != "never"
+                or sandbox != _CONFINED_SANDBOX
+                or not isinstance(sandbox, dict)
+                or sandbox.get("networkAccess") is not False
+            ):
+                raise CodexPolicyError("codex_confined_thread_unverified")
+            if (
+                response.get("model") != model
+                or response.get("modelProvider") != "openai"
+                or (standard_speed and response.get("serviceTier") != "default")
+            ):
+                raise CodexPolicyError("codex_confined_model_or_speed_mismatch")
+            try:
+                mcp = self.request(
+                    "mcpServerStatus/list",
+                    {"threadId": thread_id, "detail": "toolsAndAuthOnly"},
+                    timeout=5.0,
+                )
+            except CodexProtocolError as exc:
+                raise CodexPolicyError("codex_confined_mcp_unverified") from exc
+            if mcp.get("data") != [] or "nextCursor" not in mcp or mcp["nextCursor"] is not None:
+                raise CodexPolicyError("codex_confined_mcp_unverified")
+        except CodexPolicyError:
+            if thread.get("ephemeral") is True and thread.get("status") == {"type": "idle"}:
+                with contextlib.suppress(CodexProtocolError):
+                    self.unload(thread_id)
+            raise
+        return thread_id
+
     def start_turn(
         self,
         thread_id: str,
@@ -355,7 +481,8 @@ class CodexAppServerClient:
         client_message_id: str | None = None,
         on_late: Callable[[dict[str, JsonValue]], None] | None = None,
         *,
-        isolated: bool = False,
+        confined: ConfinedTurnOptions | None = None,
+        pin_model: bool = False,
     ) -> dict[str, JsonValue]:
         params: dict[str, JsonValue] = {
             "threadId": thread_id,
@@ -364,8 +491,16 @@ class CodexAppServerClient:
             "model": model,
             "effort": effort,
         }
-        if isolated:
+        if confined is not None:
+            params.pop("cwd")
+            if not pin_model:
+                params.pop("model")
             params["environments"] = []
+            inputs: list[JsonValue] = [{"type": "text", "text": message, "text_elements": []}]
+            inputs.extend({"type": "image", "url": image} for image in confined.inline_images)
+            params["input"] = inputs
+            if confined.output_schema is not None:
+                params["outputSchema"] = confined.output_schema
         if client_message_id:
             # Native correlation: echoed as the userMessage item's ``clientId``
             # and persisted in the thread's turn history.
@@ -399,14 +534,14 @@ class CodexAppServerClient:
     def list_models(self) -> dict[str, JsonValue]:
         return self.request("model/list", {"includeHidden": False, "limit": 1000})
 
-    def subscribe(self, thread_id: str) -> EventChannel:
+    def subscribe(self, thread_id: str, *, confined: bool = False) -> EventChannel:
         with self.lock:
             self.check()
             if thread_id in self.channels:
                 raise CodexProtocolError("codex_thread_busy")
             if len(self.channels) >= 8:
                 raise CodexProtocolError("codex_capacity_exceeded")
-            channel = EventChannel(self)
+            channel = EventChannel(self, confined=confined)
             self.channels[thread_id] = channel
             return channel
 
@@ -532,8 +667,35 @@ class CodexAppServerClient:
                 with self.lock:
                     if "id" in event:
                         if "method" in event:
-                            # No adapter authority to grant approval or answer user input.
-                            raise CodexProtocolError("codex_unsupported_server_request")
+                            # A confined thread must report and deny any request for
+                            # client authority without taking unrelated turns down.
+                            params = event.get("params")
+                            thread_id = params.get("threadId") if isinstance(params, dict) else None
+                            channel = (
+                                self.channels.get(thread_id) if isinstance(thread_id, str) else None
+                            )
+                            if channel is None or not channel.confined:
+                                raise CodexProtocolError("codex_unsupported_server_request")
+                            request_id = event["id"]
+                            if type(request_id) not in (int, str):
+                                raise CodexProtocolError("codex_unsupported_server_request")
+                            self._queue_event(
+                                channel,
+                                {
+                                    "method": "codex/serverRequest",
+                                    "params": {"threadId": thread_id},
+                                },
+                                len(raw),
+                            )
+                            denial = {
+                                "id": request_id,
+                                "error": {
+                                    "code": -32601,
+                                    "message": "Confined turn denies requests",
+                                },
+                            }
+                            self.writes.put_nowait((json.dumps(denial) + "\n").encode())
+                            continue
                         request_id = event["id"]
                         if type(request_id) is int and request_id in self.late:
                             self.late_at.pop(request_id, None)
@@ -561,7 +723,10 @@ class CodexAppServerClient:
                             ):
                                 self._set_rate_limits(limits)
                         continue
-                    if method not in CONSUMED_NOTIFICATIONS:
+                    if (
+                        method not in CONSUMED_NOTIFICATIONS
+                        and method not in _CONFINED_NOTIFICATIONS
+                    ):
                         continue
                     params = event.get("params", {})
                     if method == "error" and not (
@@ -573,13 +738,14 @@ class CodexAppServerClient:
                     ):
                         continue
                     if not isinstance(params, dict) or not isinstance(params.get("threadId"), str):
+                        if method in _CONFINED_NOTIFICATIONS and not any(
+                            channel.confined for channel in self.channels.values()
+                        ):
+                            continue
                         raise CodexProtocolError(f"codex_invalid_native_event:{method}")
                     channel = self.channels.get(params["threadId"])
-                    if channel:
-                        if self.buffered + len(raw) > MAX_BUFFER:
-                            raise CodexProtocolError("codex_event_buffer_exceeded")
-                        channel.events.put_nowait((event, len(raw)))
-                        self.buffered += len(raw)
+                    if channel and (channel.confined or method in CONSUMED_NOTIFICATIONS):
+                        self._queue_event(channel, event, len(raw))
         except Exception as exc:
             if isinstance(exc, CodexProtocolError):
                 self._fail(str(exc))
@@ -587,6 +753,14 @@ class CodexAppServerClient:
                 method = event.get("method") if isinstance(event, dict) else None
                 suffix = method if isinstance(method, str) else "unknown"
                 self._fail(f"codex_invalid_native_event:{suffix}")
+
+    def _queue_event(self, channel: EventChannel, event: dict[str, JsonValue], size: int) -> None:
+        if channel.confined and not channel.policy_violation:
+            channel.policy_violation = confined_event_violation(event["method"], event["params"])
+        if self.buffered + size > MAX_BUFFER:
+            raise CodexProtocolError("codex_event_buffer_exceeded")
+        channel.events.put_nowait((event, size))
+        self.buffered += size
 
     def _write(self) -> None:
         assert self.process is not None and self.process.stdin is not None

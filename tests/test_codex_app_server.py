@@ -29,6 +29,9 @@ limits_reads=0
 for line in sys.stdin:
     request=json.loads(line)
     if "id" not in request: continue
+    if "method" not in request:
+        if request.get("error", {}).get("code") != -32601: sys.exit(98)
+        continue
     method=request["method"]
     if method=="initialize":
         time.sleep(float(os.getenv("INIT_DELAY", "0")))
@@ -40,6 +43,12 @@ for line in sys.stdin:
         emit({"id":request["id"],"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":2000000000}}}})
         continue
     mode=request["params"].get("threadId", "")
+    if mode=="confined":
+        emit({"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"confined","turnId":"turn","command":"private"}})
+        emit({"method":"hook/started","params":{"threadId":"confined","turnId":"turn"}})
+        emit({"method":"model/rerouted","params":{"threadId":"confined","turnId":"turn","toModel":"fallback"}})
+    if mode=="ordinary-event":
+        emit({"method":"model/rerouted","params":{"threadId":"ordinary-event","turnId":"turn","toModel":"fallback"}})
     if mode=="rate-limits":
         emit({"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":45,"windowDurationMins":300,"resetsAt":2000000000}}}})
     if mode=="die": sys.exit(1)
@@ -375,3 +384,21 @@ def test_runtime_does_not_retry_protocol_rejection(server, monkeypatch) -> None:
     assert len(clients) == 1
     assert backend._client is None
     assert clients[0].process is None
+
+
+def test_confined_server_request_is_denied_and_events_stay_on_the_thread(server):
+    client = server()
+    client.start()
+    ordinary = client.subscribe("ordinary-event")
+    confined = client.subscribe("confined", confined=True)
+    client.request("turn/start", {"threadId": "confined"})
+    assert confined.get() == {
+        "method": "codex/serverRequest",
+        "params": {"threadId": "confined"},
+    }
+    assert confined.get()["method"] == "hook/started"
+    assert confined.get()["method"] == "model/rerouted"
+    # The fake exits if it receives anything other than a JSON-RPC denial.
+    assert client.request("thread/read", {"threadId": "ordinary-event"}) == {}
+    assert ordinary.events.empty()
+    assert not client.failure

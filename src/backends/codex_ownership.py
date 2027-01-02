@@ -101,7 +101,13 @@ class CodexOwnership:
             conn.close()
 
     def acquire(
-        self, session_key: str, thread_id: str, cwd: str = "", *, process: dict | None = None
+        self,
+        session_key: str,
+        thread_id: str,
+        cwd: str = "",
+        *,
+        process: dict | None = None,
+        confined: bool = False,
     ) -> str:
         self.session_key = session_key
         with self._connect() as conn:
@@ -116,6 +122,18 @@ class CodexOwnership:
             row = conn.execute(
                 "SELECT thread_id FROM threads WHERE session_key = ?", (session_key,)
             ).fetchone()
+            # A different affinity namespace preserves the policy even when
+            # this carrier restarts or the next payload loses its access field.
+            confined_key = f"confined:{session_key}"
+            confined_row = conn.execute(
+                "SELECT 1 FROM affinities WHERE key = ?", (confined_key,)
+            ).fetchone()
+            if confined_row and not confined:
+                raise RuntimeError("codex_confined_access_changed")
+            if confined:
+                if row or thread_id:
+                    raise RuntimeError("codex_confined_thread_cannot_resume")
+                conn.execute("INSERT OR REPLACE INTO affinities VALUES (?, ?)", (confined_key, cwd))
             if row and thread_id and row[0] != thread_id:
                 raise RuntimeError("codex_thread_identity_mismatch")
             # A stale remote payload must never start a second fresh thread.
@@ -123,7 +141,7 @@ class CodexOwnership:
             keys = [f"session:{session_key}"]
             if self.thread_id:
                 keys.append(f"thread:{self.thread_id}")
-            if cwd:
+            if cwd and not confined:
                 for key in keys:
                     affinity = conn.execute(
                         "SELECT cwd FROM affinities WHERE key = ?", (key,)
