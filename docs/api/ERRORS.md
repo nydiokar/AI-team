@@ -1,6 +1,6 @@
 # Control API — Error Catalog
 
-_Generated 2026-12-31 by `scripts/api_docs/generate_api_docs.py` from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._
+_Generated 2027-01-02 by `scripts/api_docs/generate_api_docs.py` from `_REASON_STATUS` in `src/control/control_api.py`. Do not edit by hand._
 
 Failed requests return a stable envelope:
 
@@ -32,6 +32,7 @@ The server owns the `reason` code; the client owns how it is worded for users. M
 | 413 | `file_too_large` | The uploaded file (or body) exceeds the configured size cap. |
 | 422 | `manager_backend_unsupported` | — |
 | 503 | `approval_store_unavailable` | The approval store did not answer. Nothing was changed; try again. |
+| 503 | `open_case_failed` | — |
 | 503 | `outcome_unknown` | The database failed while it confirmed the command, so it may have been stored. Read the current state before you repeat it. |
 | 503 | `session_store_unavailable` | The session store did not accept the command. Nothing was changed; try again. |
 | 503 | `turn_queue_unavailable` | A managed close could not reach the turn ledger; the request fails closed rather than silently. |

@@ -114,6 +114,7 @@ export function toSession(raw: RawSessionView): Session {
     model: raw.model ?? null,
     effort: raw.effort ?? null,
     defaultModel: raw.default_model ?? null,
+    modelReplacement: raw.model_replacement ?? null,
     lastTaskId: raw.last_task_id || null,
     lastSummary: raw.last_summary ?? "",
     navigation: raw.navigation_metadata,

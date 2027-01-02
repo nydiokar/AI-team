@@ -1005,7 +1005,12 @@ class TelegramInterface:
         """Rich card for one session (PLAIN TEXT — see _session_one_liner)."""
         icon = self._backend_icon(session.backend)
         node = f" · {self._session_node_label(session)}" if show_node else ""
+        from config.models import replacement_model
+
         model_label = "default" if not session.model else session.model
+        replacement = replacement_model(session.backend, session.model)
+        if replacement:
+            model_label += f" (unknown, runs {replacement})"
         lines = [
             header,
             f"{icon} {session.backend}{node} · {self._status_chip(session.status)}",
@@ -3396,12 +3401,14 @@ class TelegramInterface:
         Model names are wrapped in Markdown code spans; backticks in a (free-text,
         advisory) model name are stripped so they can't break the formatting (B9).
         """
-        from config.models import resolve_model
+        from config.models import replacement_model, resolve_model
 
         def _safe(name: str) -> str:
             return str(name).replace("`", "")
 
         resolved = resolve_model(session) or "CLI default"
+        if replacement_model(session.backend, session.model):
+            return f"`{_safe(session.model)}` (unknown, runs `{_safe(resolved)}`)"
         if session.model:
             return f"`{_safe(session.model)}`"
         return f"default (`{_safe(resolved)}`)"

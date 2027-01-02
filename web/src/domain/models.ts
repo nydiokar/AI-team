@@ -91,6 +91,8 @@ export interface Session {
   effort: string | null;
   /** The backend's default model — shown when `model` is null. */
   defaultModel: string | null;
+  /** Set when `model` is unknown to the catalog: what runs instead. */
+  modelReplacement?: string | null;
   lastTaskId: string | null;
   /** Short human summary of the last turn (last_result_summary || last_summary). */
   lastSummary: string;

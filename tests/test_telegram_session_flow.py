@@ -1012,3 +1012,17 @@ def test_format_progress_line_shows_codex_backend():
     assert "codex" in started
     assert "finished" in finished
     assert "codex" in finished
+
+
+def test_telegram_shows_what_replaces_an_unknown_stored_model(monkeypatch, isolated_session_store):
+    """#475: a stored unknown name is shown with its substitute; a known one is not."""
+    monkeypatch.setattr(config.claude, "default_model", None)
+    bot = TelegramInterface("", _DummyOrchestrator(), allowed_users=[1])
+    store = SessionStore()
+    unknown = store.create("claude", str(Path.cwd()), model="claude-sonnet-5-6")
+    known = store.create("claude", str(Path.cwd()), model="opus")
+
+    assert "🧬 model claude-sonnet-5-6 (unknown, runs sonnet)" in bot._session_card(unknown)
+    assert bot._effective_model_label(unknown) == "`claude-sonnet-5-6` (unknown, runs `sonnet`)"
+    assert "🧬 model opus   🕒" in bot._session_card(known)
+    assert bot._effective_model_label(known) == "`opus`"

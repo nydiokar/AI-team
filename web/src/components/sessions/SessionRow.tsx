@@ -22,7 +22,7 @@ import { useAuthStore } from "../../stores/authStore";
 import { useAttachmentStore } from "../../stores/attachmentStore";
 import { useDraftStore } from "../../stores/draftStore";
 import { isClosedCaseStatus, roleLabel } from "../../lib/workPresentation";
-import { modelLabel, projectName, relativeTime, shortPath } from "../../lib/sessionPresentation";
+import { modelLabel, projectName, relativeTime, replacedModelLabel, shortPath } from "../../lib/sessionPresentation";
 import { cn } from "../../lib/cn";
 
 function Detail({ label, children }: { label: string; children: ReactNode }) {
@@ -244,7 +244,7 @@ export function SessionRow({
           <Detail label="Path">{session.workspace.path}</Detail>
           <Detail label="Node">{session.workspace.targetId || "unassigned"}</Detail>
           <Detail label="Backend">{session.backend}</Detail>
-          <Detail label="Model">{session.model ?? (session.defaultModel ? `${session.defaultModel} (default)` : "backend default")}</Detail>
+          <Detail label="Model">{replacedModelLabel(session) ?? session.model ?? (session.defaultModel ? `${session.defaultModel} (default)` : "backend default")}</Detail>
           <Detail label="Activity">{new Date(session.updatedAt).toLocaleString()}</Detail>
           {files > 0 && <Detail label="Changed">{fileLabel}</Detail>}
           {affiliation && <Detail label="Case">{affiliation.caseTitle}</Detail>}
