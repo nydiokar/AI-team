@@ -37,13 +37,13 @@ import socket
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from fastapi import FastAPI, HTTPException, Request, Security
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -84,6 +84,28 @@ def _scrub_surrogates(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_scrub_surrogates(v) for v in obj]
     return obj
+
+
+_MAX_ERRORS = 20
+_MAX_ERROR_TEXT = 300
+
+
+def _bounded_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
+    """The errors of a ``422``: at most ``_MAX_ERRORS``, without the input, and with
+    long names cut. Encoding runs on the event loop, and one body can make hundreds
+    of thousands of errors."""
+
+    def cut(value: Any) -> Any:
+        return _scrub_surrogates(value[:_MAX_ERROR_TEXT]) if isinstance(value, str) else value
+
+    return [
+        {
+            "type": error.get("type"),
+            "loc": [cut(part) for part in error.get("loc", ())[:_MAX_ERRORS]],
+            "msg": cut(error.get("msg", "")),
+        }
+        for error in errors[:_MAX_ERRORS]
+    ]
 
 
 # Map a CommandResult.reason (stable machine code) to an HTTP status. The body
@@ -2047,20 +2069,14 @@ def build_control_api(orchestrator) -> FastAPI:
     ) -> JSONResponse:
         """Render 422s safely even when the offending body carries un-encodable text.
 
-        FastAPI's default handler echoes the rejected ``input`` verbatim into a
-        ``JSONResponse``; starlette renders that with ``ensure_ascii=False`` and then
-        ``.encode("utf-8")``. A request body containing a lone UTF-16 surrogate (e.g.
+        A field name can reach ``loc``; starlette renders the response with
+        ``ensure_ascii=False`` and then ``.encode("utf-8")``. A request body containing a lone UTF-16 surrogate (e.g.
         mojibake in a Manager review ``reason``) is itself what pydantic rejects — but
-        the echoed surrogate then makes the encode step raise ``UnicodeEncodeError``,
+        an echoed surrogate then makes the encode step raise ``UnicodeEncodeError``,
         turning a would-be 422 into a 500 across the whole write surface. Scrub
         surrogates from the error payload so malformed input returns a structured 422
         (§7 service boundary), never a panic."""
-        try:
-            safe = _scrub_surrogates(jsonable_encoder(exc.errors()))
-        except RecursionError:
-            # The errors echo the input; one nested this deeply cannot be echoed.
-            safe = [{"type": "recursion_depth_exceeded", "msg": "body is nested too deeply"}]
-        return JSONResponse(status_code=422, content={"detail": safe})
+        return JSONResponse(status_code=422, content={"detail": _bounded_errors(exc.errors())})
 
     # auto_error=False: we own the missing-credential status (always 401) instead of
     # inheriting it from FastAPI, which changed it from 403 to 401 across versions.

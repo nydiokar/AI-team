@@ -19,6 +19,7 @@ from src.control.app_runs import (
     NewAppRun,
     RunCreate,
     RunRefused,
+    check_schema_size,
     checked_content,
     request_digest,
 )
@@ -93,6 +94,8 @@ def admit_run(
     """Blocking. ``(run, whether it is new)``; raises ``RunRefused`` or a
     ``TurnQueueError``, and then nothing was stored."""
     request_key = _idempotency_key(idempotency_key)
+    if body.output_schema is not None:
+        check_schema_size(body.output_schema)
     digest = request_digest(body)
 
     # A repeat is answered from what is stored: also when the queue is full, no worker

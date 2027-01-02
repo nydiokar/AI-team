@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 from jsonschema import Draft7Validator, SchemaError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from src.control.app_run_pattern import MAX_PATTERNS, PatternRefused, compile_pattern
 from src.core.access import AccessLevel
@@ -147,7 +147,28 @@ class RunCreate(_Strict):
     input: tuple[Annotated[TextPart | ImagePart, Field(discriminator="type")], ...] = Field(
         default=(), max_length=MAX_PARTS
     )
-    output_schema: dict[str, JsonValue] | None = None
+    # Not ``JsonValue``: the body is parsed JSON already, and walking 4 MiB of it
+    # here held the event loop for seconds. ``checked_content`` limits it off the loop.
+    output_schema: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bounded_shape(cls, data: Any) -> Any:
+        """Refuse an oversized shape as one error. Validation makes one error per
+        bad item and runs on the event loop, which 500,000 items held for seconds."""
+        if not isinstance(data, dict):
+            return data
+        if len(data) > len(cls.model_fields):
+            raise ValueError("unknown fields")
+        engine, parts = data.get("engine"), data.get("input")
+        if isinstance(engine, dict) and len(engine) > len(RunEngine.model_fields):
+            raise ValueError("unknown fields in engine")
+        if isinstance(parts, list) and (
+            len(parts) > MAX_PARTS
+            or any(isinstance(p, dict) and len(p) > len(ImagePart.model_fields) for p in parts)
+        ):
+            raise ValueError(f"input takes at most {MAX_PARTS} parts of known fields")
+        return data
 
 
 class RunContent(_Strict):
@@ -251,6 +272,19 @@ class AppRunCounts(BaseModel):
     app: str
     waiting: int
     running: int
+
+
+def check_schema_size(schema: dict[str, Any]) -> str:
+    """The canonical text of a schema within the depth and size limits. Runs before
+    anything else serializes a caller's schema."""
+    _check_depth(schema)
+    try:
+        text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        raise _invalid("schema holds a number that is not JSON") from None
+    if len(text) > MAX_SCHEMA_BYTES:
+        raise _invalid(f"schema is larger than {MAX_SCHEMA_BYTES} characters")
+    return text
 
 
 def request_digest(body: RunCreate) -> str:
@@ -452,13 +486,7 @@ def validation_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 def _check_schema(schema: dict[str, Any], *, strict: bool) -> str:
     """The canonical text of an acceptable schema."""
-    _check_depth(schema)
-    try:
-        text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    except ValueError:
-        raise _invalid("schema holds a number that is not JSON") from None
-    if len(text) > MAX_SCHEMA_BYTES:
-        raise _invalid(f"schema is larger than {MAX_SCHEMA_BYTES} characters")
+    text = check_schema_size(schema)
     if strict and schema.get("type") != "object":
         raise _invalid("for codex the schema root is an object")
     walk = _SchemaWalk(schema, strict=strict)

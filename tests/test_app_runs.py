@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -23,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.routing import Mount, WebSocketRoute
@@ -1119,3 +1121,78 @@ def test_the_key_script_runs_as_a_program(tmp_path):
     assert run.returncode == 0, run.stderr
     assert app_keys.key_id_of(run.stdout.strip().splitlines()[-1]), run.stdout
     (tmp_path / "none.env").unlink(missing_ok=True)
+
+
+def _stall(w: Any, body: bytes) -> tuple[float, Any]:
+    """The longest the event loop was held while ``body`` was answered, and the answer."""
+
+    async def go() -> tuple[float, Any]:
+        worst = 0.0
+        done = asyncio.Event()
+
+        async def beat() -> None:
+            nonlocal worst
+            while not done.is_set():
+                before = time.perf_counter()
+                await asyncio.sleep(0.01)
+                worst = max(worst, time.perf_counter() - before - 0.01)
+
+        transport = httpx.ASGITransport(app=w.api.app)
+        headers = {**w.key, "Idempotency-Key": "k", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            task = asyncio.create_task(beat())
+            await asyncio.sleep(0.05)
+            response = await client.post("/api/runs", content=body, headers=headers)
+            done.set()
+            await task
+        return worst, response
+
+    return asyncio.run(go())
+
+
+def _unknown_fields(size: int) -> bytes:
+    body = json.dumps(_body())[:-1]
+    return (body + "".join(f',"{i:x}":0' for i in range(size)) + "}").encode()
+
+
+HOSTILE: dict[str, Callable[[], bytes]] = {
+    "many unknown fields": lambda: _unknown_fields(29_000),
+    "a long input list": lambda: json.dumps(
+        _body(input=[0] * 500_000), separators=(",", ":")
+    ).encode(),
+    "4 MiB of unknown fields": lambda: _unknown_fields(420_000),
+    "many fields in engine": lambda: json.dumps(
+        _body(engine={f"{i:x}": 0 for i in range(100_000)})
+    ).encode(),
+    "a huge schema": lambda: json.dumps(
+        _body(output_schema={"a": [[[]]] * 500_000}), separators=(",", ":")
+    ).encode(),
+    "many fields in a part": lambda: json.dumps(
+        _body(input=[{f"{i:x}": 0 for i in range(100_000)}])
+    ).encode(),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE))
+def test_a_hostile_body_neither_holds_the_event_loop_nor_is_echoed(w, case):
+    stall, response = _stall(w, HOSTILE[case]())
+    assert response.status_code == 422
+    assert stall < 0.5
+    assert len(response.content) < 10_000
+    detail = response.json()["detail"]
+    if case == "a huge schema":
+        assert detail["reason"] == "invalid_schema"
+    else:
+        assert len(detail) <= 20 and all(set(e) == {"type", "loc", "msg"} for e in detail)
+    assert _counts(w.db) == (0, 0, 0, 0)
+
+
+def test_a_422_of_any_route_is_bounded_and_echoes_nothing(w):
+    response = w.api.post(
+        "/api/instructions",
+        json={"description": "d", "target_files": list(range(1000)), "x" * 5000: 1},
+        headers={"Authorization": f"Bearer {OWNER}"},
+    )
+    assert response.status_code == 422
+    assert len(response.json()["detail"]) == 20
+    assert all(set(e) == {"type", "loc", "msg"} for e in response.json()["detail"])
