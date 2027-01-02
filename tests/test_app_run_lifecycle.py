@@ -705,7 +705,7 @@ def test_many_waiting_runs_leave_a_person_in_the_next_pass(g):
 
 
 def test_one_apps_queue_does_not_keep_another_app_waiting(g):
-    first = _many(g, 6, auth=_key(g.db, "bulk", max_parallel=1))
+    first = _many(g, 6, auth=_key(g.db, "bulk", max_parallel=10))
     other = _post(g, "other")
     _register(g.db, NODE, max_concurrent=5, incarnation_id=g.worker._incarnation_id)
     heads = g.db.select_eligible_turn_heads(2)
