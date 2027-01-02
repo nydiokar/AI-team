@@ -11,6 +11,7 @@ records when the reader needs it. Prefer a section in an existing owner.
 | Machine-readable job state | A packet's YAML via `scripts/dispatch/dispatch_state.py --set`. Use `--audit` for the queue. The generated index and optional parquet are query views. [Dispatch protocol](dispatch/CLAUDE.md) |
 | The insight the next session needs to act on | [Notes](notes/README.md). One categorized handoff per arc with pointers to source records. Settle and archive by relevance. |
 | Durable decision, architecture, runbook or measured service bounds | [Docs](../docs/INDEX.md), including [service boundary deferrals](../docs/backend/SERVICE_BOUNDARY_DEFERRALS.md) for cross-cutting limitations. Record findings with their evidence and keep the handoff to a pointer. |
+| Connecting a workflow to the app-run API | [Add a workflow](../docs/ADD_A_WORKFLOW.md), with the copyable Python client and HTTP examples. |
 | Harness workflow and templates | [Harness docs](../docs/harness/README.md). Keep a dispatch's actual milestone and closure in its single packet. |
 | Previously loaded boot history | [Frozen context archive](notes/README.md#history). Search on demand and reconcile with the source of truth before acting. |
 
