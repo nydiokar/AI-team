@@ -42,6 +42,13 @@ for line in sys.stdin:
         if limits_reads > 1: time.sleep(float(os.getenv("LIMITS_DELAY", "0")))
         emit({"id":request["id"],"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":2000000000}}}})
         continue
+    if method=="thread/start" and request["params"]["cwd"]=="/delayed":
+        time.sleep(0.25)
+        emit({"id":request["id"],"result":{"thread":{"id":"late-confined","ephemeral":True,"status":{"type":"idle"}}}})
+        continue
+    if method=="turn/start" and request["params"]["threadId"]=="late-confined": sys.exit(97)
+    if method=="thread/unsubscribe" and request["params"]["threadId"]=="late-confined":
+        with open(os.getenv("UNLOAD_RECEIPT"), "w") as receipt: receipt.write("unloaded")
     mode=request["params"].get("threadId", "")
     if mode=="confined":
         emit({"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"confined","turnId":"turn","command":"private"}})
@@ -402,3 +409,20 @@ def test_confined_server_request_is_denied_and_events_stay_on_the_thread(server)
     assert client.request("thread/read", {"threadId": "ordinary-event"}) == {}
     assert ordinary.events.empty()
     assert not client.failure
+
+
+def test_late_confined_start_unloads_unused_thread(server, tmp_path, monkeypatch) -> None:
+    receipt = tmp_path / "unload-receipt"
+    client = server(UNLOAD_RECEIPT=str(receipt))
+    client.start()
+    monkeypatch.setattr("src.backends.codex_app_server.RPC_TIMEOUT", 0.02)
+
+    with pytest.raises(CodexRPCTimeout, match="thread/start"):
+        client.start_confined_thread("/delayed", "model", developer_instructions="answer")
+
+    deadline = time.monotonic() + 4
+    while not receipt.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert receipt.read_text() == "unloaded"
+    assert client.request("thread/read", {"threadId": "peer"}, timeout=2) == {}
+    assert not client.failure and not client.channels

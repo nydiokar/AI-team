@@ -9,7 +9,6 @@ knowledge. Unknown backend notifications are intentionally ignored here.
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import logging
 import os
@@ -217,6 +216,7 @@ class EventChannel:
         self.client = client
         self.confined = confined
         self.policy_violation = ""
+        self.turn_observed = False
         self.events: queue.Queue[tuple[dict[str, JsonValue], int]] = queue.Queue(256)
 
     def get(self, timeout: float = 0.1) -> dict[str, JsonValue]:
@@ -248,6 +248,7 @@ class CodexAppServerClient:
         self.buffered: int = 0
         self.sequence: int = 0
         self.writes: queue.Queue[bytes | None] = queue.Queue(MAX_PENDING)
+        self.deferred_unloads: list[bytes] = []
         self.readers: list[threading.Thread] = []
         self.rate_limits: dict[str, JsonValue] = {}
         self.stderr: bytearray = bytearray()
@@ -420,8 +421,11 @@ class CodexAppServerClient:
                     "config": config,
                 },
                 timeout=RPC_TIMEOUT,
+                on_late=self._unload_late_confined_start,
             )
         except CodexProtocolError as exc:
+            if isinstance(exc, CodexRPCTimeout) or str(exc) == "codex_rpc_capacity_exceeded":
+                raise
             raise CodexPolicyError("codex_confined_start_unavailable") from exc
         thread = response.get("thread")
         if not isinstance(thread, dict):
@@ -461,15 +465,60 @@ class CodexAppServerClient:
                     timeout=5.0,
                 )
             except CodexProtocolError as exc:
+                if isinstance(exc, CodexRPCTimeout) or str(exc) == "codex_rpc_capacity_exceeded":
+                    raise
                 raise CodexPolicyError("codex_confined_mcp_unverified") from exc
             if mcp.get("data") != [] or "nextCursor" not in mcp or mcp["nextCursor"] is not None:
                 raise CodexPolicyError("codex_confined_mcp_unverified")
-        except CodexPolicyError:
+        except CodexProtocolError:
             if thread.get("ephemeral") is True and thread.get("status") == {"type": "idle"}:
-                with contextlib.suppress(CodexProtocolError):
+                try:
                     self.unload(thread_id)
+                except CodexProtocolError as exc:
+                    if str(exc) == "codex_rpc_capacity_exceeded":
+                        self._queue_thread_unload(thread_id)
             raise
         return thread_id
+
+    def _unload_late_confined_start(self, reply: dict[str, JsonValue]) -> None:
+        result = reply.get("result")
+        thread = result.get("thread") if isinstance(result, dict) else None
+        if not isinstance(thread, dict):
+            return
+        thread_id = thread.get("id")
+        if (
+            isinstance(thread_id, str)
+            and thread_id
+            and thread.get("ephemeral") is True
+            and thread.get("status") == {"type": "idle"}
+        ):
+            self._queue_thread_unload(thread_id)
+
+    def _queue_thread_unload(self, thread_id: str) -> None:
+        """Queue cleanup without waiting for a reply on the stdout reader."""
+        with self.lock:
+            if self.failure or thread_id in self.channels:
+                return
+            # A late start frees its own slot. Leave room for cleanup after a
+            # refused MCP inventory request even when ordinary RPCs saturate.
+            if len(self.late) + len(self.ignored) >= MAX_LATE + MAX_PENDING:
+                logger.warning("event=codex_confined_unload_capacity_exceeded")
+                return
+            self.sequence += 1
+            request_id = self.sequence
+            frame = {
+                "id": request_id,
+                "method": "thread/unsubscribe",
+                "params": {"threadId": thread_id},
+            }
+            encoded = (json.dumps(frame, separators=(",", ":")) + "\n").encode()
+            self.ignored.add(request_id)
+            self.late_at[request_id] = time.monotonic()
+            try:
+                self.writes.put_nowait(encoded)
+            except queue.Full:
+                # The writer is already awake and drains these after its frame.
+                self.deferred_unloads.append(encoded)
 
     def start_turn(
         self,
@@ -755,8 +804,13 @@ class CodexAppServerClient:
                 self._fail(f"codex_invalid_native_event:{suffix}")
 
     def _queue_event(self, channel: EventChannel, event: dict[str, JsonValue], size: int) -> None:
-        if channel.confined and not channel.policy_violation:
-            channel.policy_violation = confined_event_violation(event["method"], event["params"])
+        if channel.confined:
+            if event["method"] in ("turn/started", "turn/completed"):
+                channel.turn_observed = True
+            if not channel.policy_violation:
+                channel.policy_violation = confined_event_violation(
+                    event["method"], event["params"]
+                )
         if self.buffered + size > MAX_BUFFER:
             raise CodexProtocolError("codex_event_buffer_exceeded")
         channel.events.put_nowait((event, size))
@@ -771,6 +825,12 @@ class CodexAppServerClient:
                     return
                 self.process.stdin.write(data)
                 self.process.stdin.flush()
+                with self.lock:
+                    deferred = self.deferred_unloads
+                    self.deferred_unloads = []
+                for frame in deferred:
+                    self.process.stdin.write(frame)
+                    self.process.stdin.flush()
         except (OSError, ValueError):
             self._fail("codex_runtime_write_failed")
 
