@@ -1,6 +1,9 @@
 """Who is calling: the owner, one agent, or something that only holds a shared secret.
 
-Three credentials reach the APIs, and each one proves something different:
+Four credentials reach the APIs, and each one proves something different:
+
+* ``Bearer aitk_…``: an app key (``app_keys``). It proves one app, and works only on that
+  app's runs.
 
 * ``AITeamSender <credential>``: one live agent session. The carrier receives it at the
   managed claim; the database keeps its hash (``mesh_sender_capabilities``).
@@ -32,7 +35,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-CallerKind = Literal["owner", "agent", "owner_token", "node"]
+CallerKind = Literal["owner", "agent", "owner_token", "node", "app"]
 
 OWNER_DEVICE_PREFIX = "aitd1"
 OWNER_DEVICE_TTL = timedelta(days=90)
@@ -82,6 +85,8 @@ class Caller(BaseModel):
             return f"agent:{self.name}:{self.id}"
         if self.kind == "owner":
             return f"owner:{self.name}"
+        if self.kind == "app":
+            return f"app:{self.name}:{self.id}"
         return f"unidentified:{self.kind}"
 
 

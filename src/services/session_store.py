@@ -37,7 +37,7 @@ from pydantic import BaseModel
 
 from src.control.db import SESSION_INSERT_ONLY
 from src.control.turn_queue import BackingStoreError
-from src.core.interfaces import Session, SessionOrigin, SessionStatus
+from src.core.interfaces import APP_RUN_ORIGIN_KIND, Session, SessionOrigin, SessionStatus
 from src.core.session_projection import (
     SessionListProjection,
     session_columns,
@@ -226,6 +226,16 @@ def _write_file(path: Path, text: str, *, sync: bool = False) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _is_app_run_file(path: Path) -> bool:
+    """Whether a JSON copy is an app run's session (#475): there is no attempts table
+    to ask when the database is gone. An unreadable file is left to the reader."""
+    try:
+        origin = json.loads(path.read_text(encoding="utf-8")).get("origin") or {}
+        return origin.get("kind") == "app"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 class SessionListRead(BaseModel):
     """Read provenance; recovered or skipped rows do not establish a live inventory."""
 
@@ -248,6 +258,52 @@ class SessionStore:
     # Session CRUD
     # ------------------------------------------------------------------
 
+    def new_session(
+        self,
+        backend: str,
+        repo_path: str,
+        telegram_chat_id: int | None = None,
+        owner_user_id: int | None = None,
+        machine_id: str | None = None,
+        session_id: str | None = None,
+        *,
+        origin: SessionOrigin | None = None,
+        model: str | None = None,
+        role_boot: str | None = None,
+        continued_from: str | None = None,
+        access: str | None = None,
+        access_read_root: str | None = None,
+    ) -> Session:
+        """The record ``create`` inserts. Stores nothing: for a writer that inserts
+        it in its own transaction."""
+        # A11: stamp the pinned node atomically at create time. Previously this
+        # always wrote `socket.gethostname()` (the local host) and callers that
+        # wanted a remote pin had to set `machine_id` and `save()` afterwards —
+        # a window in which the just-written JSON/DB row named the LOCAL host.
+        # A concurrent read (e.g. the gateway's own worker pool picking the task
+        # off the queue) in that window saw machine_id=<local host>, so the
+        # affinity check ran the remote-pinned task locally. Accepting the pin
+        # here closes that window: the row never transiently names the wrong node.
+        pinned = (machine_id or "").strip() or socket.gethostname()
+        return Session(
+            # [A82 Stage 4e] an explicit id makes a respawn's create convergent.
+            session_id=session_id or uuid.uuid4().hex[:12],
+            backend=backend,
+            repo_path=repo_path,
+            status=SessionStatus.IDLE,
+            created_at=now_iso(),
+            updated_at=now_iso(),
+            machine_id=pinned,
+            telegram_chat_id=telegram_chat_id,
+            owner_user_id=owner_user_id,
+            origin=origin,
+            model=model or None,
+            role_boot=role_boot or None,
+            continued_from=continued_from or None,
+            access=access,
+            access_read_root=access_read_root,
+        )
+
     def create(
         self,
         backend: str,
@@ -267,33 +323,21 @@ class SessionStore:
         """Insert a session with everything fixed at creation. Raises
         ``BackingStoreError`` when it could not be stored. An explicit ``session_id``
         that already exists returns the stored session unchanged."""
-        # A11: stamp the pinned node atomically at create time. Previously this
-        # always wrote `socket.gethostname()` (the local host) and callers that
-        # wanted a remote pin had to set `machine_id` and `save()` afterwards —
-        # a window in which the just-written JSON/DB row named the LOCAL host.
-        # A concurrent read (e.g. the gateway's own worker pool picking the task
-        # off the queue) in that window saw machine_id=<local host>, so the
-        # affinity check ran the remote-pinned task locally. Accepting the pin
-        # here closes that window: the row never transiently names the wrong node.
-        pinned = (machine_id or "").strip() or socket.gethostname()
-        session = Session(
-            # [A82 Stage 4e] an explicit id makes a respawn's create convergent.
-            session_id=session_id or uuid.uuid4().hex[:12],
-            backend=backend,
-            repo_path=repo_path,
-            status=SessionStatus.IDLE,
-            created_at=now_iso(),
-            updated_at=now_iso(),
-            machine_id=pinned,
-            telegram_chat_id=telegram_chat_id,
-            owner_user_id=owner_user_id,
+        session = self.new_session(
+            backend,
+            repo_path,
+            telegram_chat_id,
+            owner_user_id,
+            machine_id,
+            session_id,
             origin=origin,
-            model=model or None,
-            role_boot=role_boot or None,
-            continued_from=continued_from or None,
+            model=model,
+            role_boot=role_boot,
+            continued_from=continued_from,
             access=access,
             access_read_root=access_read_root,
         )
+        pinned = session.machine_id
         columns = session_columns(session)
         try:
             row, _ = self._commit(session.session_id, lambda row: None if row else columns)
@@ -546,13 +590,17 @@ class SessionStore:
                 "session_status_emit_failed id=%s err=%s", getattr(session, "session_id", "?"), e
             )
 
-    def list_all(self, limit: int = 10000, *, keep_pinned: bool | None = None) -> list[Session]:
+    def list_all(
+        self, limit: int = 10000, *, keep_pinned: bool | None = None, app_runs: bool = True
+    ) -> list[Session]:
+        """Whole records, for lifecycle work. A surface that shows them to a person
+        passes ``app_runs=False``."""
         # Read from DB first when available (DB is canonical state source).
         waiting = set(self._pending_ids())
         try:
             db = self._database()
             if db is not None:
-                rows = db.list_sessions(limit=limit, keep_pinned=keep_pinned)
+                rows = db.list_sessions(limit=limit, keep_pinned=keep_pinned, app_runs=app_runs)
                 sessions = []
                 for row in rows:
                     try:
@@ -579,6 +627,8 @@ class SessionStore:
                 session = self._from_row(stored, self._pending_for(stored, waiting))
                 if keep_pinned is not None and bool(session.keep_pinned) != keep_pinned:
                     continue
+                if not app_runs and session.origin and session.origin.kind == APP_RUN_ORIGIN_KIND:
+                    continue
                 sessions.append(session)
             except Exception:
                 pass
@@ -596,6 +646,7 @@ class SessionStore:
         *,
         keep_pinned: bool | None = None,
         session_ids: list[str] | None = None,
+        app_runs: bool = False,
     ) -> SessionListRead:
         """Compact rows plus explicit fallback/parse-failure provenance."""
         partial: bool = False
@@ -606,7 +657,10 @@ class SessionStore:
             db = self._database()
             if db is not None:
                 rows = db.list_session_summaries(
-                    limit=limit, keep_pinned=keep_pinned, session_ids=session_ids
+                    limit=limit,
+                    keep_pinned=keep_pinned,
+                    session_ids=session_ids,
+                    app_runs=app_runs,
                 )
                 sessions: list[SessionListProjection] = []
                 for row in rows:
@@ -637,6 +691,8 @@ class SessionStore:
                 break
             try:
                 if session_ids is not None and p.stem not in session_ids:
+                    continue
+                if session_ids is None and not app_runs and _is_app_run_file(p):
                     continue
                 stored = json.loads(p.read_text(encoding="utf-8"))
                 session = SessionListProjection.from_row(
@@ -762,10 +818,13 @@ class SessionStore:
         self,
         session_id: str,
         change: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[dict[str, Any] | None, bool]:
         """Apply ``change`` to the stored record and return the record after it, with
         whether anything was written. The commit is the acknowledgement; a failed JSON
-        copy only logs."""
+        copy only logs. With ``connection`` the write joins the caller's transaction,
+        and the caller mirrors the row once that committed."""
         db = self._database()
         if db is None:
             with _FILES_LOCK:
@@ -788,10 +847,27 @@ class SessionStore:
                 return session_columns(self._from_dict(after))  # known only to the JSON file
             return columns
 
+        if connection is not None:
+            return after, db.write_session(session_id, in_transaction, connection=connection)
         written = db.write_session(session_id, in_transaction)
         if written:
             self._mirror(db, session_id)
         return after, written
+
+    def insert_on(self, connection: sqlite3.Connection, session: Session) -> None:
+        """Insert a ``new_session`` record in the caller's open write transaction."""
+        columns = session_columns(session)
+        self._commit(
+            session.session_id,
+            lambda row: None if row else columns,
+            connection=connection,
+        )
+
+    def mirror(self, session_id: str) -> None:
+        """Refresh the JSON copy of a row another writer committed."""
+        db = self._database()
+        if db is not None:
+            self._mirror(db, session_id)
 
     def _mirror(self, db: Any, session_id: str) -> None:
         """Refresh the JSON copy from the committed row. Reading the row under the file

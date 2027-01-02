@@ -3,7 +3,7 @@
   "info": {
     "title": "AI-Team Control API",
     "version": "1.0.0",
-    "description": "Self-hosted control plane for local coding agents. This reference is **generated from the running application** (`scripts/api_docs/generate_api_docs.py`) so it mirrors the code, not a hand-written copy that drifts.\n\n### Authentication\nAll `/api/*` endpoints require a bearer token:\n\n```\nAuthorization: Bearer <DASHBOARD_TOKEN>\n```\n\nThe token is compared in constant time. Public exceptions (no auth): `GET /health` and `GET /api/events/stream` (which authenticates in-handler).\n\n### Response envelope\nLifecycle/mutation endpoints return a stable envelope:\n\n```json\n{ \"ok\": true, \"reason\": null }\n```\n\nOn failure the body carries a machine-readable `reason` code and a human `detail`; the server owns the code, the client owns the wording. Every `reason` and its HTTP status is catalogued in [`ERRORS.md`](./ERRORS.md).\n\n### Trying it live\nThis static spec is for browsing offline. For an authenticated **try-it** console, start the gateway with `CONTROL_API_DOCS=true` and open its same-origin Swagger UI at `/docs`.",
+    "description": "Self-hosted control plane for local coding agents. This reference is **generated from the running application** (`scripts/api_docs/generate_api_docs.py`) so it mirrors the code, not a hand-written copy that drifts.\n\n### Authentication\n`/api/runs` takes only an app key (`Authorization: Bearer aitk_\u2026`), and an app key works nowhere else. All other `/api/*` endpoints require a bearer token:\n\n```\nAuthorization: Bearer <DASHBOARD_TOKEN>\n```\n\nThe token is compared in constant time. Public exceptions (no auth): `GET /health` and `GET /api/events/stream` (which authenticates in-handler).\n\n### Response envelope\nLifecycle/mutation endpoints return a stable envelope:\n\n```json\n{ \"ok\": true, \"reason\": null }\n```\n\nOn failure the body carries a machine-readable `reason` code and a human `detail`; the server owns the code, the client owns the wording. Every `reason` and its HTTP status is catalogued in [`ERRORS.md`](./ERRORS.md).\n\n### Trying it live\nThis static spec is for browsing offline. For an authenticated **try-it** console, start the gateway with `CONTROL_API_DOCS=true` and open its same-origin Swagger UI at `/docs`.",
     "license": {
       "name": "See repository LICENSE"
     }
@@ -3267,6 +3267,16 @@
               ],
               "title": "Keep Pinned"
             }
+          },
+          {
+            "name": "app_runs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "App Runs"
+            }
           }
         ],
         "responses": {
@@ -3475,6 +3485,16 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "app_runs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "App Runs"
             }
           }
         ],
@@ -7888,10 +7908,234 @@
           "Monitoring"
         ]
       }
+    },
+    "/api/runs": {
+      "post": {
+        "summary": "Create Run",
+        "description": "Create a run. App key only; ``Idempotency-Key`` is required, and a repeat\nwith the same body returns the same run (`409 idempotency_key_reused` for\nanother body). The body is limited to 4 MiB, and instructions, text and\nschema together to 262,144 characters. Other refusals: `403 not_allowed`,\n`409 access_unavailable`, `422 invalid_schema`, `422 invalid_image`,\n`422 unknown_model`, `429 daily_limit_reached`, `429 run_queue_full`.\nTemporary, send the same request again: `429 too_many_admissions` (more than\ntwo requests of this app are being checked) and, for a body over 256 KiB,\n`429 concurrency_limit_reached` (two of its large bodies are being read).\n\nIn `output_schema`, `pattern` uses Rust regex syntax (no look-around or\nback-references), with at most 256 characters, 1,000 parts after repetitions\nare expanded and 32 different patterns; a string over 10,000 characters does\nnot satisfy it. `patternProperties` is refused.",
+        "operationId": "create_run_api_runs_post",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        },
+        "tags": [
+          "Runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "summary": "Get Run",
+        "description": "One of the app's own runs. With ``wait``, answers when the run ends or after\nthat many seconds (`429 too_many_waiters`).",
+        "operationId": "get_run_api_runs__run_id__get",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 30,
+              "minimum": 0,
+              "default": 0,
+              "title": "Wait"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/cancel": {
+      "post": {
+        "summary": "Cancel Run",
+        "description": "Cancel one of the app's own runs. A waiting run ends at once; a working one\nstays ``running`` until its attempt stops. Repeating is harmless.",
+        "operationId": "cancel_run_api_runs__run_id__cancel_post",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Runs"
+        ]
+      }
+    },
+    "/api/app-runs/counts": {
+      "get": {
+        "summary": "Run Counts",
+        "description": "Waiting and running runs per app. Owner only.",
+        "operationId": "run_counts_api_app_runs_counts_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCountsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Runs"
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AccessLevel": {
+        "type": "string",
+        "enum": [
+          "none",
+          "web",
+          "read"
+        ],
+        "title": "AccessLevel"
+      },
       "AgentInboxOut": {
         "properties": {
           "ok": {
@@ -7999,6 +8243,29 @@
           "pct"
         ],
         "title": "AlertRow"
+      },
+      "AppRunCounts": {
+        "properties": {
+          "app": {
+            "type": "string",
+            "title": "App"
+          },
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting"
+          },
+          "running": {
+            "type": "integer",
+            "title": "Running"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app",
+          "waiting",
+          "running"
+        ],
+        "title": "AppRunCounts"
       },
       "ApprovalCreateOut": {
         "properties": {
@@ -8396,7 +8663,8 @@
               "owner",
               "agent",
               "owner_token",
-              "node"
+              "node",
+              "app"
             ],
             "title": "Caller Kind"
           },
@@ -11639,6 +11907,39 @@
         ],
         "title": "HealthOut"
       },
+      "ImagePart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "image",
+            "title": "Type"
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/webp",
+              "image/gif"
+            ],
+            "title": "Media Type"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 4194304,
+            "minLength": 1,
+            "title": "Data"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "media_type",
+          "data"
+        ],
+        "title": "ImagePart"
+      },
       "InboxResolvedEntry": {
         "properties": {
           "task_id": {
@@ -12024,6 +12325,7 @@
         ],
         "title": "JobsOut"
       },
+      "JsonValue": {},
       "LinkRow": {
         "properties": {
           "entity_type": {
@@ -14836,6 +15138,285 @@
         ],
         "title": "RouteStat"
       },
+      "RunAccepted": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "status"
+        ],
+        "title": "RunAccepted"
+      },
+      "RunAttemptOut": {
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt",
+          "created_at",
+          "ended_at",
+          "outcome"
+        ],
+        "title": "RunAttemptOut"
+      },
+      "RunCountsOut": {
+        "properties": {
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/AppRunCounts"
+            },
+            "type": "array",
+            "title": "Apps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "apps"
+        ],
+        "title": "RunCountsOut"
+      },
+      "RunCreate": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/AccessLevel",
+            "default": "none"
+          },
+          "folder": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/RunEngine"
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 262144,
+            "title": "Instructions",
+            "default": ""
+          },
+          "input": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TextPart"
+                },
+                {
+                  "$ref": "#/components/schemas/ImagePart"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "image": "#/components/schemas/ImagePart",
+                  "text": "#/components/schemas/TextPart"
+                }
+              }
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Input",
+            "default": []
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "engine"
+        ],
+        "title": "RunCreate",
+        "description": "``POST /api/runs``. There is no field for tools, flags, nodes or directories."
+      },
+      "RunEngine": {
+        "properties": {
+          "backend": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Backend"
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Model"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backend",
+          "model"
+        ],
+        "title": "RunEngine"
+      },
+      "RunOut": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "output": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "model_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Used"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "access": {
+            "type": "string",
+            "title": "Access"
+          },
+          "backend": {
+            "type": "string",
+            "title": "Backend"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/RunAttemptOut"
+            },
+            "type": "array",
+            "title": "Attempts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "error_code",
+          "output",
+          "model_used",
+          "usage",
+          "access",
+          "backend",
+          "model",
+          "created_at",
+          "updated_at",
+          "completed_at",
+          "attempts"
+        ],
+        "title": "RunOut"
+      },
       "RuntimeFlagBody": {
         "properties": {
           "value": {
@@ -15873,6 +16454,27 @@
         },
         "type": "object",
         "title": "TasksOut"
+      },
+      "TextPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "text",
+            "title": "Type"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 262144,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "TextPart"
       },
       "TimelineEvent": {
         "properties": {
@@ -17538,6 +18140,11 @@
         "description": "Use the carrier-issued session credential as AITeamSender <capability>.",
         "in": "header",
         "name": "Authorization"
+      },
+      "AppKey": {
+        "type": "http",
+        "description": "aitk_\u2026 app key",
+        "scheme": "bearer"
       }
     },
     "responses": {
@@ -17587,6 +18194,10 @@
     {
       "name": "Sessions",
       "description": "Create, inspect and drive agent sessions (lifecycle, instructions, transcript, usage, uploads)."
+    },
+    {
+      "name": "Runs",
+      "description": "One checked answer for an app: create, read and cancel a run with an app key; the owner reads the counts."
     },
     {
       "name": "Turns",

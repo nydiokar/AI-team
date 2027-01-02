@@ -65,6 +65,7 @@ from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
 from src.control.staged_uploads import prune, staged_file
 from src.control.telemetry_store import TelemetryStore
 from src.core.agent_credential import AGENT_HEADER
+from src.core.app_run import AppRunResult
 from src.core.build_info import build_info, node_build_skew
 from src.core.native_session_status import NativeSessionReports
 from src.core.telemetry import TelemetryEvent
@@ -434,6 +435,7 @@ app.add_middleware(RequestTimingMiddleware, component="task_server")
 # [A82 Stage 3 rework 4, m2] Streamed byte cap on every managed carrier route
 # (chunked bodies included), enforced before the body is parsed.
 from config import config as _config  # noqa: E402
+from src.control.app_keys import AppKeyScopeMiddleware  # noqa: E402
 from src.control.body_cap import BodyCapMiddleware  # noqa: E402
 
 _MANAGED_ROUTE_BODY_CAP = 8 * 1024 * 1024 + 64 * 1024
@@ -509,6 +511,9 @@ async def _log_slow_request(request: Request, call_next):
             )
 
 
+# [#475] Added last, so it runs first. No route here takes an app key.
+app.add_middleware(AppKeyScopeMiddleware)
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -578,6 +583,8 @@ class _Capabilities(BaseModel):
     managed_backends: list[str] = Field(default_factory=list)
     # [#475] Access levels each backend enforces. An older worker sends none.
     access_levels: dict[str, list[str]] = Field(default_factory=dict, max_length=16)
+    # [#475] Run protocol the worker implements. An older worker sends none.
+    app_runs: int = Field(default=0, ge=0, le=1000)
 
 
 class NodeRegisterPayload(BaseModel):
@@ -986,6 +993,7 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
             queue_protocols=list(payload.capabilities.queue_protocols),
             managed_backends=list(payload.capabilities.managed_backends),
             access_levels=dict(payload.capabilities.access_levels),
+            app_runs=payload.capabilities.app_runs,
         ),
         incarnation_id=payload.incarnation_id or None,
     )
@@ -1847,6 +1855,8 @@ class _ManagedResultFields(BaseModel):
     usage: dict[str, Any] | None = None
     telemetry_invocation_id: str = Field(default="", max_length=128)
     artifact_path: str | None = Field(default=None, max_length=4096)
+    # [#475] Only a run's turn has one; ``complete_turn`` refuses it on any other.
+    app_run: AppRunResult | None = None
 
 
 class ManagedResultPayload(_ManagedResultFields):
@@ -1942,7 +1952,11 @@ def _commit_managed_result(
     driver state. The post-commit effects run in the gateway consumer."""
     from .turn_queue import TurnQueueError
 
-    effective_success, downgraded = classify_completion_outcome(success, output, errors)
+    app_run = envelope.app_run if envelope is not None else None
+    # A run's output is not reply text, and its reply text is empty.
+    effective_success, downgraded = (
+        (success, "") if app_run else classify_completion_outcome(success, output, errors)
+    )
     result_dict: dict[str, Any] = {
         "success": effective_success,
         "output": output,
@@ -1990,6 +2004,7 @@ def _commit_managed_result(
             enrichment=enrichment,
             driver_state=driver_state,
             salvaged=salvaged,
+            app_run=app_run,
         )
     except TurnQueueError as e:
         raise HTTPException(status_code=getattr(e, "status_code", 409), detail=str(e))

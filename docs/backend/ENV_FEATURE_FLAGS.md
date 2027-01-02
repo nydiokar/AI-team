@@ -212,6 +212,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 | `CLAUDE_BASE_CWD` | ✅ YES | (settings default) | Default working directory for Claude. | `config/settings.py:433` |
 | `MAX_CONCURRENT_TASKS` | ✅ YES | (settings default) | Gateway worker-slot count. | `config/settings.py:452` |
 | `MAX_QUEUE_SIZE` | ✅ YES | (settings default) | Max depth of the task queue before throttle. | `config/settings.py:458` |
+| `APP_RUN_QUEUE_TIMEOUT_SEC` | ✅ YES | 3600 (min 60) | How long an app run may wait for a free slot before it ends `timed_out`. | `config/settings.py` |
 | `GATEWAY_TASK_TIMEOUT_SEC` | ✅ YES | (settings default) | Hard wall-clock timeout the gateway applies to tasks. | `config/settings.py:494` |
 | `GATEWAY_HEARTBEAT_INTERVAL_SEC` | ✅ YES | (settings default) | Gateway → worker heartbeat cadence. | `config/settings.py:500` |
 | `GATEWAY_INACTIVITY_TIMEOUT_SEC` | ✅ YES | (settings default) | Session inactivity reaper. | `config/settings.py:506` |

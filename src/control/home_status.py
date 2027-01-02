@@ -71,6 +71,7 @@ def node_activity(db: MeshDB, node_ids: list[str]) -> dict[str, NodeActivity]:
                    END AS state
             FROM sessions s LEFT JOIN queue q ON q.session_id = s.session_id
             WHERE s.status != 'closed' AND s.machine_id IN ({marks})
+              AND s.session_id NOT IN (SELECT session_id FROM inference_run_attempts)
         ), ranked AS (
             SELECT *, COUNT(*) OVER (PARTITION BY machine_id,state) AS count,
                    ROW_NUMBER() OVER (PARTITION BY machine_id,state

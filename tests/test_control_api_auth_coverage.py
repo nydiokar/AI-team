@@ -20,6 +20,9 @@ CUSTOM_AUTH_ROUTES = {
     ("GET", "/api/agent/capacity-requests"): "requires the caller's mesh session credential",
     ("POST", "/api/agent/capacity-requests"): "requires the caller's mesh session credential",
     ("POST", "/api/sessions/{session_id}/turn-requests"): "operator Bearer OR agent-sender scope",
+    ("POST", "/api/runs"): "app key only; no other credential is accepted",
+    ("GET", "/api/runs/{run_id}"): "app key only; no other credential is accepted",
+    ("POST", "/api/runs/{run_id}/cancel"): "app key only; no other credential is accepted",
 }
 
 

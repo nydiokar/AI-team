@@ -306,10 +306,12 @@ def test_SCH06_query_plans_are_index_served(tmp_path):
         db.select_eligible_turn_heads(25, now=NOW)
     finally:
         conn.set_trace_callback(None)
-    (sql,) = statements
-    plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql))
-    assert "idx_mesh_turns_waiting" in plan, plan
-    assert "SCAN mesh_tasks" not in plan.replace("SCAN mesh_tasks USING", ""), plan
+    # People's heads, then the heads of app runs.
+    assert len(statements) == 2, statements
+    for sql in statements:
+        plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "idx_mesh_turns_waiting" in plan, plan
+        assert "SCAN mesh_tasks" not in plan.replace("SCAN mesh_tasks USING", ""), plan
     totals = " | ".join(
         r[3]
         for r in conn.execute(

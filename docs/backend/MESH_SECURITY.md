@@ -31,7 +31,7 @@ give shell access to.
 
 ## What the tokens mean
 
-Two bearer credentials, one effective authority:
+Two shared bearer credentials, one effective authority (app keys, below, are neither):
 
 | Token | Authenticates | Fallback | What a leak grants |
 |---|---|---|---|
@@ -52,6 +52,59 @@ Concretely, a leaked `WORKER_TOKEN` (the analog of hcom's join token on a public
 - can poison the node registry and knock a live node's in-flight claims loose.
 
 Treat `WORKER_TOKEN` and `DASHBOARD_TOKEN` **exactly like an SSH key or API key**.
+
+## App keys
+
+An app that needs one checked answer gets its own key (#475) instead of a shared token.
+
+- **What it reaches.** `POST /api/runs`, `GET /api/runs/{id}` and
+  `POST /api/runs/{id}/cancel`, for that app's own runs. Another app's run reads as `404`.
+  Every other request that carries the key, on either port and on any path, is
+  `403 app_key_scope` before routing: an ASGI middleware with an allow list, so a route
+  added later is covered. The run routes refuse the owner, agents and both shared tokens
+  (`403 app_key_required`).
+- **What it may ask for.** Fixed when the key is made: access levels, backends and models,
+  folders for `read` as (node, path), maximum parallel runs and maximum runs in 24 hours.
+  The limits count all runs of the app, so a second key does not reset them. A request has
+  no field for tools, engine flags, nodes or directories.
+- **What is stored.** Only the SHA-256 of the key, compared in constant time. The raw key
+  is printed once by the command that creates it. Revoking works at once: the key opens
+  nothing more, its waiting runs end `access_unavailable` and no lost run of it is tried
+  again. A run that is already working may finish.
+- **Replacing a key without losing runs.** Create the new key, give it to the app, wait
+  until the app has no waiting or running runs (`GET /api/app-runs/counts`), then revoke the
+  old one. Runs, limits and idempotency keys belong to the app, so the new key reads and
+  repeats the runs the old one made.
+- **Commands.** Run where the database is; in production:
+  `docker compose exec gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
+  then `... list` and `... revoke <key_id>`.
+- **Content.** Instructions, input, images, schema and output are stored only in the run's
+  row, not in the turn, session history, notifications or logs. The worker gets the content
+  in the claim response; of its result the gateway keeps the output, and on the turn only
+  status, error codes and usage numbers. Content and output are deleted 30 days after the
+  run ends, with its sessions and turns; telemetry (token counts, cost) stays. The run's
+  session is hidden from session lists and takes no other turn, model or effort from
+  anyone.
+- **What stays after deletion.** The database zeroes what a write of a run row frees
+  (`secure_delete`), so a deleted value is not left in its file; the write-ahead log holds
+  old pages until they are overwritten. **Backups keep their own copies**
+  (`scripts/backup/backup_dbs.sh`): the daily snapshots cover the last 30 days with a
+  backup, so a copy can hold a run's content for about 60 days after the run ended. A
+  snapshot pinned with `--pin`, and a copy taken by hand before a deploy, are never pruned
+  and keep what they hold until someone removes them.
+- **What the worker's process list shows.** For Claude, the **output schema** is a
+  command-line argument of the CLI: anyone who can list processes on the worker can read it
+  while the run works. Do not put private data in a schema. Instructions, input and images
+  are not arguments: instructions go through a file in the run's own `0700` folder, which is
+  deleted as soon as the CLI has read it (on Windows the folder's access rules are those of
+  the worker's state folder).
+- **Capacity.** Waiting runs have their own limits (50 per app, 200 in all) and take nothing
+  from people's. A run starts only into a free slot, and on a node with more than one slot
+  the runs leave one to people.
+- **If a key leaks.** Revoke it at once and make a new one. Its holder could spend the app's daily
+  allowance on the listed engines and levels, and read or cancel the app's runs, including
+  their answers. With `read` access that includes the listed folders. It is not a way to
+  the shared tokens' authority.
 
 ## Limits by design
 

@@ -197,6 +197,9 @@ def test_nullable_legacy_pin_keeps_coalesce_filter_semantics(store_db, monkeypat
     try:
         legacy.execute("ATTACH DATABASE ? AS source", (str(db._path),))
         legacy.execute("CREATE TABLE sessions AS SELECT * FROM source.sessions")
+        legacy.execute(
+            "CREATE TABLE inference_run_attempts AS SELECT * FROM source.inference_run_attempts"
+        )
         legacy.execute("DETACH DATABASE source")
         legacy.execute(
             "UPDATE sessions SET keep_pinned=NULL, origin=NULL WHERE session_id='null-pin'"

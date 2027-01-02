@@ -38,6 +38,8 @@ REFERENCES_SQL: str = """
 SELECT 'turns (mesh_tasks)' WHERE EXISTS (SELECT 1 FROM mesh_tasks WHERE session_id = :sid)
 UNION ALL SELECT 'turns sent to other sessions (mesh_tasks)'
     WHERE EXISTS (SELECT 1 FROM mesh_tasks WHERE sender_session_id = :sid)
+UNION ALL SELECT 'app run attempts'
+    WHERE EXISTS (SELECT 1 FROM inference_run_attempts WHERE session_id = :sid)
 UNION ALL SELECT 'jobs' WHERE EXISTS (SELECT 1 FROM jobs WHERE session_id = :sid)
 UNION ALL SELECT 'approvals' WHERE EXISTS (SELECT 1 FROM approvals WHERE session_id = :sid)
 UNION ALL SELECT 'Case links (flow_links)' WHERE EXISTS

@@ -67,6 +67,8 @@ class SessionQuery(BaseModel):
     # Titles and summaries are shown only to the dashboard credential, so a match on them
     # must not be observable to any other caller.
     navigation: bool = False
+    # App run sessions (#475) are left out unless this asks for them.
+    app_runs: bool = False
 
 
 class Facet(BaseModel):
@@ -248,10 +250,13 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         "project": query.project,
         "backend": query.backend,
         "limit": query.limit + 1,
+        "app_runs": query.app_runs,
     }
     where = [
         "(:project IS NULL OR project = :project)",
         "(:backend IS NULL OR backend = :backend)",
+        # App run sessions (#475) only on request.
+        "(:app_runs OR session_id NOT IN (SELECT session_id FROM inference_run_attempts))",
     ]
     conn.create_function("native_state", 1, _native_states(db).get)
     text_columns = text_joins = ""
@@ -419,7 +424,9 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         ).fetchall()
         locations = conn.execute(
             "SELECT repo_path, backend, COUNT(*) FROM sessions INDEXED BY idx_sessions_search "
-            "GROUP BY repo_path, backend"
+            "WHERE :app_runs OR session_id NOT IN (SELECT session_id FROM inference_run_attempts) "
+            "GROUP BY repo_path, backend",
+            params,
         ).fetchall()
 
     result = SessionPage(

@@ -29,6 +29,8 @@ class NodeCapabilities:
     managed_backends: list[str] = field(default_factory=list)
     # [#475] Access levels each backend enforces, as REGISTERED. Missing ⇒ none.
     access_levels: dict[str, list[str]] = field(default_factory=dict)
+    # [#475] Run protocol the carrier implements (``APP_RUN_PROTOCOL``). 0 ⇒ none.
+    app_runs: int = 0
 
 
 @dataclass
@@ -387,6 +389,11 @@ class NodeRegistry:
                         dict(node.capabilities.access_levels)
                         if 1 in set(node.capabilities.queue_protocols or [])
                         else {}
+                    ),
+                    app_runs=(
+                        node.capabilities.app_runs
+                        if 1 in set(node.capabilities.queue_protocols or [])
+                        else 0
                     ),
                 )
                 node.incarnation_id = incarnation_id

@@ -158,6 +158,7 @@ def _worker(
     w._slots_used = 0
     w._inflight_sessions = set()
     w._semaphore = asyncio.Semaphore(2)
+    w._app_runs = agent_mod.AppRunRunner(tmp_path / "carrier_state", NODE)
     w._codex_control_semaphore = asyncio.Semaphore(1)
     w._heartbeat_now, w._poll_now, w._shutdown = asyncio.Event(), asyncio.Event(), asyncio.Event()
     w._jobs = agent_mod.JobSupervisor(http, NODE, tmp_path / "jobs")

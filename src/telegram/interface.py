@@ -1038,7 +1038,7 @@ class TelegramInterface:
         return self.session_store.get_active(chat_id)
 
     def _session_list_view(self, chat_id: int) -> tuple[list[Session], Session | None]:
-        return self.session_store.list_all(), self.session_store.get_active(chat_id)
+        return self.session_store.list_all(app_runs=False), self.session_store.get_active(chat_id)
 
     def _bind_and_describe(self, chat_id: int, session: Session) -> str:
         self.session_store.bind(chat_id, session.session_id)
@@ -1788,7 +1788,7 @@ class TelegramInterface:
             try:
                 open_count = sum(
                     1
-                    for s in await asyncio.to_thread(self.session_store.list_all)
+                    for s in await asyncio.to_thread(self.session_store.list_all, app_runs=False)
                     if s.status != SessionStatus.CLOSED
                     and self._user_can_access_session(update.effective_user.id, s)
                 )
@@ -2755,7 +2755,10 @@ class TelegramInterface:
             await update.message.reply_text("❌ Access denied.")
             return
         sessions, show_node = await asyncio.to_thread(
-            lambda: (self.session_store.list_all(), self._mesh_node_column_enabled())
+            lambda: (
+                self.session_store.list_all(app_runs=False),
+                self._mesh_node_column_enabled(),
+            )
         )
         all_sessions = [
             s for s in sessions if self._user_can_access_session(update.effective_user.id, s)
@@ -3575,7 +3578,7 @@ class TelegramInterface:
         else:
             all_sessions = [
                 s
-                for s in await asyncio.to_thread(self.session_store.list_all)
+                for s in await asyncio.to_thread(self.session_store.list_all, app_runs=False)
                 if self._user_can_access_session(update.effective_user.id, s)
             ]
             closed = [s for s in all_sessions if s.status == SessionStatus.CLOSED]

@@ -42,6 +42,7 @@ from typing import Any, Optional
 from src.control.turn_queue import CANCEL_MANAGED_ACTION, ManagedTurnOwnership
 from src.core import agent_credential
 from src.core.access import AccessError, parse_access
+from src.core.app_run import APP_RUN_PROTOCOL
 from src.core.build_info import build_info
 from src.core.process_utils import (
     WORKER_INCARNATION_ENV,
@@ -49,6 +50,7 @@ from src.core.process_utils import (
     reap_stale_worker_children,
     reap_unowned_worker_children,
 )
+from src.worker.app_runs import AppRunRunner, app_result, execute_claimed_app_run
 from src.worker.managed_result_spool import wire_json
 from src.worker.watched_jobs import JobSupervisor
 
@@ -136,7 +138,9 @@ class _HTTP:
             "Content-Type": "application/json",
         }
 
-    def _request(self, method: str, path: str, *, data: bytes | None, timeout: int) -> Any:
+    def _request(
+        self, method: str, path: str, *, data: bytes | None, timeout: int, private: bool = False
+    ) -> Any:
         request_id = uuid.uuid4().hex[:12]
         headers = self._headers()
         headers["X-AI-Team-Request-ID"] = request_id
@@ -158,12 +162,14 @@ class _HTTP:
                 request_id,
                 (time.perf_counter() - started) * 1000,
                 type(exc).__name__,
-                exc,
+                "private result delivery failed" if private else exc,
             )
             raise
 
     def post(self, path: str, body: Any = None, timeout: int = 10) -> Any:
         data = wire_json(body) if body is not None else b""
+        if isinstance(body, dict) and "app_run" in body:
+            return self._request("POST", path, data=data, timeout=timeout, private=True)
         return self._request("POST", path, data=data, timeout=timeout)
 
     def get(self, path: str, params: dict[str, str] | None = None, timeout: int = 10) -> Any:
@@ -732,6 +738,7 @@ async def _execute_task(
     ownership: Any = None,
     on_process: Any = None,
     offer_unproven_access: bool = False,
+    app_runner: AppRunRunner | None = None,
 ) -> dict[str, Any]:
     """Execute one task row from mesh_tasks. Returns an ExecutionResultPayload-compatible dict.
 
@@ -782,6 +789,20 @@ async def _execute_task(
             "timestamp": datetime.now(tz=UTC).isoformat(),
         }
     action = task_row.get("action", "run_oneoff")
+    if "app_run" in payload:
+        if _staged_refs(payload) or _access_refusal(
+            task_row, payload, action, backends, ownership, offer_unproven_access
+        ):
+            return app_result("access_unavailable")
+        return await execute_claimed_app_run(
+            app_runner,
+            payload,
+            str(task_row.get("backend") or ""),
+            _make_session_from_payload(payload),
+            action,
+            ownership,
+            on_process,
+        )
     if not managed and action in ("create_session", "resume_session", "compact_session"):
         # Refuse before fetching/deleting any staged attachment or emitting
         # invocation facts: the canonical queue is the only session entry.
@@ -1484,6 +1505,9 @@ class WorkerAgent:
         # Separate small bounded capacity for control cancellation (design §7);
         # already provided by `_codex_control_semaphore` — referenced by the
         # shutdown-release guard below.
+        self._app_runs = AppRunRunner(
+            Path(self._carrier_state_dir()), self.cfg.node_id, self._incarnation_id
+        )
         self._jobs = JobSupervisor(
             self._http,
             self.cfg.node_id,
@@ -1682,6 +1706,9 @@ class WorkerAgent:
                 )
             self._restore_managed_claims_block()
         turn_uuid = rec.get("turn_uuid")
+        if turn_uuid and rec.get("app_run"):
+            self._app_runs.cancel(turn_uuid)
+            return
         backend = (self._backends or {}).get(str(rec.get("backend") or ""))
         forget = getattr(backend, "forget_turn", None)
         if turn_uuid and callable(forget):
@@ -1934,33 +1961,36 @@ class WorkerAgent:
             return None
         from src.worker.managed_result_spool import ResultSpoolError
 
-        # [A82 Stage 5] Provision the session's scoped sender capability into
-        # its backend instance (carrier memory only — never the claim record).
-        self._provision_sender_capability(
-            str(task_row.get("session_id") or ""),
-            str(task_row.get("backend") or ""),
-            claim_response.get("sender_capability"),
-        )
-        if not self._provision_case_capability(
-            str(task_row.get("session_id") or ""),
-            str(task_row.get("backend") or ""),
-            claim_response.get("case_capability"),
-        ):
-            logger.error(
-                "event=case_capability_provision_failed task_id=%s — not starting", task_id
+        claimed_payload = task_row.get("payload")
+        is_app_run = isinstance(claimed_payload, dict) and "app_run" in claimed_payload
+        if not is_app_run:
+            # [A82 Stage 5] Provision the session's scoped sender capability into
+            # its backend instance (carrier memory only — never the claim record).
+            self._provision_sender_capability(
+                str(task_row.get("session_id") or ""),
+                str(task_row.get("backend") or ""),
+                claim_response.get("sender_capability"),
             )
-            # Never a silent loop: the refusal is shown on the turn and backed off.
-            await self._release_managed_claim(
-                task_id,
-                claim_token,
-                not_invoked=True,
-                blocked_reason=(
-                    f"case_capability_unavailable: carrier={self.cfg.node_id} "
-                    f"backend={task_row.get('backend') or 'claude'} could not take this "
-                    "session's Case authority"
-                ),
-            )
-            return None
+            if not self._provision_case_capability(
+                str(task_row.get("session_id") or ""),
+                str(task_row.get("backend") or ""),
+                claim_response.get("case_capability"),
+            ):
+                logger.error(
+                    "event=case_capability_provision_failed task_id=%s — not starting", task_id
+                )
+                # Never a silent loop: the refusal is shown on the turn and backed off.
+                await self._release_managed_claim(
+                    task_id,
+                    claim_token,
+                    not_invoked=True,
+                    blocked_reason=(
+                        f"case_capability_unavailable: carrier={self.cfg.node_id} "
+                        f"backend={task_row.get('backend') or 'claude'} could not take this "
+                        "session's Case authority"
+                    ),
+                )
+                return None
         try:
             self._claim_record(
                 task_id,
@@ -1971,6 +2001,7 @@ class WorkerAgent:
                 session_id=str(task_row.get("session_id") or ""),
                 backend=str(task_row.get("backend") or ""),
                 incarnation_id=self._incarnation_id,
+                **({"app_run": True} if is_app_run else {}),
             )
         except ResultSpoolError:
             logger.error("event=managed_claim_persist_failed task_id=%s — not starting", task_id)
@@ -2207,6 +2238,16 @@ class WorkerAgent:
             self._quota_acks = 0
             self._quota_acks_since = time.monotonic()
 
+    def _post_private_app_result(self, path: str, envelope: dict[str, Any], *, timeout: int) -> Any:
+        try:
+            return self._http.post(path, envelope, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            raise urllib.error.HTTPError(
+                path, error.code, "app_run_receipt_refused", error.headers, None
+            ) from None
+        except Exception as error:
+            raise RuntimeError("app_run_receipt_failed") from error
+
     async def _post_managed_result_once(
         self, task_id: str, claim_token: str, envelope: dict[str, Any]
     ) -> bool:
@@ -2220,10 +2261,11 @@ class WorkerAgent:
 
         quota = claim_token.startswith(QUOTA_CLAIM_PREFIX)
         suffix = "quota" if quota else "result-managed"
+        post = self._post_private_app_result if "app_run" in envelope else self._http.post
         async with self._result_delivery_semaphore:
             try:
                 receipt = await asyncio.to_thread(
-                    self._http.post,
+                    post,
                     f"/tasks/{task_id}/{suffix}",
                     envelope,
                     timeout=10,
@@ -2453,7 +2495,14 @@ class WorkerAgent:
             spool.commit(task_id, claim_token, envelope)
             return envelope, ""
         except OversizeResultError:
-            pass
+            if "app_run" in envelope:
+                error = {
+                    "node_id": self.cfg.node_id,
+                    "claim_token": claim_token,
+                    **app_result("invalid_output"),
+                }
+                spool.commit(task_id, claim_token, error)
+                return error, ""
         artifact: Path | None = None
         try:
             # [A82 Stage 4e] Record the deterministic artifact path BEFORE the
@@ -3115,6 +3164,7 @@ class WorkerAgent:
                 "incarnation_id": self._incarnation_id,
                 "capabilities": {
                     "backends": self.cfg.backends,
+                    "app_runs": APP_RUN_PROTOCOL,
                     "max_concurrent": self.cfg.max_concurrent,
                     "projects_root": self.cfg.projects_root,
                     "repos": self.cfg.list_repos(),
@@ -3819,6 +3869,8 @@ class WorkerAgent:
                 if getattr(self.cfg, "offer_unproven_access", False):
                     extra["offer_unproven_access"] = True
                 if managed and claim_token:
+                    if (self._managed_claims.get(task_id) or {}).get("app_run"):
+                        extra["app_runner"] = self._app_runs
                     extra["ownership"] = ManagedTurnOwnership(
                         task_id=task_id,
                         session_id=str(task_row.get("session_id") or session_id or ""),
@@ -3981,7 +4033,10 @@ class WorkerAgent:
             turn_uuid = str(rec.get("turn_uuid") or "")
             backend = (self._backends or {}).get(str(rec.get("backend") or ""))
             cancel = getattr(backend, "cancel", None)
-            if rec and turn_uuid and callable(cancel):
+            if rec and turn_uuid and rec.get("app_run"):
+                delivered = self._app_runs.cancel(turn_uuid)
+                detail = "app run cancellation recorded"
+            elif rec and turn_uuid and callable(cancel):
                 session = self._session_for(
                     str(rec.get("session_id") or ""), str(rec.get("backend") or "")
                 )
@@ -4099,6 +4154,7 @@ class WorkerAgent:
 
     async def run(self) -> None:
         self._reap_stale_backend_children()
+        await asyncio.to_thread(self._app_runs.clear_leftovers)
         self._install_signal_handler()
         await self._register_until_success()
         if self._shutdown.is_set():

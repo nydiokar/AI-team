@@ -456,6 +456,7 @@ def build_router(
         request: Request,
         limit: int = Query(200, ge=1, le=1000),
         keep_pinned: bool | None = Query(default=None),
+        app_runs: bool = Query(default=False),
     ) -> JSONResponse:
         if not _SESSIONS_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="sessions_busy")
@@ -464,7 +465,7 @@ def build_router(
                 db = core._db()
                 with db.read_snapshot() if db is not None else nullcontext():
                     read = orchestrator.session_service.store.read_summaries(
-                        limit=limit, keep_pinned=keep_pinned
+                        limit=limit, keep_pinned=keep_pinned, app_runs=app_runs
                     )
                     sessions = session_entries(request, db, read)
             except Exception as e:
@@ -504,6 +505,7 @@ def build_router(
         backend: str | None = Query(default=None, min_length=1, max_length=64),
         limit: int = Query(50, ge=1, le=100),
         cursor: str | None = Query(default=None, min_length=1, max_length=1024),
+        app_runs: bool = Query(default=False),
     ) -> JSONResponse:
         if not _SEARCH_READ_SLOTS.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="session_search_busy")
@@ -521,6 +523,7 @@ def build_router(
                     limit=limit,
                     cursor=cursor,
                     navigation=core._owner_or_agent_itself(request),
+                    app_runs=app_runs,
                 ),
             )
             with db.read_snapshot():

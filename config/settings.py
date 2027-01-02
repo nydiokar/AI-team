@@ -35,6 +35,7 @@ _MANAGED_ENV_KEYS = {
     "DELEGATED_ASSIGNMENTS_ENABLED",
     "GATEWAY_HEARTBEAT_INTERVAL_SEC",
     "GATEWAY_INACTIVITY_TIMEOUT_SEC",
+    "APP_RUN_QUEUE_TIMEOUT_SEC",
     "GATEWAY_LOCAL_EXECUTION_ENABLED",
     "GATEWAY_SDK_TURN_TIMEOUT_SEC",
     "GATEWAY_TASK_TIMEOUT_SEC",
@@ -93,6 +94,36 @@ _MANAGED_ENV_KEYS = {
     "TELEMETRY_UPLOAD_MAX_BYTES",
     "WORKER_TOKEN",
 }
+# All settings keys, including those outside the legacy dotenv-clear policy.
+SETTINGS_ENV_KEYS = _MANAGED_ENV_KEYS | {
+    "AI_TEAM_ENV_FILE",
+    "CLAUDE_GET_USAGE_TIMEOUT_SEC",
+    "CLAUDE_QUOTA_PRINCIPAL_KEY",
+    "CODEX_QUOTA_PRINCIPAL_KEY",
+    "CONTROLLER_URL",
+    "MESH_AFFINITY_OFFLINE_GRACE_SEC",
+    "MESH_AFFINITY_OFFLINE_POLL_INTERVAL_SEC",
+    "MESH_HEARTBEAT_TIMEOUT_SEC",
+    "MESH_WARM_WORKER_IDLE_TTL_SEC",
+    "QUOTA_DB_PATH",
+    "QUOTA_EVENT_RETENTION_DAYS",
+    "QUOTA_OBSERVE_INTERVAL_SEC",
+    "QUOTA_OBSERVE_MAX_INTERVAL_SEC",
+    "QUOTA_PREWARM_CIRCUIT_COOLDOWN_MAX_SEC",
+    "QUOTA_PREWARM_CIRCUIT_COOLDOWN_SEC",
+    "QUOTA_PREWARM_DELAY_AFTER_RESET_SEC",
+    "QUOTA_PREWARM_MAX_ACTIVATION_PERCENT",
+    "QUOTA_PREWARM_MAX_PER_DAY",
+    "QUOTA_PREWARM_MIN_INTERVAL_SEC",
+    "QUOTA_PREWARM_MODEL",
+    "QUOTA_RESET_PROBE_LEAD_SEC",
+    "QUOTA_SNAPSHOT_RETENTION_DAYS",
+    "TG_REPLY_MAX_CHARS",
+    "VAPID_PRIVATE_KEY",
+    "VAPID_PUBLIC_KEY",
+    "VAPID_SUBJECT",
+}
+
 # Load environment variables from .env file
 try:
     from dotenv import dotenv_values, load_dotenv
@@ -249,6 +280,8 @@ class SystemConfig:
     slim_artifacts: bool = False
     # Rate limiting and backpressure settings
     max_queue_size: int = 50
+    # An app run that waits longer than this for a free slot ends ``timed_out``.
+    app_run_queue_timeout_sec: int = 3600
     telegram_rate_limit_requests: int = 5
     telegram_rate_limit_window_sec: int = 60
     telegram_message_buffer_sec: float = 3.0
@@ -694,6 +727,9 @@ class Config:
                 self.system.inactivity_timeout_sec = max(60, int(gia))
         except Exception:
             pass
+        arq = (os.getenv("APP_RUN_QUEUE_TIMEOUT_SEC") or "").strip()
+        if arq.isdecimal():
+            self.system.app_run_queue_timeout_sec = max(60, int(arq))
         try:
             gst = os.getenv("GATEWAY_SDK_TURN_TIMEOUT_SEC")
             if gst is not None:

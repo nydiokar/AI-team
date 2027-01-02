@@ -13362,12 +13362,50 @@ Generated from user description: {description}
                     ):
                         if await self._drain_managed_turn_effects_once(db):
                             notify_turn_queue_changed()
+                        if await self._app_run_pass(db):
+                            notify_turn_queue_changed()
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001 — next pass retries
                     logger.warning("event=managed_effects_pass_failed err=%s", e)
                 passes += 1
                 signaled = await changes.wait(interval_sec)
+
+    # [#475] Old app runs are cleared this often, one bounded batch at a time.
+    _APP_RUN_RETENTION_INTERVAL_SEC = 600.0
+
+    async def _app_run_pass(self, db: Any) -> int:
+        """[#475] Settle open app runs (output check, retry, timeouts), and now and
+        then clear the old ones. An error leaves the runs for the next pass."""
+        from src.control.app_run_settle import (
+            NodeSilence,
+            clear_expired_app_runs,
+            settle_app_runs,
+        )
+
+        silence: NodeSilence = getattr(self, "_app_node_silence", None) or NodeSilence()
+        self._app_node_silence = silence
+
+        def run() -> int:
+            changed = settle_app_runs(
+                db,
+                self.session_store,
+                silence,
+                queue_timeout_sec=config.system.app_run_queue_timeout_sec,
+            )
+            due: float = getattr(self, "_app_run_retention_due", 0.0)
+            if time.monotonic() >= due:
+                self._app_run_retention_due = (
+                    time.monotonic() + self._APP_RUN_RETENTION_INTERVAL_SEC
+                )
+                clear_expired_app_runs(db, self.session_store)
+            return changed
+
+        (result,) = await asyncio.gather(asyncio.to_thread(run), return_exceptions=True)
+        if isinstance(result, BaseException):
+            logger.warning("event=app_run_pass_failed err=%s", type(result).__name__)
+            return 0
+        return result
 
     async def _drain_managed_turn_effects_once(self, db: Any) -> int:
         """[A84] Drain up to ``MANAGED_EFFECTS_BATCH`` terminal managed turns
@@ -13421,7 +13459,9 @@ Generated from user description: {description}
         state = str((row or {}).get("effects_state") or "")
         if state not in ("pending", "notifying", "notified", "telemetry"):
             return False
-        if state == "telemetry":
+        # [#475] A run's turn has no history, title, notification or Case effect;
+        # the run itself is settled by ``_app_run_pass``.
+        if state == "telemetry" or row.get("turn_source") == "app":
             from src.control.telemetry_store import TelemetryStore
 
             await asyncio.to_thread(
@@ -13431,7 +13471,7 @@ Generated from user description: {description}
                 await asyncio.to_thread(
                     db.transition_turn_effects,
                     task_id,
-                    "telemetry",
+                    state,
                     "done",
                 )
             )
