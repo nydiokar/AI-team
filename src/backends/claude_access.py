@@ -30,7 +30,8 @@ CLAUDE_TOOLS: dict[AccessLevel, tuple[str, ...]] = {
 # The tool the CLI adds when an output schema is set.
 STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
 PROVEN_LEVELS: tuple[str, ...] = (AccessLevel.NONE.value, AccessLevel.WEB.value)
-UNPROVEN_LEVELS: tuple[str, ...] = (AccessLevel.READ.value,)  # no live check yet (D5)
+LINUX_PROVEN_LEVELS: tuple[str, ...] = (AccessLevel.READ.value,)
+UNPROVEN_LEVELS: tuple[str, ...] = (AccessLevel.READ.value,)
 # Older CLIs ignore ``verbatim_prompts`` and expand ``@path`` in untrusted text.
 MIN_CLI_VERSION: tuple[int, int, int] = (2, 1, 248)
 
@@ -153,7 +154,11 @@ def read_supported() -> bool:
 
 
 def offered_levels(*, unproven: bool = False) -> tuple[str, ...]:
-    extra: tuple[str, ...] = UNPROVEN_LEVELS if unproven else ()
+    extra: tuple[str, ...] = (
+        (LINUX_PROVEN_LEVELS if sys.platform == "linux" else UNPROVEN_LEVELS)
+        if unproven or sys.platform == "linux"
+        else ()
+    )
     if not read_supported():
         extra = tuple(level for level in extra if level != AccessLevel.READ.value)
     return (*PROVEN_LEVELS, *extra)

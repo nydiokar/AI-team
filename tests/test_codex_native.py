@@ -953,8 +953,13 @@ def test_codex_refuses_unsupported_access_at_driver(native, level):
     assert not runtime.calls
 
 
-def test_codex_advertises_only_opted_in_none(native):
+def test_codex_none_is_offered_by_default_only_on_linux(native, monkeypatch):
+    from src.backends import codex_native
+
     backend, _, _ = native
+    monkeypatch.setattr(codex_native.sys, "platform", "linux")
+    assert backend.access_levels() == ("none",)
+    monkeypatch.setattr(codex_native.sys, "platform", "darwin")
     assert backend.access_levels() == ()
     assert backend.access_levels(unproven=True) == ("none",)
 

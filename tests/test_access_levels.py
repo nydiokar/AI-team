@@ -367,7 +367,7 @@ def test_whole_path_builds_the_restricted_options(tmp_path, monkeypatch, engine)
     w, _http = _claude_worker(tmp_path)
     assert db.node_offers_access(NODE, "claude", "none")
     assert db.node_offers_access(NODE, "claude", "web")
-    assert not db.node_offers_access(NODE, "claude", "read")  # D9: not by default
+    assert db.node_offers_access(NODE, "claude", "read")  # Linux live check passed.
 
     created = _create(o, access="none", model="sonnet")
     assert created.ok, created.reason
@@ -690,8 +690,12 @@ def test_the_worker_refuses_a_level_lost_while_rebuilding(monkeypatch):
     assert out["error_class"] == "access_unavailable" and backend.ran == []
 
 
-def test_only_none_and_web_are_offered_by_default(monkeypatch):
+def test_linux_proven_access_is_offered_by_default(monkeypatch):
     backend = ClaudeCodeBackend("sdk")
+    monkeypatch.setattr(claude_access.sys, "platform", "linux")
+    assert backend.access_levels() == ("none", "web", "read")
+    assert backend.access_levels(unproven=True) == ("none", "web", "read")
+    monkeypatch.setattr(claude_access.sys, "platform", "darwin")
     assert backend.access_levels() == ("none", "web")
     assert backend.access_levels(unproven=True) == ("none", "web", "read")
     assert _NoLevels().access_levels(unproven=True) == ()
@@ -1184,6 +1188,8 @@ def test_i1_the_environment_is_read_when_the_process_starts(monkeypatch):
 
 def test_u1_a_host_with_managed_settings_offers_no_read(tmp_path, monkeypatch, engine, folder):
     monkeypatch.setattr(claude_access, "managed_settings_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(claude_access.sys, "platform", "linux")
+    assert ClaudeCodeBackend("sdk").access_levels() == ("none", "web")
     assert ClaudeCodeBackend("sdk").access_levels(unproven=True) == ("none", "web")
     with pytest.raises(AccessError):  # the folder appeared after registration
         ClaudeSDKClientDriver()._get_or_create(
@@ -1191,7 +1197,7 @@ def test_u1_a_host_with_managed_settings_offers_no_read(tmp_path, monkeypatch, e
         )
     assert engine.built == []
     monkeypatch.setattr(claude_access, "managed_settings_dir", lambda: str(tmp_path / "none"))
-    assert "read" in ClaudeCodeBackend("sdk").access_levels(unproven=True)
+    assert ClaudeCodeBackend("sdk").access_levels() == ("none", "web", "read")
 
 
 @pytest.mark.parametrize(
