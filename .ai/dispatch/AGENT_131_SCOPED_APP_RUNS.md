@@ -31,7 +31,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
-| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | steps 1-8 and 10 built and pushed; step 9 (Codex) and the adversarial review are open |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | all steps built and pushed; the adversarial review is running |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -89,6 +89,8 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D9 | Live checks use a separate canary worker on the branch code. It may offer unproven levels through an explicit setting. | The levels can be tested through the gateway before any production worker offers them. |
 | D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
 | D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
+| D12 | Workers are restarted once, after Stage 3, not after each stage. | The worker code for Stages 1 to 3 takes effect together, and live sessions are interrupted once. The live checks use the canary worker of D9 before that. |
+| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `pattern` are refused. | Safe repeats depend on the key. A hostile pattern can block the gateway process. |
 
 ## Stage 2 design
 
@@ -258,18 +260,102 @@ buffer and bounded per-thread queues. Thread start, MCP discovery and interrupt 
 deadlines. Missing or malformed security evidence fails closed, and transport loss uses the existing
 ownership hold/proof path. The worker's staged-reference check runs before it fetches backing files.
 
+## Stage 3 design
+
+Draft of 2027-01-02, written against `f134be82`. Findings of the Stage 2 review may change it.
+
+**Shape.** A run is a row in `inference_runs`. Each attempt is a new restricted session with one managed
+turn, recorded in `inference_run_attempts`. The first attempt is created in the same transaction as
+the run. A retry always uses a new session, because a confined Codex thread cannot be resumed.
+
+**Content lives in one place.** Instructions, input, images, schema and output are stored only in
+`inference_runs`. The turn's prompt is a fixed label such as `app run run_...`. The claim transaction
+adds the content to the claim response. So the content stays out of the 2 MiB turn cap, the poll view,
+session history, titles, notifications, logs and JSON mirrors, and retention clears one row.
+
+**Steps**
+
+1. **Migration 64** (next free number at merge): `app_keys`, `inference_runs`,
+   `inference_run_attempts`, `nodes.app_runs` (the worker's run protocol, default 0).
+   `(app, idempotency_key)` is unique. The body digest is stored with it. The writes stay in `db.py`.
+2. **App keys.** Bearer `aitk_<id>_<secret>`. Only the SHA-256 is stored, compared in constant time.
+   A key carries its app, levels, backends with models, `read` folders as (node, path), maximum
+   parallel runs and maximum runs per day. Limits count all runs of the app, so a second key does not
+   reset them. Revoking works at once. A local script creates, lists and revokes keys and works inside
+   the gateway container.
+3. **Scope.** An ASGI middleware answers `403 app_key_scope` to any request with the `aitk_` prefix
+   outside `/api/runs`, before routing, so routes with their own login are covered too. The task
+   server gets the same middleware. `/api/runs` takes only app keys: the owner, agents and shared
+   tokens get `403 app_key_required`. Another app's run is `404`.
+4. **Admission.** `Idempotency-Key` is required. Body limit 4 MiB through the body cap, with a limit on
+   how many such bodies are read at once. Text, instructions and schema together stay under 262,144
+   characters. Images are inline base64: PNG, JPEG, WebP or GIF. Everything is checked before a write.
+   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, and no `pattern` or
+   `patternProperties`, because Python's regex engine can hang on a hostile pattern. For Codex, every
+   object must set `additionalProperties: false` and require all its properties.
+   Codes: `access_unavailable` (409), `idempotency_key_reused` (409), `run_queue_full` (429),
+   `daily_limit_reached` (429), `not_allowed` (403, outside the key's limits).
+5. **Separate waiting room.** Waiting runs have their own limits, per app and in total. They do not
+   count towards the waiting limit of people's turns, and the other way round. People's turn heads
+   are selected first, so waiting runs cannot use up the limit of 25 heads per pass.
+6. **The free slot.** A run is activated in the activation transaction only if, on its node, all
+   active turns plus this one fit the slots, and active runs plus this one are at most
+   `max(1, slots - 1)`. The run stays `queued` otherwise. The app's parallel limit is checked there too.
+7. **Node choice.** An online node that offers the level and `app_runs`, with the fewest active runs.
+   `read` uses the folder's node. The choice is made again at each attempt.
+8. **The worker.** Advertises `app_runs` only if the code supports it. It makes a new empty folder,
+   builds the options from the Stage 2 functions, passes instructions as the system prompt, input as
+   marked data, images and the schema, and returns the structured output and the served model. It
+   then ends the engine process, deletes the folder and the engine's own transcript, and clears
+   leftovers at start. Content telemetry is off.
+9. **Settling.** `complete_turn` stores an app run's output in `inference_runs` and only status and
+   usage in `mesh_tasks`. The existing effects queue then settles the run outside the write
+   transaction, in place of history, title and notification: it checks the output against the schema,
+   checks the served model, and sets the final state. A restart in between repeats the step safely.
+10. **Retry.** One more attempt for a lost outcome only: `recovery_required`, or a claimed or running
+    attempt whose node is offline past the normal limit. The old attempt is closed first, in the
+    transaction that creates the new one, so its late result is dropped. A second loss is `node_lost`.
+    `invalid_output`, `policy_not_enforced` and `engine_error` are final.
+11. **Time.** A run that waits longer than its queue limit, or whose engine makes no progress by
+    `turn_liveness`, ends as `timed_out`. There is no wall-clock limit on a working turn.
+12. **Reading.** `GET` returns status, output, error code, model, usage, attempts. `?wait=` up to 30 s
+    uses the turn signal, with a limit on waiters per app and in total (`429 too_many_waiters`).
+    Cancel withdraws a waiting run or uses the existing interrupt path, and may be repeated.
+13. **Out of sight.** `SessionOrigin(channel="api", kind="app")`. Session lists, search and home counts
+    leave these sessions out unless a filter asks for them. A run's session refuses every other turn,
+    from any caller, so its access cannot be widened.
+14. **Retention.** After 30 days the content columns are cleared and its sessions are removed. Status,
+    usage and cost stay, and so does the key, so a repeat still returns the same run.
+15. **Counts.** Waiting and running runs per app on an owner route, and in the key script.
+
+**Contract between gateway and worker** (`src/core/app_run.py`, written first, frozen Pydantic models):
+`AppRunRequest` (`run_id`, `attempt`, `instructions`, `text` parts, `images` as media type and base64,
+`output_schema`) travels as `payload["app_run"]`. `AppRunResult` (`output` as JSON or text,
+`model_used`) travels in the turn result as `app_run`.
+
+**Packages**
+
+| Package | Owns | Model |
+|---|---|---|
+| S3-contract and worker side: steps 8 and the contract | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | claude / sonnet |
+| S3-gateway: steps 1 to 7 and 9 to 15 | `src/control/*`, `src/orchestrator.py`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet, in two parts: admission and keys, then scheduling and settling |
+| S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
+
+Both workers commit to one branch from separate worktrees. The contract is committed first.
+
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
 |---|---|---|---|---|---|
 | S1-build | claude / sonnet | Bounded fix with known seams | `task_f76d33d6` / `763d5ab63676` | 1 | accepted, `4fea4bb9`..`0a39bbd7` |
-| S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | | | |
-| S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | | | |
-| S2-review: adversarial | the provider that did not build the part | Independent view of the confinement | | | |
+| S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | `task_ee5c833e` / `633249d011e6` | 1 | accepted, up to `5203fa16` |
+| S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | `task_b5ef33fb` / `ed15f10d7311` | 1 | accepted, `5f438b69`, `f134be82` |
+| S2-review: adversarial, first attempt | codex / gpt-6.2-sol | The provider that did not build the core | `task_f9806d18` / `234f9dbae0fe` | 1 | waived: the provider's filter refused the work, no result |
+| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | running |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
-Security-sensitive stages (2 and 3) get an independent adversarial review on the other provider than
-the one that built them.
+Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
+of the code. Codex refuses that work, so Claude Opus does it.
 
 ## RESERVED DECISIONS (operator)
 
