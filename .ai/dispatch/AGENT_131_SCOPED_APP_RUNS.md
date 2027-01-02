@@ -351,7 +351,7 @@ Both workers commit to one branch from separate worktrees. The contract is commi
 | S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | `task_ee5c833e` / `633249d011e6` | 1 | accepted, up to `5203fa16` |
 | S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | `task_b5ef33fb` / `ed15f10d7311` | 1 | accepted, `5f438b69`, `f134be82` |
 | S2-review: adversarial, first attempt | codex / gpt-6.2-sol | The provider that did not build the core | `task_f9806d18` / `234f9dbae0fe` | 1 | waived: the provider's filter refused the work, no result |
-| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | running |
+| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | accepted, [2 blocking, 3 important](evidence/A131_STAGE2_REVIEW.md), fixes dispatched |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
