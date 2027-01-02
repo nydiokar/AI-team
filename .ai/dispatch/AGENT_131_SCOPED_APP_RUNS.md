@@ -31,8 +31,8 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
-| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | built, reviewed by Opus, findings fixed; PR open |
-| 3 | Runs and app keys, shipped together | 2 merged | | |
+| 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; takes effect on a node after its worker restarts |
+| 3 | Runs and app keys, shipped together | 2 merged | `feat/i475-s3-runs` | in progress |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
 
@@ -321,7 +321,7 @@ planted variable reaches the CLI. Access, driver, Codex, quota, session and queu
 
 ## Stage 3 design
 
-Draft of 2027-01-02, written against `f134be82`. Findings of the Stage 2 review may change it.
+Written 2027-01-02 against `b53864f3`.
 
 **Shape.** A run is a row in `inference_runs`. Each attempt is a new restricted session with one managed
 turn, recorded in `inference_run_attempts`. The first attempt is created in the same transaction as
@@ -366,7 +366,9 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
    builds the options from the Stage 2 functions, passes instructions as the system prompt, input as
    marked data, images and the schema, and returns the structured output and the served model. It
    then ends the engine process, deletes the folder and the engine's own transcript, and clears
-   leftovers at start. Content telemetry is off.
+   leftovers at start. Content telemetry is off. With a schema, Claude lists a `StructuredOutput` tool,
+   so the `init` check must be told to expect it. Prefer the CLI's `--no-session-persistence` over
+   deleting a transcript, if it works in the SDK's mode.
 9. **Settling.** `complete_turn` stores an app run's output in `inference_runs` and only status and
    usage in `mesh_tasks`. The existing effects queue then settles the run outside the write
    transaction, in place of history, title and notification: it checks the output against the schema,
@@ -396,11 +398,13 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 
 | Package | Owns | Model |
 |---|---|---|
-| S3-contract and worker side: steps 8 and the contract | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | claude / sonnet |
-| S3-gateway: steps 1 to 7 and 9 to 15 | `src/control/*`, `src/orchestrator.py`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet, in two parts: admission and keys, then scheduling and settling |
+| S3-worker: the contract, then step 8 | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | codex / gpt-6.2-sol: wrote the Codex half, and its quota is separate |
+| S3-gateway-1: steps 1 to 4, 7, 12, 13 and 15 | `src/control/*`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet |
+| S3-gateway-2: steps 5, 6, 9, 10, 11 and 14 | the same, and `src/orchestrator.py` | claude / sonnet, after part 1 |
 | S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
 
-Both workers commit to one branch from separate worktrees. The contract is committed first.
+The worker side is built on `feat/i475-s3-worker` and merged into `feat/i475-s3-runs`, which becomes the PR.
+The contract is committed first.
 
 ## Work packages
 
@@ -413,6 +417,7 @@ Both workers commit to one branch from separate worktrees. The contract is commi
 | S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | accepted, [2 blocking, 3 important](evidence/A131_STAGE2_REVIEW.md); ledger says `waived` because its report tool failed |
 | S2-fix-core: B1, B2, I1, I2, U1, M6, M7 | claude / sonnet | Wrote the code | `task_4c6580d8` / `633249d011e6` | 1 | accepted, `41be639e`..`70069f11` |
 | S2-fix-codex: I3, M1, M7 | codex / gpt-6.2-sol | Wrote the code | `task_f239d8f6` / `ed15f10d7311` | 1 | accepted, `72560456` |
+| S2-fix-provider: CI found a forced model provider | codex / gpt-6.2-sol | Wrote the code | `task_6ee4d23f` / `ed15f10d7311` | 1 | accepted, `b92c8353` |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
@@ -433,7 +438,7 @@ session is building on `feat/caller-identity`.
 ## Milestone (burndown)
 
 - [x] Stage 1 merged, issue updated
-- [ ] Stage 2 merged, issue updated
+- [x] Stage 2 merged
 - [ ] Stage 3 merged, issue updated
 - [ ] Live checks run, unproven combinations not advertised
 - [ ] Stage 4 merged, issue updated
