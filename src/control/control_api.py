@@ -61,6 +61,7 @@ from pydantic import (
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
 from src.control import caller_identity
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
+from src.control.app_keys import AppKeyScopeMiddleware
 from src.control.app_metrics import RequestTimingMiddleware
 from src.control.caller_audit import CallerAuditMiddleware
 from src.control.owner_token_watch import SIGN_IN_ROUTE
@@ -409,6 +410,10 @@ def _parse_json_model[Model: BaseModel](
         )
 
 
+# A run body up to this size is read without taking one of the large-body places.
+_RUN_BODY_UNGATED_BYTES: int = 256 * 1024
+
+
 def _preparse_byte_guard(app: Any) -> None:
     """[A82 Stage 4a] Install the streamed pre-parse byte gate (design §8):
     bytes are counted as RECEIVED (chunked included) and a structured 413 is
@@ -416,6 +421,7 @@ def _preparse_byte_guard(app: Any) -> None:
     ``/api/instructions`` admission route; a stalled body read fails at the
     deadline instead of holding the request open. The upload route is too large
     to buffer here and applies ``capped_receive`` itself."""
+    from src.control.app_runs import MAX_BODY_BYTES as MAX_RUN_BODY_BYTES
     from src.control.body_cap import BodyCapMiddleware
 
     app.add_middleware(
@@ -456,6 +462,8 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/flags/[^/]+", _SMALL_BODY_MAX_BYTES),
             (r"/api/push/unsubscribe", _SMALL_BODY_MAX_BYTES),
             (r"/api/owner/name", _SMALL_BODY_MAX_BYTES),
+            # [#475] Four large run bodies are read at once; small ones are not gated.
+            (r"/api/runs", MAX_RUN_BODY_BYTES, 4, _RUN_BODY_UNGATED_BYTES),
             (r"/api/git/(commit|commit_all)", _GIT_COMMIT_BODY_MAX_BYTES),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
@@ -2029,6 +2037,9 @@ def build_control_api(orchestrator) -> FastAPI:
     app.add_middleware(RequestTimingMiddleware, component="gateway")
     # [A82 Stage 3 rework 4, m2 / Stage 4a] Streamed pre-parse byte caps.
     _preparse_byte_guard(app)
+    # [#475] Added last, so it runs first: an app key is refused outside its three
+    # routes before routing, body reading or any other login.
+    app.add_middleware(AppKeyScopeMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(
@@ -2285,6 +2296,7 @@ def build_control_api(orchestrator) -> FastAPI:
         identity,
         internal,
         monitoring,
+        runs,
         sessions,
         turn_requests,
         work,
@@ -2305,6 +2317,7 @@ def build_control_api(orchestrator) -> FastAPI:
     )
     app.include_router(cost.build_router(orchestrator, **auth))
     app.include_router(identity.build_router(**auth))
+    app.include_router(runs.build_router(orchestrator, **auth))
 
     # --- serve the built Web UI from the gateway (U5) ---------------------
     _mount_web_ui(app)

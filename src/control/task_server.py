@@ -434,6 +434,7 @@ app.add_middleware(RequestTimingMiddleware, component="task_server")
 # [A82 Stage 3 rework 4, m2] Streamed byte cap on every managed carrier route
 # (chunked bodies included), enforced before the body is parsed.
 from config import config as _config  # noqa: E402
+from src.control.app_keys import AppKeyScopeMiddleware  # noqa: E402
 from src.control.body_cap import BodyCapMiddleware  # noqa: E402
 
 _MANAGED_ROUTE_BODY_CAP = 8 * 1024 * 1024 + 64 * 1024
@@ -509,6 +510,9 @@ async def _log_slow_request(request: Request, call_next):
             )
 
 
+# [#475] Added last, so it runs first. No route here takes an app key.
+app.add_middleware(AppKeyScopeMiddleware)
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -578,6 +582,8 @@ class _Capabilities(BaseModel):
     managed_backends: list[str] = Field(default_factory=list)
     # [#475] Access levels each backend enforces. An older worker sends none.
     access_levels: dict[str, list[str]] = Field(default_factory=dict, max_length=16)
+    # [#475] Run protocol the worker implements. An older worker sends none.
+    app_runs: int = Field(default=0, ge=0, le=1000)
 
 
 class NodeRegisterPayload(BaseModel):
@@ -986,6 +992,7 @@ def register_node(payload: NodeRegisterPayload) -> dict[str, str]:
             queue_protocols=list(payload.capabilities.queue_protocols),
             managed_backends=list(payload.capabilities.managed_backends),
             access_levels=dict(payload.capabilities.access_levels),
+            app_runs=payload.capabilities.app_runs,
         ),
         incarnation_id=payload.incarnation_id or None,
     )

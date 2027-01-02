@@ -47,7 +47,9 @@ from pydantic import BaseModel
 ROOT: Path = Path(__file__).resolve().parents[2]
 BASELINE: Path = Path("scripts/quality/route-contracts-baseline.txt")
 
-AUTH_DEPENDENCIES: frozenset[str] = frozenset({"_require_auth", "_turn_request_principal"})
+AUTH_DEPENDENCIES: frozenset[str] = frozenset(
+    {"_require_auth", "_turn_request_principal", "_require_app_key"}
+)
 
 PUBLIC_ROUTES: frozenset[str] = frozenset(
     {

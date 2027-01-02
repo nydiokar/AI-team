@@ -114,21 +114,26 @@ class BodyCapMiddleware:
     """``rules`` is a list of ``(path_regex, max_bytes)``; the first matching
     rule for a POST/PUT/PATCH request applies. Other requests pass through
     untouched (streamed, unbuffered). ``drain`` lists the paths whose refusals
-    wait for the body (see ``DRAIN_MAX_BYTES``), capped here or in the route."""
+    wait for the body (see ``DRAIN_MAX_BYTES``), capped here or in the route.
+
+    A rule is ``(path_regex, max_bytes[, concurrency[, ungated_bytes]])``. With
+    ``ungated_bytes``, a body that declares at most that size is read without
+    taking one of the ``concurrency`` places."""
 
     def __init__(
         self,
         app: Callable[..., Awaitable[None]],
-        rules: list[tuple[str, int] | tuple[str, int, int]],
+        rules: list[tuple[str, int] | tuple[str, int, int] | tuple[str, int, int, int]],
         read_deadline_sec: float | None = None,
         drain: list[str] | None = None,
     ) -> None:
         self.app = app
         self.drain: list[re.Pattern[str]] = [re.compile(path) for path in drain or []]
-        self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None]] = []
+        self.rules: list[tuple[re.Pattern[str], int, threading.BoundedSemaphore | None, int]] = []
         for rule in rules:
             path_pattern, max_bytes = rule[:2]
-            concurrency = rule[2] if len(rule) == 3 else None
+            concurrency = rule[2] if len(rule) > 2 else None
+            ungated = rule[3] if len(rule) > 3 else -1
             self.rules.append(
                 (
                     re.compile(path_pattern),
@@ -136,6 +141,7 @@ class BodyCapMiddleware:
                     threading.BoundedSemaphore(int(concurrency))
                     if concurrency is not None
                     else None,
+                    ungated,
                 )
             )
         # [A82 Stage 4a] Optional total body-read deadline for capped routes
@@ -146,9 +152,9 @@ class BodyCapMiddleware:
         if scope.get("type") != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
             return 0, None
         path = scope.get("path") or ""
-        for rx, cap, gate in self.rules:
+        for rx, cap, gate, ungated in self.rules:
             if rx.fullmatch(path):
-                return cap, gate
+                return cap, None if _declares_at_most(scope, ungated) else gate
         return 0, None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -220,6 +226,15 @@ class BodyCapMiddleware:
             return await receive()
 
         await self.app(scope, replay, send)
+
+
+def _declares_at_most(scope: Scope, limit: int) -> bool:
+    """Whether the request declares a body of at most ``limit`` bytes. The byte
+    count is still enforced while it is read."""
+    for name, value in scope.get("headers") or []:
+        if name == b"content-length":
+            return value.isdigit() and int(value) <= limit
+    return False
 
 
 async def _reject(send: Send, status: int = 413, reason: str = "payload_too_large") -> None:

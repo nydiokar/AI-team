@@ -1,0 +1,229 @@
+"""App run routes (#475): an app key creates, reads and cancels its own runs.
+
+These three routes take app keys and nothing else, and an app key reaches nothing else
+(``app_keys.AppKeyScopeMiddleware``). The owner route at the end reports the counts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, JsonValue
+
+from config import config
+from src.control import app_keys, app_run_admission
+from src.control import control_api as core
+from src.control.app_keys import AppKey
+from src.control.app_runs import (
+    TERMINAL_STATUSES,
+    AppRunCounts,
+    AppRunRecord,
+    RunCreate,
+    RunRefused,
+    RunStatus,
+)
+from src.control.caller_identity import Caller
+from src.control.node_inspector import nudge_node_direct
+from src.control.turn_queue import TurnQueueError
+from src.control.turn_scheduler import notify_turn_queue_changed, subscribe_turn_changes
+
+MAX_WAIT_SEC = 30
+MAX_WAITERS_PER_APP = 8
+MAX_WAITERS = 32
+# How often a waiter looks for a client that left, and re-reads without a signal.
+_SLICE_SEC = 0.5
+_REREAD_SEC = 2.0
+
+
+class RunAccepted(BaseModel):
+    run_id: str
+    status: RunStatus
+
+
+class RunAttemptOut(BaseModel):
+    attempt: int
+    created_at: str
+    ended_at: str | None
+    outcome: str | None
+
+
+class RunOut(BaseModel):
+    run_id: str
+    status: RunStatus
+    error_code: str | None
+    output: JsonValue
+    model_used: str | None
+    usage: JsonValue
+    access: str
+    backend: str
+    model: str
+    created_at: str
+    updated_at: str
+    completed_at: str | None
+    attempts: list[RunAttemptOut]
+
+
+class RunCountsOut(BaseModel):
+    apps: list[AppRunCounts]
+
+
+def _refusal(status: int, reason: str, message: str = "") -> HTTPException:
+    detail: dict[str, object] = {"ok": False, "reason": reason}
+    if message:
+        detail["message"] = message
+    return HTTPException(status_code=status, detail=detail)
+
+
+def _run_out(record: AppRunRecord) -> RunOut:
+    return RunOut.model_validate(record.model_dump())
+
+
+class _Waiters:
+    """Open ``?wait=`` requests, bounded per app and in total."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.per_app: Counter[str] = Counter()
+
+    @contextmanager
+    def place(self, app: str) -> Iterator[None]:
+        with self.lock:
+            if self.per_app[app] >= MAX_WAITERS_PER_APP or self.per_app.total() >= MAX_WAITERS:
+                raise _refusal(429, "too_many_waiters")
+            self.per_app[app] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.per_app[app] -= 1
+
+
+def _store() -> Any:
+    db = core._db()
+    if db is None:
+        raise _refusal(503, "run_store_unavailable")
+    return db
+
+
+async def _stored[Result](operation: Callable[[], Result]) -> Result:
+    """One blocking run operation off the event loop, with its refusals as HTTP."""
+    try:
+        return await asyncio.to_thread(operation)
+    except RunRefused as exc:
+        raise _refusal(exc.status, exc.reason, exc.message) from None
+    except TurnQueueError as exc:
+        raise _refusal(exc.status_code, exc.code) from exc
+
+
+def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[None]]) -> APIRouter:
+    router = APIRouter()
+    waiters = _Waiters()
+
+    async def _require_app_key(request: Request) -> AppKey:
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        value = value.strip()
+        if not value:
+            raise _refusal(401, "not_authenticated")
+        if value.lower().startswith(app_keys.KEY_PREFIX):
+            key_id = app_keys.key_id_of(value) if scheme.casefold() == "bearer" else None
+            found = None
+            if key_id is not None:
+                db = _store()
+                found = await _stored(lambda: db.app_key_record(key_id))
+            if found is None or found[0].revoked_at or not app_keys.key_matches(value, found[1]):
+                raise _refusal(401, "invalid_app_key")
+            key = found[0]
+            request.state.caller = Caller(kind="app", id=key.key_id, name=key.app)
+            return key
+        # Some other credential: a live one learns that these routes are not for it.
+        await require_auth(request, HTTPAuthorizationCredentials(scheme=scheme, credentials=value))
+        raise _refusal(403, "app_key_required")
+
+    async def _own_run(db: Any, key: AppKey, run_id: str) -> AppRunRecord:
+        record = await _stored(lambda: db.get_app_run(key.app, run_id))
+        if record is None:
+            raise _refusal(404, "run_not_found")
+        return record
+
+    @router.post("/api/runs", status_code=202, response_model=RunAccepted)
+    async def create_run(
+        body: RunCreate,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        key: AppKey = Depends(_require_app_key),
+    ) -> RunAccepted:
+        db = _store()
+        record, _ = await _stored(
+            lambda: app_run_admission.admit_run(
+                db,
+                orchestrator.session_service.store,
+                key,
+                body,
+                idempotency_key,
+                fleet_cap=int(config.system.max_queue_size),
+            )
+        )
+        return RunAccepted(run_id=record.run_id, status=record.status)
+
+    @router.get("/api/runs/{run_id}", response_model=RunOut)
+    async def get_run(
+        request: Request,
+        run_id: str,
+        wait: int = Query(default=0, ge=0, le=MAX_WAIT_SEC),
+        key: AppKey = Depends(_require_app_key),
+    ) -> RunOut:
+        db = _store()
+        if not wait:
+            return _run_out(await _own_run(db, key, run_id))
+        loop = asyncio.get_running_loop()
+        end = loop.time() + wait
+        with subscribe_turn_changes() as changes, waiters.place(key.app):
+            while True:
+                # Cleared before the read, so a change during it is not lost.
+                changes.clear()
+                record = await _own_run(db, key, run_id)
+                reread = loop.time() + _REREAD_SEC
+                if record.status in TERMINAL_STATUSES:
+                    return _run_out(record)
+                while True:
+                    now = loop.time()
+                    if now >= end or await request.is_disconnected():
+                        return _run_out(record)
+                    if await changes.wait(min(_SLICE_SEC, end - now)) or loop.time() >= reread:
+                        break
+
+    @router.post("/api/runs/{run_id}/cancel", response_model=RunOut)
+    async def cancel_run(run_id: str, key: AppKey = Depends(_require_app_key)) -> RunOut:
+        db = _store()
+        done = await _stored(lambda: db.cancel_app_run(key.app, run_id))
+        if done is None:
+            raise _refusal(404, "run_not_found")
+        if done.turn_changed:
+            notify_turn_queue_changed()
+        if done.node_id:
+            # The cancel is claimable now; polling covers a nudge that fails.
+            await asyncio.to_thread(nudge_node_direct, done.node_id, db)
+        return _run_out(done.record)
+
+    @router.get(
+        "/api/app-runs/counts",
+        response_model=RunCountsOut,
+        dependencies=[Depends(require_auth)],
+    )
+    async def run_counts(request: Request) -> RunCountsOut:
+        caller = core._caller(request)
+        shared_is_owner = (
+            caller is not None and caller.kind == "node" and not core._has_owner_token()
+        )
+        if caller is None or not (caller.kind in ("owner", "owner_token") or shared_is_owner):
+            raise _refusal(403, "owner_required")
+        db = _store()
+        return RunCountsOut(apps=await _stored(db.app_run_counts))
+
+    return router

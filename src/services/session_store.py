@@ -248,6 +248,52 @@ class SessionStore:
     # Session CRUD
     # ------------------------------------------------------------------
 
+    def new_session(
+        self,
+        backend: str,
+        repo_path: str,
+        telegram_chat_id: int | None = None,
+        owner_user_id: int | None = None,
+        machine_id: str | None = None,
+        session_id: str | None = None,
+        *,
+        origin: SessionOrigin | None = None,
+        model: str | None = None,
+        role_boot: str | None = None,
+        continued_from: str | None = None,
+        access: str | None = None,
+        access_read_root: str | None = None,
+    ) -> Session:
+        """The record ``create`` inserts. Stores nothing: for a writer that inserts
+        it in its own transaction."""
+        # A11: stamp the pinned node atomically at create time. Previously this
+        # always wrote `socket.gethostname()` (the local host) and callers that
+        # wanted a remote pin had to set `machine_id` and `save()` afterwards —
+        # a window in which the just-written JSON/DB row named the LOCAL host.
+        # A concurrent read (e.g. the gateway's own worker pool picking the task
+        # off the queue) in that window saw machine_id=<local host>, so the
+        # affinity check ran the remote-pinned task locally. Accepting the pin
+        # here closes that window: the row never transiently names the wrong node.
+        pinned = (machine_id or "").strip() or socket.gethostname()
+        return Session(
+            # [A82 Stage 4e] an explicit id makes a respawn's create convergent.
+            session_id=session_id or uuid.uuid4().hex[:12],
+            backend=backend,
+            repo_path=repo_path,
+            status=SessionStatus.IDLE,
+            created_at=now_iso(),
+            updated_at=now_iso(),
+            machine_id=pinned,
+            telegram_chat_id=telegram_chat_id,
+            owner_user_id=owner_user_id,
+            origin=origin,
+            model=model or None,
+            role_boot=role_boot or None,
+            continued_from=continued_from or None,
+            access=access,
+            access_read_root=access_read_root,
+        )
+
     def create(
         self,
         backend: str,
@@ -267,33 +313,21 @@ class SessionStore:
         """Insert a session with everything fixed at creation. Raises
         ``BackingStoreError`` when it could not be stored. An explicit ``session_id``
         that already exists returns the stored session unchanged."""
-        # A11: stamp the pinned node atomically at create time. Previously this
-        # always wrote `socket.gethostname()` (the local host) and callers that
-        # wanted a remote pin had to set `machine_id` and `save()` afterwards —
-        # a window in which the just-written JSON/DB row named the LOCAL host.
-        # A concurrent read (e.g. the gateway's own worker pool picking the task
-        # off the queue) in that window saw machine_id=<local host>, so the
-        # affinity check ran the remote-pinned task locally. Accepting the pin
-        # here closes that window: the row never transiently names the wrong node.
-        pinned = (machine_id or "").strip() or socket.gethostname()
-        session = Session(
-            # [A82 Stage 4e] an explicit id makes a respawn's create convergent.
-            session_id=session_id or uuid.uuid4().hex[:12],
-            backend=backend,
-            repo_path=repo_path,
-            status=SessionStatus.IDLE,
-            created_at=now_iso(),
-            updated_at=now_iso(),
-            machine_id=pinned,
-            telegram_chat_id=telegram_chat_id,
-            owner_user_id=owner_user_id,
+        session = self.new_session(
+            backend,
+            repo_path,
+            telegram_chat_id,
+            owner_user_id,
+            machine_id,
+            session_id,
             origin=origin,
-            model=model or None,
-            role_boot=role_boot or None,
-            continued_from=continued_from or None,
+            model=model,
+            role_boot=role_boot,
+            continued_from=continued_from,
             access=access,
             access_read_root=access_read_root,
         )
+        pinned = session.machine_id
         columns = session_columns(session)
         try:
             row, _ = self._commit(session.session_id, lambda row: None if row else columns)
@@ -792,6 +826,12 @@ class SessionStore:
         if written:
             self._mirror(db, session_id)
         return after, written
+
+    def mirror(self, session_id: str) -> None:
+        """Refresh the JSON copy of a row another writer committed."""
+        db = self._database()
+        if db is not None:
+            self._mirror(db, session_id)
 
     def _mirror(self, db: Any, session_id: str) -> None:
         """Refresh the JSON copy from the committed row. Reading the row under the file
