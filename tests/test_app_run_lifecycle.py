@@ -183,11 +183,11 @@ def _run(g: Any, run_id: str) -> None:
     _work(g.worker, _attempts(g, run_id)[-1]["task_id"])
 
 
-def _person(g: Any) -> str:
-    """One ordinary queued turn of a person on the same node; its task id."""
+def _person(g: Any, node_id: str = NODE) -> str:
+    """One ordinary queued turn of a person on a node; its task id."""
     sid = (
         SessionService(g.store)
-        .create_session(backend="claude", repo_path="/tmp/repo", node_id=NODE)
+        .create_session(backend="claude", repo_path="/tmp/repo", node_id=node_id)
         .session.session_id
     )
     return asyncio.run(
@@ -833,6 +833,99 @@ def test_a_retry_that_fails_halfway_leaves_the_first_attempt(g, table):
     _sql(g, "DROP TRIGGER crash")
     _settle(g)
     assert len(_attempts(g, run_id)) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Placement
+# --------------------------------------------------------------------------- #
+# Sorts before the worker's node, so a tie goes to it.
+FIRST = "Atlas"
+
+
+def _node_of(g: Any, run_id: str) -> str:
+    return _attempts(g, run_id)[-1]["node_id"]
+
+
+def _leaves(g: Any, node_id: str) -> None:
+    _sql(g, "UPDATE nodes SET status = 'offline' WHERE node_id = ?", node_id)
+    _activate(g.db, g.o)
+
+
+def _stops_taking_runs(g: Any, node_id: str) -> None:
+    """The node registers without runs after the turn was activated for it."""
+    _activate(g.db, g.o)
+    _sql(g, "UPDATE nodes SET app_runs = 0 WHERE node_id = ?", node_id)
+    task_id = g.db._conn().execute("SELECT task_id FROM inference_run_attempts").fetchone()[0]
+    incarnation = (
+        g.db._conn()
+        .execute("SELECT incarnation_id FROM nodes WHERE node_id = ?", (node_id,))
+        .fetchone()[0]
+    )
+    with pytest.raises(tq.AccessUnavailableError):
+        g.db.claim_turn(task_id, node_id, "worker_daemon", incarnation)
+
+
+@pytest.mark.parametrize("leave", [_leaves, _stops_taking_runs], ids=["offline", "claim"])
+def test_a_run_whose_node_leaves_before_the_claim_runs_on_another(g, leave):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    assert _node_of(g, run_id) == FIRST
+    leave(g, FIRST)
+    assert _settle(g) == 1
+    assert (_get(g, run_id)["status"], _node_of(g, run_id)) == ("queued", NODE)
+    _run(g, run_id)
+    _settle(g)
+    got = _get(g, run_id)
+    assert (got["status"], got["error_code"], got["output"]) == ("completed", None, OUT)
+    assert len(got["attempts"]) == 2
+
+
+def test_a_second_node_that_leaves_ends_the_run_as_access_unavailable(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    _settle(g)
+    _leaves(g, NODE)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 2)
+
+
+def test_a_revoked_key_gets_no_second_node(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    _revoke(g)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 1)
+    assert g.engine.seen == []
+
+
+def test_a_cancel_wins_over_the_second_node(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    # Requested after the turn was withdrawn, before the run is settled.
+    _sql(g, "UPDATE inference_runs SET cancel_requested_at = ?", _ago(seconds=1))
+    _settle(g)
+    assert _ended(g, run_id) == ("cancelled", None, 1)
+
+
+def test_a_node_full_of_peoples_turns_is_passed_over(g):
+    _register(g.db, "zzz-server")
+    _sql(g, "UPDATE nodes SET max_concurrent = 1 WHERE node_id = ?", NODE)
+    _person(g)
+    assert _activate(g.db, g.o).activated == 1
+    assert _node_of(g, _post(g)) == "zzz-server"
+
+
+def test_a_run_is_admitted_when_every_node_is_full(g):
+    _register(g.db, "zzz-server", max_concurrent=1)
+    _sql(g, "UPDATE nodes SET max_concurrent = 1")
+    for node in (NODE, "zzz-server"):
+        _person(g, node)
+    assert _activate(g.db, g.o).activated == 2
+    run_id = _post(g)
+    assert (_get(g, run_id)["status"], _node_of(g, run_id)) == ("queued", NODE)
 
 
 def _cancel(g: Any, run_id: str) -> str:

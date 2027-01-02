@@ -19209,16 +19209,17 @@ class _RunSlots:
     def take(self, node: str | None, app: str, max_parallel: int) -> bool:
         """Count a run in, if it fits. An unknown node is left to the carrier checks,
         which withdraw the turn."""
-        if self.apps.get(app, 0) >= max_parallel:
-            return False
-        slots = self.nodes.get(node or "")
-        if slots is not None and (
-            self.turns.get(node or "", 0) >= slots
-            or self.runs.get(node or "", 0) >= max(1, slots - 1)
-        ):
+        if self.apps.get(app, 0) >= max_parallel or not self.has_room(node or ""):
             return False
         self._count(node or "", app)
         return True
+
+    def has_room(self, node: str) -> bool:
+        """A run could start on this node now."""
+        slots = self.nodes.get(node)
+        return slots is None or (
+            self.turns.get(node, 0) < slots and self.runs.get(node, 0) < max(1, slots - 1)
+        )
 
 
 def _fitting_runs(conn: sqlite3.Connection, heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -19249,8 +19250,9 @@ def _fitting_runs(conn: sqlite3.Connection, heads: list[dict[str, Any]]) -> list
 def _choose_run_node(
     conn: sqlite3.Connection, access: AccessLevel, backend: str, read_nodes: tuple[str, ...]
 ) -> str:
-    """The online carrier that takes runs and offers the level, with the fewest open
-    runs. Level ``read`` only on a node where the key allows the folder."""
+    """The online carrier that takes runs and offers the level: first one where a
+    run could start now, then the fewest open runs, then the name. Level ``read``
+    only on a node where the key allows the folder. A run that waits is not moved."""
     load = {
         str(r["node_id"]): int(r["n"])
         for r in conn.execute(
@@ -19280,7 +19282,11 @@ def _choose_run_node(
             "access_unavailable",
             f"no online worker offers {access.value!r} for {backend}",
         )
-    return min(offering, key=lambda node_id: (load.get(node_id, 0), node_id))
+    slots = _RunSlots(conn)
+    return min(
+        offering,
+        key=lambda node_id: (not slots.has_room(node_id), load.get(node_id, 0), node_id),
+    )
 
 
 def _read_app_run(conn: sqlite3.Connection, app: str, run_id: str) -> AppRunRecord | None:
