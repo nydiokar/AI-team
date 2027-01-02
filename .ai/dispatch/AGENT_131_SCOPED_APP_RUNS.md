@@ -130,6 +130,9 @@ adversarial review by someone who built neither part.
 ## Stage 2 as built (steps 1 to 8 and 10)
 
 Migration 63 is alone in `d338db53`, so that it can be renumbered (D11).
+`origin/main` with #479 (schema 62) is merged into the branch (`024cc810`), so 63 now follows 62.
+The agent credential that #479 added is not issued to a restricted session, and its variables are
+blanked in the CLI environment.
 
 Additions to and departures from the design:
 
