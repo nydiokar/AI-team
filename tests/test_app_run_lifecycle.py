@@ -629,6 +629,17 @@ def test_a_pause_between_passes_restarts_the_watch_on_a_silent_node(g):
     assert len(_attempts(g, run_id)) == 2
 
 
+def test_turns_parked_for_the_owner_take_no_run_slot(g):
+    _sql(g, "UPDATE nodes SET max_concurrent = 2")
+    parked = [_person(g) for _ in range(2)]
+    _activate(g.db, g.o)
+    for task_id in parked:
+        _sql(g, "UPDATE mesh_tasks SET status = 'recovery_required' WHERE id = ?", task_id)
+    run_id = _post(g)
+    _activate(g.db, g.o)
+    assert _turn(g, run_id)["status"] == "pending"
+
+
 def _revoke(g: Any) -> None:
     assert g.db.revoke_app_key(app_keys.key_id_of(g.key["Authorization"].split()[1]))
 

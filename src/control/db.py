@@ -19172,7 +19172,10 @@ class _RunSlots:
             "LEFT JOIN inference_run_attempts a ON a.task_id = t.id "
             "LEFT JOIN inference_runs ir ON ir.run_id = a.run_id "
             "WHERE t.queue_protocol = 1 "
-            "AND t.status IN ('pending', 'claimed', 'running', 'recovery_required')"
+            "AND t.status IN ('pending', 'claimed', 'running', 'recovery_required') "
+            # A person's turn parked for the owner's decision runs nothing and may
+            # wait for days.
+            "AND (t.status <> 'recovery_required' OR a.task_id IS NOT NULL)"
         ):
             self._count(str(r["machine_id"] or ""), r["app"])
 
