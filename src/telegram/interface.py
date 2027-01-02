@@ -3408,7 +3408,7 @@ class TelegramInterface:
 
         resolved = resolve_model(session) or "CLI default"
         if replacement_model(session.backend, session.model):
-            return f"`{_safe(session.model)}` (unknown, runs `{_safe(resolved)}`)"
+            return f"`{_safe(session.model or '')}` (unknown, runs `{_safe(resolved)}`)"
         if session.model:
             return f"`{_safe(session.model)}`"
         return f"default (`{_safe(resolved)}`)"
