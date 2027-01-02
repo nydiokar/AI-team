@@ -17,8 +17,8 @@ calls (``submit_instruction`` / ``SessionService`` / ``cancel_task`` /
 ``compact_session``) — no new business logic. Web sessions are tagged
 ``SessionOrigin(channel="web")``. WS/SSE push is U4; static serving is U5.
 
-All ``/api/*`` endpoints require ``Authorization: Bearer {DASHBOARD_TOKEN}``
-(falls back to ``WORKER_TOKEN``).
+All ``/api/*`` endpoints authenticate. Who may call, and as whom, is described in
+docs/RUNBOOKS/CALLER_IDENTITY.md.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 import threading
@@ -58,8 +59,11 @@ from pydantic import (
 )
 
 # [A82 Stage 5] Authorization scheme of the scoped agent sender capability.
+from src.control import caller_identity
 from src.control.agent_sender import SENDER_AUTH_SCHEME as _SENDER_AUTH_SCHEME
 from src.control.app_metrics import RequestTimingMiddleware
+from src.control.caller_audit import CallerAuditMiddleware
+from src.control.owner_token_watch import SIGN_IN_ROUTE
 from src.control.turn_queue import MAX_TURN_ATTACHMENTS, StagedFileRef, staged_file_refs
 from src.core import observability
 
@@ -451,6 +455,7 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/sessions/[^/]+/(bind|model|cache-heartbeat)", _SMALL_BODY_MAX_BYTES),
             (r"/api/flags/[^/]+", _SMALL_BODY_MAX_BYTES),
             (r"/api/push/unsubscribe", _SMALL_BODY_MAX_BYTES),
+            (r"/api/owner/name", _SMALL_BODY_MAX_BYTES),
             (r"/api/git/(commit|commit_all)", _GIT_COMMIT_BODY_MAX_BYTES),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
@@ -1005,8 +1010,8 @@ logger = logging.getLogger(__name__)
 
 
 def _dashboard_token() -> str:
-    """The web-UI credential — injected into the served HTML so the browser can
-    authenticate. This is the dashboard token when set, else the mesh secret."""
+    """The owner's secret: it signs devices in and its hash keys their credentials. This
+    is the dashboard token when set, else the mesh secret."""
     try:
         from config import config as _cfg
 
@@ -1051,29 +1056,48 @@ def _explicit_dashboard_token() -> str:
         return os.getenv("DASHBOARD_TOKEN", "")
 
 
+def _has_owner_token() -> bool:
+    """Whether the owner has a token of their own. Without one, the shared worker token is
+    all there is: it signs devices in, and there is nothing to tell apart or to retire."""
+    explicit = _explicit_dashboard_token()
+    return bool(explicit) and explicit != _worker_token()
+
+
 def _is_explicit_dashboard_credential(authorization: str | None) -> bool:
-    """Whether this request proves the explicit, non-mesh dashboard credential."""
+    """Whether this request proves the owner: a signed-in device, or the explicit,
+    non-mesh dashboard token while it is still accepted."""
     explicit: str = _explicit_dashboard_token()
-    worker: str = _worker_token()
     scheme, _, supplied = str(authorization or "").partition(" ")
-    return bool(
-        scheme.casefold() == "bearer"
-        and explicit
-        and explicit != worker
-        and supplied
-        and hmac.compare_digest(supplied, explicit)
-    )
+    if scheme.casefold() != "bearer" or not _has_owner_token() or not supplied:
+        return False
+    if caller_identity.read_owner_device(explicit, supplied) is not None:
+        return True
+    return hmac.compare_digest(supplied.encode(), explicit.encode()) and not _owner_token_retired()
+
+
+def _owner_token_retired() -> bool:
+    from src.control.db import runtime_flag_enabled
+
+    return runtime_flag_enabled(caller_identity.OWNER_TOKEN_RETIRED_FLAG)
+
+
+def _owner_actor_identity(authorization: str) -> str | None:
+    """The stored identity of the owner on the Web, or None for anyone else. It is the
+    same for every signed-in device and equals the value stored before devices existed,
+    so open Cases keep their owner."""
+    if not _is_explicit_dashboard_credential(authorization):
+        return None
+    canonical: str = f"Bearer {_explicit_dashboard_token()}"
+    return "operator:web:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
 def _web_owner_actor_identity(authorization: str) -> str | None:
     """Attribute a Web owner turn only to the explicit dashboard credential."""
     from config import config as app_config
 
-    if not app_config.mesh.protected_cases_enabled or not _is_explicit_dashboard_credential(
-        authorization
-    ):
+    if not app_config.mesh.protected_cases_enabled:
         return None
-    return "operator:web:" + hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:24]
+    return _owner_actor_identity(authorization)
 
 
 def _protected_case_request_scope(request: Request) -> tuple[str, str, str] | None:
@@ -1210,16 +1234,181 @@ def _is_tailnet(addr: str) -> bool:
 
 
 def _token_accepted(supplied: str | None) -> bool:
-    """True iff ``supplied`` matches either accepted mesh-internal credential:
-    the dashboard token (web-UI / gateway-local) or the shared mesh WORKER_TOKEN.
+    """True iff ``supplied`` is a signed-in owner device, the dashboard token or the
+    shared mesh WORKER_TOKEN. ``_bearer_caller`` decides whether a retired token counts.
     Callers must first confirm a token is configured (``_dashboard_token()``);
     an empty ``supplied`` never matches an empty accepted value."""
     if not supplied:
         return False
     if hmac.compare_digest(supplied.encode(), _dashboard_token().encode()):
         return True
+    if caller_identity.read_owner_device(_dashboard_token(), supplied) is not None:
+        return True
     worker = _worker_token()
     return bool(worker) and hmac.compare_digest(supplied.encode(), worker.encode())
+
+
+def _stored_owner_name() -> str:
+    """The owner's chosen name. A failed read must not fail the request it labels."""
+    db = _db()
+    if db is None:
+        return caller_identity.DEFAULT_OWNER_NAME
+    try:
+        return db.owner_display_name()
+    except sqlite3.Error:
+        logger.warning("event=owner_name_unavailable", exc_info=True)
+        return caller_identity.DEFAULT_OWNER_NAME
+
+
+def _bearer_caller(request: Request, supplied: str) -> caller_identity.Caller:
+    """Who a valid bearer credential stands for. Call it after ``_token_accepted``.
+
+    The raw owner token proves nothing about who holds it, so each use is counted and,
+    once retired, refused everywhere except at sign-in."""
+    device = caller_identity.read_owner_device(_dashboard_token(), supplied)
+    if device is not None:
+        return caller_identity.Caller(
+            kind="owner", id="owner", name=_stored_owner_name(), device=device
+        )
+    if not _has_owner_token() or not hmac.compare_digest(
+        supplied.encode(), _explicit_dashboard_token().encode()
+    ):
+        return caller_identity.Caller(kind="node", id="shared-worker-token", name="shared token")
+    path: str = request.url.path
+    refused: bool = path != SIGN_IN_ROUTE and _owner_token_retired()
+    route = getattr(request.scope.get("route"), "path", None) or path
+    caller_identity.record_owner_token_use(
+        peer=request.client.host if request.client else "",
+        client=_client_label(request),
+        session_claim=request.headers.get("X-AI-Team-Session-ID", ""),
+        route=route,
+        refused=refused,
+    )
+    if refused:
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "ok": False,
+                "reason": "owner_token_retired",
+                "message": "The owner token only signs devices in. Agents use their own "
+                "credential: see docs/RUNBOOKS/CALLER_IDENTITY.md.",
+            },
+        )
+    return caller_identity.Caller(kind="owner_token", id="owner-token", name="owner token")
+
+
+async def _agent_caller(raw: str) -> caller_identity.Caller:
+    """The agent behind a session credential: 401 unknown or revoked, 503 no database."""
+    from src.control.turn_queue import TurnQueueError
+
+    db = _db()
+    if db is None:
+        raise HTTPException(status_code=503, detail={"ok": False, "reason": "mesh_db_unavailable"})
+    try:
+        # One indexed read, like the bearer check. The few queue-mutation permits are not
+        # for this: every agent request passes here.
+        return await asyncio.to_thread(db.agent_caller, raw)
+    except TurnQueueError as err:
+        raise _turn_queue_http(err) from err
+
+
+_CLIENT_SYSTEM_RE = re.compile(r"iPhone|iPad|Android|Windows|Macintosh|CrOS|Linux")
+_CLIENT_APP_RE = re.compile(r"Edg|OPR|Firefox|Chrome|CriOS|FxiOS|Safari")
+
+
+def _client_label(request: Request) -> str:
+    """Short name of the calling program, e.g. ``Chrome, Windows`` or ``curl/8.5.0``."""
+    agent = request.headers.get("user-agent", "")
+    app, system = _CLIENT_APP_RE.search(agent), _CLIENT_SYSTEM_RE.search(agent)
+    if app and system:
+        return f"{app.group(0)}, {system.group(0)}"
+    first = agent.split(" ", 1)[0]
+    return "".join(c for c in first if c.isprintable())[:60]
+
+
+def _caller(request: Request) -> caller_identity.Caller | None:
+    """The caller that authentication established for this request."""
+    return getattr(request.state, "caller", None)
+
+
+def _attributed(request: Request, claimed: str | None) -> str:
+    """Who to record for this request. An identified caller is recorded as itself,
+    whatever name it sent; a shared secret keeps its claim, marked as one."""
+    caller = _caller(request)
+    if caller is None:
+        return claimed or ""
+    if caller.kind in ("owner", "agent"):
+        return caller.label[:128]
+    return f"{claimed} (unverified)"[:128] if claimed else caller.label
+
+
+def _speaks_for_owner(request: Request) -> bool:
+    """Whether this request may be recorded as the owner's. The shared worker token may
+    not once the owner has a token of their own: any agent can fall back to it."""
+    caller = _caller(request)
+    if caller is None or caller.kind in ("owner", "owner_token"):
+        return True
+    return caller.kind == "node" and not _has_owner_token()
+
+
+def _operator_or_agent(request: Request) -> str:
+    """``operator`` for the owner, else who the caller is as far as it is known."""
+    caller = _caller(request)
+    return "operator" if caller is None or _speaks_for_owner(request) else caller.label[:128]
+
+
+def _manager_actor(request: Request) -> str:
+    """Actor of an ordinary Case operation: the session that asked, when it is known."""
+    caller = _caller(request)
+    return f"manager:{caller.id}" if caller is not None and caller.kind == "agent" else "manager"
+
+
+def _owner_or_agent_itself(request: Request) -> bool:
+    """A caller that proved who it is, which a shared secret does not."""
+    caller = _caller(request)
+    return (caller is not None and caller.kind == "agent") or _is_explicit_dashboard_credential(
+        request.headers.get("authorization")
+    )
+
+
+def _named_agent(session_id: str) -> caller_identity.Caller:
+    """A session that authentication already identified, with its name."""
+    db = _db()
+    try:
+        name = db.agent_display_name(session_id) if db is not None else None
+    except sqlite3.Error:
+        logger.warning("event=agent_name_unavailable", exc_info=True)
+        name = None
+    return caller_identity.Caller(kind="agent", id=session_id, name=name or session_id)
+
+
+def _capability_caller(capability: Any) -> caller_identity.Caller:
+    """The agent that presented a Case capability bound to its session."""
+    session_id = str(getattr(capability, "session_id", "") or "")
+    if session_id:
+        return _named_agent(session_id)
+    return caller_identity.Caller(
+        kind="node", id=str(getattr(capability, "principal_id", "")), name="Case capability"
+    )
+
+
+def _hosts_agents(peer: str) -> bool:
+    """Whether agents run on this device, so that a page it loads is not proof of the
+    owner. Unknown counts as yes: the browser there signs in once instead."""
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return True
+    if address.version == 6 and address.ipv4_mapped is None:
+        return True  # nodes register one address, normally IPv4, so this one is unknown
+    db = _db()
+    if db is None:
+        return False
+    try:
+        return bool(db.nodes_at(peer))
+    except sqlite3.Error:
+        logger.warning("event=agent_host_check_failed", exc_info=True)
+        return True
 
 
 def _control_api_docs_enabled() -> bool:
@@ -1494,7 +1683,7 @@ def _session_for_turn(orchestrator: Any, session_id: str) -> Any:
 
 
 async def _submit_unenrolled_upload(
-    orchestrator: Any, session: Any, instruction: str, **submit: Any
+    orchestrator: Any, session: Any, instruction: str, source: str, **submit: Any
 ) -> str:
     """Submit an upload's instruction for a session outside the managed queue.
 
@@ -1513,7 +1702,7 @@ async def _submit_unenrolled_upload(
             description=instruction,
             session_id=session.session_id,
             cwd=session.repo_path,
-            source="web_session",
+            source=source,
             **submit,
         )
     except Exception as exc:
@@ -1535,6 +1724,7 @@ async def _store_session_upload(
     raw_name: str,
     content: BinaryIO,
     instruction: str | None = None,
+    source: str = "web_session",
 ) -> dict[str, Any]:
     import os as _os
     import re as _re
@@ -1644,7 +1834,7 @@ async def _store_session_upload(
                     description=attached_instruction,
                     session_id=session.session_id,
                     cwd=session.repo_path,
-                    source="web_session",
+                    source=source,
                     extra_metadata={"staged_file": staged_file_meta},
                     turn_queue_enrolled=True,
                 )
@@ -1677,6 +1867,7 @@ async def _store_session_upload(
                 orchestrator,
                 session,
                 attached_instruction,
+                source,
                 extra_metadata={"staged_file": staged_file_meta},
             )
         except HTTPException:
@@ -1731,6 +1922,7 @@ async def _store_session_upload(
             orchestrator,
             session,
             attached_instruction,
+            source,
             target_files=[str((upload_dir / safe_name).resolve())],
         )
         return {
@@ -1833,6 +2025,7 @@ def build_control_api(orchestrator) -> FastAPI:
         redoc_url="/redoc" if _docs_on else None,
         openapi_url="/openapi.json" if _docs_on else None,
     )
+    app.add_middleware(CallerAuditMiddleware, component="gateway", get_db=_db)
     app.add_middleware(RequestTimingMiddleware, component="gateway")
     # [A82 Stage 3 rework 4, m2 / Stage 4a] Streamed pre-parse byte caps.
     _preparse_byte_guard(app)
@@ -1857,6 +2050,31 @@ def build_control_api(orchestrator) -> FastAPI:
     # auto_error=False: we own the missing-credential status (always 401) instead of
     # inheriting it from FastAPI, which changed it from 403 to 401 across versions.
     _bearer = HTTPBearer(auto_error=False)
+
+    async def _refuse_protected_case(request: Request) -> None:
+        """A protected Case is open to the owner and to its own capabilities only."""
+        case_id = str(request.path_params.get("case_id") or "")
+        if not case_id or not request.url.path.startswith(f"/api/cases/{case_id}"):
+            return
+        from src.control.db import get_db
+
+        db = get_db()
+        try:
+            case = await asyncio.to_thread(db.get_flow_run, case_id) if db is not None else None
+        except sqlite3.Error as exc:
+            # Whether the Case is protected is unknown, so nothing is let through.
+            raise HTTPException(
+                status_code=503, detail={"ok": False, "reason": "db_unavailable"}
+            ) from exc
+        if (
+            case is not None
+            and case.get("protected_case")
+            and not _is_explicit_dashboard_credential(request.headers.get("authorization"))
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Protected Case requires a scoped Case capability or explicit dashboard credential",
+            )
 
     async def _require_auth(
         request: Request,
@@ -1883,33 +2101,18 @@ def build_control_api(orchestrator) -> FastAPI:
         if creds.scheme.casefold() == "bearer":
             if not _dashboard_token():
                 raise HTTPException(status_code=500, detail="DASHBOARD_TOKEN not configured")
-            if not _token_accepted(creds.credentials):
+            if not await asyncio.to_thread(_token_accepted, creds.credentials):
                 raise HTTPException(status_code=401, detail="Invalid token")
-            case_id = str(request.path_params.get("case_id") or "")
-            if case_id and request.url.path.startswith(f"/api/cases/{case_id}"):
-                from src.control.db import get_db
-
-                db = get_db()
-                try:
-                    case = (
-                        await asyncio.to_thread(db.get_flow_run, case_id)
-                        if db is not None
-                        else None
-                    )
-                except sqlite3.Error as exc:
-                    # Whether the Case is protected is unknown, so nothing is let through.
-                    raise HTTPException(
-                        status_code=503, detail={"ok": False, "reason": "db_unavailable"}
-                    ) from exc
-                if (
-                    case is not None
-                    and case.get("protected_case")
-                    and not _is_explicit_dashboard_credential(request.headers.get("authorization"))
-                ):
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Protected Case requires a scoped Case capability or explicit dashboard credential",
-                    )
+            request.state.caller = await asyncio.to_thread(
+                _bearer_caller, request, creds.credentials
+            )
+            await _refuse_protected_case(request)
+            return
+        if creds.scheme.casefold() == _SENDER_AUTH_SCHEME.casefold():
+            # An agent as itself. It may do what the shared worker token may; a protected
+            # Case still asks for that Case's own capability.
+            request.state.caller = await _agent_caller(creds.credentials)
+            await _refuse_protected_case(request)
             return
         if creds.scheme.casefold() == "aiteamcasebirth":
             if request.url.path != "/api/cases" or request.method != "POST":
@@ -1938,6 +2141,7 @@ def build_control_api(orchestrator) -> FastAPI:
                 raise HTTPException(
                     status_code=503, detail="Case authority store unavailable"
                 ) from exc
+            request.state.caller = await asyncio.to_thread(_named_agent, session_id)
             return
         if creds.scheme.casefold() != "aiteamcase":
             raise HTTPException(status_code=401, detail="Invalid authorization scheme")
@@ -1976,6 +2180,7 @@ def build_control_api(orchestrator) -> FastAPI:
                 raise HTTPException(status_code=403, detail="Case capability scope denied") from exc
             raise HTTPException(status_code=503, detail="Case authority store unavailable") from exc
         request.state.case_capability = capability
+        request.state.caller = await asyncio.to_thread(_capability_caller, capability)
 
     # Bounded in-process idempotency cache {(<route>, <key>) -> response dict}.
     # In-process is sufficient: the gateway is a single process (the point of U1).
@@ -2077,6 +2282,7 @@ def build_control_api(orchestrator) -> FastAPI:
         admin,
         cases,
         cost,
+        identity,
         internal,
         monitoring,
         sessions,
@@ -2098,6 +2304,7 @@ def build_control_api(orchestrator) -> FastAPI:
         cases.build_router(orchestrator, **auth, **idem, idem_guard_async=_idem_guard_async)
     )
     app.include_router(cost.build_router(orchestrator, **auth))
+    app.include_router(identity.build_router(**auth))
 
     # --- serve the built Web UI from the gateway (U5) ---------------------
     _mount_web_ui(app)
@@ -2114,10 +2321,11 @@ def _web_dist_dir() -> Path:
 
 
 def _mount_web_ui(app: FastAPI) -> None:
-    """Serve web/dist at / (U5), with the DASHBOARD_TOKEN injected for trusted requests.
+    """Serve web/dist at / (U5), signing trusted devices in as the owner.
 
-    The tailnet is the trust boundary, so the operator's devices get the token baked
-    in as ``window.__DASHBOARD_TOKEN__`` (no pairing). Injection happens ONLY when
+    The tailnet is the trust boundary, so the operator's devices get their own owner
+    credential baked in as ``window.__DASHBOARD_TOKEN__`` (no pairing), never the token
+    itself. A device that runs agents gets none: its browser signs in once. Injection happens ONLY when
     ``_ui_request_trusted`` holds (Host allowlist + loopback/tailnet peer), which
     defeats DNS rebinding from a malicious site; the injected page is ``no-store``.
     Any other request gets the plain page and pairs via ``/#token=...`` or the
@@ -2144,8 +2352,13 @@ def _mount_web_ui(app: FastAPI) -> None:
         token = _dashboard_token()
         if not token or not _ui_request_trusted(request.headers.get("host", ""), client_ip):
             return HTMLResponse(html, headers=_NO_FRAME)
+        if _hosts_agents(client_ip):
+            return HTMLResponse(html, headers=_NO_FRAME)
+        credential = caller_identity.issue_owner_device(
+            token, f"{_client_label(request)} at {client_ip}"
+        )
         # Inject BEFORE the first <script> so the global exists before the app boots.
-        inject = f"<script>window.__DASHBOARD_TOKEN__ = {json.dumps(token)};</script>"
+        inject = f"<script>window.__DASHBOARD_TOKEN__ = {json.dumps(credential)};</script>"
         html = html.replace("<head>", "<head>" + inject, 1) if "<head>" in html else inject + html
         return HTMLResponse(html, headers={**_NO_FRAME, "Cache-Control": "no-store"})
 

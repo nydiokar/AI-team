@@ -823,7 +823,6 @@
 ["src/services/path_resolver.py", "BLE001", "Do not catch blind exception: `Exception`", "b6910594b192e2351fd2890f9b12a8922e46744f7bc923b44e5beef6c357d941"]
 ["src/services/path_resolver.py", "BLE001", "Do not catch blind exception: `Exception`", "df2f4be8772780a151c67b192628bb6ff2343eb2b8701efcd7ee051dd0581d24"]
 ["src/services/path_resolver.py", "BLE001", "Do not catch blind exception: `Exception`", "e34cba3eb49ccfb689a8f423ee54ae37e75bcdef4445b6d8a4ac14e8ae9e2b0f"]
-["src/services/push_service.py", "BLE001", "Do not catch blind exception: `Exception`", "017e7b2f037ce1e4e21201fae300fc8039524209d4bf17eb7f727651daba2470"]
 ["src/services/push_service.py", "BLE001", "Do not catch blind exception: `Exception`", "0642323ccfe70c97427445eca223b370077d9d48e6739cc3a8771a93d0391411"]
 ["src/services/push_service.py", "BLE001", "Do not catch blind exception: `Exception`", "3d5dc590139f123f09717589a53e165fbc35cbc8028955cec419b96018521a7c"]
 ["src/services/push_service.py", "BLE001", "Do not catch blind exception: `Exception`", "551546192ca8f30a2b8d99cdfc08101fd60d707723eadf7e03535cb6754749d9"]

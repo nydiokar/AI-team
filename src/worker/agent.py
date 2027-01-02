@@ -17,6 +17,7 @@ Run locally (no Tailscale required):
 """
 
 import asyncio
+import contextlib
 import faulthandler
 import functools
 import http.client
@@ -39,6 +40,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from src.control.turn_queue import CANCEL_MANAGED_ACTION, ManagedTurnOwnership
+from src.core import agent_credential
 from src.core.access import AccessError, parse_access
 from src.core.build_info import build_info
 from src.core.process_utils import (
@@ -1859,6 +1861,10 @@ class WorkerAgent:
                 token = caps[session_id][1]
         if token is None:
             caps.pop(session_id, None)
+        try:
+            agent_credential.store(session_id, token)
+        except OSError as e:  # the session's tools fall back to the shared token
+            logger.warning("event=agent_credential_not_stored session_id=%s err=%s", session_id, e)
         backend = (getattr(self, "_backends", None) or {}).get(backend_name or "claude")
         provision = getattr(backend, "provision_sender_capability", None)
         if callable(provision):
@@ -4060,6 +4066,8 @@ class WorkerAgent:
         )
         if session_id and task_row.get("action") == "close_session":
             self._sender_caps().pop(session_id, None)  # [A82 Stage 5] (server revoked it)
+            with contextlib.suppress(OSError):
+                agent_credential.store(session_id, None)
         try:
             delivered = await _post_result_until_accepted(
                 self._http,
@@ -4253,6 +4261,21 @@ def _install_controller_state(http: _HTTP) -> None:
         )
 
 
+def _prepare_agent_identity(state_dir: Path) -> None:
+    """Give agents their own credential files and keep the owner's token from them.
+    Runs before the first agent starts."""
+    import config  # noqa: F401 — it loads .env again, so it must come before the removal
+
+    directory = (state_dir / "agent_credentials").resolve()
+    try:
+        agent_credential.prepare_dir(directory)
+        os.environ[agent_credential.CREDENTIAL_DIR_ENV] = str(directory)
+    except OSError as e:
+        logger.error("event=agent_credentials_unavailable dir=%s err=%s", directory, e)
+    if agent_credential.drop_owner_token():
+        logger.info("event=owner_token_kept_from_agents")
+
+
 def main() -> None:
     try:
         from pathlib import Path as _Path
@@ -4294,6 +4317,7 @@ def main() -> None:
 
     _install_controller_state(_HTTP(_cfg.controller_url, _cfg.worker_token))
     agent = WorkerAgent()
+    _prepare_agent_identity(Path(agent._carrier_state_dir()))
     try:
         asyncio.run(agent.run())
     except KeyboardInterrupt:

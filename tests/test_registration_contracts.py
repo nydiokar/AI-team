@@ -260,7 +260,6 @@ async def test_every_advertised_tool_reaches_an_implementation(server: str, tmp_
             "AI_TEAM_ENV_FILE": str(tmp_path / "none"),
             "CONTROLLER_URL": nowhere,
             "DASHBOARD_URL": nowhere,
-            "DASHBOARD_TOKEN": "unused",
             "WORKER_TOKEN": "unused",
         },
     )
@@ -359,19 +358,16 @@ async def _use_manager_server(
     return answers
 
 
-@pytest.mark.parametrize(
-    "tokens",
-    [
-        {"DASHBOARD_TOKEN": GATEWAY_TOKEN},
-        # A mesh node: its own dashboard token is refused, the shared one is accepted.
-        {"DASHBOARD_TOKEN": "token-of-another-node", "WORKER_TOKEN": MESH_TOKEN},
-    ],
-    ids=["gateway", "mesh-node"],
-)
+@pytest.mark.parametrize("own", [None, "revoked"], ids=["shared-token", "revoked-credential"])
 async def test_manager_server_registers_a_case_as_its_own_session(
-    gateway: tuple[str, str], tokens: dict[str, str], tmp_path: Path
+    gateway: tuple[str, str], own: str | None, tmp_path: Path
 ) -> None:
     address, session_id = gateway
+    tokens = {"WORKER_TOKEN": MESH_TOKEN}
+    if own is not None:
+        credential = tmp_path / "credential"
+        credential.write_text(own)
+        tokens["AI_TEAM_AGENT_CREDENTIAL_FILE"] = str(credential)
     answers = await _use_manager_server(address, session_id, tokens, tmp_path)
     assert f"session_id: {session_id}" in answers["before"][1]
     assert "current_case: (none" in answers["before"][1]
@@ -388,7 +384,8 @@ async def test_manager_server_with_a_refused_credential_registers_nothing(
     gateway: tuple[str, str], tmp_path: Path
 ) -> None:
     address, session_id = gateway
-    tokens = {"DASHBOARD_TOKEN": "wrong", "WORKER_TOKEN": "also-wrong"}
+    # The owner's token would be accepted, so it must not be passed on or used.
+    tokens = {"DASHBOARD_TOKEN": GATEWAY_TOKEN, "WORKER_TOKEN": "wrong"}
     answers = await _use_manager_server(address, session_id, tokens, tmp_path)
     assert answers["open"][0] and "401" in answers["open"][1]
     assert "could not resolve" in answers["after"][1]
@@ -410,7 +407,7 @@ async def test_dispatch_worker_opens_a_session_from_outside_the_checkout(
             "HOME": str(tmp_path),
             "AI_TEAM_ENV_FILE": str(tmp_path / "none"),
             "DASHBOARD_URL": address,
-            "DASHBOARD_TOKEN": GATEWAY_TOKEN,
+            "WORKER_TOKEN": MESH_TOKEN,
             "PYTHONPATH": sysconfig.get_paths()["purelib"],
         },
     )

@@ -6,7 +6,7 @@ Proves that a session pinned to a remote node (Horse) is actually executed
 on that node — not silently run locally — after the A11 fix
 (src/orchestrator.py: affinity_unrouted guard, commit f434a6a).
 
-Pulls WORKER_TOKEN/DASHBOARD_TOKEN from the app's own config loader (reads
+Pulls WORKER_TOKEN from the app's own config loader (reads
 .env internally, value never printed). Talks to the real control API on
 DASHBOARD_PORT (default 9003) bound at MESH_TAILSCALE_IP, submits one turn
 with a unique sentinel, polls to a terminal state, then cross-checks
@@ -40,9 +40,9 @@ def api_base() -> str:
 
 
 def token() -> str:
-    t = config.mesh.dashboard_token or config.mesh.worker_token
+    t = config.mesh.worker_token
     if not t:
-        print("FAIL: no DASHBOARD_TOKEN/WORKER_TOKEN configured", file=sys.stderr)
+        print("FAIL: no WORKER_TOKEN configured", file=sys.stderr)
         sys.exit(1)
     return t
 

@@ -12,6 +12,7 @@ The backing store is MeshDB (src/control/db.py). No SQL lives here.
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -54,6 +55,8 @@ from src.services.quota_operations import (
 _STAGING_ROOT = Path(__file__).resolve().parent.parent.parent / "state" / "uploads"
 
 from src.control.app_metrics import RequestTimingMiddleware
+from src.control.caller_audit import CallerAuditMiddleware
+from src.control.caller_identity import Caller
 from src.control.db import cache_heartbeat_interval_sec, get_db
 from src.control.delegated_assignment import Disposition, Identifier
 from src.control.job_completion import JobCompletionPage
@@ -61,6 +64,7 @@ from src.control.mesh_health import get_mesh_health
 from src.control.node_registry import NodeCapabilities, NodeInfo, get_registry
 from src.control.staged_uploads import prune, staged_file
 from src.control.telemetry_store import TelemetryStore
+from src.core.agent_credential import AGENT_HEADER
 from src.core.build_info import build_info, node_build_skew
 from src.core.native_session_status import NativeSessionReports
 from src.core.telemetry import TelemetryEvent
@@ -424,6 +428,8 @@ async def _lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI-Team Mesh Task Server", version="1.0", lifespan=_lifespan)
+# Only requests that name an agent are recorded; a carrier's own traffic is not.
+app.add_middleware(CallerAuditMiddleware, component="task_server", get_db=lambda: get_db())
 app.add_middleware(RequestTimingMiddleware, component="task_server")
 # [A82 Stage 3 rework 4, m2] Streamed byte cap on every managed carrier route
 # (chunked bodies included), enforced before the body is parsed.
@@ -521,14 +527,33 @@ def _worker_token() -> str:
         return os.getenv("WORKER_TOKEN", "")
 
 
+def _agent_behind(raw: str) -> Caller | None:
+    """The agent a carrier's request names, if its credential is live. The shared token
+    already authenticated the request, so an unknown one only loses the name."""
+    from .turn_queue import TurnQueueError
+
+    db = get_db()
+    if db is None:
+        return None
+    try:
+        return db.agent_caller(raw)
+    except TurnQueueError as exc:
+        logger.info("event=task_server_agent_unknown reason=%s", exc.code)
+        return None
+
+
 def _require_auth(
+    request: Request,
     creds: HTTPAuthorizationCredentials = Security(_bearer),
 ) -> None:
     token = _worker_token()
     if not token:
         raise HTTPException(status_code=500, detail="WORKER_TOKEN not configured on server")
-    if creds.credentials != token:
+    if not hmac.compare_digest(creds.credentials.encode(), token.encode()):
         raise HTTPException(status_code=401, detail="Invalid token")
+    named = request.headers.get(AGENT_HEADER, "")
+    if named:
+        request.state.caller = _agent_behind(named)
 
 
 # ---------------------------------------------------------------------------

@@ -139,7 +139,7 @@ Check that the worker is connected. The output should include
 `"node_id":"local"` and `"live":true`:
 
 ```bash
-curl -s -H "Authorization: Bearer $(sed -n 's/^DASHBOARD_TOKEN=//p' .env)" http://127.0.0.1:9003/api/nodes
+curl -s -H "Authorization: Bearer $(sed -n 's/^WORKER_TOKEN=//p' .env)" http://127.0.0.1:9003/api/nodes
 ```
 
 ## 7. Open the web UI and run a session

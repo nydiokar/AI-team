@@ -189,6 +189,7 @@ rollout order and operator recovery are in burndown J2. No worker restart is nee
 |------|----------|---------|---------|-----------|
 | `MESH_ENABLED` | ✅ YES | false | Activates worker-dispatch routing through the node registry. Set to **true** when running a multi-node mesh (gateway + worker). | `config/settings.py:563` |
 | `DELEGATED_ASSIGNMENTS_ENABLED` | ✅ YES | true | Live registry flag for new durable assignment admission. Existing assignments continue through the inbox when admission is off. | `src/control/db.py` |
+| `OWNER_TOKEN_RETIRED` | ✅ YES | false | When on, the raw `DASHBOARD_TOKEN` only signs devices in and is refused (401 `owner_token_retired`) everywhere else. The owner token watch turns it on once, after 7 days without a use. [Runbook](../RUNBOOKS/CALLER_IDENTITY.md) | `src/control/owner_token_watch.py` |
 | `MESH_SHADOW_WRITE` | ✅ YES | true | Mirror session/task writes into the mesh DB. | `config/settings.py:677` |
 | `CONTROL_API_ENABLED` | ✅ YES | true | The in-process `/api/*` control surface (Web UI + read APIs, incl. `/api/flows`). | `config/settings.py:611` |
 | `TELEMETRY_ENABLED` | ✅ YES | true | LLM-turn telemetry capture. OFF ⇒ `NullTelemetrySink`. | `config/settings.py:695` |

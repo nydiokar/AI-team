@@ -644,6 +644,38 @@ class NotificationService:
             _send_admin_telegram, config.telegram.bot_token, chat_id, verdict
         )
 
+    async def notify_owner(self, title: str, text: str, *, url: str = "/") -> bool:
+        """One message to the owner by Telegram, and by app push when it is set up.
+        True when at least one channel took it."""
+        from config import config
+        from src.control.db import get_db
+        from src.services.push_service import PushService, build_task_payload
+
+        async def telegram() -> bool:
+            if not self.quota_acceptance_channel_ready():
+                return False
+            await self.notify_quota_acceptance(f"{title}\n\n{text}")
+            return True
+
+        async def app_push() -> bool:
+            push = PushService(config, get_db())
+            if not push.available()[0] or not await asyncio.to_thread(push._enabled_sub_count):
+                return False
+            payload = build_task_payload(
+                title=title, body=text, task_id=None, session_id=None, url=url
+            )
+            return await push.fanout(payload) > 0
+
+        # One channel failing must not stop or hide the other.
+        results = await asyncio.gather(telegram(), app_push(), return_exceptions=True)
+        for channel, result in zip(("telegram", "push"), results, strict=True):
+            if isinstance(result, BaseException):
+                # Telegram's URL holds the bot token, so the error text is not logged.
+                logger.warning(
+                    "event=notify_owner_failed channel=%s err=%s", channel, type(result).__name__
+                )
+        return True in results
+
     async def notify_restart(
         self,
         *,

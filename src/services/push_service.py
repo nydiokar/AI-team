@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -115,10 +116,11 @@ class PushService:
         except Exception:
             return 0
 
-    async def fanout(self, payload: dict) -> None:
+    async def fanout(self, payload: dict) -> int:
         """Send ``payload`` to every enabled subscription, bounded by concurrency
         and per-send timeout. Never raises. Expired subscriptions are disabled;
-        transient errors are recorded but the subscription is kept."""
+        transient errors are recorded but the subscription is kept.
+        Returns how many were sent."""
         ok, reason = self.available()
         if not ok:
             # If subscribers exist but we're skipping for a config reason, the
@@ -141,31 +143,32 @@ class PushService:
                 )
             else:
                 logger.debug("event=push_fanout_skipped reason=%s subscribers=0", reason)
-            return
+            return 0
 
         try:
             subs = await asyncio.to_thread(self._db.list_push_subscriptions, enabled_only=True)
-        except Exception as e:
+        except sqlite3.Error as e:
             logger.warning("event=push_fanout_list_failed err=%s", e)
-            return
+            return 0
         if not subs:
             logger.debug("event=push_fanout_no_subscribers")
-            return
+            return 0
         logger.info("event=push_fanout_start subscribers=%d", len(subs))
         if not subs:
-            return
+            return 0
 
         push_cfg = self._cfg.push
         sem = asyncio.Semaphore(max(1, int(getattr(push_cfg, "fanout_concurrency", 8))))
         data = json.dumps(payload)
 
-        async def _one(sub: dict) -> None:
+        async def _one(sub: dict) -> bool:
             async with sem:
                 try:
                     await asyncio.wait_for(
                         asyncio.to_thread(self._send_blocking, sub, data),
                         timeout=float(getattr(push_cfg, "send_timeout_sec", 5.0)),
                     )
+                    return True
                 except TimeoutError:
                     await asyncio.to_thread(
                         self._safe, self._db.mark_push_error, sub.get("endpoint"), "timeout"
@@ -176,9 +179,11 @@ class PushService:
                 write = sub.pop(_ERROR_WRITE, None)
                 if write is not None:
                     await asyncio.to_thread(self._safe, *write)
+                return False
 
         # Isolate every send; a single failure must not sink the batch.
-        await asyncio.gather(*(_one(s) for s in subs), return_exceptions=True)
+        sent = await asyncio.gather(*(_one(s) for s in subs), return_exceptions=True)
+        return sum(result is True for result in sent)
 
     # ------------------------------------------------------------------
 

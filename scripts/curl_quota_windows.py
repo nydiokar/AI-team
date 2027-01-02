@@ -20,8 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_env_token(env_path: Path) -> str:
-    """Parse KEY=VALUE lines and return DASHBOARD_TOKEN or WORKER_TOKEN."""
-    order = ("DASHBOARD_TOKEN", "WORKER_TOKEN")
+    """Parse KEY=VALUE lines and return WORKER_TOKEN."""
+    order = ("WORKER_TOKEN",)
     found: dict[str, str] = {}
     for raw in env_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -35,7 +35,7 @@ def load_env_token(env_path: Path) -> str:
     for key in order:
         if found.get(key):
             return found[key]
-    raise SystemExit(f"no DASHBOARD_TOKEN/WORKER_TOKEN with a non-empty value in {env_path}")
+    raise SystemExit(f"no WORKER_TOKEN with a non-empty value in {env_path}")
 
 
 def main() -> int:

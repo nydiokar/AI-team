@@ -7673,6 +7673,221 @@
           "Cost & Metrics"
         ]
       }
+    },
+    "/api/owner/session": {
+      "post": {
+        "summary": "Owner Sign In",
+        "description": "Exchange the owner token, or a credential that is still valid, for this\ndevice's own credential. It is the one route a retired token still opens.",
+        "operationId": "api_owner_sign_in_api_owner_session_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerSessionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/identity/me": {
+      "get": {
+        "summary": "Identity Me",
+        "operationId": "api_identity_me_api_identity_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/owner/name": {
+      "put": {
+        "summary": "Set Owner Name",
+        "description": "Choose the name that records and the UI show for the owner.",
+        "operationId": "api_set_owner_name_api_owner_name_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerNameBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerNameOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/identity/audit": {
+      "get": {
+        "summary": "Identity Audit",
+        "description": "Write requests, newest first, by caller name or id and by path prefix.",
+        "operationId": "api_identity_audit_api_identity_audit_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "caller",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "default": "",
+              "title": "Caller"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Path"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "tags": [
+          "Monitoring"
+        ]
+      }
+    },
+    "/api/identity/owner-token": {
+      "get": {
+        "summary": "Owner Token Watch",
+        "description": "Where the raw owner token is still used, and when it will be retired.",
+        "operationId": "api_owner_token_watch_api_identity_owner_token_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerTokenWatchOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "tags": [
+          "Monitoring"
+        ]
+      }
     }
   },
   "components": {
@@ -8169,6 +8384,92 @@
         ],
         "title": "AssignmentResumeOut"
       },
+      "AuditEntry": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "caller_kind": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "agent",
+              "owner_token",
+              "node"
+            ],
+            "title": "Caller Kind"
+          },
+          "caller_id": {
+            "type": "string",
+            "title": "Caller Id"
+          },
+          "caller_name": {
+            "type": "string",
+            "title": "Caller Name"
+          },
+          "device": {
+            "type": "string",
+            "title": "Device"
+          },
+          "component": {
+            "type": "string",
+            "title": "Component"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "peer": {
+            "type": "string",
+            "title": "Peer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "caller_kind",
+          "caller_id",
+          "caller_name",
+          "device",
+          "component",
+          "method",
+          "route",
+          "target",
+          "status",
+          "peer"
+        ],
+        "title": "AuditEntry",
+        "description": "One write request and who made it."
+      },
+      "AuditOut": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "title": "AuditOut"
+      },
       "BackendsUsageOut": {
         "properties": {
           "telemetry_available": {
@@ -8334,6 +8635,35 @@
           "heartbeats"
         ],
         "title": "CacheHeartbeatsOut"
+      },
+      "CallerOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "device": {
+            "type": "string",
+            "title": "Device"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "device"
+        ],
+        "title": "CallerOut",
+        "description": "Who the gateway takes this request to come from."
       },
       "CapacityRequestOut": {
         "properties": {
@@ -12006,6 +12336,17 @@
             "type": "boolean",
             "title": "Held"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
           "open_turns": {
             "type": "integer",
             "title": "Open Turns"
@@ -12691,6 +13032,189 @@
           "expired_approvals"
         ],
         "title": "OrphanSweepOut"
+      },
+      "OwnerNameBody": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "OwnerNameBody"
+      },
+      "OwnerNameOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "name"
+        ],
+        "title": "OwnerNameOut"
+      },
+      "OwnerSessionOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "credential": {
+            "type": "string",
+            "title": "Credential"
+          },
+          "device": {
+            "type": "string",
+            "title": "Device"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "credential",
+          "device",
+          "name",
+          "expires_at"
+        ],
+        "title": "OwnerSessionOut",
+        "description": "A signed-in device's own credential. It is shown once and not stored."
+      },
+      "OwnerTokenUseOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "peer": {
+            "type": "string",
+            "title": "Peer"
+          },
+          "client": {
+            "type": "string",
+            "title": "Client"
+          },
+          "session_claim": {
+            "type": "string",
+            "title": "Session Claim"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "refused": {
+            "type": "boolean",
+            "title": "Refused"
+          },
+          "first_seen": {
+            "type": "string",
+            "title": "First Seen"
+          },
+          "last_seen": {
+            "type": "string",
+            "title": "Last Seen"
+          },
+          "uses": {
+            "type": "integer",
+            "title": "Uses"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "peer",
+          "client",
+          "session_claim",
+          "route",
+          "refused",
+          "first_seen",
+          "last_seen",
+          "uses",
+          "description"
+        ],
+        "title": "OwnerTokenUseOut"
+      },
+      "OwnerTokenWatchOut": {
+        "properties": {
+          "retired": {
+            "type": "boolean",
+            "title": "Retired"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "quiet_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Since"
+          },
+          "retires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retires At"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerTokenUseOut"
+            },
+            "type": "array",
+            "title": "Uses"
+          }
+        },
+        "type": "object",
+        "required": [
+          "retired",
+          "started_at",
+          "quiet_since",
+          "retires_at",
+          "uses"
+        ],
+        "title": "OwnerTokenWatchOut",
+        "description": "Progress towards zero uses of the raw owner token."
       },
       "PendingTask": {
         "properties": {
@@ -14689,6 +15213,17 @@
             "type": "string",
             "title": "Keep Note"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
           "reason": {
             "anyOf": [
               {
@@ -14908,6 +15443,17 @@
           "keep_note": {
             "type": "string",
             "title": "Keep Note"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
           },
           "reason": {
             "anyOf": [

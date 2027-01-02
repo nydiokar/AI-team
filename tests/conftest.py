@@ -55,7 +55,12 @@ def _app_env_keys() -> set[str]:
         raise RuntimeError("no setting names found in config/settings.py")
     example = (_ROOT / ".env.example").read_text(encoding="utf-8")
     keys.update(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", example, re.MULTILINE))
-    return keys | {"WORKER_STATE_DIR"}  # read by the worker only, documented nowhere
+    # Read by the worker only, or set by it: an agent that runs the tests has a live credential.
+    return keys | {
+        "WORKER_STATE_DIR",
+        "AI_TEAM_AGENT_CREDENTIAL_FILE",
+        "AI_TEAM_AGENT_CREDENTIAL_DIR",
+    }
 
 
 # --- 1–2, 5. Force safe env as early as possible (import time) --------------

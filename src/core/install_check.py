@@ -354,10 +354,25 @@ def _check_docker() -> list[Check]:
     return [_fail("docker.access", "Docker is not running or not reachable.", fix)]
 
 
+def _owner_credential(client: httpx.Client, gateway: str, env: Env) -> str:
+    """Sign in with the owner token, which may be accepted nowhere else. A gateway that
+    cannot sign this check in still takes the token itself, and its answer is the check."""
+    token = _get(env, "DASHBOARD_TOKEN") or _get(env, "WORKER_TOKEN")
+    try:
+        response = client.post(
+            f"{gateway}/api/owner/session", headers={"Authorization": f"Bearer {token}"}
+        )
+        if response.status_code == 200:
+            return str(response.json()["credential"])
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+        pass
+    return token
+
+
 def _probe_nodes(
     client: httpx.Client, gateway: str, env: Env
 ) -> tuple[Check, list[dict[str, object]]]:
-    token = _get(env, "DASHBOARD_TOKEN") or _get(env, "WORKER_TOKEN")
+    token = _owner_credential(client, gateway, env)
     fix = _RELOAD
     try:
         response = client.get(f"{gateway}/api/nodes", headers={"Authorization": f"Bearer {token}"})
@@ -508,7 +523,7 @@ def _check_return_path(
     client: httpx.Client, gateway: str, nodes: list[dict[str, object]], env: Env
 ) -> list[Check]:
     """Ask the gateway to call each worker, which is the path a firewall can block."""
-    token = _get(env, "DASHBOARD_TOKEN") or _get(env, "WORKER_TOKEN")
+    token = _owner_credential(client, gateway, env)
     checks: list[Check] = []
     for node in nodes:
         backends = [b for b in _list(node.get("managed_backends")) if b in _LOGIN_COMMANDS]

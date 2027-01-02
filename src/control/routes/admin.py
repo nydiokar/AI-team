@@ -198,7 +198,7 @@ def build_router(
         "/api/flags/{flag_name}",
         responses={200: {"model": FlagSetOut, "description": "Updated runtime flag."}},
     )
-    def api_set_flag(flag_name: str, body: RuntimeFlagBody) -> JSONResponse:
+    def api_set_flag(flag_name: str, body: RuntimeFlagBody, request: Request) -> JSONResponse:
         from src.control.db import (
             RUNTIME_FLAG_DEFINITIONS,
             coerce_runtime_flag_value,
@@ -252,7 +252,9 @@ def build_router(
                 status_code=503,
                 detail={"ok": False, "reason": "runtime_flag_store_unavailable"},
             )
-        db.set_runtime_flag(name, body.value, source="api", set_by=body.set_by or "")
+        db.set_runtime_flag(
+            name, body.value, source="api", set_by=core._attributed(request, body.set_by)
+        )
         return JSONResponse({"ok": True, "flag": render_runtime_flag(name, db=db)})
 
     @router.delete(
@@ -357,7 +359,7 @@ def build_router(
                 task_id=body.task_id,
                 risk=body.risk,
                 reversible=body.reversible,
-                requested_by=body.requested_by,
+                requested_by=core._attributed(request, body.requested_by),
                 request_key=key,
             )
         except RequestKeyReused:
@@ -385,16 +387,22 @@ def build_router(
         stored = await asyncio.to_thread(svc.get, approval_id)
         capacity = (stored or {}).get("action") == agent_capacity.ACTION
         if capacity:
-            # Agents run beside the shared worker token, so it cannot approve
-            # their own request: only the operator's dashboard credential can.
-            if not core._is_explicit_dashboard_credential(request.headers.get("authorization")):
+            # The shared worker token says nothing about who decides, so it cannot. The
+            # owner can, and so can an agent as itself, but not for its own request.
+            caller = core._caller(request)
+            own = caller is not None and (stored or {}).get("session_id") == caller.id
+            if not core._is_explicit_dashboard_credential(
+                request.headers.get("authorization")
+            ) and (caller is None or caller.kind != "agent" or own):
                 raise HTTPException(
                     status_code=403, detail={"ok": False, "reason": "operator_credential_required"}
                 )
         # Shielded: the decision is stored before the action runs, so a dropped
         # request must not end between the two.
         result = await asyncio.shield(
-            svc.resolve(approval_id, body.decision, resolved_by=body.resolved_by)
+            svc.resolve(
+                approval_id, body.decision, resolved_by=core._attributed(request, body.resolved_by)
+            )
         )
         if not result.ok:
             raise HTTPException(

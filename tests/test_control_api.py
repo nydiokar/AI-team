@@ -194,7 +194,7 @@ def test_flags_put_overrides_env_and_delete_restores_fallback(client, monkeypatc
     assert put.status_code == 200
     assert put.json()["flag"]["value"] is False
     assert put.json()["flag"]["source"] == "registry"
-    assert put.json()["flag"]["registry"]["set_by"] == "test"
+    assert put.json()["flag"]["registry"]["set_by"] == "test (unverified)"
 
     listed = client.get("/api/flags", headers=_auth()).json()["flags"]
     case_flag = next(f for f in listed if f["flag_name"] == "CACHE_HEARTBEAT_ACTIVE")

@@ -31,6 +31,8 @@ from typing import Any
 def _bootstrap() -> None:
     """Load project .env into os.environ before anything else runs."""
     project_root = Path(__file__).resolve().parent.parent
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
     ai_team_env = os.environ.get("AI_TEAM_ENV_FILE", "")
     env_path = Path(ai_team_env) if ai_team_env else (project_root / ".env")
 
@@ -244,6 +246,14 @@ _TOOLS = [
 # ---------------------------------------------------------------------------
 
 
+def _agent_header() -> dict[str, str]:
+    """Names the calling agent next to the carrier's shared token."""
+    from src.core import agent_credential
+
+    own = agent_credential.read()
+    return {agent_credential.AGENT_HEADER: own} if own else {}
+
+
 def _post_job(payload: dict[str, Any], path: str = "/jobs") -> dict[str, Any]:
     url = os.environ.get("CONTROLLER_URL", "http://127.0.0.1:9002").rstrip("/")
     token = os.environ.get("WORKER_TOKEN", "")
@@ -253,7 +263,11 @@ def _post_job(payload: dict[str, Any], path: str = "/jobs") -> dict[str, Any]:
     req = urllib.request.Request(
         f"{url}{path}",
         data=data,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            **_agent_header(),
+        },
         method="POST",
     )
     try:

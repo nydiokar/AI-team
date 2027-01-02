@@ -3,6 +3,7 @@ import { Download, Activity } from "lucide-react";
 import { CompactTopBar } from "../components/shell/CompactTopBar";
 import { SectionHeader } from "../components/ui/SectionHeader";
 import { Button } from "../components/ui/Button";
+import { IdentityPanel } from "../components/system/IdentityPanel";
 import { PushSetting } from "../components/system/PushSetting";
 import { BackendUsagePanel } from "../components/system/BackendUsagePanel";
 import { useMeshHealth } from "../hooks/useLiveData";
@@ -219,6 +220,7 @@ export function SystemScreen() {
             </p>
           </div>
         )}
+        <IdentityPanel />
         <PushSetting />
       </div>
     </div>

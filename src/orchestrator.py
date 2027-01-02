@@ -1008,6 +1008,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._managed_effects_task: asyncio.Task | None = None
         # [A82 Stage 8a] carrier-coverage monitor (see check_managed_carrier_coverage)
         self._carrier_coverage_task: asyncio.Task | None = None
+        self._owner_token_watch_task: asyncio.Task | None = None
         self._session_metadata_task: asyncio.Task[None] | None = None
         self._managed_carrier_missing: list[dict[str, Any]] | None = None
         self._retired_backend_sessions: int | None = None
@@ -4459,7 +4460,9 @@ class TaskOrchestrator(ITaskOrchestrator):
         def respawn_generation() -> int | None:
             """None = the operator's Manager is alive and this round is spent."""
             generation, spent = _respawn_round(db, case_id, session_id)
-            if actor != "operator" or not spent:
+            # An explicit request, from the owner or from an agent, may try again.
+            explicit = actor == "operator" or actor.startswith(("agent:", "unidentified:"))
+            if not explicit or not spent:
                 return generation
             if _seat_alive(session):
                 return None
@@ -6872,6 +6875,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         self._start_turn_scheduler()
         self._start_managed_effects_consumer()
         self._start_carrier_coverage_monitor()
+        self._start_owner_token_watch()
         if os.getenv("SESSION_METADATA_ENABLED") == "1":
             from src.control.db import get_db
             from src.services.session_metadata import MetadataRuntime, run_metadata_worker
@@ -6989,6 +6993,12 @@ class TaskOrchestrator(ITaskOrchestrator):
             with contextlib.suppress(asyncio.CancelledError):
                 await coverage_task
         self._carrier_coverage_task = None
+        watch_task = getattr(self, "_owner_token_watch_task", None)
+        if watch_task and not watch_task.done():
+            watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch_task
+        self._owner_token_watch_task = None
 
         # Cancel worker tasks
         for worker in self.worker_tasks:
@@ -9097,7 +9107,9 @@ class TaskOrchestrator(ITaskOrchestrator):
             self._stash_task_meta(task, self._TURN_ENROLLED_META_KEY, bool(turn_queue_enrolled))
         return await self._enqueue_task(task)
 
-    async def compact_session(self, session_id: str, operation_id: str | None = None):
+    async def compact_session(
+        self, session_id: str, operation_id: str | None = None, *, for_owner: bool = True
+    ):
         """Send /compact to the backend for the given session, collapsing context."""
         from src.core.interfaces import ExecutionResult
 
@@ -9118,7 +9130,7 @@ class TaskOrchestrator(ITaskOrchestrator):
         # (never a direct backend call that could overlap a managed turn). No
         # marker read while no session is enrolled (legacy byte-identical).
         if await self._session_turn_queue_enrolled(session_id):
-            return await self._admit_managed_compaction(session, operation_id)
+            return await self._admit_managed_compaction(session, operation_id, for_owner)
 
         from src.control.turn_queue import LegacyExecutionRetiredError
 
@@ -12347,7 +12359,9 @@ Generated from user description: {description}
     # ------------------------------------------------------------------ #
     _COMPACTION_PROMPT = "/compact"
 
-    async def _admit_managed_compaction(self, session: Any, operation_id: str | None) -> Any:
+    async def _admit_managed_compaction(
+        self, session: Any, operation_id: str | None, for_owner: bool = True
+    ) -> Any:
         """Admit ONE managed compaction turn (``turn_kind='compaction'``,
         action ``compact_session``) for an enrolled session. It is serialized
         by the session's active slot like any managed turn — it never runs
@@ -12395,7 +12409,8 @@ Generated from user description: {description}
             backend=backend,
             machine_id=carrier,
             action="compact_session",
-            turn_source="operator",
+            # Only the owner's own turn releases the owner's stop.
+            turn_source="operator" if for_owner else "system",
             turn_kind="compaction",
             operation_id=op,
             idempotency_scope=f"operator:{sid}:compaction",
@@ -13184,6 +13199,64 @@ Generated from user description: {description}
     # 60 s re-check (one sessions GROUP BY + a few node reads) bounds how long
     # a carrier that was briefly stale at gateway start stays "missing".
     _CARRIER_COVERAGE_INTERVAL_SEC = 60.0
+
+    def _start_owner_token_watch(self) -> None:
+        """Count uses of the raw owner token until there are none (``owner_token_watch``)."""
+        from src.control.db import get_db
+
+        task = getattr(self, "_owner_token_watch_task", None)
+        if (task and not task.done()) or get_db() is None:
+            return
+        self._owner_token_watch_task = asyncio.create_task(
+            self._owner_token_watch_loop(), name="owner-token-watch"
+        )
+
+    async def _owner_token_watch_loop(self) -> None:
+        """One pass per minute; an error is logged and the next pass tries again."""
+        from src.control.owner_token_watch import INTERVAL_SEC
+
+        while getattr(self, "running", False):
+            (result,) = await asyncio.gather(
+                self.owner_token_watch_pass(datetime.now(UTC)), return_exceptions=True
+            )
+            if isinstance(result, BaseException):
+                logger.warning("event=owner_token_watch_failed err=%r", result)
+            await asyncio.sleep(INTERVAL_SEC)
+
+    async def owner_token_watch_pass(self, now: datetime) -> bool:
+        """Store the counted uses, then tell the owner if there is something new. True
+        when a message was delivered."""
+        from src.control import caller_identity
+        from src.control import owner_token_watch as watch
+        from src.control.control_api import _has_owner_token
+        from src.control.db import get_db
+
+        db = get_db()
+        if db is None:
+            return False
+
+        def due() -> watch.Notice | None:
+            caller_identity.flush_owner_token_uses(db.store_owner_token_uses)
+            db.prune_caller_records(now)
+            # Sent by an earlier pass that could not record it: record it, never resend.
+            if sent := getattr(self, "_owner_token_sent", None):
+                db.owner_notice_delivered(*sent)
+            # Without a token of the owner's own there is nothing to count or retire.
+            return db.owner_token_notice(now) if _has_owner_token() else None
+
+        notice = await asyncio.to_thread(due)
+        self._owner_token_sent = None
+        tried: datetime | None = getattr(self, "_owner_token_tried", None)
+        if notice is None or (tried is not None and now - tried < watch.RETRY_AFTER):
+            return False
+        self._owner_token_tried = now
+        if not await self.notifier.notify_owner(notice.title, notice.text, url="/system"):
+            return False
+        self._owner_token_sent = (notice, now)
+
+        await asyncio.to_thread(db.owner_notice_delivered, notice, now)
+        self._owner_token_sent = None
+        return True
 
     def _start_carrier_coverage_monitor(self) -> None:
         """[A82 Stage 8a] Startup + periodic check that every (carrier,

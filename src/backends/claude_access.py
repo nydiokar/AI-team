@@ -16,6 +16,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from src.core.access import AccessError, AccessLevel, AccessPolicy
+from src.core.agent_credential import CREDENTIAL_DIR_ENV, CREDENTIAL_FILE_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,9 @@ _BLANKED_ENV: tuple[str, ...] = (
     "WORKER_TOKEN",
     "DASHBOARD_TOKEN",
     "TELEGRAM_BOT_TOKEN",
+    # The worker names its credential folder in its own environment (#479).
+    CREDENTIAL_DIR_ENV,
+    CREDENTIAL_FILE_ENV,
 )
 
 

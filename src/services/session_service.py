@@ -465,6 +465,7 @@ class SessionService:
         )
         if db is None:
             return [SessionView.from_session(s) for s in sessions]
+        from src.control.caller_identity import agent_names
         from src.core.session_reason import derive_session_reasons
 
         reasons = derive_session_reasons(db, sessions)
@@ -472,11 +473,13 @@ class SessionService:
             db, [s.session_id for s in sessions], strict=read_result is not None
         )
         native = native_session_views(db, sessions)
+        names = agent_names(db._conn(), [s.session_id for s in sessions])
         return [
             SessionView.from_session(s)
             .with_native_status(native.get(s.session_id))
             .with_reason(reasons.get(s.session_id))
             .with_turn_queue(queues.get(s.session_id))
+            .with_agent_name(names.get(s.session_id))
             for s in sessions
         ]
 

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,10 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field
 
 ROOT: Path = Path(__file__).resolve().parents[1]
+if sys.path[0] != str(ROOT):
+    sys.path.insert(0, str(ROOT))
+
+from src.core.agent_credential import authorizations  # noqa: E402
 
 
 class ActiveTask(BaseModel):
@@ -176,6 +181,24 @@ def summarize(node: WorkerNode, workers: list[LocalWorker]) -> WorkerContext:
     )
 
 
+def read_nodes(env: dict[str, str]) -> bytes:
+    """``/api/nodes`` as this agent, else with the shared worker token."""
+    candidates = authorizations(env)
+    if not candidates:
+        raise RuntimeError("no_credential")
+    for authorization in candidates:
+        request = urllib.request.Request(
+            f"{gateway_url(env)}/api/nodes", headers={"Authorization": authorization}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                return bytes(response.read(1_048_577))
+        except urllib.error.HTTPError as error:
+            if error.code != 401 or authorization is candidates[-1]:
+                raise
+    raise AssertionError("unreachable")
+
+
 def snapshot(node_id: str) -> WorkerContext:
     env: dict[str, str] = {
         k: v
@@ -183,14 +206,7 @@ def snapshot(node_id: str) -> WorkerContext:
         if v is not None
     }
     env.update(os.environ)
-    token: str = env.get("DASHBOARD_TOKEN", "")
-    if not token:
-        raise RuntimeError("dashboard_token_unavailable")
-    request = urllib.request.Request(
-        f"{gateway_url(env)}/api/nodes", headers={"Authorization": f"Bearer {token}"}
-    )
-    with urllib.request.urlopen(request, timeout=8) as response:
-        raw: bytes = response.read(1_048_577)
+    raw: bytes = read_nodes(env)
     if len(raw) > 1_048_576:
         raise RuntimeError("node_response_too_large")
     nodes = NodeList.model_validate_json(raw).nodes

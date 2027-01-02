@@ -25,7 +25,9 @@ group it belongs to, and the uniform error responses it can return. Reading
 
 ## Your first request (60 seconds)
 
-Control endpoints use the gateway's `DASHBOARD_TOKEN`. Mesh discovery
+The gateway's `DASHBOARD_TOKEN` signs a device in; every other call uses the credential that
+`POST /api/owner/session` returns. Agents call as themselves with `scripts/agent_api.py`. See
+[Caller identity](../RUNBOOKS/CALLER_IDENTITY.md). Mesh discovery
 (`GET /api/agent/peers`) uses the carrier-issued `AITeamSender` session credential.
 The same credential authorizes peer instructions on the managed turn endpoint and
 requests for a new agent (`/api/agent/capacity-requests`).
@@ -36,8 +38,9 @@ requests for a new agent (`/api/agent/capacity-requests`).
 curl -s http://127.0.0.1:9003/health
 
 # 2. An authenticated read
-curl -s http://127.0.0.1:9003/api/sessions \
-  -H "Authorization: Bearer $DASHBOARD_TOKEN"
+CREDENTIAL=$(curl -s -X POST http://127.0.0.1:9003/api/owner/session \
+  -H "Authorization: Bearer $DASHBOARD_TOKEN" | jq -r .credential)
+curl -s http://127.0.0.1:9003/api/sessions -H "Authorization: Bearer $CREDENTIAL"
 ```
 
 Failed calls come back as a stable envelope — map the `reason`, not the prose:

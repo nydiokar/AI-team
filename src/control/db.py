@@ -59,7 +59,9 @@ from src.core.access import AccessError, parse_access
 # agent_inbox imports only pydantic/stdlib).
 from . import agent_capacity as _agent_capacity
 from . import agent_inbox as _agent_inbox
+from . import caller_identity as _caller_identity
 from . import delegated_assignment as _assignment
+from . import owner_token_watch as _owner_token_watch
 
 # A82 Stage 2 — managed turn-queue typed outcomes. Import at module load (no
 # cycle: turn_queue.py imports only pydantic/stdlib). The Pydantic result MODELS
@@ -434,6 +436,12 @@ RUNTIME_FLAG_DEFINITIONS: dict[str, dict[str, str]] = {
         "effect_scope": "live",
         "registry_writable": "1",
         "description": "Approve an agent's request for a new session without asking the operator, only for models in AGENT_CAPACITY_AUTO_MODELS and only while the last 24 hours of agent-requested spend is known and below AGENT_CAPACITY_AUTO_MAX_USD. Default OFF: every request waits for the operator.",
+    },
+    "OWNER_TOKEN_RETIRED": {
+        "default": "0",
+        "effect_scope": "live",
+        "registry_writable": "1",
+        "description": "Accept the raw DASHBOARD_TOKEN only for signing a device in, and refuse it everywhere else. The gateway turns this on by itself after the token has not been used for 7 days. Clear it to accept the token again.",
     },
     "DELEGATED_ASSIGNMENTS_ENABLED": {
         "default": "1",
@@ -5519,6 +5527,7 @@ class MeshDB:
                 if not eligible:
                     _revoke_sender_caps(conn, now, sid)
                     return None
+                _ensure_agent_name(conn, sid)
                 live = conn.execute(
                     "SELECT generation FROM mesh_sender_capabilities "
                     "WHERE sender_session_id = ? AND revoked_at IS NULL AND scope = 'mesh' "
@@ -5612,7 +5621,10 @@ class MeshDB:
                     WITH peers AS (
                         SELECT session_id, backend, model, COALESCE(role_boot, case_role) AS role,
                                status AS session_status, updated_at, turn_queue_hold IS NOT NULL AS held,
-                               created_at, repo_path, machine_id
+                               created_at, repo_path, machine_id, (
+                                   SELECT name FROM caller_names
+                                   WHERE kind = 'agent' AND subject_id = sessions.session_id
+                               ) AS name
                         FROM sessions WHERE owner_user_id IS ? AND session_id > ? AND session_id != ?
                           AND turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled')
                         ORDER BY session_id LIMIT ?
@@ -5640,6 +5652,133 @@ class MeshDB:
             raise
         except sqlite3.Error as exc:
             raise _turn_backing_error("mesh_peers", err=exc)
+
+    def agent_caller(self, raw: str) -> "_caller_identity.Caller":
+        """The agent behind a live session credential."""
+        if not raw or len(raw) > 256:
+            raise InvalidCredentialError("unknown session credential")
+        try:
+            conn = self._conn()
+            session_id = str(
+                _mesh_sender_principal(conn, _sender_cap_hash(raw))["sender_session_id"]
+            )
+            return _caller_identity.Caller(
+                kind="agent",
+                id=session_id,
+                name=_caller_identity.agent_name(conn, session_id) or session_id,
+            )
+        except TurnQueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise _turn_backing_error("agent_caller", err=exc)
+
+    def agent_display_name(self, session_id: str) -> str | None:
+        return _caller_identity.agent_name(self._conn(), session_id)
+
+    def owner_display_name(self) -> str:
+        return _caller_identity.owner_name(self._conn())
+
+    def rename_owner(self, raw: str) -> str:
+        """Store the owner's name. An agent can never already have it, or take it later."""
+        name = _caller_identity.clean_name(raw)
+        with self._write() as conn:
+            taken = conn.execute(
+                "SELECT 1 FROM caller_names WHERE name = ? COLLATE NOCASE AND kind != 'owner'",
+                (name,),
+            ).fetchone()
+            if taken is not None:
+                raise ValueError("an agent already has this name")
+            conn.execute(
+                "INSERT INTO caller_names (kind, subject_id, name, created_at) "
+                "VALUES ('owner', 'owner', ?, ?) "
+                "ON CONFLICT(kind, subject_id) DO UPDATE SET name = excluded.name",
+                (name, _now()),
+            )
+        return name
+
+    def record_caller_audit(self, entry: _caller_identity.AuditEntry) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO caller_audit (at, caller_kind, caller_id, caller_name, device, "
+                "component, method, route, target, status, peer) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tuple(entry.model_dump().values()),
+            )
+
+    def list_caller_audit(
+        self, *, caller: str = "", route: str = "", limit: int = 100
+    ) -> list[_caller_identity.AuditEntry]:
+        return _caller_identity.list_audit(self._conn(), caller=caller, route=route, limit=limit)
+
+    def store_owner_token_uses(self, uses: list[_caller_identity.OwnerTokenUse]) -> None:
+        with self._write() as conn:
+            conn.executemany(
+                "INSERT INTO owner_token_uses (source, peer, client, session_claim, route, "
+                "refused, first_seen, last_seen, uses) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(source) DO UPDATE SET last_seen = excluded.last_seen, "
+                "uses = uses + excluded.uses",
+                [tuple(use.model_dump().values()) for use in uses],
+            )
+
+    def prune_caller_records(self, now: datetime) -> None:
+        cutoff = (now - _caller_identity.AUDIT_RETENTION).isoformat()
+        with self._write() as conn:
+            conn.execute("DELETE FROM caller_audit WHERE at < ?", (cutoff,))
+            conn.execute(
+                "DELETE FROM owner_token_uses WHERE last_seen < ? AND reported_at IS NOT NULL",
+                (cutoff,),
+            )
+
+    def owner_token_notice(self, now: datetime) -> _owner_token_watch.Notice | None:
+        """One step of the watch: retire the token after its quiet period, and return what
+        the owner should hear now. The check and the retirement share a transaction."""
+        with self._write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO owner_token_watch (id, started_at) VALUES (1, ?)",
+                (now.isoformat(),),
+            )
+            state = _owner_token_watch.read_state(conn)
+            assert state is not None  # inserted above, in this transaction
+            state = _owner_token_watch.observe(conn, state, now)
+            conn.execute(
+                "UPDATE owner_token_watch SET quiet_seconds = ?, last_pass_at = ?, uses_seen = ? "
+                "WHERE id = 1",
+                (
+                    state.quiet_seconds,
+                    now.isoformat(),
+                    state.uses_seen,
+                ),
+            )
+            if _owner_token_watch.should_retire(state):
+                conn.execute(
+                    "INSERT INTO runtime_flags (flag_name, value, source, set_at, set_by) "
+                    "VALUES (?, '1', 'api', ?, 'system:owner-token-watch') "
+                    "ON CONFLICT(flag_name) DO UPDATE SET value = excluded.value, "
+                    "source = excluded.source, set_at = excluded.set_at, set_by = excluded.set_by",
+                    (_caller_identity.OWNER_TOKEN_RETIRED_FLAG, now.isoformat()),
+                )
+                conn.execute(
+                    "UPDATE owner_token_watch SET retired_at = ? WHERE id = 1", (now.isoformat(),)
+                )
+                logger.info("event=owner_token_retired")
+                state = state.model_copy(update={"retired_at": now})
+            return _owner_token_watch.pending_notice(conn, state, now)
+
+    def owner_notice_delivered(self, notice: _owner_token_watch.Notice, at: datetime) -> None:
+        with self._write() as conn:
+            conn.executemany(
+                "UPDATE owner_token_uses SET reported_at = ? WHERE source = ?",
+                [(at.isoformat(), source) for source in notice.sources],
+            )
+            conn.execute(
+                "UPDATE owner_token_watch SET notified_at = ? WHERE id = 1", (at.isoformat(),)
+            )
+
+    def owner_token_report(self) -> _owner_token_watch.WatchReport:
+        return _owner_token_watch.report(self._conn())
+
+    def nodes_at(self, peer: str) -> list[str]:
+        return _owner_token_watch.nodes_at(self._conn(), peer)
 
     def capacity_requester(self, raw: str) -> str:
         """Session id behind a live mesh credential."""
@@ -17681,8 +17820,54 @@ def _get_migrations() -> list[tuple]:
                 ON request_keys(updated_at) WHERE state = 'completed'
         """,
         ),  # #452: Idempotency-Key answers that survive a gateway restart. Additive.
-        # 62 belongs to feat/caller-identity. A database that records 63 first
-        # would skip 62 for good: do not merge or deploy this before it (#475, D11).
+        (
+            62,
+            """
+            CREATE TABLE IF NOT EXISTS caller_names (
+                kind       TEXT NOT NULL CHECK (kind IN ('owner', 'agent')),
+                subject_id TEXT NOT NULL,
+                name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (kind, subject_id)
+            );
+            CREATE TABLE IF NOT EXISTS caller_audit (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                at          TEXT NOT NULL,
+                caller_kind TEXT NOT NULL,
+                caller_id   TEXT NOT NULL,
+                caller_name TEXT NOT NULL,
+                device      TEXT NOT NULL,
+                component   TEXT NOT NULL,
+                method      TEXT NOT NULL,
+                route       TEXT NOT NULL,
+                target      TEXT NOT NULL,
+                status      INTEGER NOT NULL,
+                peer        TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_caller_audit_at ON caller_audit(at);
+            CREATE TABLE IF NOT EXISTS owner_token_uses (
+                source        TEXT PRIMARY KEY,
+                peer          TEXT NOT NULL,
+                client        TEXT NOT NULL,
+                session_claim TEXT NOT NULL,
+                route         TEXT NOT NULL,
+                refused       INTEGER NOT NULL,
+                first_seen    TEXT NOT NULL,
+                last_seen     TEXT NOT NULL,
+                uses          INTEGER NOT NULL,
+                reported_at   TEXT
+            );
+            CREATE TABLE IF NOT EXISTS owner_token_watch (
+                id          INTEGER PRIMARY KEY CHECK (id = 1),
+                started_at  TEXT NOT NULL,
+                notified_at TEXT,
+                retired_at  TEXT,
+                quiet_seconds REAL NOT NULL DEFAULT 0,
+                last_pass_at  TEXT,
+                uses_seen     INTEGER NOT NULL DEFAULT 0
+            )
+        """,
+        ),  # Who calls the APIs, and where the raw owner token is still used. Additive.
         (
             63,
             """
@@ -18580,6 +18765,26 @@ def _prune_case_capabilities(conn: sqlite3.Connection, now: str) -> None:
         "ORDER BY COALESCE(revoked_at, expires_at) LIMIT ?)",
         (now, _CASE_CAPABILITY_PRUNE_BATCH),
     )
+
+
+def _ensure_agent_name(conn: sqlite3.Connection, session_id: str) -> str:
+    """The session's name, drawn once and kept after the session closes, so an old
+    record never points at a newer agent. Runs inside the caller's transaction."""
+    known = _caller_identity.agent_name(conn, session_id)
+    if known is not None:
+        return known
+    for attempt in range(40):
+        name = _caller_identity.draw_agent_name(attempt)
+        try:
+            conn.execute(
+                "INSERT INTO caller_names (kind, subject_id, name, created_at) "
+                "VALUES ('agent', ?, ?, ?)",
+                (session_id, name, _now()),
+            )
+        except sqlite3.IntegrityError:
+            continue
+        return name
+    raise RuntimeError("no free agent name")
 
 
 def _claim_request_key(

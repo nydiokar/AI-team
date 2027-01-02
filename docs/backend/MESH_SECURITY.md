@@ -36,7 +36,7 @@ Two bearer credentials, one effective authority:
 | Token | Authenticates | Fallback | What a leak grants |
 |---|---|---|---|
 | `WORKER_TOKEN` | Every mesh task-server surface (`:9002`): nodes/register, heartbeat, claim, result, `/files` staging, jobs, telemetry. **Also accepted as a control-API credential** (`:9003`). | n/a | Full read + write on the mesh task server **and** the control API — including `/api/instructions`, `/api/manager`, `/api/cases`. That is arbitrary instruction dispatch = shell-equivalent on every enrolled node. |
-| `DASHBOARD_TOKEN` | The web UI / control API (`:9003`). | Falls back to `WORKER_TOKEN` when unset. | Full control-API read + write (sessions, instructions, cases, cost, nodes). Does **not** by itself authenticate the `:9002` task server. |
+| `DASHBOARD_TOKEN` | The owner, when signing a device in to the control API (`:9003`). Every other use is counted, and refused once `OWNER_TOKEN_RETIRED` is on ([Caller identity](../RUNBOOKS/CALLER_IDENTITY.md)). | Falls back to `WORKER_TOKEN` when unset. | Full control-API read + write (sessions, instructions, cases, cost, nodes). Does **not** by itself authenticate the `:9002` task server. |
 
 Both are static, single-value secrets stored in `.env` (mode `0600` on the gateway, as of
 2026-08-05). There is **no per-node key**: every node carries the same `WORKER_TOKEN`, and
@@ -71,10 +71,12 @@ The honest list, adapted from hcom's relay section:
   are chmod `0600` and why `.env` must never be world-readable on any node.
 - **Token comparisons are not constant-time.** Bearer checks are plain string equality;
   a LAN-side timing attacker is not part of the threat model.
-- **The dashboard token is served in-page.** The web UI injects the bearer token into the
-  served `index.html` so the browser can authenticate; anyone who can fetch `/` on a bound
-  interface (loopback/tailnet) can read it. This is the reason the control API refuses to
-  bind the LAN interface by default.
+- **A device credential is served in-page.** The served `index.html` carries a 90-day owner
+  credential, never the token itself. Any tailnet device that can fetch `/` gets one, except
+  a device that hosts agents. This is the reason the control API refuses to bind the LAN
+  interface by default.
+- **Agents are told apart, not contained.** All agents on a host run as one OS user, so one
+  that sets out to do it can read `.env` or another session's credential file.
 - **No rate limits.** Neither surface throttles authentication attempts or dispatch
   volume; a holder of a valid token can flood the queue.
 - **No enforced spend ceiling in the live default.** The SDK governor knobs
@@ -128,7 +130,7 @@ sequence below is the runbook:
    into `.env` on the gateway **and on every node**, restart the gateway, and redeploy the
    node workers. The old tokens remain valid on any machine you miss — rotation is only
    complete when every enrolled machine carries the new value. There is no server to
-   notify and no denylist.
+   notify and no denylist. A new `DASHBOARD_TOKEN` also signs every owner device out.
 4. **Disconnect a node.** Revoke the node's tailnet access (Tailscale admin) so it can no
    longer reach the gateway; the registry will mark it offline after its heartbeat
    timeout and pinned tasks wait / requeue rather than migrate to another host.

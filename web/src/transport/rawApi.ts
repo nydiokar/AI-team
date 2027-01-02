@@ -78,6 +78,8 @@ export interface RawSessionView {
   keep_pinned?: boolean;
   /** Operator note explaining why the session is kept. Optional for older payloads. */
   keep_note?: string;
+  /** How records name this session's agent, e.g. brisk-otter. */
+  agent_name?: string;
   /** [A83] Derived, non-authoritative secondary reason refining `status`
    *  (backend core.session_reason.SessionReason.to_dict()). null/absent ⇒ no
    *  reason (BUSY, terminal, or db unavailable). Optional so older cached
@@ -1247,4 +1249,23 @@ export interface RawHostHealth {
   cause: "ok" | "no_data" | "disk" | "memory" | "thermal" | "cpu" | "event_loop" | "slow_routes";
   headline: string;
   detail: string;
+}
+
+/** GET /api/identity/me */
+export interface RawCaller {
+  kind: "owner" | "agent" | "owner_token" | "node";
+  id: string;
+  name: string;
+  device: string;
+}
+
+/** GET /api/identity/owner-token */
+export interface RawOwnerTokenWatch {
+  retired: boolean;
+  retires_at: string | null;
+}
+
+/** GET /api/identity/audit */
+export interface RawAuditPage {
+  entries: { at: string; caller_name: string; method: string; target: string; status: number }[];
 }
