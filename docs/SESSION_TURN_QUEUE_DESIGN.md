@@ -336,9 +336,12 @@ keyed by task ID and claim token, with atomic file replacement. Reuse the
 gateway reconcile-spool pattern; this is a completed delivery obligation, not
 queued execution intent. Replay on startup/after transient failures; remove
 only after durable acknowledgement or an explicit stale-attempt receipt.
-Reserve spool capacity before start and stop claiming when full. Oversized
-results or disk failure must visibly hold reconciliation, not silently discard
-results. The implementation packet fixes bounds and failure tests.
+Reserve spool capacity before start and stop claiming when full. A result over
+the envelope cap is delivered cut to fit, with its true success state, only
+after its complete copy is durably kept on the carrier, and every cut field says
+so. If that copy or the cut envelope cannot be written, or on another disk
+failure, reconciliation is visibly held: never without the full copy kept and
+the cut shown. The implementation packet fixes bounds and failure tests.
 
 A protocol-1 completion must not subsequently be overwritten by legacy
 `_dispatch_to_node` or `_mesh_complete_task` full-session saves. Extract the

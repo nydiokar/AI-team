@@ -141,7 +141,7 @@ accepted alongside it). Exceptions are noted per row. Lifecycle ops return the
 `reason` codes to wording.
 
 **Code layout.** `src/control/control_api.py::build_control_api()` builds the app: middleware,
-auth (`_require_auth`), the idempotency cache, the Web UI mount, and the shared helpers and
+auth (`_require_auth`), the in-process idempotency locks and cache, the Web UI mount, and the shared helpers and
 request/response models. Each area below is one `APIRouter` in `src/control/routes/`, included
 in this order:
 
@@ -169,7 +169,7 @@ the comment in `routes/sessions.py`). The public surface (no Bearer) is pinned b
 | GET | `/api/sessions` | list sessions (SessionView) |
 | GET | `/api/sessions/search` | search, filter, rank and page the complete history (see below) |
 | GET | `/api/sessions/{id}` | one session, whatever its age |
-| POST | `/api/sessions` | new session (`origin.channel="web"`); `Idempotency-Key` |
+| POST | `/api/sessions` | new session (`origin.channel="web"`); `Idempotency-Key` stored in `request_keys` with the session id before the insert |
 | POST | `/api/instructions` | send a message/task (session or one-off); routed to the managed queue if enrolled; `Idempotency-Key` |
 | GET | `/api/sessions/{id}/messages` | conversation transcript |
 | GET | `/api/sessions/{id}/timeline` | durable, bounded activity timeline |
@@ -260,7 +260,7 @@ are retired. The carrier supplies the backend's `TurnControl` for each claimed t
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/approvals` | pending approvals queue |
-| POST | `/api/approvals` | record a pending approval (503 if the service is unavailable) |
+| POST | `/api/approvals` | record a pending approval (503 if the service is unavailable); `Idempotency-Key` stored in `request_keys` in the same transaction |
 | POST | `/api/approvals/{id}/resolve` | approve / reject (double-resolve → 409); an `agent_capacity` request accepts only the dashboard credential |
 | GET | `/api/push/status` | whether browser push is available (VAPID configured) + public key |
 | POST | `/api/push/subscribe`, `/api/push/unsubscribe` | register / disable a browser push subscription |
@@ -303,7 +303,7 @@ Flag OFF returns a structured refusal (409 or 404 as noted), never a bare error.
 
 | Method | Path | Gate | Purpose |
 |---|---|---|---|
-| POST | `/api/manager` | `MANAGER_ROLE_ENABLED` (409) | boot a Manager: session + one Case + objective as the first assignment turn |
+| POST | `/api/manager` | `MANAGER_ROLE_ENABLED` (409) | boot a Manager: session + one Case + objective as the first assignment turn; `Idempotency-Key` stored in `request_keys` (protected Cases: their own invocation id) |
 | POST | `/api/cases` | `MANAGER_ROLE_ENABLED` (409) | open a new Case on an existing Manager session |
 | POST | `/api/cases/{id}/close` | — | authoritative close. Refuses on unmet criteria / open child work / pending approval (`{ok:false, reason}` with 200) |
 | POST | `/api/cases/{id}/operator-close` | — | manual operator close; may waive criteria |
@@ -389,7 +389,7 @@ interim guard (A74) refuses a proactive turn for a pinned session from a differe
 | telemetry | POST | `/telemetry/batches` | idempotent telemetry batch store |
 | telemetry | POST | `/telemetry/quota-observation` | worker quota observation |
 | telemetry | POST | `/events/activity` | re-emit a remote worker's activity into the gateway SSE |
-| sessions | POST | `/sessions/{id}/proactive-turn` | persist an autonomous SDK turn + notify |
+| sessions | POST | `/sessions/{id}/proactive-turn` | persist an autonomous SDK turn + notify; a repeat with the same `proactive_id` is the same turn |
 | files | POST · GET · DELETE | `/files`, `/files/{file_id}` | stage / fetch / release an upload for a remote worker (expired ones are swept on release) |
 | jobs | POST | `/jobs` · `/jobs/{id}/start` · `/probe` · `/done` | watched-job lifecycle (register, PID, liveness + live output, terminal) |
 | jobs | POST | `/jobs/{id}/cancel` | the owning session asks for a stop; the worker settles the result |

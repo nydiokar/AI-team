@@ -21,6 +21,7 @@ async def test_mcp_stdio_discovery_and_invocation(server: str, tmp_path: Path) -
         env={
             "HOME": str(tmp_path),
             "AI_TEAM_TEST_MODE": "1",
+            "AI_TEAM_ENV_FILE": os.environ["AI_TEAM_ENV_FILE"],
             "AI_TEAM_SESSION_ID": "",
             "SESSION_ID": "",
             "DASHBOARD_TOKEN": "",

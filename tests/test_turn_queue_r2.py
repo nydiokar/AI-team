@@ -754,8 +754,9 @@ def test_m3_spool_sized_with_wire_serialization(tmp_path):
     from src.worker.managed_result_spool import ManagedResultSpool, OversizeResultError
 
     sp = ManagedResultSpool(str(tmp_path), max_envelope_bytes=4000)
-    env = {"output": "é" * 1000}  # 2000 B as UTF-8, 6000 B as the ASCII wire form
-    assert len(json.dumps(env, ensure_ascii=False).encode()) < 4000 < len(json.dumps(env).encode())
+    sp.commit("t1", "tok", {"output": "é" * 1000})  # 2000 B on the UTF-8 wire
+    env = {"output": "\x01" * 1000}  # 6000 B on the wire: a control character escapes
+    assert len(env["output"]) < 4000
     with pytest.raises(OversizeResultError):
         sp.commit("t", "tok", env)
 

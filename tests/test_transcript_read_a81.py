@@ -369,3 +369,23 @@ def test_enrolled_transcript_rejects_oversized_retained_snapshot(tmp_path, monke
     (tmp_path / "recovery.json").write_bytes(b"x" * (1_048_576 + 1))
     with pytest.raises(TranscriptRecoveryUnavailable):
         get_transcript(tmp_path, tmp_path, "recovery")
+
+
+def test_history_of_a_session_the_ledger_does_not_know_is_read_from_its_json_copy(
+    tmp_path, monkeypatch
+):
+    from src.control import db as db_module
+
+    monkeypatch.setattr(db_module, "_db_instance", MeshDB(str(tmp_path / "mesh.db")))
+    entry = {
+        "task_id": "old",
+        "user_message": "question",
+        "result_summary": "saved reply",
+        "timestamp": "2026-11-05T12:00:00Z",
+    }
+    (tmp_path / "unknown.json").write_text(json.dumps({"task_history": [entry]}))
+
+    turns = transcript_mod.get_transcript(tmp_path, tmp_path, "unknown")
+
+    assert turns is not None
+    assert [(t["instruction"], t["result"]) for t in turns] == [("question", "saved reply")]

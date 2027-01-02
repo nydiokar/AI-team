@@ -995,7 +995,6 @@
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "de165ff14bffbc12b3fe2c516c1c62d05b8e917455634f3c17e73d6d945c48a0"]
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "df90c7e4f363c059221e05cc39228bfd76f1d7c5612357cabf56435f125e9522"]
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "e79ea325a82c69e95d1565f5fd1279a88400a776bb71476130f89686241f695a"]
-["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "ee5e347cfab20baf16a67ee874848896a1c73bc84e8ceb943d5699cc00d4846d"]
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "f2a6ed32c021274aa6b7dde7ecec8b5ff75a37ace87ac246ee69ca0040b0aa9b"]
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "f2cd3adc33c0530726a141e3df7ec0184b303682d401a694d26add5d27607570"]
 ["src/worker/agent.py", "BLE001", "Do not catch blind exception: `Exception`", "fd87a8cdea939ca1c93229031773fb93c48088c9c4d3e76ed5830ad718f54f60"]

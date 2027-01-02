@@ -11,20 +11,22 @@ const mocks = vi.hoisted(() => ({
   projects: vi.fn(),
 }));
 const mutation = vi.hoisted(() => () => ({ mutate: () => {}, isPending: false, isError: false }));
+const create = vi.hoisted(() => vi.fn());
 
 vi.mock("../../hooks/useLiveData", () => ({
   useTargets: () => ({ data: mocks.targets, isError: mocks.failed }),
   useProjects: (nodeId: string) => {
     mocks.projects(nodeId);
-    return { data: [], isLoading: false };
+    return { data: [{ name: "demo", path: "/repo/demo" }], isLoading: false };
   },
   useModels: () => ({ data: undefined, isLoading: false }),
 }));
 vi.mock("../../hooks/useSessionActions", () => ({
-  useCreateSession: mutation,
+  useCreateSession: () => ({ mutate: create, isPending: false, isError: false }),
   useInvokeManager: mutation,
 }));
 
+import { ApiError } from "../../transport/apiClient";
 import { NewSessionSheet } from "./NewSessionSheet";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,6 +56,7 @@ function chooseClaude(targets: unknown[] | undefined) {
 
 beforeEach(() => {
   mocks.projects.mockClear();
+  create.mockReset();
   mocks.failed = false;
   const container = document.createElement("div");
   document.body.append(container);
@@ -105,4 +108,19 @@ it("says when the worker list cannot be loaded", () => {
   mocks.failed = true;
   chooseClaude(undefined);
   expect(document.body.textContent).toContain("Couldn't load the workers");
+});
+
+it("sends the same key when the same create is pressed again after a lost answer", () => {
+  chooseClaude([worker("local")]);
+  const press = (error: Error) => {
+    click("demo");
+    const [vars, handlers] = create.mock.lastCall!;
+    handlers.onError(error);
+    return vars.idempotencyKey as string;
+  };
+
+  const first = press(new TypeError("Failed to fetch"));
+  expect(press(new ApiError(503, "unavailable"))).toBe(first);
+  expect(press(new ApiError(409, "did not finish"))).toBe(first);
+  expect(press(new TypeError("Failed to fetch"))).not.toBe(first);
 });

@@ -2089,7 +2089,7 @@ def build_control_api(orchestrator) -> FastAPI:
     idem = {"idem_put": _idem_put, "idem_guard": _idem_guard}
     app.include_router(monitoring.build_router(orchestrator, **auth))
     app.include_router(turn_requests.build_router(orchestrator, **auth, bearer=_bearer))
-    app.include_router(admin.build_router(orchestrator, **auth, **idem))
+    app.include_router(admin.build_router(orchestrator, **auth))
     app.include_router(
         sessions.build_router(orchestrator, **auth, **idem, idem_guard_async=_idem_guard_async)
     )
