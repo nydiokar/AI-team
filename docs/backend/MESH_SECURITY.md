@@ -84,7 +84,10 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
   row, not in the turn, session history, notifications or logs. The worker gets the content
   in the claim response; of its result the gateway keeps the output, and on the turn only
   status, error codes and usage numbers. Content and output are deleted 30 days after the
-  run ends, with its sessions and turns; telemetry (token counts, cost) stays. The run's
+  run ends, with its sessions and turns; the run's row keeps its token counts and model
+  names. No cost is stored: `GET /api/app-runs/counts` estimates it from tokens and model
+  for the runs that ended in the last 30 days. It counts the runs with no price or no
+  usage apart, and leaves out an attempt that reported no usage. The run's
   session is hidden from session lists and takes no other turn, model or effort from
   anyone.
 - **What stays after deletion.** The database zeroes what a write of a run row frees

@@ -1005,7 +1005,15 @@ def test_waiting_and_running_runs_are_counted_per_app_for_the_owner(w):
         )
     owner = {"Authorization": f"Bearer {OWNER}"}
     assert w.api.get("/api/app-runs/counts", headers=owner).json() == {
-        "apps": [{"app": "digest", "waiting": 1, "running": 1}]
+        "apps": [
+            {
+                "app": "digest",
+                "waiting": 1,
+                "running": 1,
+                "estimated_cost_usd_30d": None,
+                "unpriced_runs_30d": 0,
+            }
+        ]
     }
     assert w.api.get("/api/app-runs/counts", headers=w.key).status_code == 403
     # The shared worker token is not the owner.
