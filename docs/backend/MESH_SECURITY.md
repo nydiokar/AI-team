@@ -31,7 +31,7 @@ give shell access to.
 
 ## What the tokens mean
 
-Two bearer credentials, one effective authority:
+Two shared bearer credentials, one effective authority (app keys, below, are neither):
 
 | Token | Authenticates | Fallback | What a leak grants |
 |---|---|---|---|
@@ -52,6 +52,33 @@ Concretely, a leaked `WORKER_TOKEN` (the analog of hcom's join token on a public
 - can poison the node registry and knock a live node's in-flight claims loose.
 
 Treat `WORKER_TOKEN` and `DASHBOARD_TOKEN` **exactly like an SSH key or API key**.
+
+## App keys
+
+An app that needs one checked answer gets its own key (#475) instead of a shared token.
+
+- **What it reaches.** `POST /api/runs`, `GET /api/runs/{id}` and
+  `POST /api/runs/{id}/cancel`, for that app's own runs. Another app's run reads as `404`.
+  Every other request that carries the key, on either port and on any path, is
+  `403 app_key_scope` before routing: an ASGI middleware with an allow list, so a route
+  added later is covered. The run routes refuse the owner, agents and both shared tokens
+  (`403 app_key_required`).
+- **What it may ask for.** Fixed when the key is made: access levels, backends and models,
+  folders for `read` as (node, path), maximum parallel runs and maximum runs in 24 hours.
+  The limits count all runs of the app, so a second key does not reset them. A request has
+  no field for tools, engine flags, nodes or directories.
+- **What is stored.** Only the SHA-256 of the key, compared in constant time. The raw key
+  is printed once by the command that creates it. Revoking works at once.
+- **Commands.** Run where the database is; in production:
+  `docker compose exec gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
+  then `... list` and `... revoke <key_id>`.
+- **Content.** Instructions, input, images and schema are stored only in the run's row, not
+  in the turn, session history or logs. The run's session is hidden from session lists and
+  takes no other turn from anyone.
+- **If a key leaks.** Revoke it and make a new one. Its holder could spend the app's daily
+  allowance on the listed engines and levels, and read or cancel the app's runs, including
+  their answers. With `read` access that includes the listed folders. It is not a way to
+  the shared tokens' authority.
 
 ## Limits by design
 

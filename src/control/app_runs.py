@@ -47,8 +47,17 @@ _DRAFT7 = frozenset(
 # ``pattern``: Python's regex engine can hang on a hostile one. ``$id`` moves the base a
 # ``$ref`` resolves against. The rest belongs to later drafts.
 _REFUSED_KEYWORDS = ("pattern", "patternProperties", "$id", "$dynamicRef", "$recursiveRef")
-_ONE_SCHEMA = ("additionalItems", "additionalProperties", "contains", "propertyNames", "not")
-_ONE_SCHEMA += ("if", "then", "else", "items")
+_ONE_SCHEMA = (
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "items",
+)
 _SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "items")
 _SCHEMA_MAPS = ("properties", "definitions", "$defs", "dependencies")
 

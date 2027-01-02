@@ -7,14 +7,15 @@ These three routes take app keys and nothing else, and an app key reaches nothin
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, JsonValue
 
 from config import config
@@ -40,6 +41,12 @@ MAX_WAITERS = 32
 # How often a waiter looks for a client that left, and re-reads without a signal.
 _SLICE_SEC = 0.5
 _REREAD_SEC = 2.0
+# The turn signal is shared by every turn, so a busy gateway must not become a busy read.
+_MIN_REREAD_SEC = 0.1
+
+
+# Documents the credential in the OpenAPI file; ``_require_app_key`` checks it.
+_APP_KEY_SCHEME = HTTPBearer(auto_error=False, scheme_name="AppKey", description="aitk_… app key")
 
 
 class RunAccepted(BaseModel):
@@ -120,13 +127,18 @@ async def _stored[Result](operation: Callable[[], Result]) -> Result:
         raise _refusal(exc.status, exc.reason, exc.message) from None
     except TurnQueueError as exc:
         raise _refusal(exc.status_code, exc.code) from exc
+    except sqlite3.Error as exc:
+        raise _refusal(503, "run_store_unavailable") from exc
 
 
 def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[None]]) -> APIRouter:
     router = APIRouter()
     waiters = _Waiters()
 
-    async def _require_app_key(request: Request) -> AppKey:
+    async def _require_app_key(
+        request: Request,
+        _documented: HTTPAuthorizationCredentials | None = Security(_APP_KEY_SCHEME),
+    ) -> AppKey:
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         value = value.strip()
         if not value:
@@ -158,6 +170,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         key: AppKey = Depends(_require_app_key),
     ) -> RunAccepted:
+        """Create a run. App key only; ``Idempotency-Key`` is required, and a repeat
+        with the same body returns the same run (`409 idempotency_key_reused` for
+        another body). The body is limited to 4 MiB, and instructions, text and
+        schema together to 262,144 characters. Other refusals: `403 not_allowed`,
+        `409 access_unavailable`, `422 invalid_schema`, `422 invalid_image`,
+        `422 unknown_model`, `429 daily_limit_reached`, `429 run_queue_full`."""
         db = _store()
         record, _ = await _stored(
             lambda: app_run_admission.admit_run(
@@ -178,6 +196,8 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         wait: int = Query(default=0, ge=0, le=MAX_WAIT_SEC),
         key: AppKey = Depends(_require_app_key),
     ) -> RunOut:
+        """One of the app's own runs. With ``wait``, answers when the run ends or after
+        that many seconds (`429 too_many_waiters`)."""
         db = _store()
         if not wait:
             return _run_out(await _own_run(db, key, run_id))
@@ -191,6 +211,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
                 reread = loop.time() + _REREAD_SEC
                 if record.status in TERMINAL_STATUSES:
                     return _run_out(record)
+                await asyncio.sleep(_MIN_REREAD_SEC)
                 while True:
                     now = loop.time()
                     if now >= end or await request.is_disconnected():
@@ -200,6 +221,8 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
 
     @router.post("/api/runs/{run_id}/cancel", response_model=RunOut)
     async def cancel_run(run_id: str, key: AppKey = Depends(_require_app_key)) -> RunOut:
+        """Cancel one of the app's own runs. A waiting run ends at once; a working one
+        stays ``running`` until its attempt stops. Repeating is harmless."""
         db = _store()
         done = await _stored(lambda: db.cancel_app_run(key.app, run_id))
         if done is None:
@@ -217,6 +240,7 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         dependencies=[Depends(require_auth)],
     )
     async def run_counts(request: Request) -> RunCountsOut:
+        """Waiting and running runs per app. Owner only."""
         caller = core._caller(request)
         shared_is_owner = (
             caller is not None and caller.kind == "node" and not core._has_owner_token()

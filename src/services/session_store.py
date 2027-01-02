@@ -226,6 +226,16 @@ def _write_file(path: Path, text: str, *, sync: bool = False) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _is_app_run_file(path: Path) -> bool:
+    """Whether a JSON copy is an app run's session (#475): there is no attempts table
+    to ask when the database is gone. An unreadable file is left to the reader."""
+    try:
+        origin = json.loads(path.read_text(encoding="utf-8")).get("origin") or {}
+        return origin.get("kind") == "app"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 class SessionListRead(BaseModel):
     """Read provenance; recovered or skipped rows do not establish a live inventory."""
 
@@ -682,6 +692,8 @@ class SessionStore:
             try:
                 if session_ids is not None and p.stem not in session_ids:
                     continue
+                if session_ids is None and not app_runs and _is_app_run_file(p):
+                    continue
                 stored = json.loads(p.read_text(encoding="utf-8"))
                 session = SessionListProjection.from_row(
                     self._overlay(stored, self._pending_for(stored, waiting))
@@ -806,10 +818,13 @@ class SessionStore:
         self,
         session_id: str,
         change: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[dict[str, Any] | None, bool]:
         """Apply ``change`` to the stored record and return the record after it, with
         whether anything was written. The commit is the acknowledgement; a failed JSON
-        copy only logs."""
+        copy only logs. With ``connection`` the write joins the caller's transaction,
+        and the caller mirrors the row once that committed."""
         db = self._database()
         if db is None:
             with _FILES_LOCK:
@@ -832,10 +847,19 @@ class SessionStore:
                 return session_columns(self._from_dict(after))  # known only to the JSON file
             return columns
 
-        written = db.write_session(session_id, in_transaction)
-        if written:
+        written = db.write_session(session_id, in_transaction, connection=connection)
+        if written and connection is None:
             self._mirror(db, session_id)
         return after, written
+
+    def insert_on(self, connection: sqlite3.Connection, session: Session) -> None:
+        """Insert a ``new_session`` record in the caller's open write transaction."""
+        columns = session_columns(session)
+        self._commit(
+            session.session_id,
+            lambda row: None if row else columns,
+            connection=connection,
+        )
 
     def mirror(self, session_id: str) -> None:
         """Refresh the JSON copy of a row another writer committed."""

@@ -59,6 +59,8 @@ API_VERSION = "1.0.0"
 # Map the second path segment -> a human resource group, so the reference is
 # navigable instead of a flat list of 96 operations.
 TAG_FOR_SEGMENT: dict[str, str] = {
+    "runs": "Runs",
+    "app-runs": "Runs",
     "sessions": "Sessions",
     "instructions": "Sessions",
     "cases": "Cases",
@@ -95,6 +97,11 @@ TAG_ORDER_AND_DESC: list[tuple[str, str]] = [
         "Sessions",
         "Create, inspect and drive agent sessions (lifecycle, instructions, transcript, usage, uploads).",
     ),
+    (
+        "Runs",
+        "One checked answer for an app: create, read and cancel a run with an app key; "
+        "the owner reads the counts.",
+    ),
     ("Turns", "The managed turn queue: admit, list, edit, withdraw and resolve turn requests."),
     (
         "Cases",
@@ -114,6 +121,7 @@ TAG_ORDER_AND_DESC: list[tuple[str, str]] = [
 BODY_CAPPED = [
     re.compile(r"^/api/turn-requests/[^/]+$"),
     re.compile(r"^/api/instructions$"),
+    re.compile(r"^/api/runs$"),
     re.compile(r"^/api/sessions/[^/]+/turn-requests$"),
 ]
 
@@ -127,7 +135,8 @@ def _api_description() -> str:
         "generate_api_docs.py`) so it mirrors the code, not a hand-written copy "
         "that drifts.\n\n"
         "### Authentication\n"
-        "All `/api/*` endpoints require a bearer token:\n\n"
+        "`/api/runs` takes only an app key (`Authorization: Bearer aitk_…`), and an app "
+        "key works nowhere else. All other `/api/*` endpoints require a bearer token:\n\n"
         "```\nAuthorization: Bearer <DASHBOARD_TOKEN>\n```\n\n"
         "The token is compared in constant time. Public exceptions (no auth): "
         "`GET /health` and `GET /api/events/stream` (which authenticates in-handler).\n\n"

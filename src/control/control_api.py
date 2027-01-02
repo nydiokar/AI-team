@@ -2055,7 +2055,11 @@ def build_control_api(orchestrator) -> FastAPI:
         turning a would-be 422 into a 500 across the whole write surface. Scrub
         surrogates from the error payload so malformed input returns a structured 422
         (§7 service boundary), never a panic."""
-        safe = _scrub_surrogates(jsonable_encoder(exc.errors()))
+        try:
+            safe = _scrub_surrogates(jsonable_encoder(exc.errors()))
+        except RecursionError:
+            # The errors echo the input; one nested this deeply cannot be echoed.
+            safe = [{"type": "recursion_depth_exceeded", "msg": "body is nested too deeply"}]
         return JSONResponse(status_code=422, content={"detail": safe})
 
     # auto_error=False: we own the missing-credential status (always 401) instead of

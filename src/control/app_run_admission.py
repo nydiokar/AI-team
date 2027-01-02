@@ -7,6 +7,7 @@ The checks that need no database are in ``app_runs``; the transaction is
 from __future__ import annotations
 
 import logging
+import sqlite3
 import uuid
 from typing import Any
 
@@ -26,7 +27,7 @@ from src.control.turn_queue import CapacityError
 from src.control.turn_scheduler import notify_turn_queue_changed
 from src.core.access import AccessLevel
 from src.core.interfaces import SessionOrigin
-from src.services.session_store import SessionStore, session_columns
+from src.services.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -74,14 +75,10 @@ def admit_run(
     """Blocking. ``(run, whether it is new)``; raises ``RunRefused`` or a
     ``TurnQueueError``, and then nothing was stored."""
     request_key = _idempotency_key(idempotency_key)
-    read_root, read_nodes = _check_scope(key, body)
-    unknown = unknown_model_detail(body.engine.backend, body.engine.model)
-    if unknown:
-        raise RunRefused(422, "unknown_model", unknown)
-    content = checked_content(body)
     digest = request_digest(body)
 
-    # A repeat is answered even when the queue is full or no worker is left.
+    # A repeat is answered from what is stored: also when the queue is full, no worker
+    # is left or the model catalog has changed since.
     found = db.app_run_for_key(key.app, request_key)
     if found is not None:
         run_id, stored_digest = found
@@ -91,6 +88,11 @@ def admit_run(
         assert record is not None
         return record, False
 
+    read_root, read_nodes = _check_scope(key, body)
+    unknown = unknown_model_detail(body.engine.backend, body.engine.model)
+    if unknown:
+        raise RunRefused(422, "unknown_model", unknown)
+    content = checked_content(body)
     run = NewAppRun(
         run_id=f"run_{uuid.uuid4().hex}",
         app=key.app,
@@ -107,7 +109,7 @@ def admit_run(
         content=content,
     )
 
-    def columns(node_id: str) -> dict[str, Any]:
+    def insert_session(conn: sqlite3.Connection, node_id: str) -> str:
         session = store.new_session(
             run.backend,
             # Level ``read`` works in the folder; the worker makes one for the others.
@@ -118,13 +120,14 @@ def admit_run(
             access=run.access.value,
             access_read_root=read_root,
         )
-        return session_columns(session)
+        store.insert_on(conn, session)
+        return session.session_id
 
     # [step 5] Waiting runs share the fleet allowance with people's turns here.
     try:
         with turn_admission.ALLOWANCE.reserve(fleet_cap) as slot:
             record, created = db.create_app_run(
-                run, columns, fleet_cap=fleet_cap, external_waiting=slot["legacy"]
+                run, insert_session, fleet_cap=fleet_cap, external_waiting=slot["legacy"]
             )
             if created:
                 slot["committed"] = 1

@@ -51,6 +51,18 @@ Failed calls come back as a stable envelope — map the `reason`, not the prose:
 
 See [`ERRORS.md`](./ERRORS.md) for the full code → status table.
 
+## App runs
+
+An app asks for one answer with its own key (`Authorization: Bearer aitk_…`), which works on
+these three routes and nowhere else. The owner creates keys with `scripts/app_keys.py`
+([scope and handling](../backend/MESH_SECURITY.md#app-keys)).
+
+| Call | Does |
+|---|---|
+| `POST /api/runs` with `Idempotency-Key` | Admits a run and answers `202` with `run_id` |
+| `GET /api/runs/{run_id}?wait=30` | Returns status, output, model and usage |
+| `POST /api/runs/{run_id}/cancel` | Cancels it |
+
 ## Live "try it" console
 
 The static reference above is for browsing offline. For an authenticated

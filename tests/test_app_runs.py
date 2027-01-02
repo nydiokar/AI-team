@@ -9,11 +9,15 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -397,6 +401,14 @@ def test_a_request_that_is_not_admissible_stores_nothing(w, case):
     status, reason, over = REFUSED[case]
     response = _create(w, **over)
     assert (response.status_code, _reason(response)) == (status, reason), response.text
+    assert _counts(w.db) == (0, 0, 0, 0)
+
+
+def test_an_absurdly_deep_schema_is_refused_by_the_parser(w):
+    text = '{"items":' * 5000 + "{}" + "}" * 5000
+    body = json.dumps(_body())[:-1] + ',"output_schema":' + text + "}"
+    headers = {**w.key, "Idempotency-Key": "k", "Content-Type": "application/json"}
+    assert w.api.post("/api/runs", content=body, headers=headers).status_code in (400, 422)
     assert _counts(w.db) == (0, 0, 0, 0)
 
 
@@ -914,3 +926,58 @@ def test_no_caller_can_add_a_turn_to_a_runs_session(w, monkeypatch):
     assert _counts(w.db)[3] == 1
     peers = w.db._conn().execute(f"SELECT COUNT(*) FROM sessions WHERE {db_mod.NOT_APP_RUN_SQL}")
     assert peers.fetchone()[0] == 0
+
+
+def test_the_json_fallback_also_leaves_run_sessions_out(w, monkeypatch):
+    session_id = _attempt(w.db, _run_id(_create(w)))["session_id"]
+    monkeypatch.setattr(db_mod, "get_db", lambda: None)
+    store = SessionStore()
+    assert store.list_summaries() == [] and store.list_all(app_runs=False) == []
+    assert [s.session_id for s in store.list_all()] == [session_id]
+
+
+def test_a_repeat_is_answered_when_the_catalog_no_longer_has_the_model(w, monkeypatch):
+    run_id = _run_id(_create(w))
+    from src.control import app_run_admission
+
+    monkeypatch.setattr(app_run_admission, "unknown_model_detail", lambda *a: "gone")
+    assert _run_id(_create(w)) == run_id
+    assert (_create(w, "new").status_code, _counts(w.db)) == (422, (1, 1, 1, 1))
+
+
+def test_a_database_that_cannot_be_read_is_503(w, monkeypatch):
+    def broken(*_: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    run_id = _run_id(_create(w))
+    for name, call in (
+        ("app_key_record", lambda: _create(w, "x")),
+        ("app_run_for_key", lambda: _create(w, "x")),
+        ("cancel_app_run", lambda: w.api.post(f"/api/runs/{run_id}/cancel", headers=w.key)),
+    ):
+        monkeypatch.setattr(w.db, name, broken)
+        response = call()
+        assert (response.status_code, _reason(response)) == (503, "run_store_unavailable"), name
+        monkeypatch.delattr(w.db, name)
+
+
+def test_the_key_script_runs_as_a_program(tmp_path):
+    """As production runs it: a plain interpreter in another directory."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "app_keys.py"
+    env = {
+        **os.environ,
+        "AI_TEAM_ENV_FILE": str(tmp_path / "none.env"),
+        "MESH_DB_PATH": str(tmp_path / "keys.db"),
+        "MESH_SHADOW_WRITE": "true",
+    }
+    run = subprocess.run(
+        [sys.executable, str(script), "create", "digest", "--engine", "claude:haiku"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stderr
+    assert app_keys.key_id_of(run.stdout.strip().splitlines()[-1]), run.stdout
+    (tmp_path / "none.env").unlink(missing_ok=True)

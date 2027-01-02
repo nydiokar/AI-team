@@ -2394,8 +2394,11 @@ class MeshDB:
         self,
         session_id: str,
         change: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
-        """Change one session in one transaction. Returns whether anything was written.
+        """Change one session in one transaction (the caller's, with ``connection``).
+        Returns whether anything was written.
 
         ``change`` gets the current row, read under the write lock (None when there is
         no row), and returns the columns to write: only the changed ones for an
@@ -2403,7 +2406,7 @@ class MeshDB:
         from ``change`` rolls back and reaches the caller. A database failure raises
         ``BackingStoreError`` after at most the managed write deadline."""
         try:
-            with self._managed_write("write_session") as conn:
+            with self._joined(connection, "write_session") as conn:
                 row = conn.execute(
                     "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
                 ).fetchone()
@@ -2418,7 +2421,12 @@ class MeshDB:
                     return False
                 names = list(columns)
                 if row is None:
-                    _insert_session(conn, columns)
+                    # [A82 Stage 8a] every session is born managed.
+                    conn.execute(
+                        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
+                        f"VALUES ({', '.join('?' for _ in names)}, 1)",
+                        [columns[name] for name in names],
+                    )
                 else:
                     conn.execute(
                         f"UPDATE sessions SET {', '.join(f'{name} = ?' for name in names)} "
@@ -6011,14 +6019,15 @@ class MeshDB:
     def create_app_run(
         self,
         run: NewAppRun,
-        session_columns: Callable[[str], dict[str, Any]],
+        insert_session: Callable[[Any, str], str],  # (the open connection, node id)
         *,
         fleet_cap: int,
         external_waiting: int = 0,
     ) -> tuple[AppRunRecord, bool]:
         """Admit a run in ONE transaction, and return it with whether it is new.
 
-        ``session_columns`` gives the row of the run's session for the chosen node.
+        ``insert_session`` inserts the run's session for the chosen node on the open
+        transaction and returns its id (the session store owns that write).
         A repeat of ``(app, idempotency_key)`` returns the stored run. Raises
         ``RunRefused`` or a ``TurnQueueError``; then nothing was stored."""
         try:
@@ -6042,9 +6051,7 @@ class MeshDB:
                 if today >= run.max_per_day:
                     raise RunRefused(429, "daily_limit_reached")
                 node_id = _choose_run_node(conn, run)
-                columns = session_columns(node_id)
-                _insert_session(conn, columns)
-                session_id = str(columns["session_id"])
+                session_id = insert_session(conn, node_id)
                 label = f"app run {run.run_id}"
                 turn = self.enqueue_turn(
                     session_id=session_id,
@@ -18691,17 +18698,6 @@ def _broke_access_level(error_class: str | None, result: dict[str, Any]) -> bool
     """[#475] The engine itself broke a restricted session's level."""
     return (error_class or "") == "policy_not_enforced" and any(
         str(e).startswith(REVOKED_PREFIX) for e in result.get("errors") or []
-    )
-
-
-def _insert_session(conn: sqlite3.Connection, columns: dict[str, Any]) -> None:
-    """Insert one new session row on an open write transaction."""
-    names = list(columns)
-    # [A82 Stage 8a] every session is born managed.
-    conn.execute(
-        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
-        f"VALUES ({', '.join('?' for _ in names)}, 1)",
-        [columns[name] for name in names],
     )
 
 

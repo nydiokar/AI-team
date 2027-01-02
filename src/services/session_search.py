@@ -20,7 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from src.control.db import NOT_APP_RUN_SQL, MeshDB
+from src.control.db import MeshDB
 from src.control.work_read_model import case_title
 from src.core.session_projection import SessionListProjection
 from src.services.native_session_status import native_session_views
@@ -250,10 +250,13 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         "project": query.project,
         "backend": query.backend,
         "limit": query.limit + 1,
+        "app_runs": query.app_runs,
     }
     where = [
         "(:project IS NULL OR project = :project)",
         "(:backend IS NULL OR backend = :backend)",
+        # App run sessions (#475) only on request.
+        "(:app_runs OR session_id NOT IN (SELECT session_id FROM inference_run_attempts))",
     ]
     conn.create_function("native_state", 1, _native_states(db).get)
     text_columns = text_joins = ""
@@ -366,10 +369,9 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
             "(tier > :c_tier OR (tier = :c_tier AND (updated_at, session_id) < (:c_updated, :c_id)))"
         )
 
-    listed = "1" if query.app_runs else NOT_APP_RUN_SQL
     ctes += [
         # The trimmed path, then the part after its last separator.
-        f"""
+        """
         base AS (
             SELECT *, substr(path, length(rtrim(path, replace(path, '/', ''))) + 1) AS project
             FROM (
@@ -385,7 +387,6 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
                        ) END AS active_turn,
                        CASE WHEN status <> 'closed' THEN native_state(session_id) END AS native
                 FROM sessions INDEXED BY idx_sessions_search
-                WHERE {listed}
             )
         )
         """,
@@ -423,7 +424,9 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         ).fetchall()
         locations = conn.execute(
             "SELECT repo_path, backend, COUNT(*) FROM sessions INDEXED BY idx_sessions_search "
-            f"WHERE {listed} GROUP BY repo_path, backend"
+            "WHERE :app_runs OR session_id NOT IN (SELECT session_id FROM inference_run_attempts) "
+            "GROUP BY repo_path, backend",
+            params,
         ).fetchall()
 
     result = SessionPage(
