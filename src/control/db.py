@@ -46,14 +46,21 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from src.core.access import REVOKED_PREFIX, VIOLATED_ACCESS, AccessError, parse_access
+from src.core.access import (
+    REVOKED_PREFIX,
+    VIOLATED_ACCESS,
+    AccessError,
+    AccessLevel,
+    parse_access,
+)
+from src.core.app_run import APP_RUN_PROTOCOL
 
 # A104 — the agent inbox (pure SQL helpers over an open connection; no cycle:
 # agent_inbox imports only pydantic/stdlib).
@@ -62,6 +69,16 @@ from . import agent_inbox as _agent_inbox
 from . import caller_identity as _caller_identity
 from . import delegated_assignment as _assignment
 from . import owner_token_watch as _owner_token_watch
+from .app_keys import AppKey, AppKeyScope
+from .app_runs import (
+    TERMINAL_STATUSES,
+    AppRunAttempt,
+    AppRunCancel,
+    AppRunCounts,
+    AppRunRecord,
+    NewAppRun,
+    RunRefused,
+)
 
 # A82 Stage 2 — managed turn-queue typed outcomes. Import at module load (no
 # cycle: turn_queue.py imports only pydantic/stdlib). The Pydantic result MODELS
@@ -1983,6 +2000,19 @@ class MeshDB:
         finally:
             self._write_lock.release()
 
+    def _joined(
+        self,
+        connection: sqlite3.Connection | None,
+        op: str,
+        deadline_sec: float = 5.0,
+    ) -> AbstractContextManager[sqlite3.Connection]:
+        """The caller's open managed write transaction, else a new one. In the first
+        case nothing is committed until the caller's block ends, and an error raised
+        here rolls the whole of it back."""
+        if connection is not None:
+            return nullcontext(connection)
+        return self._managed_write(op, deadline_sec)
+
     def checkpoint_wal(self, mode: str = "PASSIVE") -> tuple | None:
         """Checkpoint the WAL to bound its on-disk growth. Best-effort.
 
@@ -2384,12 +2414,7 @@ class MeshDB:
                     return False
                 names = list(columns)
                 if row is None:
-                    # [A82 Stage 8a] every session is born managed.
-                    conn.execute(
-                        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
-                        f"VALUES ({', '.join('?' for _ in names)}, 1)",
-                        [columns[name] for name in names],
-                    )
+                    _insert_session(conn, columns)
                 else:
                     conn.execute(
                         f"UPDATE sessions SET {', '.join(f'{name} = ?' for name in names)} "
@@ -3644,6 +3669,7 @@ class MeshDB:
         fleet_cap: int | None = None,
         per_session_cap: int | None = None,
         deadline_sec: float | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> "TurnAdmission":
         """Admit a MANAGED (protocol-1) turn in ONE bounded transaction
         (design §4 + §8; A82 Stage 4a).
@@ -3680,7 +3706,10 @@ class MeshDB:
 
         Convenience form (producers/tests): `body=` alone builds the payload,
         `operation_id=` is the idempotency key, `task_id`/`backend` default to a
-        fresh id / the session's backend. `queue_protocol` is SERVER-OWNED."""
+        fresh id / the session's backend. `queue_protocol` is SERVER-OWNED.
+
+        With ``connection`` the admission is part of the caller's open managed write:
+        the acknowledgement stands only once that commits."""
         from .turn_queue import (
             ADMISSION_DEADLINE_SEC,
             MAX_INTENT_BYTES_FLEET,
@@ -3747,7 +3776,16 @@ class MeshDB:
         now = _now()
         admitted: dict[str, Any] | None = None
         try:
-            with self._managed_write("enqueue_turn", deadline) as conn:
+            with self._joined(connection, "enqueue_turn", deadline) as conn:
+                # [#475] An app run's session runs the turn it was created with and no
+                # other, whoever asks. The run's own admission records the session as
+                # the run's only after this call.
+                if conn.execute(
+                    "SELECT 1 FROM inference_run_attempts WHERE session_id = ?", (sid,)
+                ).fetchone():
+                    raise ScopeForbiddenError(
+                        "an app run's session takes no other turn", session_id=sid
+                    )
                 # Revalidate even on replay: the credential or recipient may
                 # change while the request waits for the write reservation.
                 if turn_source == "agent" or sender_session_id is not None:
@@ -4774,6 +4812,7 @@ class MeshDB:
         actor: str = "",
         audit_reason: str | None = None,
         void_lineage: bool = False,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         """Conditional withdrawal of a QUEUED managed turn + audit, ONE
         transaction (design §4). A queued withdrawal is a terminal
@@ -4791,7 +4830,7 @@ class MeshDB:
         never run, preserving an accurate dispatch history for the parent Case."""
         now = _now()
         try:
-            with self._managed_write("withdraw_turn") as conn:
+            with self._joined(connection, "withdraw_turn") as conn:
                 row = conn.execute(
                     "SELECT status, queue_protocol, revision FROM mesh_tasks WHERE id = ?",
                     (task_id,),
@@ -4872,6 +4911,7 @@ class MeshDB:
         *,
         actor: str = "operator",
         hold_session: bool = False,
+        connection: sqlite3.Connection | None = None,
     ) -> "TurnCancelOutcome":
         """Cancel ONE managed turn, token-fenced, in ONE transaction.
 
@@ -4899,7 +4939,7 @@ class MeshDB:
 
         now = _now()
         try:
-            with self._managed_write("request_turn_cancel") as conn:
+            with self._joined(connection, "request_turn_cancel") as conn:
                 row = conn.execute(
                     "SELECT id, session_id, backend, status, queue_protocol, claim_token, "
                     "claimed_by, started_at FROM mesh_tasks WHERE id = ?",
@@ -5907,6 +5947,213 @@ class MeshDB:
             raise
         except Exception as exc:
             raise _turn_backing_error("revoke_sender_capabilities", session_id=session_id, err=exc)
+
+    # ------------------------------------------------------------------
+    # App keys (#475). Only the SHA-256 of a key is ever stored.
+    # ------------------------------------------------------------------
+
+    def create_app_key(self, key_id: str, app: str, key_hash: str, scope: AppKeyScope) -> None:
+        with self._managed_write("create_app_key") as conn:
+            conn.execute(
+                "INSERT INTO app_keys (key_id, app, key_hash, scope, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (key_id, app, key_hash, scope.model_dump_json(), _now()),
+            )
+
+    def app_key_record(self, key_id: str) -> tuple[AppKey, str] | None:
+        """The key and its stored hash, revoked keys included."""
+        row = self._conn().execute("SELECT * FROM app_keys WHERE key_id = ?", (key_id,)).fetchone()
+        return None if row is None else (_app_key(row), str(row["key_hash"]))
+
+    def list_app_keys(self) -> list[AppKey]:
+        rows = self._conn().execute("SELECT * FROM app_keys ORDER BY app, created_at")
+        return [_app_key(row) for row in rows]
+
+    def revoke_app_key(self, key_id: str) -> bool:
+        """False when there is no live key with that id."""
+        with self._managed_write("revoke_app_key") as conn:
+            cur = conn.execute(
+                "UPDATE app_keys SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL",
+                (_now(), key_id),
+            )
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # App runs (#475). A run, its attempt, session and turn commit together.
+    # ------------------------------------------------------------------
+
+    def app_run_for_key(self, app: str, idempotency_key: str) -> tuple[str, str] | None:
+        """``(run_id, body_digest)`` of the run an app's key already made."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT run_id, body_digest FROM inference_runs "
+                "WHERE app = ? AND idempotency_key = ?",
+                (app, idempotency_key),
+            )
+            .fetchone()
+        )
+        return None if row is None else (str(row[0]), str(row[1]))
+
+    def create_app_run(
+        self,
+        run: NewAppRun,
+        session_columns: Callable[[str], dict[str, Any]],
+        *,
+        fleet_cap: int,
+        external_waiting: int = 0,
+    ) -> tuple[AppRunRecord, bool]:
+        """Admit a run in ONE transaction, and return it with whether it is new.
+
+        ``session_columns`` gives the row of the run's session for the chosen node.
+        A repeat of ``(app, idempotency_key)`` returns the stored run. Raises
+        ``RunRefused`` or a ``TurnQueueError``; then nothing was stored."""
+        try:
+            with self._managed_write("create_app_run") as conn:
+                existing = conn.execute(
+                    "SELECT run_id, body_digest FROM inference_runs "
+                    "WHERE app = ? AND idempotency_key = ?",
+                    (run.app, run.idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    if existing["body_digest"] != run.body_digest:
+                        raise RunRefused(409, "idempotency_key_reused")
+                    stored = _read_app_run(conn, run.app, existing["run_id"])
+                    assert stored is not None
+                    return stored, False
+                now = _now()
+                today = conn.execute(
+                    "SELECT COUNT(*) FROM inference_runs WHERE app = ? AND created_at >= ?",
+                    (run.app, (datetime.now(UTC) - timedelta(days=1)).isoformat()),
+                ).fetchone()[0]
+                if today >= run.max_per_day:
+                    raise RunRefused(429, "daily_limit_reached")
+                node_id = _choose_run_node(conn, run)
+                columns = session_columns(node_id)
+                _insert_session(conn, columns)
+                session_id = str(columns["session_id"])
+                label = f"app run {run.run_id}"
+                turn = self.enqueue_turn(
+                    session_id=session_id,
+                    backend=run.backend,
+                    payload={
+                        "prompt": label,
+                        "metadata": {"session_id": session_id, "source": "app_run"},
+                    },
+                    body=label,
+                    operation_id=run.run_id,
+                    idempotency_scope=f"app:{run.app}",
+                    turn_source="app",
+                    machine_id=node_id,
+                    require_enrolled=True,
+                    fleet_cap=fleet_cap,
+                    external_waiting=external_waiting,
+                    connection=conn,
+                )
+                conn.execute(
+                    "INSERT INTO inference_runs (run_id, app, key_id, idempotency_key, "
+                    "body_digest, access, backend, model, read_root, max_parallel, status, "
+                    "content, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+                    (
+                        run.run_id,
+                        run.app,
+                        run.key_id,
+                        run.idempotency_key,
+                        run.body_digest,
+                        run.access.value,
+                        run.backend,
+                        run.model,
+                        run.read_root,
+                        run.max_parallel,
+                        run.content.model_dump_json(),
+                        now,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO inference_run_attempts "
+                    "(run_id, attempt, session_id, task_id, node_id, created_at) "
+                    "VALUES (?, 1, ?, ?, ?, ?)",
+                    (run.run_id, session_id, str(turn), node_id, now),
+                )
+                record = _read_app_run(conn, run.app, run.run_id)
+                assert record is not None
+        except sqlite3.Error as e:
+            raise _turn_backing_error("create_app_run", e) from e
+        with self._presence_lock:
+            self._any_enrolled = True
+        return record, True
+
+    def get_app_run(self, app: str, run_id: str) -> AppRunRecord | None:
+        try:
+            return _read_app_run(self._conn(), app, run_id)
+        except sqlite3.Error as e:
+            raise _turn_backing_error("get_app_run", e) from e
+
+    def cancel_app_run(self, app: str, run_id: str) -> AppRunCancel | None:
+        """Cancel one app's run; None when it has no such run. Repeating is harmless.
+
+        A run whose turn has not started ends here. A working one gets the ordinary
+        token-fenced cancel and stays ``running`` until its attempt ends."""
+        node_id: str | None = None
+        turn_changed = False
+        try:
+            with self._managed_write("cancel_app_run") as conn:
+                record = _read_app_run(conn, app, run_id)
+                if record is None:
+                    return None
+                if record.status in TERMINAL_STATUSES or not record.attempts:
+                    return AppRunCancel(record=record)
+                now = _now()
+                task_id = record.attempts[-1].task_id
+                task = conn.execute(
+                    "SELECT status FROM mesh_tasks WHERE id = ?", (task_id,)
+                ).fetchone()
+                status = str(task["status"]) if task else ""
+                ended = status in ("cancelled", "withdrawn")
+                if status == "queued":
+                    self.withdraw_turn(task_id, actor=f"app:{app}", connection=conn)
+                    ended = turn_changed = True
+                elif status in ("pending", "claimed", "running", "recovery_required"):
+                    outcome = self.request_turn_cancel(task_id, actor=f"app:{app}", connection=conn)
+                    ended = outcome.outcome == "cancelled"
+                    turn_changed = True
+                    node_id = outcome.node_id if outcome.outcome == "requested" else None
+                conn.execute(
+                    "UPDATE inference_runs SET updated_at = ?, "
+                    "cancel_requested_at = COALESCE(cancel_requested_at, ?) WHERE run_id = ?",
+                    (now, now, run_id),
+                )
+                if ended:
+                    conn.execute(
+                        "UPDATE inference_runs SET status = 'cancelled', completed_at = ? "
+                        "WHERE run_id = ?",
+                        (now, run_id),
+                    )
+                    conn.execute(
+                        "UPDATE inference_run_attempts SET ended_at = ?, outcome = 'cancelled' "
+                        "WHERE run_id = ? AND ended_at IS NULL",
+                        (now, run_id),
+                    )
+                record = _read_app_run(conn, app, run_id)
+                assert record is not None
+        except sqlite3.Error as e:
+            raise _turn_backing_error("cancel_app_run", e) from e
+        return AppRunCancel(record=record, node_id=node_id, turn_changed=turn_changed)
+
+    def app_run_counts(self) -> list[AppRunCounts]:
+        """Waiting and running runs per app, in one query."""
+        rows = self._conn().execute(
+            "SELECT r.app, SUM(COALESCE(t.status, '') NOT IN "
+            "('claimed', 'running', 'recovery_required')) AS waiting, "
+            "SUM(COALESCE(t.status, '') IN ('claimed', 'running', 'recovery_required')) "
+            "AS running FROM inference_runs r "
+            "LEFT JOIN inference_run_attempts a ON a.run_id = r.run_id AND a.ended_at IS NULL "
+            "LEFT JOIN mesh_tasks t ON t.id = a.task_id "
+            "WHERE r.status IN ('queued', 'running') GROUP BY r.app ORDER BY r.app"
+        )
+        return [AppRunCounts.model_validate(dict(row)) for row in rows]
 
     def node_accepts_staged_files(self, node_id: str) -> bool:
         """Whether the node's last heartbeat advertised multi-file turns."""
@@ -14037,6 +14284,7 @@ class MeshDB:
         incarnation_id: str | None = None,
         managed_backends: list[str] | None = None,
         access_levels: dict[str, list[str]] | None = None,
+        app_runs: int = 0,
     ) -> str:
         """Upsert a node record and return the new incarnation_id.
 
@@ -14056,8 +14304,8 @@ class MeshDB:
                         (node_id, tailscale_ip, api_port, backends, max_concurrent,
                          status, last_heartbeat, registered_at, updated_at,
                          projects_root, repos, model_capabilities, incarnation_id,
-                         managed_backends, access_levels)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         managed_backends, access_levels, app_runs)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
                         tailscale_ip   = excluded.tailscale_ip,
                         api_port       = excluded.api_port,
@@ -14071,7 +14319,8 @@ class MeshDB:
                         model_capabilities = excluded.model_capabilities,
                         incarnation_id = excluded.incarnation_id,
                         managed_backends = excluded.managed_backends,
-                        access_levels = excluded.access_levels
+                        access_levels = excluded.access_levels,
+                        app_runs = excluded.app_runs
                     """,
                     (
                         node_id,
@@ -14089,6 +14338,7 @@ class MeshDB:
                         incarnation_id,
                         json.dumps(list(managed_backends or [])),
                         json.dumps(access_levels or {}),
+                        app_runs,
                     ),
                 )
                 # [A82 Stage 5] Carrier replacement: a new registered incarnation
@@ -17895,6 +18145,60 @@ def _get_migrations() -> list[tuple]:
             ALTER TABLE nodes ADD COLUMN access_levels TEXT NOT NULL DEFAULT '{}'
         """,
         ),  # #475 access levels. NULL access = ordinary session; '{}' = none offered.
+        (
+            64,
+            """
+            CREATE TABLE IF NOT EXISTS app_keys (
+                key_id      TEXT PRIMARY KEY,
+                app         TEXT NOT NULL,
+                key_hash    TEXT NOT NULL UNIQUE,
+                scope       TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                revoked_at  TEXT
+            );
+            CREATE TABLE IF NOT EXISTS inference_runs (
+                run_id              TEXT PRIMARY KEY,
+                app                 TEXT NOT NULL,
+                key_id              TEXT NOT NULL,
+                idempotency_key     TEXT NOT NULL,
+                body_digest         TEXT NOT NULL,
+                access              TEXT NOT NULL,
+                backend             TEXT NOT NULL,
+                model               TEXT NOT NULL,
+                read_root           TEXT,
+                max_parallel        INTEGER NOT NULL,
+                status              TEXT NOT NULL CHECK (status IN
+                    ('queued','running','completed','failed','cancelled')),
+                error_code          TEXT,
+                content             TEXT,
+                output              TEXT,
+                model_used          TEXT,
+                usage               TEXT,
+                created_at          TEXT NOT NULL,
+                updated_at          TEXT NOT NULL,
+                completed_at        TEXT,
+                cancel_requested_at TEXT,
+                content_cleared_at  TEXT,
+                UNIQUE (app, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_inference_runs_app_created
+                ON inference_runs(app, created_at);
+            CREATE INDEX IF NOT EXISTS idx_inference_runs_status
+                ON inference_runs(status, app);
+            CREATE TABLE IF NOT EXISTS inference_run_attempts (
+                run_id      TEXT NOT NULL REFERENCES inference_runs(run_id),
+                attempt     INTEGER NOT NULL,
+                session_id  TEXT NOT NULL UNIQUE,
+                task_id     TEXT NOT NULL UNIQUE,
+                node_id     TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                ended_at    TEXT,
+                outcome     TEXT,
+                PRIMARY KEY (run_id, attempt)
+            );
+            ALTER TABLE nodes ADD COLUMN app_runs INTEGER NOT NULL DEFAULT 0
+        """,
+        ),  # #475 app keys and runs. app_runs 0 = the worker takes no run.
     ]
 
 
@@ -18372,6 +18676,93 @@ def _broke_access_level(error_class: str | None, result: dict[str, Any]) -> bool
     """[#475] The engine itself broke a restricted session's level."""
     return (error_class or "") == "policy_not_enforced" and any(
         str(e).startswith(REVOKED_PREFIX) for e in result.get("errors") or []
+    )
+
+
+def _insert_session(conn: sqlite3.Connection, columns: dict[str, Any]) -> None:
+    """Insert one new session row on an open write transaction."""
+    names = list(columns)
+    # [A82 Stage 8a] every session is born managed.
+    conn.execute(
+        f"INSERT INTO sessions ({', '.join(names)}, turn_queue_enrolled) "
+        f"VALUES ({', '.join('?' for _ in names)}, 1)",
+        [columns[name] for name in names],
+    )
+
+
+def _choose_run_node(conn: sqlite3.Connection, run: NewAppRun) -> str:
+    """The online carrier that takes runs and offers the level, with the fewest open
+    runs. Level ``read`` only on a node where the key allows the folder."""
+    load = {
+        str(r["node_id"]): int(r["n"])
+        for r in conn.execute(
+            "SELECT a.node_id, COUNT(*) AS n FROM inference_runs r "
+            "JOIN inference_run_attempts a ON a.run_id = r.run_id AND a.ended_at IS NULL "
+            "WHERE r.status IN ('queued', 'running') GROUP BY a.node_id"
+        )
+    }
+    offering: list[str] = []
+    for node in conn.execute(
+        "SELECT node_id, managed_backends, access_levels FROM nodes "
+        "WHERE status = 'online' AND last_heartbeat >= ? AND app_runs >= ?",
+        (_carrier_fresh_cutoff(), APP_RUN_PROTOCOL),
+    ):
+        node_id = str(node["node_id"])
+        if run.access == AccessLevel.READ and node_id not in run.read_nodes:
+            continue
+        try:
+            managed = json.loads(node["managed_backends"] or "[]")
+        except ValueError:
+            continue
+        if run.backend in managed and _offers_access(
+            node["access_levels"], run.backend, run.access.value
+        ):
+            offering.append(node_id)
+    if not offering:
+        raise RunRefused(
+            409,
+            "access_unavailable",
+            f"no online worker offers {run.access.value!r} for {run.backend}",
+        )
+    return min(offering, key=lambda node_id: (load.get(node_id, 0), node_id))
+
+
+def _read_app_run(conn: sqlite3.Connection, app: str, run_id: str) -> AppRunRecord | None:
+    """One app's run. Another app's run reads exactly like one that does not exist."""
+    row = conn.execute(
+        "SELECT * FROM inference_runs WHERE run_id = ? AND app = ?", (run_id, app)
+    ).fetchone()
+    if row is None:
+        return None
+    attempts = conn.execute(
+        "SELECT a.*, t.status AS turn_status FROM inference_run_attempts a "
+        "LEFT JOIN mesh_tasks t ON t.id = a.task_id WHERE a.run_id = ? ORDER BY a.attempt",
+        (run_id,),
+    ).fetchall()
+    record = dict(row)
+    if record["status"] == "queued" and attempts:
+        if attempts[-1]["turn_status"] in ("claimed", "running", "recovery_required"):
+            record["status"] = "running"
+    for name in ("output", "usage"):
+        record[name] = None if record[name] is None else json.loads(record[name])
+    return AppRunRecord.model_validate(
+        {
+            **{k: v for k, v in record.items() if k in AppRunRecord.model_fields},
+            "attempts": [
+                {k: v for k, v in dict(a).items() if k in AppRunAttempt.model_fields}
+                for a in attempts
+            ],
+        }
+    )
+
+
+def _app_key(row: sqlite3.Row) -> AppKey:
+    return AppKey(
+        key_id=row["key_id"],
+        app=row["app"],
+        scope=AppKeyScope.model_validate_json(row["scope"]),
+        created_at=row["created_at"],
+        revoked_at=row["revoked_at"],
     )
 
 

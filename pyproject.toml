@@ -21,6 +21,8 @@ dependencies = [
   "claude-agent-sdk>=0.2.205",
   "anyio>=4.16.0",
   "httpx>=0.28.1",
+  # [#475] draft-07 output schemas of app runs.
+  "jsonschema>=4.26.0",
   "pywebpush>=2.5.0",
   # [A82] backend-process liveness proof for managed-turn recovery; also makes
   # reap_stale_worker_children real (it was a silent no-op without psutil).

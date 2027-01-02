@@ -1,0 +1,361 @@
+"""App runs (#475): what a request may contain, checked before anything is stored.
+
+A run is one restricted session with one managed turn, recorded in ``inference_runs``
+(``MeshDB.create_app_run``). This module holds the request and record models and the
+checks that need no database: text and image limits and the output schema. It
+never logs or echoes the submitted content.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+from typing import Annotated, Any, Literal
+from urllib.parse import unquote
+
+from jsonschema import Draft7Validator, SchemaError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from src.core.access import AccessLevel
+from src.core.app_run import AppRunImage
+
+# The whole request body; the routes are capped at it before parsing.
+MAX_BODY_BYTES = 4 * 1024 * 1024
+# Instructions, text parts and schema together, in characters.
+MAX_TEXT_CHARS = 262_144
+MAX_PARTS = 64
+MAX_IMAGES = 16
+MAX_KEY_CHARS = 200
+MAX_SCHEMA_BYTES = 64 * 1024
+MAX_SCHEMA_DEPTH = 24
+# Schema nodes after every ``$ref`` is followed, so a small schema cannot be huge.
+MAX_SCHEMA_NODES = 5_000
+
+RunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+
+_DRAFT7 = frozenset(
+    {
+        "http://json-schema.org/draft-07/schema#",
+        "http://json-schema.org/draft-07/schema",
+        "https://json-schema.org/draft-07/schema#",
+        "https://json-schema.org/draft-07/schema",
+    }
+)
+# ``pattern``: Python's regex engine can hang on a hostile one. ``$id`` moves the base a
+# ``$ref`` resolves against. The rest belongs to later drafts.
+_REFUSED_KEYWORDS = ("pattern", "patternProperties", "$id", "$dynamicRef", "$recursiveRef")
+_ONE_SCHEMA = ("additionalItems", "additionalProperties", "contains", "propertyNames", "not")
+_ONE_SCHEMA += ("if", "then", "else", "items")
+_SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "items")
+_SCHEMA_MAPS = ("properties", "definitions", "$defs", "dependencies")
+
+
+class RunRefused(ValueError):
+    """A request that is not admitted: its HTTP status and stable reason."""
+
+    def __init__(self, status: int, reason: str, message: str = "") -> None:
+        super().__init__(message or reason)
+        self.status = status
+        self.reason = reason
+        self.message = message
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+
+class RunEngine(_Strict):
+    backend: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=128)
+
+
+class TextPart(_Strict):
+    type: Literal["text"]
+    text: str = Field(max_length=MAX_TEXT_CHARS)
+
+
+class ImagePart(_Strict):
+    type: Literal["image"]
+    media_type: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    data: str = Field(min_length=1, max_length=MAX_BODY_BYTES)
+
+
+class RunCreate(_Strict):
+    """``POST /api/runs``. There is no field for tools, flags, nodes or directories."""
+
+    access: AccessLevel = AccessLevel.NONE
+    # Level ``read`` only: one of the key's allowed folders.
+    folder: str | None = Field(default=None, max_length=4096)
+    engine: RunEngine
+    instructions: str = Field(default="", max_length=MAX_TEXT_CHARS)
+    input: tuple[Annotated[TextPart | ImagePart, Field(discriminator="type")], ...] = Field(
+        default=(), max_length=MAX_PARTS
+    )
+    output_schema: dict[str, JsonValue] | None = None
+
+
+class RunContent(_Strict):
+    """What ``inference_runs.content`` holds: the ``AppRunRequest`` fields of the run."""
+
+    instructions: str = ""
+    text: tuple[str, ...] = ()
+    images: tuple[AppRunImage, ...] = ()
+    output_schema: dict[str, JsonValue] | None = None
+
+
+class NewAppRun(BaseModel):
+    """A checked request on its way into the admission transaction."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    app: str
+    key_id: str
+    idempotency_key: str
+    body_digest: str
+    access: AccessLevel
+    read_root: str | None
+    # Level ``read``: the nodes on which the key allows ``read_root``.
+    read_nodes: tuple[str, ...]
+    backend: str
+    model: str
+    max_parallel: int
+    max_per_day: int
+    content: RunContent
+
+
+class AppRunAttempt(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    attempt: int
+    session_id: str
+    task_id: str
+    node_id: str
+    created_at: str
+    ended_at: str | None = None
+    outcome: str | None = None
+
+
+class AppRunRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    app: str
+    status: RunStatus
+    error_code: str | None = None
+    access: str
+    backend: str
+    model: str
+    model_used: str | None = None
+    output: JsonValue = None
+    usage: JsonValue = None
+    created_at: str
+    updated_at: str
+    completed_at: str | None = None
+    cancel_requested_at: str | None = None
+    attempts: tuple[AppRunAttempt, ...] = ()
+
+
+class AppRunCancel(BaseModel):
+    """What a cancel did. ``node_id`` is set when a worker has to be told."""
+
+    model_config = ConfigDict(frozen=True)
+
+    record: AppRunRecord
+    node_id: str | None = None
+    turn_changed: bool = False
+
+
+class AppRunCounts(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    app: str
+    waiting: int
+    running: int
+
+
+def request_digest(body: RunCreate) -> str:
+    """Digest of a request. Defaults are left out, so a field added later does not
+    change the digest of a request that never set it."""
+    canonical = json.dumps(
+        body.model_dump(mode="json", exclude_defaults=True),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def checked_content(body: RunCreate) -> RunContent:
+    """The content of an admissible request, or :class:`RunRefused`."""
+    text = tuple(part.text for part in body.input if isinstance(part, TextPart))
+    images = tuple(part for part in body.input if isinstance(part, ImagePart))
+    if not body.instructions and not body.input:
+        raise RunRefused(422, "empty_request", "give instructions or input")
+    schema_text = ""
+    if body.output_schema is not None:
+        schema_text = _check_schema(body.output_schema, strict=body.engine.backend == "codex")
+    chars = len(body.instructions) + sum(map(len, text)) + len(schema_text)
+    if chars > MAX_TEXT_CHARS:
+        raise RunRefused(
+            413, "text_too_large", f"text and schema are limited to {MAX_TEXT_CHARS} characters"
+        )
+    for value in (body.instructions, *text, schema_text):
+        _require_encodable(value)
+    if len(images) > MAX_IMAGES:
+        raise RunRefused(422, "too_many_images", f"at most {MAX_IMAGES} images")
+    for image in images:
+        _check_image(image)
+    return RunContent(
+        instructions=body.instructions,
+        text=text,
+        images=tuple(AppRunImage(media_type=i.media_type, data=i.data) for i in images),
+        output_schema=body.output_schema,
+    )
+
+
+def _require_encodable(value: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RunRefused(422, "invalid_text", "text is not valid Unicode") from None
+
+
+def _check_image(image: ImagePart) -> None:
+    try:
+        raw = base64.b64decode(image.data, validate=True)
+    except (binascii.Error, ValueError):
+        raise RunRefused(422, "invalid_image", "image data is not valid base64") from None
+    matches = {
+        "image/png": raw.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg": raw.startswith(b"\xff\xd8\xff"),
+        "image/gif": raw.startswith((b"GIF87a", b"GIF89a")),
+        "image/webp": raw[:4] == b"RIFF" and raw[8:12] == b"WEBP",
+    }
+    if not matches[image.media_type]:
+        raise RunRefused(422, "invalid_image", "image bytes do not match the media type")
+
+
+def _invalid(message: str) -> RunRefused:
+    return RunRefused(422, "invalid_schema", message)
+
+
+def _check_depth(value: object) -> None:
+    """Bound the raw nesting before anything recurses over the schema."""
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > MAX_SCHEMA_DEPTH:
+            raise _invalid(f"schema is nested deeper than {MAX_SCHEMA_DEPTH}")
+        children = (
+            item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
+        )
+        pending.extend((child, depth + 1) for child in children)
+
+
+class _SchemaWalk:
+    """Every schema a validator can reach, ``$ref`` targets included, wherever they
+    are. A target that is not under a schema keyword is checked all the same."""
+
+    def __init__(self, root: dict[str, Any], *, strict: bool) -> None:
+        self.root = root
+        self.strict = strict
+        self.sizes: dict[int, int] = {}
+        self.open: set[int] = set()
+
+    def size(self, node: object) -> int:
+        if isinstance(node, bool):
+            return 1
+        if not isinstance(node, dict):
+            raise _invalid("a schema must be an object or a boolean")
+        if (known := self.sizes.get(id(node))) is not None:
+            return known
+        if id(node) in self.open:
+            raise _invalid("recursive $ref is not supported")
+        if len(self.open) >= MAX_SCHEMA_DEPTH * 2:
+            raise _invalid("$ref chain is too long")
+        self.open.add(id(node))
+        self._keywords(node)
+        total = 1
+        for child in self._children(node):
+            total += self.size(child)
+            if total > MAX_SCHEMA_NODES:
+                raise _invalid(f"schema expands to more than {MAX_SCHEMA_NODES} parts")
+        self.open.discard(id(node))
+        self.sizes[id(node)] = total
+        return total
+
+    def _keywords(self, node: dict[str, Any]) -> None:
+        for keyword in _REFUSED_KEYWORDS:
+            if keyword in node:
+                raise _invalid(f"{keyword} is not supported")
+        if "$schema" in node and node["$schema"] not in _DRAFT7:
+            raise _invalid("only JSON Schema draft-07 is supported")
+        kind = node.get("type")
+        is_object = kind == "object" or (isinstance(kind, list) and "object" in kind)
+        if self.strict and (is_object or "properties" in node):
+            properties = node.get("properties", {})
+            required = node.get("required", [])
+            if (
+                node.get("additionalProperties") is not False
+                or not isinstance(properties, dict)
+                or not isinstance(required, list)
+                or sorted(map(str, required)) != sorted(properties)
+            ):
+                raise _invalid(
+                    "for codex every object sets additionalProperties: false "
+                    "and requires all its properties"
+                )
+
+    def _children(self, node: dict[str, Any]) -> list[object]:
+        children: list[object] = []
+        if "$ref" in node:
+            children.append(self._target(node["$ref"]))
+        for keyword in _ONE_SCHEMA:
+            if keyword in node and not isinstance(node[keyword], list):
+                children.append(node[keyword])
+        for keyword in _SCHEMA_LISTS:
+            if isinstance(node.get(keyword), list):
+                children.extend(node[keyword])
+        for keyword in _SCHEMA_MAPS:
+            entries = node.get(keyword)
+            if isinstance(entries, dict):
+                # A list under ``dependencies`` names properties; it is no schema.
+                children.extend(v for v in entries.values() if not isinstance(v, list))
+        return children
+
+    def _target(self, ref: object) -> object:
+        if not isinstance(ref, str) or not (ref == "#" or ref.startswith("#/")):
+            raise _invalid("only local $ref ('#/...') is supported")
+        node: object = self.root
+        for raw in unquote(ref[1:]).split("/")[1:]:
+            part = raw.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdecimal() and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                raise _invalid("a $ref points at nothing")
+        return node
+
+
+def _check_schema(schema: dict[str, Any], *, strict: bool) -> str:
+    """The canonical text of an acceptable schema."""
+    _check_depth(schema)
+    try:
+        text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        raise _invalid("schema holds a number that is not JSON") from None
+    if len(text) > MAX_SCHEMA_BYTES:
+        raise _invalid(f"schema is larger than {MAX_SCHEMA_BYTES} characters")
+    if strict and schema.get("type") != "object":
+        raise _invalid("for codex the schema root is an object")
+    _SchemaWalk(schema, strict=strict).size(schema)
+    try:
+        Draft7Validator.check_schema(schema)
+    except SchemaError:
+        raise _invalid("not a valid draft-07 schema") from None
+    return text
