@@ -20,6 +20,7 @@ from src.control.turn_queue import (
     MalformedTurnError,
     ScopeForbiddenError,
     TurnQueueError,
+    UnknownModelError,
 )
 from src.services.session_service import STORE_FAILURES
 from src.services.workflow_service import WorkflowService
@@ -32,6 +33,11 @@ _PERMANENT_STATUS = frozenset({403, 404, 410, 422})
 
 def _qualified_model(db: Any, node: dict[str, Any], body: capacity.CapacityRequestBody) -> None:
     """The model must be one the chosen carrier itself advertises."""
+    from config.models import unknown_model_detail
+
+    refused: str | None = unknown_model_detail(body.backend, body.model)
+    if refused:
+        raise UnknownModelError(refused)
     try:
         catalog = json.loads(node.get("model_capabilities") or "{}").get(body.backend) or []
     except (AttributeError, TypeError, ValueError):
@@ -188,6 +194,8 @@ def _ensure_session(orchestrator: Any, db: Any, row: dict[str, Any], owner: Any)
         )
         if result.reason in STORE_FAILURES:
             raise BackingStoreError(result.detail, session_id=session_id)
+        if result.reason == "unknown_model":
+            raise UnknownModelError(result.detail)
         if not result.ok:
             raise MalformedTurnError(f"session refused: {result.reason}")
     elif existing["status"] in ("closed", "cancelled"):

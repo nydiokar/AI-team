@@ -25,7 +25,13 @@ logger = logging.getLogger(__name__)
 # request may use the same key. ``session_store_unavailable`` is a write that failed
 # before any effect; ``outcome_unknown`` is not in this set.
 NOTHING_CHANGED: frozenset[str] = frozenset(
-    {"unknown_backend", "backend_retired", "invalid_repo_path", "session_store_unavailable"}
+    {
+        "unknown_backend",
+        "backend_retired",
+        "unknown_model",
+        "invalid_repo_path",
+        "session_store_unavailable",
+    }
 )
 
 

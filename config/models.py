@@ -325,6 +325,26 @@ def validate(backend: str, name: str | None) -> str | None:
     return name
 
 
+def unknown_model_detail(backend: str, name: str | None) -> str | None:
+    """Why ``name`` must be refused for ``backend``, with the accepted names.
+
+    None when it is acceptable: no name, a catalog name, or an advisory backend
+    whose names pass through.
+    """
+    requested: str = (name or "").strip()
+    if backend not in _STRICT_BACKENDS or not requested or is_known(backend, requested):
+        return None
+    accepted: str = ", ".join(opt.name for opt in options(backend))
+    return f"unknown {backend} model {requested[:100]!r}; accepted: {accepted}"
+
+
+def replacement_model(backend: str, stored: str | None) -> str | None:
+    """The model that runs instead of a stored name the catalog refuses, else None."""
+    if unknown_model_detail(backend, stored) is None:
+        return None
+    return resolved_default_model(backend)
+
+
 def _config_default(backend: str) -> str | None:
     """Read the gateway-wide default model for a backend from config, if set."""
     try:

@@ -458,3 +458,21 @@ def test_live_sweep_runs_from_the_wake_dispatcher(w):
     _turn(w.db, "unrelated", OUT, w.node)
     asyncio.run(w.orch._wake_dispatcher_tick_once())
     assert _status(w).json()["state"] == "admitted"
+
+
+def test_model_the_gateway_catalog_lacks_is_refused_before_storing(w):
+    """A carrier may advertise a newer name; the gateway could not run it (#475)."""
+    _raw_sql(
+        w,
+        "UPDATE nodes SET model_capabilities = ?",
+        json.dumps({"claude": [{"name": "claude-sonnet-5-6"}]}),
+    )
+
+    refused = _ask(w, model="claude-sonnet-5-6")
+
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "unknown_model"
+    assert "sonnet, opus, haiku, fable" in detail["message"]
+    assert w.db._conn().execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+    assert _status(w).status_code == 404

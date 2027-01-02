@@ -540,3 +540,42 @@ def test_invoke_manager_creates_the_session_it_was_told_to(tmp_path) -> None:
     )
 
     assert seen["session_id"] == "abc"
+
+
+# --- unknown model (#475) -----------------------------------------------------
+
+
+def test_refused_model_on_session_create_releases_the_key(tmp_path) -> None:
+    client = _client()
+    body = {"backend": "claude", "repo_path": str(tmp_path), "model": "claude-sonnet-5-6"}
+
+    refused = client.post("/api/sessions", headers=_headers("s1"), json=body)
+
+    assert refused.status_code == 400
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "unknown_model"
+    assert "sonnet, opus, haiku, fable" in detail["detail"]
+    assert _session_count() == 0
+    corrected = client.post("/api/sessions", headers=_headers("s1"), json={**body, "model": "opus"})
+    assert corrected.status_code == 200
+    assert corrected.json()["session"]["model"] == "opus"
+    assert _session_count() == 1
+
+
+def test_manager_unknown_model_stores_nothing_and_releases_the_key(tmp_path) -> None:
+    from src.orchestrator import TaskOrchestrator
+
+    orch = TaskOrchestrator.__new__(TaskOrchestrator)
+    orch.session_service = SessionService(SessionStore(), repo_path_validator=lambda _p: None)
+    body = {"objective": "ship it", "repo_path": str(tmp_path), "model": "claude-haiku-5-5"}
+
+    refused = _client(orch).post("/api/manager", headers=_headers("m1"), json=body)
+
+    assert refused.status_code == 400
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "unknown_model"
+    assert "sonnet, opus, haiku, fable" in detail["detail"]
+    assert _session_count() == 0
+    # The same key works once the model is corrected.
+    again = _invoke(_client(_ManagerOrchestrator()), "m1", tmp_path)
+    assert again.status_code == 200

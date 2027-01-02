@@ -134,6 +134,11 @@ class SessionService:
             )
         if not is_valid_backend(backend):
             return CommandResult(False, reason="unknown_backend")
+        from config.models import unknown_model_detail
+
+        refused: str | None = unknown_model_detail(backend, model)
+        if refused:
+            return CommandResult(False, reason="unknown_model", detail=refused)
         # Fail early on a bad working directory (Move #38). For LOCAL sessions the
         # gateway host can stat the path, so validate it up front — a nonexistent /
         # not-a-dir / outside-allowed-root repo is rejected at create time instead
@@ -355,7 +360,7 @@ class SessionService:
         pass the value through. A falsy ``model`` clears to default
         (None). Applies on the next turn. Picker UI / labels stay in the transport.
         """
-        from config.models import is_advisory, validate
+        from config.models import is_advisory, unknown_model_detail, validate
 
         resolved: str | None = None
         if model:
@@ -369,7 +374,12 @@ class SessionService:
                 return CommandResult(False, reason="session_not_found")
             resolved = validate(s.backend, model)
             if resolved is None and not is_advisory(s.backend):
-                return CommandResult(False, reason="unknown_model", session=s)
+                return CommandResult(
+                    False,
+                    reason="unknown_model",
+                    session=s,
+                    detail=unknown_model_detail(s.backend, model) or "",
+                )
 
         def edit(s: Session) -> None:
             s.model = resolved
