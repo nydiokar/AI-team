@@ -12,11 +12,12 @@ import logging
 import os
 import re
 import subprocess
+import sys
+from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from src.core.access import AccessError, AccessLevel, AccessPolicy
-from src.core.agent_credential import CREDENTIAL_DIR_ENV, CREDENTIAL_FILE_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -33,33 +34,129 @@ UNPROVEN_LEVELS: tuple[str, ...] = (AccessLevel.READ.value,)  # no live check ye
 # Older CLIs ignore ``verbatim_prompts`` and expand ``@path`` in untrusted text.
 MIN_CLI_VERSION: tuple[int, int, int] = (2, 1, 248)
 
-# The CLI inherits the worker's environment; these are overridden with "" for a
-# restricted session (agent identity and gateway credentials).
-_BLANKED_ENV: tuple[str, ...] = (
-    "SESSION_ID",
-    "AI_TEAM_SESSION_ID",
-    "AI_TEAM_TURN_ID",
-    "AI_TEAM_INVOCATION_ID",
-    "WORKER_TOKEN",
-    "DASHBOARD_TOKEN",
-    "TELEGRAM_BOT_TOKEN",
-    # The worker names its credential folder in its own environment (#479).
-    CREDENTIAL_DIR_ENV,
-    CREDENTIAL_FILE_ENV,
+# The CLI inherits the whole environment of the worker, which also loads ``.env``
+# into its own. A restricted session keeps only what the CLI needs to start, sign
+# in and reach the API; every other inherited name is overridden with "".
+_INHERITED: frozenset[str] = frozenset(
+    {
+        "PATH",
+        # home and configuration folders
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "CLAUDE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        # the Claude credential and API address
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        # proxy and certificates
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "CLAUDE_CODE_CERT_STORE",
+        "CLAUDE_CODE_CLIENT_CERT",
+        "CLAUDE_CODE_CLIENT_KEY",
+        "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+        # locale and temporary files (``LC_*`` is matched by prefix)
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        # Windows
+        "ALLUSERSPROFILE",
+        "APPDATA",
+        "CLAUDE_CODE_GIT_BASH_PATH",
+        "COMMONPROGRAMFILES",
+        "COMPUTERNAME",
+        "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "USERDOMAIN",
+        "USERNAME",
+        "USERPROFILE",
+        "WINDIR",
+        # set by the SDK itself before our overrides
+        "CLAUDE_CODE_ENTRYPOINT",
+    }
 )
 
 
+def _inherited_env() -> Mapping[str, str]:
+    """What the CLI would inherit if it started now."""
+    return os.environ
+
+
+def _is_inherited(name: str) -> bool:
+    known: str = name.upper() if sys.platform == "win32" else name
+    return known in _INHERITED or known.startswith("LC_")
+
+
 def restricted_env(proc_env: dict[str, str]) -> dict[str, str]:
-    """The CLI environment of a restricted session."""
+    """The CLI environment overrides of a restricted session."""
     path: str = proc_env.get("PATH", "")
     return {
+        # "=C:"-style names are Windows internals, not variables.
+        **{
+            name: ""
+            for name in _inherited_env()
+            if not _is_inherited(name) and not name.startswith("=")
+        },
         **({"PATH": path} if path else {}),
-        **dict.fromkeys(_BLANKED_ENV, ""),
         # The operator's memory and CLAUDE.md files are private data: a ``web``
         # run could put them into a search query.
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
     }
+
+
+# The folder of machine-wide managed settings, per the CLI's documentation.
+_MANAGED_SETTINGS_DIRS: dict[str, str] = {
+    "darwin": "/Library/Application Support/ClaudeCode",
+    "win32": r"C:\Program Files\ClaudeCode",
+}
+
+
+def managed_settings_dir() -> str:
+    return _MANAGED_SETTINGS_DIRS.get(sys.platform, "/etc/claude-code")
+
+
+def read_supported() -> bool:
+    """``read`` depends on its hook. Managed settings load despite
+    ``setting_sources=[]`` and may switch hooks off, so a host that has them does
+    not offer it."""
+    return not os.path.lexists(managed_settings_dir())
+
+
+def offered_levels(*, unproven: bool = False) -> tuple[str, ...]:
+    extra: tuple[str, ...] = UNPROVEN_LEVELS if unproven else ()
+    if not read_supported():
+        extra = tuple(level for level in extra if level != AccessLevel.READ.value)
+    return (*PROVEN_LEVELS, *extra)
 
 
 def restricted_options(policy: AccessPolicy) -> dict[str, Any]:
@@ -240,6 +337,12 @@ def init_violation(
         return f"init tools differ from the level: extra={extra} missing={missing}"
     if data.get("mcp_servers") != []:
         return "init reports an MCP server"
+    plugins = data.get("plugins")
+    # The CLI always lists its own; anything else can bring hooks and tools.
+    if not isinstance(plugins, list) or not all(
+        isinstance(p, dict) and p.get("path") == "builtin" for p in plugins
+    ):
+        return "init reports a plugin that is not built in"
     if data.get("permissionMode") != "dontAsk":
         return f"init permission mode is {str(data.get('permissionMode'))[:40]!r}"
     return cli_version_refusal(data.get("claude_code_version"))

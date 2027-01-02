@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Shared helper lives in claude_driver (single source of truth for stream-json
 # parsing — kept for the backend `_parse` delegator + telemetry retry tests).
-from src.backends.claude_access import PROVEN_LEVELS, UNPROVEN_LEVELS  # noqa: E402
+from src.backends.claude_access import offered_levels  # noqa: E402
 from src.backends.claude_driver import _parse_print_resume  # noqa: E402
 
 
@@ -367,7 +367,7 @@ class ClaudeCodeBackend(CodingBackend):
         return self._finish(session, result, before_snapshot, telemetry_context, telemetry_sink)
 
     def access_levels(self, *, unproven: bool = False) -> tuple[str, ...]:
-        return (*PROVEN_LEVELS, *(UNPROVEN_LEVELS if unproven else ()))
+        return offered_levels(unproven=unproven)
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Per-session sender tool on the SDK driver only."""

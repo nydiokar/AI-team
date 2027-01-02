@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 
 from src.backends.claude_access import (
     init_violation,
+    managed_settings_dir,
+    read_supported,
     require_cli,
     resolve_read_root,
     restricted_env,
@@ -2705,6 +2707,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         )
         cwd: str = session.repo_path
         if access is not None and access.read_root is not None:
+            if not read_supported():  # the folder may appear after registration
+                raise AccessError(f"level 'read' is refused: {managed_settings_dir()} exists")
             cwd = resolve_read_root(access.read_root)
         with self._lock:
             # Read before the pool is touched: a failure fails this turn and leaves
