@@ -1132,6 +1132,20 @@ def test_the_key_script_runs_as_a_program(tmp_path):
     (tmp_path / "none.env").unlink(missing_ok=True)
 
 
+def test_the_key_script_reports_an_unwritable_database_without_printing_a_key(monkeypatch, capsys):
+    class ReadonlyDB:
+        def create_app_key(self, *_args: object) -> None:
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(key_script.mesh_db, "get_db", lambda: ReadonlyDB())
+    result = key_script.main(["create", "digest", "--engine", "claude:haiku"])
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.out == ""
+    assert captured.err.count("\n") == 1
+    assert "account that owns the data directory" in captured.err
+
+
 def _stall(w: Any, body: bytes) -> tuple[float, Any]:
     """The most work the event loop did in one go while ``body`` was answered, and the
     answer. CPU time of the loop's thread, so that a loaded host does not count."""

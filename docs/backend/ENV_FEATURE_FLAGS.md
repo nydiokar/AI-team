@@ -105,11 +105,12 @@ read by the worker) and `CACHE_HEARTBEAT_ACTIVE` (the only thing turning paid he
 ## Unproven access levels (canary workers only)
 
 `WORKER_OFFER_UNPROVEN_ACCESS=1` (default off, worker startup setting) makes a
-worker also advertise the access levels that have no live check yet: today only
-Claude `read` (#475, A131 D5/D9). Without it a worker offers `none` and `web`, and
-the gateway answers `409 access_unavailable` for the rest. Set it only on a canary
-worker that runs the branch under test. Remove a level from the unproven list in
-code once its live check passes; do not leave this on in production.
+worker also advertise access levels without a live check on that platform. On
+Linux, Claude `read` and Codex `none` passed live checks on 2027-01-02, so both
+are offered by default. On other platforms they remain opt-in through this flag.
+Claude `read` is suppressed on any host with managed Claude settings because those
+settings can disable its path-check hook. The gateway answers
+`409 access_unavailable` for levels the worker does not advertise.
 
 ## Jobs read authority (startup setting)
 
