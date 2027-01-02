@@ -6279,6 +6279,7 @@ class MeshDB:
                     "SELECT r.run_id, r.app, a.attempt, a.task_id, t.status AS turn_status, "
                     "t.error_class, r.cancel_requested_at, r.backend, r.model, "
                     "r.model_used, r.output, r.content, "
+                    f"{_KEY_REVOKED_SQL} AS key_revoked, "
                     "(SELECT v.actor FROM mesh_turn_revisions v WHERE v.task_id = t.id "
                     "AND v.change_kind = 'withdraw' ORDER BY v.revision DESC LIMIT 1) "
                     "AS withdrawn_by FROM inference_runs r "
@@ -6289,7 +6290,8 @@ class MeshDB:
                     "'failed_node_offline', 'recovery_required') "
                     "OR (t.status IN ('claimed', 'running') AND t.claimed_at < ? "
                     "AND t.machine_id IN (SELECT value FROM json_each(?))) "
-                    "OR (t.status IN ('queued', 'pending') AND a.created_at < ?)) "
+                    "OR (t.status IN ('queued', 'pending') "
+                    f"AND (a.created_at < ? OR {_KEY_REVOKED_SQL}))) "
                     "ORDER BY r.updated_at, r.run_id LIMIT ?",
                     (silent, json.dumps(list(lost_nodes)), stale, max(0, int(limit))),
                 )
@@ -6334,7 +6336,8 @@ class MeshDB:
     ) -> bool:
         """Close the lost attempt and admit the next one, on a newly chosen node, in
         one transaction: a late result of the old attempt then changes nothing.
-        Raises ``RunRefused`` when no node can take it; then nothing changed."""
+        Raises ``RunRefused`` when no node can take it or the run's key is revoked;
+        then nothing changed."""
         try:
             with self._managed_write("retry_app_run") as conn:
                 run = conn.execute(
@@ -6347,7 +6350,9 @@ class MeshDB:
                 key = conn.execute(
                     "SELECT * FROM app_keys WHERE key_id = ?", (run["key_id"],)
                 ).fetchone()
-                folders = _app_key(key).scope.read_folders if key else ()
+                if key is None or key["revoked_at"] is not None:
+                    raise RunRefused(403, "key_revoked", "the run's key is revoked")
+                folders = _app_key(key).scope.read_folders
                 if self._end_attempt(conn, found, "lost") is None:
                     return False
                 node_id = _choose_run_node(
@@ -19110,19 +19115,28 @@ def _added_usage(total: str | None, turn: str | None) -> str | None:
     return json.dumps(added) if added else None
 
 
+# A run ``r`` whose key no longer opens anything.
+_KEY_REVOKED_SQL = (
+    "NOT EXISTS (SELECT 1 FROM app_keys k WHERE k.key_id = r.key_id AND k.revoked_at IS NULL)"
+)
+
+
 def _claim_app_run(
     conn: sqlite3.Connection, task_id: str, node_id: str, restricted: bool
 ) -> tuple[dict[str, Any] | None, str | None]:
     """``(content to send, refusal)`` for a turn being claimed; ``(None, None)``
     for an ordinary turn."""
     run = conn.execute(
-        "SELECT r.run_id, r.status, r.content, r.cancel_requested_at, a.attempt, a.ended_at "
+        "SELECT r.run_id, r.status, r.content, r.cancel_requested_at, a.attempt, a.ended_at, "
+        f"{_KEY_REVOKED_SQL} AS key_revoked "
         "FROM inference_run_attempts a JOIN inference_runs r ON r.run_id = a.run_id "
         "WHERE a.task_id = ?",
         (task_id,),
     ).fetchone()
     if run is None:
         return None, None
+    if run["key_revoked"]:
+        return None, "the run's key is revoked"
     if (
         run["ended_at"] is not None
         or run["cancel_requested_at"] is not None

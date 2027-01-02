@@ -269,6 +269,7 @@ class AppRunCandidate(BaseModel):
     # Who withdrew the turn; ends in the reason for a refusal.
     withdrawn_by: str | None = None
     cancel_requested_at: str | None = None
+    key_revoked: bool = False
     backend: str
     model: str
     model_used: str | None = None

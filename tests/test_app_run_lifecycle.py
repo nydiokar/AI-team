@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from src.control import control_api, turn_scheduler
+from src.control import app_keys, control_api, turn_scheduler
 from src.control import turn_queue as tq
 from src.control.app_run_output import served_model_matches, valid_output
 from src.control.app_run_settle import NodeSilence, clear_expired_app_runs, settle_app_runs
@@ -627,6 +627,57 @@ def test_a_pause_between_passes_restarts_the_watch_on_a_silent_node(g):
     assert _watch(g, 60) == 0
     assert _watch(g, 60) == 1
     assert len(_attempts(g, run_id)) == 2
+
+
+def _revoke(g: Any) -> None:
+    assert g.db.revoke_app_key(app_keys.key_id_of(g.key["Authorization"].split()[1]))
+
+
+def _ended(g: Any, run_id: str) -> tuple[str, str | None, int]:
+    record = g.db.get_app_run("digest", run_id)
+    return record.status, record.error_code, len(record.attempts)
+
+
+@pytest.mark.parametrize("activated", [False, True], ids=["queued", "pending"])
+def test_a_revoked_keys_waiting_run_ends_without_running(g, activated):
+    run_id = _post(g)
+    if activated:
+        _activate(g.db, g.o)
+    _revoke(g)
+    if activated:
+        with pytest.raises(Exception):
+            _claim(g, run_id)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 1)
+    assert g.engine.seen == []
+
+
+def test_a_claim_after_the_revocation_is_refused(g):
+    run_id = _post(g)
+    _activate(g.db, g.o)
+    _revoke(g)
+    with pytest.raises(Exception):
+        _claim(g, run_id)
+    assert _turn(g, run_id)["status"] == "withdrawn"
+
+
+def test_a_revoked_keys_lost_run_is_not_retried(g):
+    run_id = _post(g)
+    token = _start(g, run_id)
+    _revoke(g)
+    _lose_by_recovery(g, run_id, token)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 1)
+
+
+def test_a_working_run_of_a_revoked_key_finishes(g):
+    run_id = _post(g)
+    token = _start(g, run_id)
+    _revoke(g)
+    assert _settle(g) == 0
+    _report(g, run_id, token, _envelope(g))
+    _settle(g)
+    assert _ended(g, run_id) == ("completed", None, 1)
 
 
 def test_a_result_that_arrives_before_the_retry_is_the_result(g):

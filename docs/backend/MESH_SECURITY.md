@@ -68,7 +68,13 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
   The limits count all runs of the app, so a second key does not reset them. A request has
   no field for tools, engine flags, nodes or directories.
 - **What is stored.** Only the SHA-256 of the key, compared in constant time. The raw key
-  is printed once by the command that creates it. Revoking works at once.
+  is printed once by the command that creates it. Revoking works at once: the key opens
+  nothing more, its waiting runs end `access_unavailable` and no lost run of it is tried
+  again. A run that is already working may finish.
+- **Replacing a key without losing runs.** Create the new key, give it to the app, wait
+  until the app has no waiting or running runs (`GET /api/app-runs/counts`), then revoke the
+  old one. Runs, limits and idempotency keys belong to the app, so the new key reads and
+  repeats the runs the old one made.
 - **Commands.** Run where the database is; in production:
   `docker compose exec gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
   then `... list` and `... revoke <key_id>`.
@@ -87,7 +93,7 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
 - **Capacity.** Waiting runs have their own limits (50 per app, 200 in all) and take nothing
   from people's. A run starts only into a free slot, and on a node with more than one slot
   the runs leave one to people.
-- **If a key leaks.** Revoke it and make a new one. Its holder could spend the app's daily
+- **If a key leaks.** Revoke it at once and make a new one. Its holder could spend the app's daily
   allowance on the listed engines and levels, and read or cancel the app's runs, including
   their answers. With `read` access that includes the listed folders. It is not a way to
   the shared tokens' authority.

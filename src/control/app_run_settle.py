@@ -98,7 +98,9 @@ def _settle(db: MeshDB, store: SessionStore, found: AppRunCandidate) -> bool:
         return _finish(db, found, "cancelled")
     status = found.turn_status
     if status in ("queued", "pending"):
-        return _finish(db, found, "failed", "timed_out")
+        # Still waiting: a revoked key starts nothing. A working attempt may finish.
+        code = "access_unavailable" if found.key_revoked else "timed_out"
+        return _finish(db, found, "failed", code)
     if _lost(found):
         return _retry(db, store, found)
     if status == "completed":
@@ -143,9 +145,10 @@ def _retry(db: MeshDB, store: SessionStore, found: AppRunCandidate) -> bool:
 
     try:
         retried = db.retry_app_run(found, insert_kept)
-    except RunRefused:
-        # No node can take it.
-        return _finish(db, found, "failed", "node_lost")
+    except RunRefused as e:
+        # The key is revoked, or no node can take it.
+        code = "access_unavailable" if e.reason == "key_revoked" else "node_lost"
+        return _finish(db, found, "failed", code)
     if retried:
         store.mirror(created[-1])
         logger.info("event=app_run_retried run_id=%s", found.run_id)
