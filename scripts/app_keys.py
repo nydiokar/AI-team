@@ -95,7 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, ValidationError, TurnQueueError) as error:
         print(error, file=sys.stderr)
         return 2
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
+        if "readonly" not in str(error):
+            raise
         print(
             "gateway database is not writable by this account; run the command as the account that owns the data directory",
             file=sys.stderr,
