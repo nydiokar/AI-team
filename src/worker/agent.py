@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from src.control.turn_queue import CANCEL_MANAGED_ACTION, ManagedTurnOwnership
+from src.core.access import AccessError, parse_access
 from src.core.build_info import build_info
 from src.core.process_utils import (
     WORKER_INCARNATION_ENV,
@@ -515,6 +516,10 @@ def _make_session_from_payload(payload: dict[str, Any]) -> Any:
         backend_session_id=session_dict.get("backend_session_id", ""),
         model=session_dict.get("model") or None,
         effort=session_dict.get("effort") or None,
+        # Raw on purpose: ``or None`` would turn an unreadable level into "no
+        # level", which means full access (#475).
+        access=session_dict.get("access"),
+        access_read_root=session_dict.get("access_read_root"),
     )
     # Copy optional fields if present. `case_role` is load-bearing: the claude
     # driver's `_role_boot` reads it to apply the Manager role prompt + scoped
@@ -667,6 +672,53 @@ def _execution_payload(
     }
 
 
+# Actions that can put a prompt in front of an engine. Anything else in
+# ``_execute_task`` (inspect, file delivery, cancel, close) starts none.
+_ENGINE_ACTIONS = ("create_session", "resume_session", "compact_session", "run_oneoff")
+
+
+def _access_refusal(
+    task_row: dict[str, Any],
+    payload: dict[str, Any],
+    action: str,
+    backends: dict[str, Any],
+    ownership: Any,
+    offer_unproven_access: bool,
+) -> str | None:
+    """Why this worker may not run a task of a restricted session, or ``None``.
+
+    A session with a level goes only to a claimed session turn on an adapter that
+    lists the level. Every other path refuses, and so does a level that cannot be
+    read (#475)."""
+    requested: dict[str, Any] = payload.get("session") or {}
+    level: object = requested.get("access")
+    root: object = requested.get("access_read_root")
+    if (level is None and root is None) or action not in _ENGINE_ACTIONS:
+        return None
+    try:
+        policy = parse_access(level, root)
+        rebuilt = _make_session_from_payload(payload)
+        if policy is None or rebuilt is None:
+            return "access_unavailable: the session payload is unreadable"
+        if parse_access(rebuilt.access, rebuilt.access_read_root) != policy:
+            return "access_unavailable: the access level was lost while rebuilding the session"
+    except AccessError as exc:
+        return f"access_unavailable: {exc}"
+    if ownership is None or action not in ("create_session", "resume_session"):
+        return f"access_unavailable: a restricted session cannot run {action!r}"
+    name = str(task_row.get("backend") or "")
+    if name != str(requested.get("backend") or "") or policy.level not in _adapter_access_levels(
+        backends.get(name), offer_unproven_access
+    ):
+        return f"access_unavailable: backend {name[:40]!r} does not enforce {policy.level.value!r}"
+    return None
+
+
+def _adapter_access_levels(backend: Any, unproven: bool) -> tuple[str, ...]:
+    levels = getattr(backend, "access_levels", None)
+    return tuple(levels(unproven=unproven)) if callable(levels) else ()
+
+
 async def _execute_task(
     task_row: dict[str, Any],
     backends: dict[str, Any],
@@ -675,6 +727,7 @@ async def _execute_task(
     node_id: str = "",
     ownership: Any = None,
     on_process: Any = None,
+    offer_unproven_access: bool = False,
 ) -> dict[str, Any]:
     """Execute one task row from mesh_tasks. Returns an ExecutionResultPayload-compatible dict.
 
@@ -771,6 +824,21 @@ async def _execute_task(
                 "return_code": 1,
                 "error_class": "unknown_model",
             }
+
+    refused_access = _access_refusal(
+        task_row, payload, action, backends, ownership, offer_unproven_access
+    )
+    if refused_access:
+        return {
+            "success": False,
+            "output": "",
+            "errors": [refused_access],
+            "files_modified": [],
+            "execution_time": 0.0,
+            "timestamp": datetime.now(tz=UTC).isoformat(),
+            "return_code": 1,
+            "error_class": "access_unavailable",
+        }
 
     # Fetch every file staged on the controller before backend execution
     staged_refs = _staged_refs(payload)
@@ -1565,6 +1633,19 @@ class WorkerAgent:
         from src.backends.registry import available_session_backends
 
         return list(available_session_backends(self.cfg.backends, self._backends or {}))
+
+    def _access_levels(self, managed_backends: list[str]) -> dict[str, list[str]]:
+        """The access levels each managed backend of this worker enforces."""
+        offered = {
+            name: list(
+                _adapter_access_levels(
+                    (self._backends or {}).get(name),
+                    getattr(self.cfg, "offer_unproven_access", False),
+                )
+            )
+            for name in managed_backends
+        }
+        return {name: levels for name, levels in offered.items() if levels}
 
     # --- durable claim records (B2) ------------------------------------- #
     def _claim_record(self, task_id: str, **fields: Any) -> dict[str, Any]:
@@ -3036,7 +3117,12 @@ class WorkerAgent:
                     # [A82 Stage 3] Advertise managed protocol 1 only when enabled;
                     # flag OFF sends the byte-identical legacy capability set.
                     **(
-                        {"queue_protocols": [0, 1], "managed_backends": managed_backends}
+                        {
+                            "queue_protocols": [0, 1],
+                            "managed_backends": managed_backends,
+                            # A missing field means no level (#475).
+                            "access_levels": self._access_levels(managed_backends),
+                        }
                         if managed_backends
                         else {}
                     ),
@@ -3721,27 +3807,26 @@ class WorkerAgent:
                         return
 
                 # Execute
+                extra: dict[str, Any] = {}
+                if getattr(self.cfg, "offer_unproven_access", False):
+                    extra["offer_unproven_access"] = True
+                if managed and claim_token:
+                    extra["ownership"] = ManagedTurnOwnership(
+                        task_id=task_id,
+                        session_id=str(task_row.get("session_id") or session_id or ""),
+                        node_id=self.cfg.node_id,
+                        claim_token=claim_token,
+                        incarnation_id=self._incarnation_id,
+                        turn_uuid=turn_uuid,
+                    )
+                    extra["on_process"] = functools.partial(self._record_backend_process, task_id)
                 result = await _execute_task(
                     task_row,
                     self._backends,
                     self._http,
                     telemetry_sink=self._telemetry_sink,
                     node_id=self.cfg.node_id,
-                    **(
-                        {
-                            "ownership": ManagedTurnOwnership(
-                                task_id=task_id,
-                                session_id=str(task_row.get("session_id") or session_id or ""),
-                                node_id=self.cfg.node_id,
-                                claim_token=claim_token,
-                                incarnation_id=self._incarnation_id,
-                                turn_uuid=turn_uuid,
-                            ),
-                            "on_process": functools.partial(self._record_backend_process, task_id),
-                        }
-                        if managed and claim_token
-                        else {}
-                    ),
+                    **extra,
                 )
 
                 # [A82 Stage 3 rework] Uncertain managed outcome (uncorrelated

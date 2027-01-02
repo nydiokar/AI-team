@@ -33,6 +33,9 @@ class WorkerConfig:
     # lives) and shipped to the controller. Free control request, not a turn.
     quota_observe_enabled: bool = False
     quota_observe_interval_sec: int = 300
+    # Offer access levels that still lack a live check (#475, D9). For a canary
+    # worker only.
+    offer_unproven_access: bool = False
 
     @classmethod
     def from_env(cls) -> "WorkerConfig":
@@ -68,7 +71,12 @@ class WorkerConfig:
             )
         quota_observe_interval_sec = int(os.getenv("QUOTA_OBSERVE_INTERVAL_SEC") or 300)
 
+        offer_unproven_access = (
+            os.getenv("WORKER_OFFER_UNPROVEN_ACCESS", "").strip().lower() in _TRUE
+        )
+
         return cls(
+            offer_unproven_access=offer_unproven_access,
             node_id=node_id,
             worker_token=token,
             tailscale_ip=tailscale_ip,

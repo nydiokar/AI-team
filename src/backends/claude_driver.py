@@ -47,6 +47,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from src.control.telemetry_sink import TelemetrySink
 
+from src.backends.claude_access import (
+    init_violation,
+    require_cli,
+    resolve_read_root,
+    restricted_env,
+    restricted_options,
+)
 from src.backends.claude_role_adapter import (
     CASE_SUBMISSION_TOOL_NAME,
     claude_system_prompt,
@@ -68,6 +75,7 @@ from src.backends.tool_profile_source import (
     profile_tool_names,
     tool_profile_for_role,
 )
+from src.core.access import AccessError, AccessPolicy, parse_access
 from src.core.activity import ActivityTool
 from src.core.failure_markers import RATE_LIMIT_MARKERS, USAGE_LIMIT_MARKERS
 from src.core.interfaces import ExecutionResult, Session
@@ -409,6 +417,8 @@ class _TurnAccumulator:
     # True once this turn saw a REJECTED RateLimitEvent — the provider's own
     # structured refusal (A78 §3), a classification signal for the driver.
     rate_limit_rejected: bool = False
+    # Restricted sessions: this turn's ``init`` message was checked (#475).
+    policy_checked: bool = False
 
 
 # [A82 Stage 4b rework] Operator cancels armed for a managed turn uuid whose
@@ -469,6 +479,11 @@ class _PendingTurn:
     # [A82 Stage 4b] Operator cancel armed before this turn began (no echo
     # yet): the interrupt is sent the moment its echo starts the turn.
     cancel_requested: bool = False
+
+
+class PolicyNotEnforcedError(RuntimeError):
+    """A restricted session could not be shown to run under its access level.
+    Nothing it produced may be returned (#475)."""
 
 
 class SDKStreamEndedError(RuntimeError):
@@ -879,7 +894,10 @@ class _SDKSession:
         case_capability: str | None = None,
         case_capability_birth: bool = False,
         manager_access: str | None = None,
+        access: AccessPolicy | None = None,
     ):
+        # The session's access level (#475). None ⇒ an ordinary session.
+        self.access = access
         self.session_key = session_key
         self.cwd = cwd
         self.model = model
@@ -921,6 +939,8 @@ class _SDKSession:
         self.case_capability_birth = case_capability_birth
         # Which Manager MCP surface this process carries (manager_mcp.manager_access).
         self.manager_access = manager_access
+        # Why this process was stopped for not holding its access level.
+        self.policy_violation: str = ""
         self.backend_session_id: str = ""
         self._lock = threading.Lock()  # serialises concurrent send_turn calls
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1042,6 +1062,8 @@ class _SDKSession:
         stays in carrier memory: no CLI env, argv or config file carries it."""
         from claude_agent_sdk import ClaudeAgentOptions  # noqa: F401 — verify this SDK exposes the required API
 
+        if self.access is not None:
+            return self._restricted_sdk_options(ClaudeAgentOptions, self.access)
         tools = self.allowed_tools if self.allowed_tools is not None else _session_allowed_tools()
         mcp_servers: dict[str, Any] = {}
         slot = getattr(self, "sender_slot", None)
@@ -1101,6 +1123,64 @@ class _SDKSession:
             ),
             **({"mcp_servers": mcp_servers} if mcp_servers else {}),
         )
+
+    def _restricted_sdk_options(self, options_type: Any, access: AccessPolicy) -> Any:
+        """The options of a restricted session, built from scratch: nothing of
+        the ordinary build (role, MCP servers, sender tool, settings, agent
+        environment) can leak into it by being added there later."""
+        return options_type(
+            cwd=self.cwd,
+            **restricted_options(access),
+            env=restricted_env(self.proc_env),
+            max_buffer_size=_STREAM_BUFFER_BYTES,
+            stderr=self._log_cli_stderr,
+            **({"cli_path": self.cli_path} if self.cli_path else {}),
+            **({"model": self.model} if self.model else {}),
+            **({"effort": self.effort} if self.effort else {}),
+            **({"resume": self.resume} if self.resume else {}),
+            **_governor_option_kwargs(self.max_turns, self.max_budget_usd),
+            **(
+                {"extra_args": {"replay-user-messages": None}} if self._replay_user_messages else {}
+            ),
+        )
+
+    def _policy_violation(self, msg: Any, acc: "_TurnAccumulator") -> str | None:
+        """Every turn of a restricted session must open with an ``init`` message
+        that shows the level in force, before any reply."""
+        from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage
+
+        if self.access is None:
+            return None
+        if isinstance(msg, SystemMessage) and msg.subtype == "init":
+            violation = init_violation(msg.data, self.access)
+            acc.policy_checked = violation is None
+            return violation
+        if isinstance(msg, (AssistantMessage, ResultMessage)) and not acc.policy_checked:
+            return "a reply arrived before a checked init message"
+        return None
+
+    def _stop_for_violation(self, violation: str) -> None:
+        """Kill the process at once (a graceful disconnect would let it keep
+        running tools) and fail every waiting turn without any of its output."""
+        logger.error(
+            "event=sdk_policy_not_enforced session_key=%s detail=%s", self.session_key, violation
+        )
+        self.policy_violation = violation
+        self._closed = True
+        for process in process_tree_snapshot(self.pid):
+            try:
+                process.kill()
+            except Exception:  # close() reaps the tree again
+                logger.exception("event=sdk_policy_kill_failed session_key=%s", self.session_key)
+        self._turn_owner = None
+        while self._pending:
+            pending = self._pending.popleft()
+            if pending.future.done():
+                continue
+            if pending.abandoned:
+                pending.future.cancel()
+            else:
+                pending.future.set_exception(PolicyNotEnforcedError(violation))
 
     async def _async_run(self) -> None:
         try:
@@ -1277,6 +1357,12 @@ class _SDKSession:
         try:
             async for msg in self._client.receive_messages():
                 self._turn_progress.touch()
+                violation = self._policy_violation(msg, acc)
+                if violation:
+                    end_reason = "access policy not enforced"
+                    acc = _TurnAccumulator(backend_session_id=self.backend_session_id)
+                    self._stop_for_violation(violation)
+                    return
                 if isinstance(msg, AssistantMessage):
                     # [A82 Stage 2] A model continuation is now in flight until
                     # its terminal ResultMessage arrives — a quiescence conjunct
@@ -1848,6 +1934,13 @@ class _SDKSession:
         # already hit the deadline. Its exits: its own echo + result (routed
         # late_managed), session close, or stream end.
         outcome.proactive = True
+        if self.access is not None and not outcome.late_managed:
+            # A restricted session has no background work: a reply nobody asked
+            # for is not delivered anywhere.
+            logger.warning(
+                "event=sdk_restricted_proactive_turn_dropped session_key=%s", self.session_key
+            )
+            return
         if outcome.late_managed and self._on_proactive is not None:
             self._late_handoffs += 1
         if self._on_proactive is None:
@@ -2463,6 +2556,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         self._sender_slots: dict[str, Any] = {}
         self._case_capabilities: dict[str, str] = {}
         self._case_capability_births: set[str] = set()
+        # Level each restricted session was first started with (#475).
+        self._access_levels: dict[str, AccessPolicy] = {}
 
     def provision_sender_capability(self, session_id: str, token: str | None) -> bool:
         """[A82 Stage 5] Set (or withdraw) THIS session's sender capability. The
@@ -2540,6 +2635,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         any failure logs and falls back to the default path so a role-load problem
         never blocks a session from booting.
         """
+        if getattr(session, "access", None) is not None:
+            return None, None  # a restricted session gets no role (#475)
         try:
             # Manager: role-ful when the session's Case role is 'manager'.
             if getattr(session, "case_role", None) == MANAGER_ROLE_ID:
@@ -2574,6 +2671,8 @@ class ClaudeSDKClientDriver(ClaudeDriver):
             return None, None
 
     def _manager_access(self, session: Session) -> str | None:
+        if getattr(session, "access", None) is not None:
+            return None
         key = session.session_id
         return manager_access(
             getattr(session, "case_role", None),
@@ -2593,11 +2692,26 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         # [A82 Stage 4b] Only the managed compaction passes this: a process it
         # spawns must continue the session's native conversation.
         resume_id: str | None = resume_if_new or None
+        # Raises on a level it cannot read, before the pool is touched (#475).
+        access: AccessPolicy | None = parse_access(
+            getattr(session, "access", None), getattr(session, "access_read_root", None)
+        )
+        cwd: str = session.repo_path
+        if access is not None and access.read_root is not None:
+            cwd = resolve_read_root(access.read_root)
         with self._lock:
             # Read before the pool is touched: a failure fails this turn and leaves
             # the pooled process (and its conversation) for the next one.
             gov_max_turns, gov_max_budget, cli_path = _read_spawn_settings()
             existing = self._sessions.get(key)
+            # A later turn never changes the level, also across a respawn.
+            if (key in self._access_levels and self._access_levels[key] != access) or (
+                existing is not None and getattr(existing, "access", None) != access
+            ):
+                raise PolicyNotEnforcedError("the session's access level changed")
+            if access is not None:
+                require_cli(cli_path)
+                self._access_levels[key] = access
             if existing is not None and existing.effort != effort:
                 native_next = _native_next_configured()
                 if native_next and not existing.retire_if_quiescent():
@@ -2677,7 +2791,7 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 setting_sources = ["user", "project"] if system_prompt is not None else None
                 sdk_sess = _SDKSession(
                     key,
-                    session.repo_path,
+                    cwd,
                     model,
                     proc_env,
                     effort=effort,
@@ -2688,9 +2802,16 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                     max_turns=gov_max_turns,
                     max_budget_usd=gov_max_budget,
                     cli_path=cli_path,
-                    sender_slot=getattr(self, "_sender_slots", {}).get(key),
-                    case_capability=getattr(self, "_case_capabilities", {}).get(key),
-                    case_capability_birth=key in self._case_capability_births,
+                    access=access,
+                    # A restricted session gets no sender tool or Case authority,
+                    # whatever a claim handed to this carrier.
+                    sender_slot=None
+                    if access is not None
+                    else getattr(self, "_sender_slots", {}).get(key),
+                    case_capability=None
+                    if access is not None
+                    else getattr(self, "_case_capabilities", {}).get(key),
+                    case_capability_birth=access is None and key in self._case_capability_births,
                     manager_access=self._manager_access(session),
                 )
                 sdk_sess._on_proactive = self._on_proactive
@@ -2768,6 +2889,14 @@ class ClaudeSDKClientDriver(ClaudeDriver):
         result is ours."""
         from src.control.turn_queue import OwnershipConflictError
 
+        if getattr(session, "access", None) is not None:
+            # ``verbatim_prompts`` turns "/compact" into ordinary text (#475).
+            return ExecutionResult(
+                success=False,
+                output="",
+                errors=["access_unavailable: a restricted session cannot be compacted"],
+                error_class="access_unavailable",
+            )
         with self._lock:
             existing = self._sessions.get(session.session_id)
         if existing is not None and not existing._closed and existing._ever_submitted:
@@ -2941,6 +3070,16 @@ class ClaudeSDKClientDriver(ClaudeDriver):
                 execution_time=elapsed,
                 raw_stdout=outcome.raw_ndjson,
                 raw_stderr="",
+            )
+        except (PolicyNotEnforcedError, AccessError) as e:
+            # No output, transcript or native id: all may carry what the
+            # unconfined turn produced.
+            return ExecutionResult(
+                success=False,
+                output="",
+                errors=[f"policy_not_enforced: {e}"],
+                error_class="policy_not_enforced",
+                execution_time=time.time() - start,
             )
         except Exception as e:
             import concurrent.futures as _cf
