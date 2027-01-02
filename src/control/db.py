@@ -45,7 +45,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -6246,7 +6246,27 @@ class MeshDB:
         )
         return str(turn)
 
-    def app_run_candidates(self, queue_timeout_sec: int, limit: int) -> list[AppRunCandidate]:
+    def app_run_silent_nodes(self) -> list[str]:
+        """Nodes that hold a working run and are missing, offline or silent."""
+        silent = (datetime.now(UTC) - timedelta(seconds=app_limits.NODE_LOST_SEC)).isoformat()
+        try:
+            rows = self._conn().execute(
+                "SELECT DISTINCT t.machine_id FROM inference_runs r "
+                "JOIN inference_run_attempts a ON a.run_id = r.run_id AND a.ended_at IS NULL "
+                "JOIN mesh_tasks t ON t.id = a.task_id "
+                "LEFT JOIN nodes n ON n.node_id = t.machine_id "
+                "WHERE r.status IN ('queued', 'running') "
+                "AND t.status IN ('claimed', 'running') AND t.machine_id IS NOT NULL "
+                "AND (n.node_id IS NULL OR n.status = 'offline' OR n.last_heartbeat < ?)",
+                (silent,),
+            )
+            return [str(r["machine_id"]) for r in rows]
+        except sqlite3.Error as e:
+            raise _turn_backing_error("app_run_silent_nodes", e) from e
+
+    def app_run_candidates(
+        self, queue_timeout_sec: int, limit: int, lost_nodes: Sequence[str] = ()
+    ) -> list[AppRunCandidate]:
         """Open runs whose current turn has ended, is lost or has waited too long.
         Bounded by ``limit``; the open runs are bounded by the waiting room."""
         now = datetime.now(UTC)
@@ -6264,15 +6284,14 @@ class MeshDB:
                     "AS withdrawn_by FROM inference_runs r "
                     "JOIN inference_run_attempts a ON a.run_id = r.run_id AND a.ended_at IS NULL "
                     "LEFT JOIN mesh_tasks t ON t.id = a.task_id "
-                    "LEFT JOIN nodes n ON n.node_id = t.machine_id "
                     "WHERE r.status IN ('queued', 'running') AND (t.id IS NULL "
                     "OR t.status IN ('completed', 'failed', 'cancelled', 'withdrawn', "
                     "'failed_node_offline', 'recovery_required') "
-                    "OR (t.status IN ('claimed', 'running') AND t.claimed_at < ? AND "
-                    "(n.node_id IS NULL OR n.status = 'offline' OR n.last_heartbeat < ?)) "
+                    "OR (t.status IN ('claimed', 'running') AND t.claimed_at < ? "
+                    "AND t.machine_id IN (SELECT value FROM json_each(?))) "
                     "OR (t.status IN ('queued', 'pending') AND a.created_at < ?)) "
                     "ORDER BY r.updated_at, r.run_id LIMIT ?",
-                    (silent, silent, stale, max(0, int(limit))),
+                    (silent, json.dumps(list(lost_nodes)), stale, max(0, int(limit))),
                 )
                 .fetchall()
             )

@@ -48,6 +48,11 @@ MAX_WAITING_RUNS = 200
 MAX_OUTPUT_BYTES = 1024 * 1024
 # A claimed or working attempt on a node silent for this long is lost.
 NODE_LOST_SEC = 300
+# On top of that, the gateway must have watched the node stay silent this long (three
+# heartbeats): stored heartbeat ages say nothing after it was down or its host slept.
+NODE_SILENT_GRACE_SEC = 90
+# A longer pause between two passes restarts that watch.
+NODE_SILENT_GAP_SEC = 60
 MAX_ATTEMPTS = 2
 # Content and output are cleared this long after a run ends.
 RETENTION_DAYS = 30

@@ -13377,12 +13377,20 @@ Generated from user description: {description}
     async def _app_run_pass(self, db: Any) -> int:
         """[#475] Settle open app runs (output check, retry, timeouts), and now and
         then clear the old ones. An error leaves the runs for the next pass."""
-        from src.control.app_run_settle import clear_expired_app_runs, settle_app_runs
+        from src.control.app_run_settle import (
+            NodeSilence,
+            clear_expired_app_runs,
+            settle_app_runs,
+        )
+
+        silence: NodeSilence = getattr(self, "_app_node_silence", None) or NodeSilence()
+        self._app_node_silence = silence
 
         def run() -> int:
             changed = settle_app_runs(
                 db,
                 self.session_store,
+                silence,
                 queue_timeout_sec=config.system.app_run_queue_timeout_sec,
             )
             due: float = getattr(self, "_app_run_retention_due", 0.0)

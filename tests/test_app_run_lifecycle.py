@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from src.control import control_api, turn_scheduler
 from src.control import turn_queue as tq
 from src.control.app_run_output import served_model_matches, valid_output
-from src.control.app_run_settle import clear_expired_app_runs, settle_app_runs
+from src.control.app_run_settle import NodeSilence, clear_expired_app_runs, settle_app_runs
 from src.core.app_run import AppRunResult
 from src.services.session_service import SessionService
 from src.worker.app_runs import _Reply, app_result
@@ -67,7 +67,10 @@ def g(tmp_path, monkeypatch):
     engine = Engine()
     worker._app_runs = engine
     o.session_service = SessionService(o.session_store)
+    now = [time.time()]
     return SimpleNamespace(
+        now=now,
+        silence=NodeSilence(clock=lambda: now[0]),
         db=db,
         o=o,
         store=o.session_store,
@@ -115,7 +118,16 @@ def _turn(g: Any, run_id: str) -> dict[str, Any]:
 
 
 def _settle(g: Any, queue_timeout_sec: int = 3600) -> int:
-    return settle_app_runs(g.db, g.store, queue_timeout_sec=queue_timeout_sec)
+    return settle_app_runs(g.db, g.store, g.silence, queue_timeout_sec=queue_timeout_sec)
+
+
+def _watch(g: Any, seconds: int, step: int = 30) -> int:
+    """Passes over ``seconds`` of the gateway's clock; how many runs changed."""
+    changed = _settle(g)
+    for _ in range(0, seconds, step):
+        g.now[0] += step
+        changed += _settle(g)
+    return changed
 
 
 def _sql(g: Any, statement: str, *args: Any) -> None:
@@ -565,7 +577,11 @@ def test_a_lost_outcome_is_tried_once_more_in_a_new_session(g, lose):
     run_id = _post(g)
     token = _start(g, run_id)
     lose(g, run_id, token)
-    assert _settle(g) == 1
+    if lose is _lose_by_silent_node:
+        assert _watch(g, 60) == 0  # not yet watched for long enough
+        assert _watch(g, 90) == 1
+    else:
+        assert _settle(g) == 1
     first, second = _attempts(g, run_id)
     assert (first["outcome"], second["attempt"], second["ended_at"]) == ("lost", 2, None)
     assert first["session_id"] != second["session_id"]
@@ -582,6 +598,35 @@ def test_a_lost_outcome_is_tried_once_more_in_a_new_session(g, lose):
     assert [dict(r) for r in _attempts(g, run_id)] == before
     assert g.db._conn().execute("SELECT output FROM inference_runs").fetchone()[0] is None
     assert _settle(g) == 0
+
+
+@pytest.mark.parametrize("offline", [False, True], ids=["stale", "marked-offline"])
+def test_after_an_outage_a_working_run_keeps_its_answer(g, offline):
+    """Gateway down or host asleep: every heartbeat looks old on the first pass."""
+    run_id = _post(g)
+    token = _start(g, run_id)
+    _sql(g, "UPDATE mesh_tasks SET claimed_at = ?", _ago(seconds=400))
+    _sql(g, "UPDATE nodes SET last_heartbeat = ?", _ago(seconds=360))
+    if offline:
+        _sql(g, "UPDATE nodes SET status = 'offline'")
+    assert _settle(g) == 0
+    assert _get(g, run_id)["status"] == "running"
+    _sql(g, "UPDATE nodes SET last_heartbeat = ?, status = 'online'", _ago(seconds=0))
+    assert _watch(g, 180) == 0
+    _report(g, run_id, token, _envelope(g))
+    _settle(g)
+    assert (_get(g, run_id)["status"], len(_attempts(g, run_id))) == ("completed", 1)
+
+
+def test_a_pause_between_passes_restarts_the_watch_on_a_silent_node(g):
+    run_id = _post(g)
+    token = _start(g, run_id)
+    _lose_by_silent_node(g, run_id, token)
+    assert _watch(g, 60) == 0
+    g.now[0] += 3600  # the host slept
+    assert _watch(g, 60) == 0
+    assert _watch(g, 60) == 1
+    assert len(_attempts(g, run_id)) == 2
 
 
 def test_a_result_that_arrives_before_the_retry_is_the_result(g):

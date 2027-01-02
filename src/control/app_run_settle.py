@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,6 +19,8 @@ from src.control.app_run_output import served_model_matches, valid_output
 from src.control.app_runs import (
     LOST_ERROR_CLASSES,
     MAX_ATTEMPTS,
+    NODE_SILENT_GAP_SEC,
+    NODE_SILENT_GRACE_SEC,
     RETENTION_DAYS,
     AppRunCandidate,
     RunRefused,
@@ -41,13 +44,38 @@ _KEPT_CODES = frozenset(
 _LIVE = ("claimed", "running", "recovery_required")
 
 
+class NodeSilence:
+    """Which silent nodes this process has watched for the whole grace period, over
+    passes without a gap. One instance lives as long as the gateway process. The wall
+    clock, so that a sleeping host shows up as a gap."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self.clock = clock
+        self.since: dict[str, float] = {}
+        self.last = 0.0
+
+    def lost(self, silent: list[str]) -> list[str]:
+        now = self.clock()
+        if not 0 <= now - self.last <= NODE_SILENT_GAP_SEC:
+            self.since = {}
+        self.last = now
+        self.since = {node: self.since.get(node, now) for node in silent}
+        return [node for node, first in self.since.items() if now - first >= NODE_SILENT_GRACE_SEC]
+
+
 def settle_app_runs(
-    db: MeshDB, store: SessionStore, *, queue_timeout_sec: int, limit: int = SETTLE_BATCH
+    db: MeshDB,
+    store: SessionStore,
+    silence: NodeSilence,
+    *,
+    queue_timeout_sec: int,
+    limit: int = SETTLE_BATCH,
 ) -> int:
     """Blocking. One bounded pass; how many runs changed."""
     started = time.monotonic()
     changed = 0
-    for found in db.app_run_candidates(queue_timeout_sec, limit):
+    lost_nodes = silence.lost(db.app_run_silent_nodes())
+    for found in db.app_run_candidates(queue_timeout_sec, limit, lost_nodes):
         try:
             changed += _settle(db, store, found)
         except TurnQueueError as e:
