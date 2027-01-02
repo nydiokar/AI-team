@@ -17,8 +17,14 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from src.backends.codex_app_server import CodexAppServerClient, CodexProtocolError, CodexRPCError
+from src.backends.codex_app_server import (
+    CodexAppServerClient,
+    CodexProtocolError,
+    CodexRPCError,
+    CodexRPCTimeout,
+)
 from src.backends.codex_native import CodexBackend, _ManagedCall
+from src.backends.codex_ownership import CodexOwnership
 from src.core.interfaces import CodingBackend, Session, SessionStatus
 from src.core.telemetry import TelemetryContext
 from src.core.turn_liveness import turn_control
@@ -28,6 +34,7 @@ class Channel:
     def __init__(self, runtime):
         self.runtime = runtime
         self.policy_violation = ""
+        self.turn_observed = False
         self.queue = queue.Queue()
 
     def get(self):
@@ -71,9 +78,10 @@ class Runtime(CodexAppServerClient):
         self.dead = True
 
     def emit(self, thread_id, method, **params):
-        self.channels[thread_id].queue.put(
-            {"method": method, "params": {"threadId": thread_id, **params}}
-        )
+        channel = self.channels[thread_id]
+        if method in ("turn/started", "turn/completed"):
+            channel.turn_observed = True
+        channel.queue.put({"method": method, "params": {"threadId": thread_id, **params}})
 
     def complete(self, thread_id, status=None):
         turn = self.active[thread_id]
@@ -1022,3 +1030,106 @@ def test_codex_worker_refuses_staged_reference_before_fetch(native):
         )
         == "access_unavailable: confined Codex accepts no file references"
     )
+
+
+@pytest.mark.parametrize("rpc", ["thread/start", "mcpServerStatus/list"])
+@pytest.mark.parametrize("busy", [False, True])
+def test_confined_startup_transient_is_not_submitted(native, monkeypatch, rpc, busy):
+    backend, runtime, cwd = native
+    request = runtime.request
+    reason = "codex_rpc_capacity_exceeded" if busy else f"codex_rpc_deadline_exceeded:{rpc}"
+
+    def fail_startup(method, params, timeout=30, on_late=None):
+        if method == rpc:
+            if busy:
+                raise CodexProtocolError(reason)
+            raise CodexRPCTimeout(reason)
+        return request(method, params, timeout, on_late)
+
+    monkeypatch.setattr(runtime, "request", fail_startup)
+    result = backend.create_session(_restricted(cwd), turn=turn_control("startup-transient"))
+    assert not result.success and result.error_class == "managed_conflict"
+    assert result.errors == [f"not_submitted: OwnershipConflictError: {reason}"]
+    methods = [method for method, _ in runtime.calls]
+    assert methods == (["thread/start", "thread/unsubscribe"] if rpc != "thread/start" else [])
+
+
+@pytest.mark.parametrize("rpc", ["thread/start", "mcpServerStatus/list"])
+def test_quota_startup_timeout_preserves_main_receipt(native, monkeypatch, rpc):
+    backend, runtime, _ = native
+    request = runtime.request
+
+    def timeout_startup(method, params, timeout=30, on_late=None):
+        if method == rpc:
+            raise CodexRPCTimeout(f"codex_rpc_deadline_exceeded:{rpc}")
+        return request(method, params, timeout, on_late)
+
+    monkeypatch.setattr(runtime, "request", timeout_startup)
+    assert backend.prewarm_quota("timeout", "private prompt") == {
+        "ok": False,
+        "uncertain": False,
+        "quiet": True,
+        "error": "managed_conflict",
+    }
+
+
+def test_confined_rejected_turn_retries_fresh_and_keeps_access_fence(native):
+    backend, runtime, cwd = native
+    session = _restricted(cwd)
+    runtime.reject = "turn/start"
+    failed = backend.create_session(session, turn=turn_control("attempt"))
+    attempted = next(
+        params["threadId"] for method, params in runtime.calls if method == "turn/start"
+    )
+    assert not failed.success and not failed.backend_session_id
+    assert ("thread/unsubscribe", {"threadId": attempted}) in runtime.calls
+
+    session.access = None
+    ordinary = backend.create_session(session, turn=turn_control("lost-access"))
+    assert ordinary.errors == ["codex_confined_access_changed"]
+    session.access = "none"
+    runtime.reject = ""
+    retried = backend.create_session(session, turn=turn_control("attempt"))
+    assert retried.success and retried.backend_session_id != attempted
+    assert not any(method == "thread/resume" for method, _ in runtime.calls)
+    refused = backend.create_session(session, turn=turn_control("already-ran"))
+    assert refused.errors == ["codex_confined_thread_cannot_resume"]
+
+
+@pytest.mark.parametrize("reply_lost", [True, False])
+def test_confined_turn_start_ambiguity_keeps_binding(native, monkeypatch, reply_lost):
+    backend, runtime, cwd = native
+    request = runtime.request
+
+    late_reply = []
+
+    def lose_turn_reply(method, params, timeout=30, on_late=None):
+        response = request(method, params, timeout, on_late)
+        if method == "turn/start":
+            if reply_lost:
+                late_reply.append((on_late, {"result": response}))
+                raise CodexRPCTimeout("codex_rpc_deadline_exceeded:turn/start", 7)
+            raise CodexRPCError({"code": -32000, "message": "rejection after turn/started"})
+        return response
+
+    monkeypatch.setattr(runtime, "request", lose_turn_reply)
+    session = _restricted(cwd)
+    unknown = backend.create_session(session, turn=turn_control("uncertain"))
+    assert unknown.error_class == "recovery_required"
+    assert CodexOwnership().thread_for(session.session_id) == unknown.backend_session_id
+    methods = list(runtime.calls)
+    retried = backend.create_session(session, turn=turn_control("uncertain"))
+    assert not retried.success and runtime.calls == methods
+    for deliver, reply in late_reply:
+        deliver(reply)
+    assert backend._settle_hold(session.session_id)
+    assert CodexOwnership().thread_for(session.session_id) == unknown.backend_session_id
+
+
+def test_quota_does_not_write_permanent_confined_affinity(native):
+    backend, _, cwd = native
+    assert backend.prewarm_quota("no-marker", "Return only 0")["ok"]
+    assert backend.create_session(_restricted(cwd), turn=turn_control("real-session")).success
+    with CodexOwnership()._connect() as conn:
+        rows = conn.execute("SELECT key FROM affinities WHERE key LIKE 'confined:%'").fetchall()
+    assert rows == [("confined:restricted",)]

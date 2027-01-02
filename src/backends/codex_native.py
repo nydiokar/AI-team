@@ -84,7 +84,9 @@ _SUBMITTABLE_STATES = frozenset({"idle", "systemError"})
 # retried after ``_PROBE_RETRY_SEC`` (fail closed meanwhile).
 _PROTOCOL_PROBES: dict[tuple[str, int, int], tuple[bool, bool, float]] = {}
 _PROBE_RETRY_SEC = 300.0
-_PRE_SUBMIT_CONFLICTS = frozenset({"codex_thread_busy", "codex_capacity_exceeded"})
+_PRE_SUBMIT_CONFLICTS = frozenset(
+    {"codex_thread_busy", "codex_capacity_exceeded", "codex_rpc_capacity_exceeded"}
+)
 # [A82 pre-cutover, N1] An app-server that leaves a request unanswered this long
 # while alive is hung: it is recycled once no live turn runs on it (held turns
 # on it then resolve by process-death proof) — never a session wedged until a
@@ -1329,6 +1331,7 @@ class CodexBackend(CodingBackend):
                         workspace,
                         process=identity or None,
                         confined=confined is not None,
+                        remember_confined=not call.quota,
                     )
                 except RuntimeError as exc:
                     if not (
@@ -1344,6 +1347,7 @@ class CodexBackend(CodingBackend):
                         workspace,
                         process=identity,
                         confined=confined is not None,
+                        remember_confined=not call.quota,
                     )
             except RuntimeError as exc:
                 # Durable gateway ownership failures are expected adapter
@@ -1470,6 +1474,20 @@ class CodexBackend(CodingBackend):
                         confined=confined,
                         pin_model=call.quota,
                     )
+            except CodexRPCError as exc:
+                if confined is None:
+                    raise
+                if channel.turn_observed or channel.policy_violation:
+                    raise CodexProtocolError("codex_turn_start_rejection_after_activity") from exc
+                if not ownership.reject_confined_start(call.turn_uuid):
+                    raise
+                release_safe = True
+                with call.lock:
+                    call.submitted = False
+                error_class, _ = codex_failure(exc.error) or ("backend_error", "")
+                return ExecutionResult(
+                    False, "", errors=[error_class], error_class=error_class, return_code=1
+                )
             except CodexRPCTimeout as exc:
                 awaiting_reply = start_reply  # [M1] the prompt may still be accepted, late
                 awaiting_id = exc.request_id

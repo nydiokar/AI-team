@@ -108,6 +108,7 @@ class CodexOwnership:
         *,
         process: dict | None = None,
         confined: bool = False,
+        remember_confined: bool = True,
     ) -> str:
         self.session_key = session_key
         with self._connect() as conn:
@@ -133,7 +134,10 @@ class CodexOwnership:
             if confined:
                 if row or thread_id:
                     raise RuntimeError("codex_confined_thread_cannot_resume")
-                conn.execute("INSERT OR REPLACE INTO affinities VALUES (?, ?)", (confined_key, cwd))
+                if remember_confined:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO affinities VALUES (?, ?)", (confined_key, cwd)
+                    )
             if row and thread_id and row[0] != thread_id:
                 raise RuntimeError("codex_thread_identity_mismatch")
             # A stale remote payload must never start a second fresh thread.
@@ -233,6 +237,22 @@ class CodexOwnership:
                     != 1
                 ):
                     raise RuntimeError("codex_managed_turn_already_begun") from exc
+
+    def reject_confined_start(self, turn_uuid: str) -> bool:
+        """Retire an owned thread after an explicit turn/start rejection."""
+        with self._connect() as conn:
+            changed = conn.execute(
+                "UPDATE managed_turns SET state = 'not_submitted' "
+                "WHERE turn_uuid = ? AND owner = ? AND thread_id = ? "
+                "AND state = 'submitting' AND native_turn_id = ''",
+                (turn_uuid, self.owner, self.thread_id),
+            ).rowcount
+            if changed:
+                conn.execute(
+                    "DELETE FROM threads WHERE session_key = ? AND thread_id = ?",
+                    (self.session_key, self.thread_id),
+                )
+            return bool(changed)
 
     def bind_native_turn(self, turn_uuid: str, native_turn_id: str) -> None:
         with self._connect() as conn:
