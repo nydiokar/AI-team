@@ -174,7 +174,12 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         another body). The body is limited to 4 MiB, and instructions, text and
         schema together to 262,144 characters. Other refusals: `403 not_allowed`,
         `409 access_unavailable`, `422 invalid_schema`, `422 invalid_image`,
-        `422 unknown_model`, `429 daily_limit_reached`, `429 run_queue_full`."""
+        `422 unknown_model`, `429 daily_limit_reached`, `429 run_queue_full`.
+
+        In `output_schema`, `pattern` uses Rust regex syntax (no look-around or
+        back-references), with at most 256 characters, 1,000 parts after repetitions
+        are expanded and 32 different patterns; a string over 10,000 characters does
+        not satisfy it. `patternProperties` is refused."""
         db = _store()
         record, _ = await _stored(
             lambda: app_run_admission.admit_run(

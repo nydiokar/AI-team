@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -28,10 +29,11 @@ from starlette.routing import Mount, WebSocketRoute
 
 import src.control.db as db_mod
 from scripts import app_keys as key_script
-from src.control import app_keys, control_api, task_server
+from src.control import app_keys, app_runs, control_api, task_server
 from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control.app_keys import AppKeyScope
+from src.control.app_run_output import valid_output
 from src.control.db import MeshDB
 from src.control.home_status import node_activity
 from src.control.routes import runs as run_routes
@@ -328,14 +330,21 @@ REFUSED: dict[str, tuple[int, str, dict[str, Any]]] = {
     "relative ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "other.json#/a"}})),
     "anchor ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "#name"}})),
     "dangling ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "#/definitions/x"}})),
-    "pattern in $defs": (422, "invalid_schema", _schema(**{"$defs": {"a": {"pattern": "(a+)+$"}}})),
-    "pattern behind a ref": (
+    "lookahead": (422, "invalid_schema", _schema(properties={"a": {"pattern": "a(?=b)"}})),
+    "backreference in $defs": (
+        422,
+        "invalid_schema",
+        _schema(**{"$defs": {"a": {"pattern": r"(a)\1"}}}),
+    ),
+    "lookahead behind a ref": (
         422,
         "invalid_schema",
         _schema(
-            properties={"a": {"$ref": "#/x-hidden/p"}}, **{"x-hidden": {"p": {"pattern": "a"}}}
+            properties={"a": {"$ref": "#/x-hidden/p"}},
+            **{"x-hidden": {"p": {"pattern": "(?!a)"}}},
         ),
     ),
+    "pattern not text": (422, "invalid_schema", _schema(properties={"a": {"pattern": 7}})),
     "patternProperties": (422, "invalid_schema", _schema(patternProperties={"a": {}})),
     "recursive ref": (422, "invalid_schema", _schema(properties={"next": {"$ref": "#"}})),
     "mutual recursion": (
@@ -401,6 +410,135 @@ def test_a_request_that_is_not_admissible_stores_nothing(w, case):
     response = _create(w, **over)
     assert (response.status_code, _reason(response)) == (status, reason), response.text
     assert _counts(w.db) == (0, 0, 0, 0)
+
+
+HEX = "^[a-f0-9]{64}$"
+NAME = "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$"
+DATE = r"^\d{4}-\d{2}-\d{2}$"
+
+
+def _matches(pattern: str, value: Any) -> bool:
+    return valid_output(json.dumps(value), {"pattern": pattern})
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (HEX, "0f" * 32, ["0f" * 31, "0F" * 32, "0f" * 32 + "\n"]),
+        (NAME, "a" + "_-" * 40, ["_a", "a" * 97, "a b", ""]),
+        (DATE, "2027-01-02", ["2027-1-2", "x2027-01-02", "2027-01-02\n"]),
+    ],
+)
+def test_a_pattern_is_admitted_and_checked(w, pattern, good, bad):
+    _run_id(_create(w, **_schema(properties={"a": {"type": "string", "pattern": pattern}})))
+    assert _matches(pattern, good)
+    assert [value for value in bad if _matches(pattern, value)] == []
+
+
+def test_a_pattern_searches_strings_and_ignores_other_values():
+    assert _matches("b+", "abbbc")
+    assert not _matches("b+", "ac")
+    assert [_matches("b", value) for value in (7, None, ["a"], {"a": "a"})] == [True] * 4
+
+
+def test_a_hostile_string_does_not_hang_a_pattern():
+    started = time.monotonic()
+    assert not _matches("^(a+)+$", "a" * 1_000_000 + "b")
+    assert not _matches("^(a+)+$", "a" * 10_000 + "b")
+    assert _matches("^(a+)+$", "a" * 10_000)
+    assert time.monotonic() - started < 2
+
+
+def test_a_pattern_reached_only_through_a_ref_is_checked(w):
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/x-hidden/p"}},
+        "x-hidden": {"p": {"pattern": "^x$"}},
+    }
+    _run_id(_create(w, output_schema=schema))
+    assert valid_output('{"a": "x"}', schema)
+    assert not valid_output('{"a": "y"}', schema)
+    refused = _create(w, "k2", output_schema={**schema, "x-hidden": {"p": {"pattern": "(?=x)"}}})
+    assert (refused.status_code, _reason(refused)) == (422, "invalid_schema")
+    assert "unsupported pattern" in refused.json()["detail"]["message"]
+
+
+def test_checking_a_schema_never_compiles_its_pattern_with_python(w, monkeypatch):
+    seen: list[Any] = []
+    real = re.compile
+
+    def compile_(pattern: Any, *args: Any) -> Any:
+        seen.append(pattern)
+        return real(pattern, *args)
+
+    monkeypatch.setattr(re, "compile", compile_)
+    # Rust syntax that Python's ``re`` rejects: a format check would refuse it.
+    pattern = r"^\p{Greek}+$"
+    _run_id(
+        _create(w, output_schema=_schema(properties={"a": {"pattern": pattern}})["output_schema"])
+    )
+    assert valid_output(json.dumps("αβ"), {"pattern": pattern})
+    assert pattern not in seen
+
+
+@pytest.mark.parametrize(
+    ("pattern", "why"),
+    [
+        ("a" * 257, "longer than"),
+        (r"\w{1001}", "expand past"),
+        ("(?:a{50}){50}", "expand past"),
+        ("(?:[ab]{40}c){30}", "expand past"),
+        ("a{", "a literal"),
+        ("(?x)a {1000}", "x flag"),
+        ("a)", "unbalanced"),
+        (r"\w{450}", "unsupported pattern"),
+        ("a(?=b)", "unsupported pattern"),
+        (r"(a)\1", "unsupported pattern"),
+    ],
+)
+def test_a_pattern_too_costly_or_unreadable_is_refused(w, pattern, why):
+    response = _create(w, **_schema(properties={"a": {"pattern": pattern}}))
+    assert (response.status_code, _reason(response)) == (422, "invalid_schema"), response.text
+    assert why in response.json()["detail"]["message"]
+    assert _counts(w.db) == (0, 0, 0, 0)
+
+
+def test_braces_that_repeat_nothing_are_not_counted(w):
+    patterns = [r"^\{\d{3}\}$", "^[{}]{3}$", r"^\p{L}{3}$", r"^\x{41}$", "^[[:alpha:]{}]$"]
+    properties = {f"a{i}": {"pattern": p} for i, p in enumerate(patterns)}
+    _run_id(_create(w, **_schema(properties=properties)))
+
+
+def test_the_number_of_patterns_and_the_time_to_build_them_are_bounded(w, monkeypatch):
+    def refused(count: int, key: str) -> str:
+        properties = {f"a{i}": {"pattern": f"a{i}"} for i in range(count)}
+        response = _create(w, key, **_schema(properties=properties))
+        return "" if response.status_code == 202 else response.json()["detail"]["message"]
+
+    assert "different patterns" in refused(33, "many")
+    assert refused(32, "limit") == ""
+    monkeypatch.setattr(app_runs, "PATTERN_BUILD_SEC", -1.0)
+    assert "too long to build" in refused(1, "slow")
+
+
+def test_a_string_too_long_to_search_does_not_pass_a_pattern():
+    assert _matches("a", "a" * 10_000)
+    assert not _matches("a", "a" * 10_001)
+
+
+def test_a_schema_keyword_in_a_subschema_does_not_drop_the_bounded_checks():
+    inner = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "pattern": r"^\p{Greek}+$",
+    }
+    inline = {"items": inner}
+    by_ref = {"items": {"$ref": "#/definitions/d"}, "definitions": {"d": inner}}
+    for schema in (inline, by_ref):
+        assert valid_output('["αβ"]', schema)
+        assert not valid_output('["ab"]', schema)
+    unchanged = json.dumps(by_ref)
+    valid_output("[]", by_ref)
+    assert json.dumps(by_ref) == unchanged
 
 
 def test_an_absurdly_deep_schema_is_refused_by_the_parser(w):

@@ -4,7 +4,8 @@ Validation runs on the gateway, in the effects consumer's thread, so it must end
 quickly for every schema that admission accepts. ``jsonschema`` puts ``repr`` of the
 whole instance into each failing branch of ``anyOf``/``oneOf``, and compares every
 pair for ``uniqueItems``. So the instance gets a short ``repr``, ``uniqueItems`` is
-replaced by a linear check, and a deadline is read before every keyword.
+replaced by a linear check, ``pattern`` runs on a linear-time engine
+(``app_run_pattern``), and a deadline is read before every keyword.
 """
 
 from __future__ import annotations
@@ -12,11 +13,14 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from jsonschema import Draft7Validator, ValidationError
 from jsonschema.validators import extend
+
+from src.control.app_run_pattern import compile_pattern
+from src.control.app_runs import validation_schema
 
 # The longest one output is validated; past it the output counts as invalid.
 VALIDATE_SEC = 2.0
@@ -74,6 +78,16 @@ def _unique_items(
 
 def _is_valid(output: Any, schema: dict[str, Any], seconds: float) -> bool:
     deadline = time.monotonic() + seconds
+    built: dict[str, Callable[[str], bool]] = {}
+
+    def _pattern(
+        validator: Any, pattern: str, instance: Any, parent: Any
+    ) -> Iterator[ValidationError]:
+        if isinstance(instance, str):
+            if (matches := built.get(pattern)) is None:
+                matches = built[pattern] = compile_pattern(pattern)
+            if not matches(instance):
+                yield ValidationError("does not match the pattern")
 
     def timed(keyword: Any) -> Any:
         def check(validator: Any, value: Any, instance: Any, parent: Any) -> Any:
@@ -85,8 +99,9 @@ def _is_valid(output: Any, schema: dict[str, Any], seconds: float) -> bool:
 
     keywords = dict(Draft7Validator.VALIDATORS)
     keywords["uniqueItems"] = _unique_items
+    keywords["pattern"] = _pattern
     bounded = extend(Draft7Validator, {name: timed(fn) for name, fn in keywords.items()})
-    return bounded(schema).is_valid(_quiet(output))
+    return bounded(validation_schema(schema)).is_valid(_quiet(output))
 
 
 def valid_output(

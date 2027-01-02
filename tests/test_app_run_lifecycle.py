@@ -409,6 +409,16 @@ def _worst_cases() -> list[tuple[str, dict[str, Any], Any]]:
         ),
         ("uniqueItems", {"uniqueItems": True}, [{"a": i} for i in range(70_000)]),
         ("enum per item", {"items": {"enum": list(range(-9000, 0))}}, [-1] * 300_000),
+        (
+            "costly pattern on long strings",
+            {"items": {"pattern": r"(?:\w?){200}[!?]x"}},
+            ["\u00e9" * 10_000] * 17,
+        ),
+        (
+            "patterns per item",
+            {"items": {"allOf": [{"pattern": f"b{i}"} for i in range(32)]}},
+            ["x"] * 250_000,
+        ),
     ]
 
 

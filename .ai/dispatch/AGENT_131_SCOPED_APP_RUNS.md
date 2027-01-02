@@ -90,9 +90,10 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
 | D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
 | D12 | Workers are restarted once, after Stage 3, not after each stage. | The worker code for Stages 1 to 3 takes effect together, and live sessions are interrupted once. The live checks use the canary worker of D9 before that. |
-| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `pattern` are refused. | Safe repeats depend on the key. A hostile pattern can block the gateway process. |
+| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `patternProperties` are refused. `pattern` is admitted (D16). | Safe repeats depend on the key. The first version also refused `pattern`; that refused both first apps for nothing. |
 | D14 | Each run uses one short-lived helper process on the worker, although the issue asked for no extra process. | It keeps the content out of the worker's own logs and lets a cancel end everything the run started. Measured cost: about 2 s and 86 MiB per run, before the engine. |
 | D15 | The policy entry for the changed session search goes in first, as PR #482, opened by the Manager. Putting the run content into the claimed payload belongs to gateway part 2. | Answers the open decision of `task_fc5a7717`; nothing else of gateway part 1 is open. |
+| D16 | `pattern` in an output schema is admitted and checked with Rust's regex engine, through `pydantic-core`. Limits: 256 characters, 1,000 parts after repetitions are expanded, 32 different patterns built within 1 s, strings up to 10,000 characters. | The real requests of the first two apps were refused only because of `pattern`. The reason for refusing it was that Python's `re` can hang; this engine is linear in the string and needs no new dependency. Its time still grows with the compiled pattern and a match cannot be interrupted, hence the limits. |
 
 ## Stage 2 design
 
@@ -351,8 +352,8 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 4. **Admission.** `Idempotency-Key` is required. Body limit 4 MiB through the body cap, with a limit on
    how many such bodies are read at once. Text, instructions and schema together stay under 262,144
    characters. Images are inline base64: PNG, JPEG, WebP or GIF. Everything is checked before a write.
-   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, and no `pattern` or
-   `patternProperties`, because Python's regex engine can hang on a hostile pattern. For Codex, every
+   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, no
+   `patternProperties`, and `pattern` only as D16 allows it. For Codex, every
    object must set `additionalProperties: false` and require all its properties.
    Codes: `access_unavailable` (409), `idempotency_key_reused` (409), `run_queue_full` (429),
    `daily_limit_reached` (429), `not_allowed` (403, outside the key's limits).
@@ -467,6 +468,7 @@ called and no worker restarted. The worker code is unchanged.
 | What a run turn keeps of a result | `complete_turn`, `_app_turn_result` |
 | Settling, retry, queue timeout, retention | `app_run_settle.py`, called by the effects consumer |
 | Schema and served-model checks | `app_run_output.py` |
+| `pattern` (D16) | `app_run_pattern.py`, used at admission and for the output |
 
 **Choices the design left open**
 - Settling is one sweep over open runs whose turn ended, is lost or waited too long. No ending has its
@@ -490,6 +492,15 @@ called and no worker restarted. The worker code is unchanged.
 - Usage of all attempts is summed in `inference_runs.usage`.
 - Fixed on the way: `scripts/analyze_sessions.py` did not know `inference_run_attempts`, and one
   carrier test built a `WorkerAgent` without `_app_runs`. Both failed on `3bd7c963`.
+
+**`pattern` (D16), measured on the Pi**
+- A 64 KiB schema full of costly patterns holds an admission thread for at most about 1.2 s (the 1 s
+  deadline and one build). Patterns are built off the event loop.
+- Without limits one match took up to 53 s on 10,000 characters. With them the slowest found took 0.2 s,
+  so output validation stays within the 2 s deadline and one match.
+- Rust syntax differs from ECMA-262: `\d`, `\w`, `\b` are Unicode, and some ECMA patterns are refused.
+- Fixed on the way: a `$schema` in a subschema made `jsonschema` use its stock keywords there, without
+  the deadline and the linear `uniqueItems` (shipped in `433358b5`). Validation now drops `$schema`.
 
 **What the reviewer should attack first**
 1. `_end_attempt` and `complete_turn` in either order: a late result against retry, cancel and timeout.

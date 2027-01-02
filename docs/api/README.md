@@ -82,6 +82,16 @@ run never becomes `completed`. Each app may have 50 runs waiting, all apps toget
 (`429 run_queue_full`). After 30 days the content and output are deleted; status, usage and
 the idempotency key stay, so a repeat still returns the same run.
 
+`output_schema` is draft-07 with local `$ref` only; `patternProperties`, `$id` and recursion
+are refused (`422 invalid_schema`). `pattern` is an unanchored search over strings, in the
+syntax of [Rust's regex engine](https://docs.rs/regex/latest/regex/#syntax), not ECMA-262:
+
+- no look-around and no back-references; a literal `{` is written `\{`; no `x` flag;
+- `\d`, `\w` and `\b` also match non-ASCII digits and letters (write `[0-9]` for ASCII only);
+- one pattern has at most 256 characters and 1,000 parts after `{m,n}` is written out, and a
+  schema at most 32 different patterns, built within 1 s;
+- a string of more than 10,000 characters does not satisfy a `pattern`.
+
 ## Live "try it" console
 
 The static reference above is for browsing offline. For an authenticated

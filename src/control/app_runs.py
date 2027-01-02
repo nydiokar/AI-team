@@ -12,12 +12,14 @@ import base64
 import binascii
 import hashlib
 import json
+import time
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 from jsonschema import Draft7Validator, SchemaError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from src.control.app_run_pattern import MAX_PATTERNS, PatternRefused, compile_pattern
 from src.core.access import AccessLevel
 from src.core.app_run import AppRunImage
 
@@ -84,9 +86,11 @@ _DRAFT7 = frozenset(
         "https://json-schema.org/draft-07/schema",
     }
 )
-# ``pattern``: Python's regex engine can hang on a hostile one. ``$id`` moves the base a
-# ``$ref`` resolves against. The rest belongs to later drafts.
-_REFUSED_KEYWORDS = ("pattern", "patternProperties", "$id", "$dynamicRef", "$recursiveRef")
+# ``patternProperties``: jsonschema matches it with Python's ``re``, which can hang.
+# ``$id`` moves the base a ``$ref`` resolves against. The rest belongs to later drafts.
+_REFUSED_KEYWORDS = ("patternProperties", "$id", "$dynamicRef", "$recursiveRef")
+# Building all patterns of a schema stops here.
+PATTERN_BUILD_SEC = 1.0
 _ONE_SCHEMA = (
     "additionalItems",
     "additionalProperties",
@@ -337,6 +341,9 @@ class _SchemaWalk:
         self.strict = strict
         self.sizes: dict[int, int] = {}
         self.open: set[int] = set()
+        # Every schema object found, and every ``pattern`` on them.
+        self.nodes: list[dict[str, Any]] = []
+        self.patterns: dict[str, None] = {}
 
     def size(self, node: object) -> int:
         if isinstance(node, bool):
@@ -350,6 +357,7 @@ class _SchemaWalk:
         if len(self.open) >= MAX_SCHEMA_DEPTH * 2:
             raise _invalid("$ref chain is too long")
         self.open.add(id(node))
+        self.nodes.append(node)
         self._keywords(node)
         total = 1
         for child in self._children(node):
@@ -364,6 +372,12 @@ class _SchemaWalk:
         for keyword in _REFUSED_KEYWORDS:
             if keyword in node:
                 raise _invalid(f"{keyword} is not supported")
+        if "pattern" in node:
+            if not isinstance(node["pattern"], str):
+                raise _invalid("pattern must be a string")
+            self.patterns[node["pattern"]] = None
+            if len(self.patterns) > MAX_PATTERNS:
+                raise _invalid(f"more than {MAX_PATTERNS} different patterns")
         if "$schema" in node and node["$schema"] not in _DRAFT7:
             raise _invalid("only JSON Schema draft-07 is supported")
         kind = node.get("type")
@@ -414,6 +428,28 @@ class _SchemaWalk:
         return node
 
 
+def _check_patterns(patterns: dict[str, None]) -> None:
+    started = time.monotonic()
+    for pattern in patterns:
+        try:
+            compile_pattern(pattern)
+        except PatternRefused as exc:
+            raise _invalid(f"unsupported pattern: {exc}") from None
+        if time.monotonic() - started > PATTERN_BUILD_SEC:
+            raise _invalid("the patterns take too long to build")
+
+
+def validation_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """An admitted schema as it is validated: without ``$schema``, on which
+    ``jsonschema`` would drop to its own keywords for that subschema."""
+    copy: dict[str, Any] = json.loads(json.dumps(schema))
+    walk = _SchemaWalk(copy, strict=False)
+    walk.size(copy)
+    for node in walk.nodes:
+        node.pop("$schema", None)
+    return copy
+
+
 def _check_schema(schema: dict[str, Any], *, strict: bool) -> str:
     """The canonical text of an acceptable schema."""
     _check_depth(schema)
@@ -425,9 +461,12 @@ def _check_schema(schema: dict[str, Any], *, strict: bool) -> str:
         raise _invalid(f"schema is larger than {MAX_SCHEMA_BYTES} characters")
     if strict and schema.get("type") != "object":
         raise _invalid("for codex the schema root is an object")
-    _SchemaWalk(schema, strict=strict).size(schema)
+    walk = _SchemaWalk(schema, strict=strict)
+    walk.size(schema)
+    _check_patterns(walk.patterns)
     try:
-        Draft7Validator.check_schema(schema)
+        # No format checks: "regex" would compile patterns with Python's ``re``.
+        Draft7Validator.check_schema(schema, format_checker=None)
     except SchemaError:
         raise _invalid("not a valid draft-07 schema") from None
     return text
