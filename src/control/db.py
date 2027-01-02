@@ -17608,6 +17608,16 @@ def _get_migrations() -> list[tuple]:
                 ON request_keys(updated_at) WHERE state = 'completed'
         """,
         ),  # #452: Idempotency-Key answers that survive a gateway restart. Additive.
+        # 62 belongs to feat/caller-identity. A database that records 63 first
+        # would skip 62 for good: do not merge or deploy this before it (#475, D11).
+        (
+            63,
+            """
+            ALTER TABLE sessions ADD COLUMN access TEXT;
+            ALTER TABLE sessions ADD COLUMN access_read_root TEXT;
+            ALTER TABLE nodes ADD COLUMN access_levels TEXT NOT NULL DEFAULT '{}'
+        """,
+        ),  # #475 access levels. NULL access = ordinary session; '{}' = none offered.
     ]
 
 

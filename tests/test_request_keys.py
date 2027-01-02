@@ -230,7 +230,7 @@ def test_upgrade_from_version_60_keeps_the_approvals(historical_mesh_db, tmp_pat
     upgraded = db_module.MeshDB(path)
     try:
         conn = upgraded._conn()
-        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 61
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 63
         assert upgraded.get_approval("appr_old")["status"] == "pending"
         assert conn.execute("SELECT COUNT(*) FROM request_keys").fetchone()[0] == 0
     finally:
