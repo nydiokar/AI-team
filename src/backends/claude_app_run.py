@@ -101,7 +101,7 @@ def build_app_options(
     )
     return ClaudeAgentOptions(
         cwd=cwd,
-        **restricted_options(policy),
+        **restricted_options(policy, structured_output=run.output_schema is not None),
         env=env,
         cli_path=cli_path,
         model=session.model,

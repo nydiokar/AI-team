@@ -159,7 +159,7 @@ def offered_levels(*, unproven: bool = False) -> tuple[str, ...]:
     return (*PROVEN_LEVELS, *extra)
 
 
-def restricted_options(policy: AccessPolicy) -> dict[str, Any]:
+def restricted_options(policy: AccessPolicy, *, structured_output: bool = False) -> dict[str, Any]:
     """The access-relevant ``ClaudeAgentOptions`` kwargs of a restricted session.
 
     ``read`` gets no ``allowed_tools`` entry on purpose: an allow rule would open
@@ -178,7 +178,11 @@ def restricted_options(policy: AccessPolicy) -> dict[str, Any]:
     if policy.level is AccessLevel.READ:
         from claude_agent_sdk import HookMatcher
 
-        options["hooks"] = {"PreToolUse": [HookMatcher(hooks=[read_hook(policy)])]}
+        options["hooks"] = {
+            "PreToolUse": [
+                HookMatcher(hooks=[read_hook(policy, structured_output=structured_output)])
+            ]
+        }
     return options
 
 
@@ -234,8 +238,12 @@ def _pattern_refusal(base: str, root: str, value: object) -> str | None:
     return None
 
 
-def read_refusal(root: str, tool: str, tool_input: object) -> str | None:
+def read_refusal(
+    root: str, tool: str, tool_input: object, *, structured_output: bool = False
+) -> str | None:
     """Why a ``read`` session may not make this tool call, or ``None`` to allow it."""
+    if structured_output and tool == STRUCTURED_OUTPUT_TOOL:
+        return None
     if not isinstance(tool_input, dict):
         return "the tool input is unreadable"
     if tool == "Read":
@@ -259,7 +267,7 @@ def read_refusal(root: str, tool: str, tool_input: object) -> str | None:
     return None if glob is None else _pattern_refusal(base, root, glob)
 
 
-def read_hook(policy: AccessPolicy) -> Any:
+def read_hook(policy: AccessPolicy, *, structured_output: bool = False) -> Any:
     """The ``PreToolUse`` hook of a ``read`` session. It answers every tool call
     and denies on any error."""
     root: str = policy.read_root or ""
@@ -270,6 +278,7 @@ def read_hook(policy: AccessPolicy) -> Any:
                 resolve_read_root(root),
                 str(input_data.get("tool_name")),
                 input_data.get("tool_input"),
+                structured_output=structured_output,
             )
         except Exception as exc:  # a hook that fails must deny
             logger.exception("event=access_path_check_failed")

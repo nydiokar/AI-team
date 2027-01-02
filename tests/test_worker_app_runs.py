@@ -426,7 +426,7 @@ async def test_read_app_uses_stage_two_cwd(runner, in_process_helper, monkeypatc
     allowed.mkdir()
     content = allowed / "keep.txt"
     content.write_text("keep", encoding="utf-8")
-    row = task("claude", None)
+    row = task("claude", SCHEMA)
     row["payload"]["session"].update(access="read", access_read_root=str(allowed))
     monkeypatch.setattr(claude_app_run, "read_supported", lambda: True)
 
@@ -434,6 +434,8 @@ async def test_read_app_uses_stage_two_cwd(runner, in_process_helper, monkeypatc
         opts = claude_app_run.build_app_options(request, session, policy, native_id, governor)
         assert opts.cwd == str(allowed)
         hook = opts.hooks["PreToolUse"][0].hooks[0]
+        structured = await hook({"tool_name": "StructuredOutput", "tool_input": {}}, None, {})
+        assert structured["hookSpecificOutput"]["permissionDecision"] == "allow"
         answer = await hook(
             {"tool_name": "Read", "tool_input": {"file_path": "keep.txt"}}, None, {}
         )

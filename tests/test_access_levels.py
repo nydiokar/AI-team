@@ -1011,8 +1011,32 @@ def test_the_hook_answers_every_call_and_denies_on_error(folder, monkeypatch):
     assert decide({"tool_name": "Read", "tool_input": {"file_path": "sub/a.txt"}}) == "allow"
     assert decide({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}) == "deny"
     assert decide(None) == "deny"
-    monkeypatch.setattr(claude_access, "read_refusal", lambda *a: 1 / 0)
+    monkeypatch.setattr(claude_access, "read_refusal", lambda *a, **kwargs: 1 / 0)
     assert decide({"tool_name": "Read", "tool_input": {"file_path": "sub/a.txt"}}) == "deny"
+
+
+@pytest.mark.parametrize(
+    "tool,tool_input",
+    [
+        ("Bash", {"command": "id"}),
+        ("Write", {"file_path": "new.txt", "content": "x"}),
+        ("mcp__private__tool", {}),
+        ("structuredoutput", {}),
+        ("Read", {"file_path": "../outside/secret"}),
+    ],
+)
+def test_schema_read_hook_allows_only_the_exact_structured_output_tool(folder, tool, tool_input):
+    policy = AccessPolicy(level=AccessLevel.READ, read_root=folder)
+    schema_hook = claude_access.read_hook(policy, structured_output=True)
+    ordinary_hook = claude_access.read_hook(policy)
+
+    def decision(hook, name, value):
+        answer = asyncio.run(hook({"tool_name": name, "tool_input": value}, "id", None))
+        return answer["hookSpecificOutput"]["permissionDecision"]
+
+    assert decision(schema_hook, "StructuredOutput", {}) == "allow"
+    assert decision(schema_hook, tool, tool_input) == "deny"
+    assert decision(ordinary_hook, "StructuredOutput", {}) == "deny"
 
 
 # --------------------------------------------------------------------------- #
