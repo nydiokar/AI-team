@@ -45,6 +45,11 @@ class AppRunResult(BaseModel):
     model_used: str = Field(min_length=1)
 
 
+#: A file the helper creates beside the run's working folder once its engine has
+#: ended. From then on the helper has a limited time to exit.
+ENGINE_ENDED_MARKER = "engine-ended"
+
+
 def app_run_user_message(text: tuple[str, ...]) -> str:
     """Frame the submitted text as untrusted JSON data for both engines."""
     parts = json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")

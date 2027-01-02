@@ -136,6 +136,8 @@ async def test_claude_payload_to_result(
             return self
 
         async def __aexit__(self, *exc):
+            # The engine is marked as ended before the client is closed.
+            assert await asyncio.to_thread((self.path.parent / "engine-ended").exists)
             closed.append(True)
 
         async def query(self, stream):
@@ -645,3 +647,45 @@ def test_the_largest_claude_schema_fits_a_windows_command_line():
 
 async def _no_prompt():
     yield {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [True, False], ids=["engine-ended", "engine-working"])
+async def test_only_a_helper_that_outlives_its_engine_is_ended(runner, monkeypatch, ended):
+    killed = []
+    stopped = asyncio.Event()
+
+    class Helper:
+        pid = 1234567
+        returncode = None
+
+        async def communicate(self, wire):
+            invocation = app_runs._Invocation.model_validate_json(wire)
+            if ended:
+                (Path(invocation.cwd).parent / "engine-ended").touch()
+                await stopped.wait()
+            else:
+                await asyncio.sleep(1.5)  # far longer than the grace period
+            self.returncode = 0
+            reply = app_runs._Reply(app_run=app_runs.AppRunResult(output="ok", model_used="m"))
+            return reply.model_dump_json().encode(), None
+
+        async def wait(self):
+            await stopped.wait()
+
+    helper = Helper()
+
+    async def spawn(*args, **kwargs):
+        return helper
+
+    def kill(pid):
+        killed.append(pid)
+        stopped.set()
+
+    monkeypatch.setattr(app_runs.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(app_runs, "terminate_process_tree", kill)
+    monkeypatch.setattr(app_runs, "_HELPER_EXIT_GRACE_SEC", 0.1)
+    result = await asyncio.wait_for(execute(task("claude", None), runner), 10)
+    assert result["error_class"] == ("recovery_required" if ended else "")
+    assert killed == ([helper.pid] if ended else [])
+    assert not list(runner.root.iterdir())

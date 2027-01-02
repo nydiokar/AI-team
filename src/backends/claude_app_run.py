@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -32,7 +32,12 @@ from src.backends.claude_access import (
 )
 from src.backends.claude_driver import _governor_option_kwargs, classify_error_text
 from src.core.access import AccessError, AccessPolicy
-from src.core.app_run import AppRunRequest, AppRunResult, app_run_user_message
+from src.core.app_run import (
+    ENGINE_ENDED_MARKER,
+    AppRunRequest,
+    AppRunResult,
+    app_run_user_message,
+)
 from src.core.interfaces import Session
 from src.core.process_utils import WORKER_INCARNATION_ENV, ensure_node_on_path
 from src.core.test_guard import assert_live_calls_allowed
@@ -146,6 +151,15 @@ def _write_instructions(run: AppRunRequest, session: Session) -> Path | None:
     return path
 
 
+@asynccontextmanager
+async def _marking_the_end(session: Session) -> AsyncIterator[None]:
+    """Left before the client closes, however the engine ended."""
+    try:
+        yield
+    finally:
+        (Path(session.repo_path).parent / ENGINE_ENDED_MARKER).touch()
+
+
 async def run_claude_app(
     run: AppRunRequest,
     session: Session,
@@ -164,7 +178,7 @@ async def run_claude_app(
     size = 0
     started = False
     try:
-        async with ClaudeSDKClient(options=options) as client:
+        async with ClaudeSDKClient(options=options) as client, _marking_the_end(session):
             started = True
             # The CLI has read it. Gone before the model runs, so no tool can reach it,
             # whatever folder the run may read.
