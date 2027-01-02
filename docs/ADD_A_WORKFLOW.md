@@ -119,7 +119,9 @@ WantedBy=timers.target
 ```
 
 Run `systemctl --user daemon-reload` and
-`systemctl --user enable --now daily-triage.timer`.
+`systemctl --user enable --now daily-triage.timer`. On a server, also run
+`loginctl enable-linger <user>` for that account (`sudo` may be needed).
+Without it, the timer runs only while the user is logged in.
 
 For cron, place this line in the workflow account's crontab instead:
 
@@ -172,16 +174,25 @@ call. If the gateway has no stable refusal reason,
 the client reports `unknown_refusal` and keeps the HTTP status. Neither a
 wait deadline nor a lost response cancels a run.
 
-If your app handles each event only once, don't drop the event on every refusal.
-`access_unavailable` (no suitable worker is online right now, for example during a
-restart), `daily_limit_reached`, `401` and `403` can pass later: send the same body
-with the same `Idempotency-Key` again on a later run of your app. Status `422`, and
+A `RunFailed` run is stored. The same `Idempotency-Key` returns that same failed
+run for good, whatever its `error_code`, including `access_unavailable`. To try
+again, use a new key.
+
+A `Refused` request with status `409` or `429` stored nothing. If your app handles
+each event only once, don't drop the event: `409 access_unavailable` (no suitable
+worker is online right now, for example during a restart) and
+`429 daily_limit_reached` can pass later. Send the same body with the same
+`Idempotency-Key` again on a later run of your app. The same is true for `401` and
+`403`, after the operator fixes the key. Status `422`, and
 `409 idempotency_key_reused`, will not change until you change the request.
 
 ## Request limits and retention
 
 - The HTTP body limit is **4 MiB**, including base64 images. Send at most 64
   parts, including up to 16 PNG, JPEG, WebP or GIF images.
+- The whole body must arrive within **5 seconds**. If not, the gateway answers
+  `408 body_read_timeout` and the client does not retry. Send large images over a
+  fast connection: 4 MiB needs about 7 Mbit/s.
 - Instructions, text, and schema share a **262,144-character** limit.
 - Use JSON Schema draft-07 or omit `$schema`. Use local, non-recursive
   references. Remote references, `patternProperties`, `$id`, `$dynamicRef`, and
@@ -199,7 +210,8 @@ with the same `Idempotency-Key` again on a later run of your app. Status `422`, 
   require all its properties.
 - AI-Team keeps instructions, input, images, schema, and output for **30 days**.
   It then clears the content and removes the run's sessions. It keeps status,
-  usage, cost, and the idempotency record. Repeating an old key therefore does
+  token counts, model names, and the idempotency record. Cost is not stored. The
+  operator sees an estimate made from tokens and model. Repeating an old key does
   not recreate an answer that has been cleared. Daily database backups can keep
   cleared content for about **60 days after the run ends**. Pinned backups and
   manually made copies remain until someone removes them.
