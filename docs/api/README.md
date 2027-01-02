@@ -70,7 +70,7 @@ checked), `completed`, `failed` or `cancelled`. `output` and `model_used` are se
 
 | `error_code` | Meaning |
 |---|---|
-| `access_unavailable` | No worker could enforce the requested access |
+| `access_unavailable` | No worker could enforce the requested access, or the key was revoked before the run started |
 | `policy_not_enforced` | The engine broke the access level, or another model answered |
 | `invalid_output` | The answer did not satisfy the request, was over 1 MiB, or took over 2 s to check |
 | `engine_error` | The engine failed (sign-in, quota, rate limit, upstream, request) |
@@ -80,7 +80,18 @@ checked), `completed`, `failed` or `cancelled`. `output` and `model_used` are se
 A run whose worker is lost is tried once more, as a second entry in `attempts`. A cancelled
 run never becomes `completed`. Each app may have 50 runs waiting, all apps together 200
 (`429 run_queue_full`). After 30 days the content and output are deleted; status, usage and
-the idempotency key stay, so a repeat still returns the same run.
+the idempotency key stay, so a repeat still returns the same run. A worker counts as lost
+after about six and a half minutes of silence.
+
+Two answers to `POST /api/runs` are temporary: send the same request, with the same
+`Idempotency-Key`, again after a short pause.
+
+| Status `reason` | When |
+|---|---|
+| `429 too_many_admissions` | Two requests of this app are already being checked |
+| `429 concurrency_limit_reached` | Two of this app's bodies over 256 KiB are already being read |
+
+A `422` lists at most 20 errors and never repeats the input.
 
 `output_schema` is draft-07 with local `$ref` only; `patternProperties`, `$id` and recursion
 are refused (`422 invalid_schema`). `pattern` is an unanchored search over strings, in the

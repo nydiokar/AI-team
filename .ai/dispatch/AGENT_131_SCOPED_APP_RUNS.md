@@ -32,7 +32,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
 | 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; takes effect on a node after its worker restarts |
-| 3 | Runs and app keys, shipped together | 2 merged | `feat/i475-s3-runs` | built, awaiting adversarial review |
+| 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483) draft, `feat/i475-s3-runs` | reviewed, findings fixed; not merged |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
 
@@ -94,6 +94,11 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D14 | Each run uses one short-lived helper process on the worker, although the issue asked for no extra process. | It keeps the content out of the worker's own logs and lets a cancel end everything the run started. Measured cost: about 2 s and 86 MiB per run, before the engine. |
 | D15 | The policy entry for the changed session search goes in first, as PR #482, opened by the Manager. Putting the run content into the claimed payload belongs to gateway part 2. | Answers the open decision of `task_fc5a7717`; nothing else of gateway part 1 is open. |
 | D16 | `pattern` in an output schema is admitted and checked with Rust's regex engine, through `pydantic-core`. Limits: 256 characters, 1,000 parts after repetitions are expanded, 32 different patterns built within 1 s, strings up to 10,000 characters. | The real requests of the first two apps were refused only because of `pattern`. The reason for refusing it was that Python's `re` can hang; this engine is linear in the string and needs no new dependency. Its time still grows with the compiled pattern and a match cannot be interrupted, hence the limits. |
+| D17 | A body is refused by its shape before validation, and every `422` of every route lists at most 20 errors as `type`, `loc`, `msg`, without the input. | One body held the event loop for 16 s. No client in the repository reads `input`, so the stable shape holds on all routes. |
+| D18 | Claude instructions go through a file in the run's `0700` folder, removed as soon as the CLI has started. Claude schemas are limited to 30,000 characters as one quoted argument. | Removing it keeps it from every tool, also when a `read` folder contains the worker's state. The SDK has no file form for the schema. |
+| D19 | A node is lost only after this gateway process has watched it stay silent for 90 s over passes at most 60 s apart. | Stored heartbeat ages say nothing after an outage or a sleeping host. |
+| D20 | A revoked key starts nothing: waiting runs and lost runs end `access_unavailable`; a working run may finish. | Revoking must stop a leaked key from spending quota. |
+| D21 | `secure_delete` is on around every write of `inference_runs`, not for the clearing write alone and not for the whole connection. | Clearing alone left 4 of 6 runs' content in the file. On everywhere, a 100 MB delete took 3 to 7 s instead of 0.05 s on the Pi. |
 
 ## Stage 2 design
 
@@ -403,6 +408,10 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 |---|---|---|
 | S3-worker: the contract, then step 8 | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | codex / gpt-6.2-sol: wrote the Codex half, and its quota is separate |
 | S3-gateway-1: steps 1 to 4, 7, 12, 13 and 15 | `src/control/*`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet |
+| S3-gateway-2: steps 5, 6, 9, 10, 11, 14 | claude / sonnet | Wrote gateway part 1 | `task_eed16600` / `801e6c2310c0` | 1 | accepted |
+| S3-pattern: D16 | claude / sonnet | Wrote the code | `task_bf761226` / `801e6c2310c0` | 1 | accepted, `090f1780` |
+| S3-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_6b3c9b68` / `08dcc2047086` | 1 | accepted, [1 blocking, 3 important, 5 minor](evidence/A131_STAGE3_REVIEW.md) |
+| S3-fix: the nine findings | claude / sonnet | Wrote the code | `task_1f1167ce` / `801e6c2310c0` | 1 | delivered, not yet reviewed |
 | S3-gateway-2: steps 5, 6, 9, 10, 11 and 14 | the same, and `src/orchestrator.py` | claude / sonnet, after part 1 |
 | S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
 
@@ -514,7 +523,31 @@ called and no worker restarted. The worker code is unchanged.
 
 ## Stage 3 review and fixes
 
-Adversarial review of `ddaae014`: [findings](evidence/A131_STAGE3_REVIEW.md).
+Adversarial review of `ddaae014`: [findings](evidence/A131_STAGE3_REVIEW.md). Fixes: `9b7f6294` to the
+head of `feat/i475-s3-runs`. Offline only.
+
+| Finding | Change | Proof |
+|---|---|---|
+| 1 hostile body | Shape check in `RunCreate`, schema no longer walked on the loop, size limit before the digest, bounded `422` | `test_a_hostile_body_neither_holds_the_event_loop_nor_is_echoed`; review bodies: 0.01, 0.05, 0.30 s (were 0.87, 15.6, 13.0), +50 MiB |
+| 2 arguments | D18; `engine_error`/`cli_start_failed`, not retried | `test_claude_payload_to_result`, `..._instructions_file_is_private...`, `..._fits_a_windows_command_line`; offline smoke with the real CLI and 262,000 characters |
+| 3 outage | D19 | `test_after_an_outage_a_working_run_keeps_its_answer`, `test_a_pause_between_passes_restarts_the_watch_on_a_silent_node` |
+| 4 revoked key | D20 | `test_a_revoked_keys_*`, `test_a_claim_after_the_revocation_is_refused` |
+| 5 parked turns | `_RunSlots` skips ordinary `recovery_required` | `test_turns_parked_for_the_owner_take_no_run_slot` |
+| 6 body places | `AppBodyPlaces`: live key first, two per app | `test_one_apps_stalled_uploads_leave_the_others_their_places`, `test_without_a_live_key_a_large_body_is_not_read` |
+| 7 refused requests | Two admissions per app, `429 too_many_admissions` | `test_an_app_has_two_admissions_at_once`; 16 greedy requests: other app's `GET` 0.31 s (was 2.04) |
+| 8 model change | `set_model` and `set_effort` refuse a run's session (`409 app_run_session`); web and Telegram both use them | `test_the_model_and_effort_of_a_runs_session_are_fixed` |
+| 9 content left behind | D21; backup period in `MESH_SECURITY.md` | `test_cleared_content_is_gone_from_the_database_files`, `test_every_write_of_a_run_row_zeroes_what_it_frees` |
+| suspected: one bad run | Caught per run | `test_one_run_that_fails_to_settle_does_not_stop_the_others` |
+| suspected: hung helper | It could hold a slot for good. A marker is written when the engine ends; 60 s later the helper is ended | `test_only_a_helper_that_outlives_its_engine_is_ended` |
+
+Each test fails without its change (reverted or mutated in a scratch copy).
+
+**Not closed**
+- The `read` folder and the file mode of D18 on Windows, and the command-line limit, are computed, not run there.
+- Other routes still build one error per bad item before the answer is cut. Checked on
+  `/api/instructions`: 1 MB without a credential is `401` in 0.08 s, so it takes a credential there.
+- A Claude CLI that stops reading between start and result is outside the progress clock (read, not seen).
+- `pattern`, `422` and admission timings are measured on the Pi only.
 
 ## Work packages
 
