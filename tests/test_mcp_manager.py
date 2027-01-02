@@ -410,7 +410,7 @@ def test_case_birth_uses_claim_secret_and_exact_manager_session(monkeypatch):
     monkeypatch.setenv("AI_TEAM_CASE_BIRTH_CAPABILITY", "birth-secret")
     monkeypatch.setenv("AI_TEAM_CASE_CAPABILITY", "birth-secret")
     monkeypatch.setenv("AI_TEAM_SESSION_ID", "manager-session")
-    monkeypatch.setattr(mcp_manager, "_token_candidates", lambda: ["worker-token"])
+    monkeypatch.setattr(mcp_manager, "_authorizations", lambda: ["Bearer worker-token"])
     monkeypatch.setattr(mcp_manager, "_base_url", lambda: "http://gateway")
     monkeypatch.setattr(mcp_manager.urllib.request, "urlopen", open_url)
 
@@ -822,7 +822,7 @@ def test_wait_gives_up_after_persistent_errors(monkeypatch):
 def test_api_request_requires_token(monkeypatch):
     monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
     monkeypatch.delenv("WORKER_TOKEN", raising=False)
-    with pytest.raises(RuntimeError, match="TOKEN not set"):
+    with pytest.raises(RuntimeError, match="no agent credential or WORKER_TOKEN"):
         mcp_manager._api_request("GET", "/api/flows")
 
 
@@ -1302,17 +1302,16 @@ def test_reconcile_waits_registered():
 # --------------------------------------------------------------------------
 
 
-def test_token_candidates_order_and_dedup(monkeypatch):
+def test_calls_go_out_as_the_agent_then_the_carrier_never_the_owner(monkeypatch, tmp_path):
+    own = tmp_path / "session"
     monkeypatch.setenv("DASHBOARD_TOKEN", "dash")
     monkeypatch.setenv("WORKER_TOKEN", "work")
-    assert mcp_manager._token_candidates() == ["dash", "work"]
-    # Identical values de-duplicate to one candidate.
-    monkeypatch.setenv("WORKER_TOKEN", "dash")
-    assert mcp_manager._token_candidates() == ["dash"]
-    # Only the worker secret present (the node case).
-    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
-    monkeypatch.setenv("WORKER_TOKEN", "work")
-    assert mcp_manager._token_candidates() == ["work"]
+    monkeypatch.setenv("AI_TEAM_AGENT_CREDENTIAL_FILE", str(own))
+    assert mcp_manager._authorizations() == ["Bearer work"]
+    own.write_text("first")
+    assert mcp_manager._authorizations() == ["AITeamSender first", "Bearer work"]
+    own.write_text("second")  # the worker replaced it while this server was running
+    assert mcp_manager._authorizations()[0] == "AITeamSender second"
 
 
 class _FakeHTTPError(Exception):
@@ -1339,11 +1338,11 @@ class _FakeResp:
         return False
 
 
-def test_api_request_retries_401_with_alternate_token(monkeypatch):
-    """A node whose DASHBOARD_TOKEN is stale/wrong but which holds the shared mesh
-    WORKER_TOKEN must still authenticate: a 401 on the first token retries with the
-    next candidate."""
-    monkeypatch.setenv("DASHBOARD_TOKEN", "stale-dashboard")
+def test_api_request_retries_401_with_the_shared_token(monkeypatch, tmp_path):
+    """A credential the gateway no longer or does not yet know must not stop a Manager."""
+    own = tmp_path / "session"
+    own.write_text("revoked")
+    monkeypatch.setenv("AI_TEAM_AGENT_CREDENTIAL_FILE", str(own))
     monkeypatch.setenv("WORKER_TOKEN", "good-mesh-secret")
     monkeypatch.setattr(mcp_manager, "_base_url", lambda: "http://gw:9003")
     # Make HTTPError identity match what _api_request catches.
@@ -1361,12 +1360,10 @@ def test_api_request_retries_401_with_alternate_token(monkeypatch):
     monkeypatch.setattr(mcp_manager.urllib.request, "urlopen", fake_urlopen)
     out = mcp_manager._api_request("GET", "/api/flows?limit=1")
     assert out == {"ok": True}
-    # Tried the stale dashboard token first, then the good mesh secret.
-    assert seen == ["Bearer stale-dashboard", "Bearer good-mesh-secret"]
+    assert seen == ["AITeamSender revoked", "Bearer good-mesh-secret"]
 
 
 def test_api_request_raises_when_all_tokens_401(monkeypatch):
-    monkeypatch.setenv("DASHBOARD_TOKEN", "a")
     monkeypatch.setenv("WORKER_TOKEN", "b")
     monkeypatch.setattr(mcp_manager, "_base_url", lambda: "http://gw:9003")
     monkeypatch.setattr(mcp_manager.urllib.error, "HTTPError", _FakeHTTPError)

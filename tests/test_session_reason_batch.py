@@ -71,7 +71,8 @@ def test_reason_data_selects_grow_only_by_500_id_chunks(db, count, expected) -> 
     assert not any("SELECT * FROM flow_events" in s for s in selects)
 
 
-@pytest.mark.parametrize("count,expected", [(1, 7), (20, 7), (200, 7), (501, 13)])
+# One of these reads the agent names, for the whole page at once.
+@pytest.mark.parametrize("count,expected", [(1, 8), (20, 8), (200, 8), (501, 14)])
 def test_full_list_select_budget_includes_base_and_enrolled_overlay(
     db, monkeypatch, count, expected
 ) -> None:

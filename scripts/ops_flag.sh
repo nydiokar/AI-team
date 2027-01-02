@@ -2,8 +2,8 @@
 # Control board for runtime flags (src/control/db.py RUNTIME_FLAG_DEFINITIONS)
 # exposed via GET/PUT/DELETE /api/flags on the gateway control API.
 #
-# Token resolution order: $DASHBOARD_TOKEN env var, else DASHBOARD_TOKEN (or
-# WORKER_TOKEN fallback) read from .env in the repo root. Requires `jq`.
+# Runs as the calling agent when it has its own credential, else with the shared
+# WORKER_TOKEN from the environment or .env. Never uses the owner's token. Requires `jq`.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,7 +40,7 @@ Notes:
   - "startup"-scoped flags (e.g. QUOTA_COORDINATOR_ENABLED) need
     'pm2 restart ai-team-gateway' after on/off/unset to actually take effect.
   - "live"-scoped flags (e.g. CACHE_HEARTBEAT_ACTIVE) apply immediately.
-  - Token is reused automatically from \$DASHBOARD_TOKEN or the repo's .env —
+  - Runs as the calling agent, else with WORKER_TOKEN from the repo's .env —
     nothing to configure.
   - SOURCE column meaning (fallback order, highest wins):
       registry -> explicit DB override, set via PUT (what 'on'/'off'/'migrate' write)
@@ -65,22 +65,18 @@ require_jq() {
     command -v jq >/dev/null || { echo "error: this script requires 'jq' (sudo apt install jq)" >&2; exit 1; }
 }
 
-resolve_token() {
-    if [[ -n "${DASHBOARD_TOKEN:-}" ]]; then
-        echo "$DASHBOARD_TOKEN"
-        return
+own_authorization() {
+    # This agent's own credential, if it has one.
+    local own="${AI_TEAM_AGENT_CREDENTIAL_FILE:-}"
+    [[ -z "$own" || ! -s "$own" ]] || echo "AITeamSender $(<"$own")"
+}
+
+shared_authorization() {
+    local shared="${WORKER_TOKEN:-}" env_file="$REPO_ROOT/.env"
+    if [[ -z "$shared" && -f "$env_file" ]]; then
+        shared="$(grep -E '^WORKER_TOKEN=' "$env_file" | tail -1 | cut -d= -f2-)"
     fi
-    local env_file="$REPO_ROOT/.env"
-    if [[ -f "$env_file" ]]; then
-        local v
-        v="$(grep -E '^DASHBOARD_TOKEN=' "$env_file" | tail -1 | cut -d= -f2-)"
-        if [[ -z "$v" ]]; then
-            v="$(grep -E '^WORKER_TOKEN=' "$env_file" | tail -1 | cut -d= -f2-)"
-        fi
-        echo "$v"
-        return
-    fi
-    echo ""
+    [[ -z "$shared" ]] || echo "Bearer $shared"
 }
 
 cmd="${1:-}"
@@ -93,21 +89,26 @@ fi
 
 require_jq
 
-TOKEN="$(resolve_token)"
-if [[ -z "$TOKEN" ]]; then
-    echo "error: no DASHBOARD_TOKEN found (env var or $REPO_ROOT/.env)" >&2
+TOKEN="$(own_authorization)"
+SHARED="$(shared_authorization)"
+if [[ -z "$TOKEN$SHARED" ]]; then
+    echo "error: no agent credential and no WORKER_TOKEN (env var or $REPO_ROOT/.env)" >&2
     exit 1
 fi
 
 api() {
     # api METHOD PATH [JSON_BODY]
-    local method="$1" path="$2" body="${3:-}"
-    if [[ -n "$body" ]]; then
-        curl -sS -X "$method" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-            -d "$body" "$GATEWAY_URL$path"
-    else
-        curl -sS -X "$method" -H "Authorization: Bearer $TOKEN" "$GATEWAY_URL$path"
-    fi
+    # As this agent; with the shared token when it has no credential or the gateway answers 401.
+    local method="$1" path="$2" body="${3:-}" authorization answer code=401
+    local -a data=()
+    [[ -z "$body" ]] || data=(-H "Content-Type: application/json" -d "$body")
+    for authorization in "$TOKEN" "$SHARED"; do
+        [[ -n "$authorization" && "$code" == 401 ]] || continue
+        answer="$(curl -sS -X "$method" -H "Authorization: $authorization" "${data[@]}" \
+            -w $'\n%{http_code}' "$GATEWAY_URL$path")" || return
+        code="${answer##*$'\n'}"
+    done
+    printf '%s\n' "${answer%$'\n'*}"
 }
 
 print_table() {

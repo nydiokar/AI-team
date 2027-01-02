@@ -28,6 +28,7 @@ _STALE_AGENT_VARS = (
     "AI_TEAM_SESSION_ID",
     "AI_TEAM_TURN_ID",
     "AI_TEAM_INVOCATION_ID",
+    "AI_TEAM_AGENT_CREDENTIAL_FILE",
     "CLAUDECODE",
     # PM2 sets these for Node-managed children. This daemon is Python, so
     # forwarding the stale IPC descriptor to unrelated Node CLIs makes them

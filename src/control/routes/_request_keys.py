@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
+from src.control import control_api as core
 from src.control.db import MeshDB, get_db
 from src.control.request_keys import (
     MAX_KEY_LENGTH,
@@ -46,14 +47,28 @@ def request_key(
             status_code=422,
             detail=f"Idempotency-Key is longer than {MAX_KEY_LENGTH} characters",
         )
-    capability = getattr(request.state, "case_capability", None)
-    # A Case capability is reissued per turn; its holder is not.
-    caller: str = (
-        f"case:{capability.case_id}:{capability.role}:{capability.principal_id}"
-        if capability is not None
-        else request.headers.get("authorization", "")
+    return RequestKey(
+        scope=request_scope(route, _holder(request)), key=header, body_digest=body_digest(body)
     )
-    return RequestKey(scope=request_scope(route, caller), key=header, body_digest=body_digest(body))
+
+
+def _holder(request: Request) -> str:
+    """Who repeats this request. Credentials are replaced (a Case capability each turn, an
+    agent's when its worker restarts, an owner device's on each page load); this is not."""
+    capability = getattr(request.state, "case_capability", None)
+    if capability is not None:
+        return f"case:{capability.case_id}:{capability.role}:{capability.principal_id}"
+    caller = core._caller(request)
+    if caller is not None and caller.kind in ("owner", "owner_token"):
+        return f"Bearer {core._dashboard_token()}"  # as stored before devices signed in
+    # An agent that had to fall back to the shared token still names its session. That name
+    # is not proof, and here it only decides which earlier answer a repeat gets.
+    session: str = (
+        caller.id
+        if caller is not None and caller.kind == "agent"
+        else request.headers.get("X-AI-Team-Session-ID", "").strip()
+    )
+    return f"session:{session}" if session else request.headers.get("authorization", "")
 
 
 def reused() -> HTTPException:

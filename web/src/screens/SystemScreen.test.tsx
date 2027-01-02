@@ -8,6 +8,7 @@ vi.mock("../hooks/useLiveData", () => ({
   useMeshHealth: () => ({ data: undefined, isLoading: false, error: undefined }),
 }));
 vi.mock("../components/shell/CompactTopBar", () => ({ CompactTopBar: () => null }));
+vi.mock("../components/system/IdentityPanel", () => ({ IdentityPanel: () => null }));
 vi.mock("../components/system/PushSetting", () => ({ PushSetting: () => null }));
 vi.mock("../transport/apiClient", () => ({ api: { backendsUsage: mocks.backendsUsage } }));
 vi.mock("../stores/authStore", () => ({

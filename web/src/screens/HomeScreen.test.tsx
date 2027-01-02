@@ -233,7 +233,7 @@ it("shows a durable recovery and sends a revision-bound decision only after conf
     return Response.json({ ok: true, status: "recovery_required", task_id: item.task_id });
   });
   vi.stubGlobal("fetch", fetchRecovery);
-  useAuthStore.getState().setToken("dashboard");
+  useAuthStore.setState({ token: "dashboard", hasToken: true });
   render();
   await act(async () => { await vi.waitFor(() => expect(fetchRecovery).toHaveBeenCalled()); });
   await vi.waitFor(() => expect(container.textContent).toContain("Checkpoint mismatch"));
@@ -269,7 +269,7 @@ it("lets the operator clear an attempt that never had a native session", async (
     return Response.json({ ok: true, status: "cancelled", task_id: item.task_id });
   });
   vi.stubGlobal("fetch", fetchRecovery);
-  useAuthStore.getState().setToken("dashboard");
+  useAuthStore.setState({ token: "dashboard", hasToken: true });
   render();
   await vi.waitFor(() => expect(container.textContent).toContain("never recorded an OpenCode session"));
   const button = (label: string) => [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === label);

@@ -125,6 +125,7 @@ export function toSession(raw: RawSessionView): Session {
     continuedFrom: raw.continued_from ?? null,
     keepPinned: Boolean(raw.keep_pinned),
     keepNote: raw.keep_note ?? "",
+    agentName: raw.agent_name ?? null,
     reason: deriveReason(raw),
     turnQueue: toSessionTurnQueue(raw.turn_queue),
     caseRole: raw.case_role ?? null,

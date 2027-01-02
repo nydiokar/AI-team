@@ -136,7 +136,9 @@ layer: only local clients and tailnet devices can reach the port.
 
 All `/api/*` require `Authorization: Bearer <token>`, where the token is
 `DASHBOARD_TOKEN` (falls back to `WORKER_TOKEN` when unset; `WORKER_TOKEN` is also
-accepted alongside it). Exceptions are noted per row. Lifecycle ops return the
+accepted alongside it). A signed-in owner device and an agent session send their own
+credentials instead, and every change is recorded with its caller: see
+[Caller identity](../RUNBOOKS/CALLER_IDENTITY.md). Exceptions are noted per row. Lifecycle ops return the
 `CommandResult` envelope (`{ok, reason, session}`) with **no prose**: the client maps
 `reason` codes to wording.
 
@@ -275,15 +277,15 @@ are retired. The carrier supplies the backend's `TurnControl` for each claimed t
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/` | none\* | `web/dist/index.html`, token injected for trusted requests |
+| GET | `/` | none\* | `web/dist/index.html`, a device credential injected for trusted requests |
 | GET | `/assets/*` | none\* | JS/CSS/img (StaticFiles; traversal-safe) |
 | GET | `/{path}` | none\* | SPA fallback → index (confined to `web/dist`; unknown `/api/*` → 404) |
 
-\* The UI files are unauthenticated by design. The token is injected into the page
+\* The UI files are unauthenticated by design. An owner device credential is injected into the page
 (`window.__DASHBOARD_TOKEN__`) **only** when the request is trusted: the Host is the bind
-host, a `*.ts.net` name or a tailnet IP, and the peer is a tailnet address. The response
-is `no-store` + `X-Frame-Options: DENY`; `/api/*` still enforce the token. Removing the
-token from served HTML entirely is open work (A75). The interactive docs (`/docs`, `/redoc`,
+host, a `*.ts.net` name or a tailnet IP, and the peer is a tailnet address that hosts no
+agents. The response is `no-store` + `X-Frame-Options: DENY`; `/api/*` still authenticate. The
+token itself is never in the page; removing the credential too is open work (A75). The interactive docs (`/docs`, `/redoc`,
 `/openapi.json`) are **disabled by default** because they would leak the API shape. Set the
 runtime flag `CONTROL_API_DOCS=true` to re-enable them for local development.
 

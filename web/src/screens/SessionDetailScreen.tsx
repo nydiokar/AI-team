@@ -507,6 +507,7 @@ function SessionInfoTab({
   if (!session) return null;
 
   const rows = [
+    { label: "Agent", value: session.agentName ?? "Named at its next turn" },
     { label: "Session ID", value: session.id },
     {
       label: "Backend session",

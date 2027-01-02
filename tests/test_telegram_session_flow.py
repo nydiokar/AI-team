@@ -122,6 +122,7 @@ def test_web_birth_turn_actor_requires_explicit_dashboard_identity(monkeypatch):
         "_is_explicit_dashboard_credential",
         lambda candidate: candidate == f"Bearer {token}",
     )
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: token)
 
     assert (
         _web_owner_actor_identity(f"Bearer {token}")

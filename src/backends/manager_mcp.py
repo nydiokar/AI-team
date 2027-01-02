@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping
 
 from src.backends.claude_role_adapter import CASE_SUBMISSION_TOOL_NAME, manager_tool_names
 from src.control.turn_queue import OwnershipConflictError
+from src.core.agent_credential import OWNER_ENV_NAME, session_env
 from src.core.process_utils import WORKER_NODE_ENV
 from src.core.roles import MANAGER_ROLE_ID, WORKER_ROLE_ID
 from src.mcp_launchers import _scripts_dir
@@ -36,7 +37,6 @@ FORWARDED_ENV: tuple[str, ...] = (
     "CONTROLLER_URL",
     "DASHBOARD_URL",
     "DASHBOARD_PORT",
-    "DASHBOARD_TOKEN",
     "WORKER_TOKEN",
 )
 _TOOL_PREFIX = f"mcp__{MANAGER_SERVER_NAME}__"
@@ -74,9 +74,10 @@ def manager_server(
     """Stdio definition for one session. ``base_env`` is the operator's own ``manager``
     entry, if any: its settings are kept, its identity and authority never are."""
     env: dict[str, str] = {str(key): str(value) for key, value in (base_env or {}).items()}
-    for key in ("AI_TEAM_CASE_CAPABILITY", "AI_TEAM_CASE_BIRTH_CAPABILITY"):
+    for key in ("AI_TEAM_CASE_CAPABILITY", "AI_TEAM_CASE_BIRTH_CAPABILITY", OWNER_ENV_NAME):
         env.pop(key, None)
     env.update({"SESSION_ID": session_id, "AI_TEAM_SESSION_ID": session_id})
+    env.update(session_env(session_id))
     if capability:
         env["AI_TEAM_CASE_CAPABILITY"] = capability
         if birth:

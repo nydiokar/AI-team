@@ -53,6 +53,9 @@ import type {
   RawSystemAlertsResponse,
   RawHostHealth,
   RawCacheHeartbeat,
+  RawCaller,
+  RawOwnerTokenWatch,
+  RawAuditPage,
 } from "./rawApi";
 
 export class ApiError extends Error {
@@ -325,6 +328,13 @@ export interface BackendAccountStatus {
 }
 
 export const api = {
+  identityMe: (token: string) => get<RawCaller>("/api/identity/me", token),
+  ownerTokenWatch: (token: string) => get<RawOwnerTokenWatch>("/api/identity/owner-token", token),
+  identityAudit: (token: string, limit: number) =>
+    get<RawAuditPage>(`/api/identity/audit?limit=${limit}`, token),
+  setOwnerName: (token: string, name: string) =>
+    post<{ ok: boolean; name: string }>("/api/owner/name", token, { name }, undefined, undefined, "PUT"),
+
   backendAuthStatus(token: string, nodeId: string, backend: string, signal?: AbortSignal, refresh = false): Promise<BackendAccountStatus> {
     const deadline = AbortSignal.timeout(12000);
     return get(`/api/nodes/${encodeURIComponent(nodeId)}/backend-auth/${backend}/status${refresh ? "?refresh=true" : ""}`, token, signal ? AbortSignal.any([signal, deadline]) : deadline);

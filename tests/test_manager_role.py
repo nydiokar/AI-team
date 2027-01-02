@@ -14,6 +14,7 @@ import types
 
 import pytest
 from fastapi.routing import iter_route_contexts
+from starlette.requests import Request
 
 from src.control.db import MeshDB
 from src.orchestrator import TaskOrchestrator
@@ -491,7 +492,7 @@ def test_api_close_case_returns_result_dict(monkeypatch):
         for r in iter_route_contexts(app.routes)
         if getattr(r, "path", None) == "/api/cases/{case_id}/close"
     )
-    result = route.endpoint("c1", body, None).body
+    result = route.endpoint("c1", body, Request({"type": "http"})).body
     # A blocked close is a normal 200 decision signal, not an HTTP error.
     assert b"case has 1 open child flow(s)" in result
     assert calls["case_id"] == "c1" and calls["actor"] == "manager"

@@ -138,15 +138,16 @@ def _check(world: World, template: str, populated: str = "", omitted: str = "") 
     return body
 
 
-# Only an enrolled session has a turn queue; no carrier has reported native status.
-UNENROLLED: str = "$.sessions[].native_status $.sessions[].turn_queue"
+# Only an enrolled session has a turn queue, and a name once it ran a turn; no carrier has
+# reported native status.
+UNENROLLED: str = "$.sessions[].agent_name $.sessions[].native_status $.sessions[].turn_queue"
 
 # (route, keys that must hold data, declared fields this request leaves out)
 ROUTES: list[tuple[str, str, str]] = [
     # sessions
     ("/api/sessions", "sessions", f"$.read_state {UNENROLLED}"),
     ("/api/sessions/search?q=", "sessions", UNENROLLED),
-    ("/api/sessions/{session}", "session", "$.session.native_status"),
+    ("/api/sessions/{session}", "session", "$.session.agent_name $.session.native_status"),
     ("/api/sessions/{session}/timeline", "items", ""),
     ("/api/sessions/mgr-1/usage", "tokens", ""),
     ("/api/sessions/{session}/messages", "", ""),

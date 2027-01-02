@@ -103,6 +103,7 @@ class MeshPeerOut(BaseModel):
     session_status: str
     updated_at: str
     held: bool
+    name: str | None = None
     open_turns: int
     title: str | None
     project: str
@@ -288,7 +289,9 @@ def build_router(
             }
         },
     )
-    def api_resolve_turn_recovery(task_id: str, body: TurnRecoveryResolveBody) -> JSONResponse:
+    def api_resolve_turn_recovery(
+        task_id: str, body: TurnRecoveryResolveBody, request: Request
+    ) -> JSONResponse:
         """[A82 Stage 3 rework] Operator exit for every held managed state.
 
         * ``claimed`` (never started) → ``requeue`` only: token-fenced release
@@ -309,6 +312,8 @@ def build_router(
             raise HTTPException(status_code=404, detail={"ok": False, "reason": "no_managed_turn"})
         status = str(row.get("status") or "")
         token = row.get("claim_token") or ""
+        decided_by: str = core._operator_or_agent(request)
+        note: str = body.note if decided_by == "operator" else f"{decided_by}: {body.note}"
         try:
             if status == "claimed":
                 if body.decision != "requeue":
@@ -345,7 +350,7 @@ def build_router(
                             status_code=409, detail={"reason": "native_quiescence_required"}
                         )
                     session_id, outcome = db.request_native_resolution(
-                        task_id, body.native_revision, body.decision, body.note
+                        task_id, body.native_revision, body.decision, note
                     )
                     held = outcome == "recovery_required"
                     if not held:
@@ -360,9 +365,10 @@ def build_router(
                     )
                     return JSONResponse({"ok": True, "task_id": task_id, "status": outcome})
                 if status == "running":
-                    db.enter_recovery(task_id, token, reason=f"operator: {body.note}"[:500])
+                    db.enter_recovery(task_id, token, reason=f"{decided_by}: {body.note}"[:500])
                 evidence = {
                     "source": "operator",
+                    "decided_by": decided_by,
                     "task_id": task_id,
                     "quiescent": True,
                     "terminal": True,
@@ -403,9 +409,11 @@ def build_router(
         identity and a capability never authenticates an operator."""
         scheme, _, value = (request.headers.get("authorization") or "").partition(" ")
         if scheme.strip().lower() == _SENDER_AUTH_SCHEME.lower():
-            return await core._validate_agent_sender(
+            sender = await core._validate_agent_sender(
                 value.strip(), str(request.path_params.get("session_id") or "")
             )
+            request.state.caller = await asyncio.to_thread(core._named_agent, sender.session_id)
+            return sender
         await require_auth(request, creds)
         return None
 
@@ -458,6 +466,7 @@ def build_router(
             raise HTTPException(
                 status_code=409, detail={"ok": False, "reason": "session_not_enrolled"}
             )
+        speaks_for_owner: bool = core._speaks_for_owner(request)
         if sender is not None:
             admitted = await core._submit_agent_instruction(orchestrator, body, session, sender)
         else:
@@ -466,6 +475,7 @@ def build_router(
                 InstructionBody(description=body.body),
                 session,
                 body.operation_id,
+                principal=None if speaks_for_owner else core.AUTOMATION_PRINCIPAL,
                 protected_actor_identity=protected_actor_identity,
             )
         if not isinstance(admitted, TurnAdmission):
@@ -495,7 +505,8 @@ def build_router(
             receipt.source = "agent"
             receipt.sender_session_id = sender.session_id
         else:
-            receipt.source = "operator"  # [A82 Stage 6 F5b] server-derived, never the request
+            # [A82 Stage 6 F5b] server-derived, never the request
+            receipt.source = "operator" if speaks_for_owner else "automation"
         return JSONResponse(receipt.model_dump(), status_code=202)
 
     def _require_queue_db() -> Any:
@@ -603,6 +614,7 @@ def build_router(
     )
     async def api_edit_turn_request(
         task_id: str,
+        request: Request,
         body: TurnRequestEditBody,
         if_match: str = Header(alias="If-Match", max_length=64),
     ) -> TurnRequestDetailOut:
@@ -612,12 +624,18 @@ def build_router(
         from src.control.turn_queue import TurnQueueError, emit_turn_queue_changed
         from src.control.turn_scheduler import notify_turn_queue_changed
 
+        if not core._speaks_for_owner(request):
+            # The turn stays the owner's in the chat, so nobody else may write it. An agent
+            # can still withdraw the turn, which is recorded under its own name.
+            raise HTTPException(status_code=403, detail={"ok": False, "reason": "owner_required"})
         revision: int = _if_match_revision(if_match)
         db = _require_queue_db()
         row = await _operator_human_turn(db, task_id)
         try:
             await run_turn_mutation_async(
-                lambda: db.revise_turn(task_id, revision, body=body.body, actor="operator"),
+                lambda: db.revise_turn(
+                    task_id, revision, body=body.body, actor=core._operator_or_agent(request)
+                ),
             )
         except TurnQueueError as err:
             raise await _turn_mutation_http(db, task_id, err)
@@ -633,6 +651,7 @@ def build_router(
     )
     async def api_withdraw_turn_request(
         task_id: str,
+        request: Request,
         if_match: str = Header(alias="If-Match", max_length=64),
     ) -> TurnRequestSummaryOut:
         """Withdraw ONLY this queued human turn (auditable; never a deletion and
@@ -646,7 +665,9 @@ def build_router(
         row = await _operator_human_turn(db, task_id)
         try:
             await run_turn_mutation_async(
-                lambda: db.withdraw_turn(task_id, revision, actor="operator", void_lineage=True),
+                lambda: db.withdraw_turn(
+                    task_id, revision, actor=core._operator_or_agent(request), void_lineage=True
+                ),
             )
         except TurnQueueError as err:
             raise await _turn_mutation_http(db, task_id, err)

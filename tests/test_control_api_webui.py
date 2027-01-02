@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.control import control_api
+from src.control.caller_identity import read_owner_device
 from src.services.session_service import SessionService
 from src.services.session_store import SessionStore
 
@@ -159,7 +160,6 @@ def _client_from(monkeypatch, ip: str, base_url: str = "http://testserver") -> T
         ("gateway.example-tailnet.ts.net", "100.101.1.2"),  # via `tailscale serve` (XFF peer)
         ("100.64.0.10:9003", "100.101.1.2"),  # direct tailnet bind, tailnet peer
         ("100.99.1.1:9003", "100.101.1.2"),  # tailnet IP literal, bind host unset
-        ("[fd7a:115c:a1e0::1]:9003", "fd7a:115c:a1e0::5"),
     ],
 )
 def test_trusted_request_gets_token_injected(monkeypatch, fake_dist, host, ip):
@@ -168,13 +168,18 @@ def test_trusted_request_gets_token_injected(monkeypatch, fake_dist, host, ip):
     for path in ("/", "/sessions/abc"):
         r = c.get(path, headers={"Host": host})
         assert r.status_code == 200
-        assert f'window.__DASHBOARD_TOKEN__ = "{TOKEN}"' in r.text
+        assert TOKEN not in r.text  # a device credential, never the token itself
+        credential = r.text.split('__DASHBOARD_TOKEN__ = "', 1)[1].split('"', 1)[0]
+        assert read_owner_device(TOKEN, credential) == f"testclient at {ip}"
+        assert c.get("/api/sessions", headers={"Authorization": f"Bearer {credential}"}).is_success
         assert r.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize(
     "host,ip",
     [
+        # IPv6: it cannot be matched to the machines that run agents, so it signs in once.
+        ("[fd7a:115c:a1e0::1]:9003", "fd7a:115c:a1e0::5"),
         ("evil.example.com", "100.101.1.2"),  # DNS rebinding: attacker-controlled name
         ("100.64.0.10", "203.0.113.9"),  # trusted name, non-tailnet client
         ("gateway.example-tailnet.ts.net", "192.168.1.20"),

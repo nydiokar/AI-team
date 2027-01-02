@@ -36,8 +36,8 @@ rename, collapse scattered transitions, and map operational job events to
 
 Sessions bind to `GET /api/sessions`; System binds to `GET /api/nodes` (using the
 derived `live` flag + `heartbeat_age_sec`, never the stale `status` column). Auth
-is `Authorization: Bearer DASHBOARD_TOKEN` / `WORKER_TOKEN`, entered in the
-in-app token gate.
+is this device's credential, which the in-app token gate gets in exchange for the
+`DASHBOARD_TOKEN`.
 
 ## Run
 

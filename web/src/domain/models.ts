@@ -107,6 +107,8 @@ export interface Session {
   keepPinned: boolean;
   /** Searchable operator note explaining why the session was kept. */
   keepNote: string;
+  /** How records name this session's agent; null until its first managed turn. */
+  agentName?: string | null;
   /** [A83] Derived, non-authoritative secondary reason refining `opState`
    *  (spec docs/TBD/SESSION_WAIT_STATE_GRANULARITY.md). null ⇒ no reason. */
   reason: SessionReason | null;

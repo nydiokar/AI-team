@@ -48,7 +48,11 @@ before(async () => {
     request.on('data', (text) => (body += text))
     request.on('end', () => {
       const send = (value: object) => response.end(JSON.stringify(value))
-      if (request.url !== '/health' && request.headers.authorization !== 'Bearer secret-dashboard') return response.writeHead(401).end()
+      const caller = request.headers.authorization
+      if (request.url === '/api/owner/session') {
+        return caller === 'Bearer secret-dashboard' ? send({ credential: 'this-device' }) : response.writeHead(401).end()
+      }
+      if (request.url !== '/health' && caller !== 'Bearer this-device') return response.writeHead(401).end()
       if (request.url === '/api/nodes') return send({ nodes: [{ node_id: 'local', live: true }] })
       if (request.url === '/api/nodes?activity=true') {
         return send({ nodes: [{ node_id: 'local', live: true, activity: { counts: { running: state.running } } }] })
