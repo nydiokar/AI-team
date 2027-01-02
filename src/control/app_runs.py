@@ -12,7 +12,9 @@ import base64
 import binascii
 import hashlib
 import json
+import subprocess
 import time
+from collections.abc import Iterator
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
@@ -28,6 +30,9 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 # Instructions, text parts and schema together, in characters.
 MAX_TEXT_CHARS = 262_144
 MAX_PARTS = 64
+# The Claude CLI takes the schema as one argument. Windows limits the whole command
+# line to 32,767 characters, and quoting doubles every quote.
+MAX_CLAUDE_SCHEMA_ARG = 30_000
 MAX_IMAGES = 16
 MAX_KEY_CHARS = 200
 MAX_SCHEMA_BYTES = 64 * 1024
@@ -68,6 +73,7 @@ ENGINE_REASONS = frozenset(
         "upstream_error",
         "invalid_request",
         "cli_missing",
+        "cli_start_failed",
         "unknown",
     }
 )
@@ -308,6 +314,8 @@ def checked_content(body: RunCreate) -> RunContent:
     schema_text = ""
     if body.output_schema is not None:
         schema_text = _check_schema(body.output_schema, strict=body.engine.backend == "codex")
+        if body.engine.backend == "claude":
+            _check_claude_schema_size(body.output_schema)
     chars = len(body.instructions) + sum(map(len, text)) + len(schema_text)
     if chars > MAX_TEXT_CHARS:
         raise RunRefused(
@@ -325,6 +333,16 @@ def checked_content(body: RunCreate) -> RunContent:
         images=tuple(AppRunImage(media_type=i.media_type, data=i.data) for i in images),
         output_schema=body.output_schema,
     )
+
+
+def _check_claude_schema_size(schema: dict[str, Any]) -> None:
+    # As the SDK writes it and as Windows quotes it, so it fits every worker.
+    argument = subprocess.list2cmdline([f"--json-schema={json.dumps(schema)}"])
+    if len(argument) > MAX_CLAUDE_SCHEMA_ARG:
+        raise _invalid(
+            f"for claude the schema takes at most {MAX_CLAUDE_SCHEMA_ARG} characters "
+            f"on the command line, this one takes {len(argument)}"
+        )
 
 
 def _require_encodable(value: str) -> None:
@@ -354,16 +372,26 @@ def _invalid(message: str) -> RunRefused:
 
 
 def _check_depth(value: object) -> None:
-    """Bound the raw nesting before anything recurses over the schema."""
-    pending: list[tuple[object, int]] = [(value, 1)]
-    while pending:
-        item, depth = pending.pop()
-        if depth > MAX_SCHEMA_DEPTH:
-            raise _invalid(f"schema is nested deeper than {MAX_SCHEMA_DEPTH}")
-        children = (
-            item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
-        )
-        pending.extend((child, depth + 1) for child in children)
+    """Bound the raw nesting before anything recurses over the schema. Stops at the
+    size limit too: every value takes at least one character, and walking millions
+    of them held the interpreter."""
+    seen = 0
+    stack: list[Iterator[object]] = [iter((value,))]
+    while stack:
+        for item in stack[-1]:
+            seen += 1
+            if seen > MAX_SCHEMA_BYTES:
+                raise _invalid(f"schema is larger than {MAX_SCHEMA_BYTES} characters")
+            if len(stack) > MAX_SCHEMA_DEPTH:
+                raise _invalid(f"schema is nested deeper than {MAX_SCHEMA_DEPTH}")
+            children = (
+                item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
+            )
+            if children:
+                stack.append(iter(children))
+                break
+        else:
+            stack.pop()
 
 
 class _SchemaWalk:

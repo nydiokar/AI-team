@@ -92,6 +92,9 @@ syntax of [Rust's regex engine](https://docs.rs/regex/latest/regex/#syntax), not
   schema at most 32 different patterns, built within 1 s;
 - a string of more than 10,000 characters does not satisfy a `pattern`.
 
+For `claude` the schema also has to fit a command line: at most 30,000 characters as one
+quoted argument, where every `"` counts twice.
+
 ## Live "try it" console
 
 The static reference above is for browsing offline. For an authenticated

@@ -1124,7 +1124,8 @@ def test_the_key_script_runs_as_a_program(tmp_path):
 
 
 def _stall(w: Any, body: bytes) -> tuple[float, Any]:
-    """The longest the event loop was held while ``body`` was answered, and the answer."""
+    """The most work the event loop did in one go while ``body`` was answered, and the
+    answer. CPU time of the loop's thread, so that a loaded host does not count."""
 
     async def go() -> tuple[float, Any]:
         worst = 0.0
@@ -1133,9 +1134,9 @@ def _stall(w: Any, body: bytes) -> tuple[float, Any]:
         async def beat() -> None:
             nonlocal worst
             while not done.is_set():
-                before = time.perf_counter()
+                before = time.thread_time()
                 await asyncio.sleep(0.01)
-                worst = max(worst, time.perf_counter() - before - 0.01)
+                worst = max(worst, time.thread_time() - before)
 
         transport = httpx.ASGITransport(app=w.api.app)
         headers = {**w.key, "Idempotency-Key": "k", "Content-Type": "application/json"}
@@ -1196,3 +1197,18 @@ def test_a_422_of_any_route_is_bounded_and_echoes_nothing(w):
     assert response.status_code == 422
     assert len(response.json()["detail"]) == 20
     assert all(set(e) == {"type", "loc", "msg"} for e in response.json()["detail"])
+
+
+def test_a_claude_schema_must_fit_the_command_line(w):
+    # Quoting doubles every quote, so the limit is on the quoted argument.
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [f"p{i}" for i in range(800)],
+        "properties": {f"p{i}": {"type": "string"} for i in range(800)},
+    }
+    assert len(json.dumps(schema)) < app_runs.MAX_CLAUDE_SCHEMA_ARG < app_runs.MAX_SCHEMA_BYTES
+    refused = _create(w, output_schema=schema)
+    assert (refused.status_code, _reason(refused)) == (422, "invalid_schema")
+    assert "command line" in refused.json()["detail"]["message"]
+    _run_id(_create(w, output_schema=schema, engine={"backend": "codex", "model": "gpt-6-luna"}))

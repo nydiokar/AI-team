@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,17 +14,21 @@ from uuid import uuid4
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    CLIConnectionError,
     CLINotFoundError,
     ResultMessage,
     SystemMessage,
     TextBlock,
 )
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from test_codex_native import Runtime
 
 from config.settings import SETTINGS_ENV_KEYS
 from src.backends import claude_app_run
 from src.backends.codex_native import CodexBackend
-from src.core.app_run import app_run_user_message
+from src.core.access import AccessLevel, AccessPolicy
+from src.core.app_run import AppRunRequest, app_run_user_message
+from src.core.interfaces import Session, SessionStatus
 from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits
 from src.worker import app_runs
 from src.worker.agent import _execute_task
@@ -115,6 +121,7 @@ async def test_claude_payload_to_result(
 ):
     options_seen = []
     closed = []
+    instructions = []
 
     class Client:
         def __init__(self, *, options):
@@ -122,12 +129,18 @@ async def test_claude_payload_to_result(
             options_seen.append(options)
 
         async def __aenter__(self):
+            self.path = Path(self.options.system_prompt["path"])
+            instructions.append(
+                (await asyncio.to_thread(self.path.read_text, encoding="utf-8"), self.path)
+            )
             return self
 
         async def __aexit__(self, *exc):
             closed.append(True)
 
         async def query(self, stream):
+            # Read at start and gone before the model sees anything.
+            assert not await asyncio.to_thread(self.path.exists)
             packet = await anext(stream)
             text, image = packet["message"]["content"]
             assert text == {
@@ -191,7 +204,10 @@ async def test_claude_payload_to_result(
     assert closed == [True]
     assert len(options_seen) == 1
     options = options_seen[0]
-    assert options.system_prompt == "sensitive-instructions"
+    [(written, path)] = instructions
+    assert written == "sensitive-instructions"
+    assert options.system_prompt == {"type": "file", "path": str(path)}
+    assert path.parent.parent == runner.root and path.parent.name == options.session_id
     assert options.output_format == ({"type": "json_schema", "schema": schema} if schema else None)
     assert options.extra_args == {"no-session-persistence": None}
     assert not options.mcp_servers
@@ -561,3 +577,71 @@ async def test_helper_without_reply_requires_recovery(runner, monkeypatch):
     result = await execute(task("claude", None), runner)
     assert result["errors"] == ["recovery_required"]
     assert not list(runner.root.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+async def test_the_instructions_file_is_private_and_leaves_with_a_failed_start(
+    runner, in_process_helper, monkeypatch
+):
+    seen = []
+
+    class Client:
+        def __init__(self, *, options):
+            self.path = Path(options.system_prompt["path"])
+
+        async def __aenter__(self):
+            seen.append(
+                (
+                    await asyncio.to_thread(lambda: self.path.stat().st_mode & 0o777),
+                    await asyncio.to_thread(lambda: self.path.parent.stat().st_mode & 0o777),
+                )
+            )
+            raise CLIConnectionError(f"Failed to start Claude Code: {OUTPUT}")
+
+        async def __aexit__(self, *exc):
+            raise AssertionError("never entered")
+
+    monkeypatch.setattr(claude_app_run, "ClaudeSDKClient", Client)
+    result = await execute(task("claude", None), runner)
+    assert seen == [(0o600, 0o700)]
+    assert result["errors"] == ["engine_error", "cli_start_failed"]
+    assert OUTPUT not in str(result)
+    assert not list(runner.root.iterdir())
+
+
+def test_the_largest_claude_schema_fits_a_windows_command_line():
+    from src.control.app_runs import MAX_CLAUDE_SCHEMA_ARG
+
+    schema = {"description": "x"}
+    argument = subprocess.list2cmdline([f"--json-schema={json.dumps(schema)}"])
+    schema["description"] += "x" * (MAX_CLAUDE_SCHEMA_ARG - len(argument))
+    long = "C:\\" + "d" * 250
+    request = AppRunRequest(
+        run_id="r", attempt=1, instructions="i", text=(), images=(), output_schema=schema
+    )
+    session = Session(
+        session_id="s",
+        backend="claude",
+        repo_path=long,
+        status=SessionStatus.IDLE,
+        created_at="",
+        updated_at="",
+        model="claude-sonnet-5-6",
+        effort="medium",
+    )
+    options = claude_app_run.build_app_options(
+        request,
+        session,
+        AccessPolicy(level=AccessLevel.NONE),
+        str(uuid4()),
+        (100, 100.0, None),
+        Path(long),
+    )
+    transport = SubprocessCLITransport(prompt=_no_prompt(), options=options)
+    transport._cli_path = long
+    assert len(subprocess.list2cmdline(transport._build_command())) < 32_767
+
+
+async def _no_prompt():
+    yield {}

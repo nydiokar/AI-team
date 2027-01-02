@@ -78,6 +78,12 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
   status, error codes and usage numbers. Content and output are deleted 30 days after the
   run ends, with its sessions and turns; telemetry (token counts, cost) stays. The run's
   session is hidden from session lists and takes no other turn from anyone.
+- **What the worker's process list shows.** For Claude, the **output schema** is a
+  command-line argument of the CLI: anyone who can list processes on the worker can read it
+  while the run works. Do not put private data in a schema. Instructions, input and images
+  are not arguments: instructions go through a file in the run's own `0700` folder, which is
+  deleted as soon as the CLI has read it (on Windows the folder's access rules are those of
+  the worker's state folder).
 - **Capacity.** Waiting runs have their own limits (50 per app, 200 in all) and take nothing
   from people's. A run starts only into a free slot, and on a node with more than one slot
   the runs leave one to people.

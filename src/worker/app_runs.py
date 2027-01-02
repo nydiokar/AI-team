@@ -52,6 +52,7 @@ _EngineReason = Literal[
     "upstream_error",
     "invalid_request",
     "cli_missing",
+    "cli_start_failed",
     "unknown",
 ]
 _ENGINE_REASONS: dict[str, _EngineReason] = {
@@ -62,6 +63,7 @@ _ENGINE_REASONS: dict[str, _EngineReason] = {
     "upstream_error": "upstream_error",
     "invalid_request": "invalid_request",
     "cli_missing": "cli_missing",
+    "cli_start_failed": "cli_start_failed",
 }
 
 
