@@ -52,8 +52,8 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 |`tests/test_access_levels.py`: `test_restricted_options_are_exactly_these`, `test_read_options_are_exactly_these`, `test_unreadable_level_raises_and_is_never_ordinary`. Codex and quota share `start_confined_thread`, pinned by `test_codex_confined_request_and_authority` and `test_quota_prewarm_pins_luna_low_at_standard_speed` |
 | W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 |`tests/test_access_levels.py`: `test_whole_path_builds_the_restricted_options`; each step fails it or another test when the field is dropped (seeds 01-07, 13) |
 | W7 | Advertising, admission check, claim check, engine-report check | 2 |`tests/test_access_levels.py`: `test_admission_refuses_a_level_no_carrier_offers_and_stores_nothing`, `test_a_downgrade_between_admission_and_claim_is_refused_in_the_claim`, `test_a_turn_without_a_proven_policy_returns_nothing` (seeds 08-12, 27-29). No live engine run |
-| W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | |
-| W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | |
+| W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | Gateway part 1 only, `tests/test_app_runs.py`: `test_a_run_is_one_restricted_session_and_one_queued_turn`, `test_a_request_that_is_not_admissible_stores_nothing`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel` (daily limit). Running, settling, retry, cleanup and retention are open |
+| W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | `tests/test_app_runs.py`: `test_the_raw_key_is_printed_once_and_stored_nowhere`, `test_revoked_malformed_and_unknown_keys_get_401`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel`, `test_the_key_script_runs_as_a_program`. The parallel-run limit is stored, not yet enforced (step 6) |
 | W10 | One slot left free for people; waiting and running counts per app | 3 | |
 | W11 | Python client without AI-Team imports: `run`, `wait`, typed errors | 4 | |
 | W12 | Guide page "Add a workflow", including the rules for choosing access | 4 | |
@@ -64,11 +64,11 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09). Stage 3 run API is open |
 | A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex `test_codex_confined_discards_in_flight_output`; Stage 3 is open |
 | A4 | Web, Telegram and agent turns cannot widen access | 2, 3 |`tests/test_access_levels.py`: `test_later_turns_keep_the_level_and_cannot_widen_it`, `test_a_save_cannot_change_the_level`, `test_continuing_a_restricted_session_cannot_widen_it` (seeds 32, 46, 47). Codex continuation, dropped policy and staged-reference tests below; Stage 3 is open |
-| A5 | One key sent 20 times at once and again after a gateway restart gives one run | 3 | |
+| A5 | One key sent 20 times at once and again after a gateway restart gives one run | 3 | `tests/test_app_runs.py`: `test_one_key_twenty_times_at_once_and_after_a_restart_is_one_run`, `test_the_same_key_in_two_processes_is_one_run`, `test_a_failure_at_any_write_of_the_admission_leaves_nothing` |
 | A6 | Worker restart during a run gives one result or one clear failure | 3 | |
-| A7 | App key: `403` on every other route (list generated from the app), `404` on another app's run | 3 | |
+| A7 | App key: `403` on every other route (list generated from the app), `404` on another app's run | 3 | `tests/test_app_runs.py`: `test_an_app_key_gets_403_on_every_other_route_of_both_servers`, `test_spellings_of_a_path_and_other_places_for_the_key_do_not_get_around_it`, `test_another_apps_run_reads_like_one_that_does_not_exist` |
 | A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | |
-| A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | |
+| A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | `tests/test_app_runs.py`: `test_a_request_that_is_not_admissible_stores_nothing`, `test_a_request_cannot_name_tools_nodes_or_other_levels`, `test_an_oversized_or_unreadable_body_stores_nothing`, `test_an_absurdly_deep_schema_is_refused_by_the_parser` |
 | A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 |`tests/test_access_levels.py`: `test_unrestricted_session_options_are_unchanged` (literal lists); a dump of six session kinds on `8b1c8c1c` and the branch differed only in the checkout path of `mcp_manager.py`. Codex `test_codex_ordinary_request_matches_main` pins start, cold resume and turn requests against `3734a505` |
 | L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | |
 | L2 | Live: `read` on Claude reads inside the folder only, also through a symlink | after 3 | |
@@ -405,6 +405,64 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 
 The worker side is built on `feat/i475-s3-worker` and merged into `feat/i475-s3-runs`, which becomes the PR.
 The contract is committed first.
+
+## Stage 3 as built (gateway, steps 1 to 4, 7, 12, 13 and 15)
+
+Branch `feat/i475-s3-runs`, offline only: no worker ran a run and no model was called. The contract
+`src/core/app_run.py` is merged from `feat/i475-s3-worker` (`7006c8fa`); its step 8 is not merged yet.
+A run is admitted, waits in the queue, can be read, waited for and cancelled.
+
+| What | Where |
+|---|---|
+| Migration 64: `app_keys`, `inference_runs`, `inference_run_attempts`, `nodes.app_runs` | `db.py` |
+| Keys, scope middleware (both servers) | `src/control/app_keys.py`, `scripts/app_keys.py` |
+| Request checks, admission, node choice | `app_runs.py`, `app_run_admission.py`, `MeshDB.create_app_run` |
+| Routes, waiting, cancel, owner counts (`GET /api/app-runs/counts`) | `src/control/routes/runs.py` |
+
+Run, attempt, session and turn commit in one transaction: `enqueue_turn`, `write_session`,
+`withdraw_turn` and `request_turn_cancel` can join the caller's open write.
+
+**Choices the design left open**
+- `engine.backend` and `engine.model` are both required. `read` names the folder in `folder`.
+- "Per day" means the last 24 hours.
+- `instructions`, text and schema share the 262,144-character limit; at most 16 images. A schema is
+  limited to 64 KiB, depth 24 and 5,000 parts after `$ref` expansion.
+- Only large bodies (over 256 KiB, or of undeclared size) take one of the four read places, so that
+  many small requests at once are not refused.
+- A run's session has `repo_path` `""` unless the level is `read`; the worker uses its own folder.
+- `jsonschema` is now a direct dependency (it was already installed through the SDK).
+- The gateway's `422` handler answers a body too deeply nested to echo, instead of `500`.
+
+**Left for steps 5, 6, 9, 10, 11 and 14**
+- Claim: put `app_run` into the claimed payload. No numbered step names this. Also check
+  `nodes.app_runs` there, as the access level is checked: a worker replaced after admission by an
+  older one must not get the turn. **Until this lands, an activated run turn reaches a worker
+  without its content, so the branch must not deploy.**
+- `/result-managed` must take the `app_run` field the worker sends.
+- Step 5: waiting runs still count in the fleet waiting allowance with people's turns
+  (`run_queue_full`). Per-app waiting limits and head selection are not there.
+- Step 6: the slot rule and `inference_runs.max_parallel` are not enforced.
+- Step 9: a run stays `queued` in its row until something settles it. `GET` shows `running` from the
+  turn's status. A turn that ends any way other than cancel leaves the run open.
+- Step 9: automatic retry, title, history and notification of a failed or finished run turn must be
+  skipped. A retry on the run's session would be refused by `enqueue_turn`.
+- Step 10: a new attempt is a new session: insert it, admit its turn, then record the attempt row, in
+  that order (the row is what refuses further turns). `cancel_requested_at` must block a retry.
+- Step 14: content is `inference_runs.content` and `output`.
+
+**Ownership policy needs its own PR first.** Hiding run sessions changes the search statement, which
+the policy lists as SQL it cannot read. Per
+[Change a rule](../../agents/skills/architecture-pathway-audit/README.md#change-a-rule), a
+policy-only PR adds the entry before the code PR:
+
+```bash
+uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py \
+  --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml \
+  --rev origin/feat/i475-s3-runs --sql-list add
+```
+
+It adds one line to `dynamic_sql.jsonl` (tried in a throwaway worktree on `4fe428a0`; with it the
+gate passes). Without it the gate reports that one finding on this branch.
 
 ## Work packages
 
