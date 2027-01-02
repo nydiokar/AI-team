@@ -209,6 +209,9 @@ class _DictSession:
         self.telegram_thread_id = d.get("telegram_thread_id")
         self.owner_user_id = d.get("owner_user_id")
         self.task_history = d.get("task_history", [])
+        # Raw on purpose: ``or None`` would turn an unreadable level into none.
+        self.access = d.get("access")
+        self.access_read_root = d.get("access_read_root")
 
 
 class _StatusValue:

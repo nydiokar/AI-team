@@ -2216,6 +2216,9 @@ class MeshDB:
 
         It overwrites every mutable column with the given values and only logs a
         failure. ``SessionStore`` saves through ``write_session`` instead."""
+        # Read as plain attributes, before the logging guard below: an object
+        # without them raises instead of becoming an ordinary session (#475).
+        access, access_read_root = session.access, session.access_read_root
         try:
             with self._write() as conn:
                 marker = conn.execute(
@@ -2330,8 +2333,8 @@ class MeshDB:
                         "case_role": getattr(session, "case_role", None) or None,
                         "role_boot": getattr(session, "role_boot", None) or None,
                         "continued_from": getattr(session, "continued_from", None) or None,
-                        "access": getattr(session, "access", None),
-                        "access_read_root": getattr(session, "access_read_root", None),
+                        "access": access,
+                        "access_read_root": access_read_root,
                         "keep_pinned": 1 if bool(getattr(session, "keep_pinned", False)) else 0,
                         "keep_note": getattr(session, "keep_note", "") or "",
                     },
