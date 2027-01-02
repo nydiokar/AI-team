@@ -31,7 +31,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
-| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | all steps built and pushed; the adversarial review is running |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | built, reviewed by Opus, findings fixed; PR open |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -286,6 +286,20 @@ buffer and bounded per-thread queues. Thread start, MCP discovery and interrupt 
 deadlines. Missing or malformed security evidence fails closed, and transport loss uses the existing
 ownership hold/proof path. The worker's staged-reference check runs before it fetches backing files.
 
+**After the Stage 2 review** (`72560456`):
+
+- I3: a timeout or a full request queue during startup keeps its own type, so the turn goes back to the
+  queue. A late start reply has its thread unloaded and is never used. Once the prompt is sent, the
+  outcome stays uncertain and nothing is sent again.
+- M1: if Codex refuses `turn/start`, the unused thread is forgotten and the next attempt starts a fresh
+  confined one. The marker that keeps the session confined stays.
+- M7: quota calls no longer write a marker.
+
+**Manager check of the combined branch `3e219a16`, 2027-01-02.** The reviewer's scripts for B2, I1, I2 and
+the claim races were run again on the real CLI with a scripted model: every one is refused, and no
+planted variable reaches the CLI. Access, driver, Codex, quota, session and queue tests pass.
+`test_S8_04b` took 10.4 s against its 10 s limit under parallel load and passes alone.
+
 ## Stage 3 design
 
 Draft of 2027-01-02, written against `f134be82`. Findings of the Stage 2 review may change it.
@@ -377,7 +391,9 @@ Both workers commit to one branch from separate worktrees. The contract is commi
 | S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | `task_ee5c833e` / `633249d011e6` | 1 | accepted, up to `5203fa16` |
 | S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | `task_b5ef33fb` / `ed15f10d7311` | 1 | accepted, `5f438b69`, `f134be82` |
 | S2-review: adversarial, first attempt | codex / gpt-6.2-sol | The provider that did not build the core | `task_f9806d18` / `234f9dbae0fe` | 1 | waived: the provider's filter refused the work, no result |
-| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | accepted, [2 blocking, 3 important](evidence/A131_STAGE2_REVIEW.md), fixes dispatched |
+| S2-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_ba9ff5c1` / `2f7c5c6eab81` | 1 | accepted, [2 blocking, 3 important](evidence/A131_STAGE2_REVIEW.md); ledger says `waived` because its report tool failed |
+| S2-fix-core: B1, B2, I1, I2, U1, M6, M7 | claude / sonnet | Wrote the code | `task_4c6580d8` / `633249d011e6` | 1 | accepted, `41be639e`..`70069f11` |
+| S2-fix-codex: I3, M1, M7 | codex / gpt-6.2-sol | Wrote the code | `task_f239d8f6` / `ed15f10d7311` | 1 | accepted, `72560456` |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
