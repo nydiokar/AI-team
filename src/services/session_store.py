@@ -580,13 +580,17 @@ class SessionStore:
                 "session_status_emit_failed id=%s err=%s", getattr(session, "session_id", "?"), e
             )
 
-    def list_all(self, limit: int = 10000, *, keep_pinned: bool | None = None) -> list[Session]:
+    def list_all(
+        self, limit: int = 10000, *, keep_pinned: bool | None = None, app_runs: bool = True
+    ) -> list[Session]:
+        """Whole records, for lifecycle work. A surface that shows them to a person
+        passes ``app_runs=False``."""
         # Read from DB first when available (DB is canonical state source).
         waiting = set(self._pending_ids())
         try:
             db = self._database()
             if db is not None:
-                rows = db.list_sessions(limit=limit, keep_pinned=keep_pinned)
+                rows = db.list_sessions(limit=limit, keep_pinned=keep_pinned, app_runs=app_runs)
                 sessions = []
                 for row in rows:
                     try:
@@ -613,6 +617,8 @@ class SessionStore:
                 session = self._from_row(stored, self._pending_for(stored, waiting))
                 if keep_pinned is not None and bool(session.keep_pinned) != keep_pinned:
                     continue
+                if not app_runs and session.origin and session.origin.kind == "app":
+                    continue
                 sessions.append(session)
             except Exception:
                 pass
@@ -630,6 +636,7 @@ class SessionStore:
         *,
         keep_pinned: bool | None = None,
         session_ids: list[str] | None = None,
+        app_runs: bool = False,
     ) -> SessionListRead:
         """Compact rows plus explicit fallback/parse-failure provenance."""
         partial: bool = False
@@ -640,7 +647,10 @@ class SessionStore:
             db = self._database()
             if db is not None:
                 rows = db.list_session_summaries(
-                    limit=limit, keep_pinned=keep_pinned, session_ids=session_ids
+                    limit=limit,
+                    keep_pinned=keep_pinned,
+                    session_ids=session_ids,
+                    app_runs=app_runs,
                 )
                 sessions: list[SessionListProjection] = []
                 for row in rows:

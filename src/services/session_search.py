@@ -20,7 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from src.control.db import MeshDB
+from src.control.db import NOT_APP_RUN_SQL, MeshDB
 from src.control.work_read_model import case_title
 from src.core.session_projection import SessionListProjection
 from src.services.native_session_status import native_session_views
@@ -67,6 +67,8 @@ class SessionQuery(BaseModel):
     # Titles and summaries are shown only to the dashboard credential, so a match on them
     # must not be observable to any other caller.
     navigation: bool = False
+    # App run sessions (#475) are left out unless this asks for them.
+    app_runs: bool = False
 
 
 class Facet(BaseModel):
@@ -364,9 +366,10 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
             "(tier > :c_tier OR (tier = :c_tier AND (updated_at, session_id) < (:c_updated, :c_id)))"
         )
 
+    listed = "1" if query.app_runs else NOT_APP_RUN_SQL
     ctes += [
         # The trimmed path, then the part after its last separator.
-        """
+        f"""
         base AS (
             SELECT *, substr(path, length(rtrim(path, replace(path, '/', ''))) + 1) AS project
             FROM (
@@ -382,6 +385,7 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
                        ) END AS active_turn,
                        CASE WHEN status <> 'closed' THEN native_state(session_id) END AS native
                 FROM sessions INDEXED BY idx_sessions_search
+                WHERE {listed}
             )
         )
         """,
@@ -419,7 +423,7 @@ def search_sessions(db: MeshDB, query: SessionQuery) -> SessionPage:
         ).fetchall()
         locations = conn.execute(
             "SELECT repo_path, backend, COUNT(*) FROM sessions INDEXED BY idx_sessions_search "
-            "GROUP BY repo_path, backend"
+            f"WHERE {listed} GROUP BY repo_path, backend"
         ).fetchall()
 
     result = SessionPage(

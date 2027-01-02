@@ -29,6 +29,7 @@ from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control.app_keys import AppKeyScope
 from src.control.db import MeshDB
+from src.control.home_status import node_activity
 from src.control.routes import runs as run_routes
 from src.control.turn_scheduler import notify_turn_queue_changed
 from src.services.session_service import SessionService
@@ -849,3 +850,67 @@ def test_waiting_and_running_runs_are_counted_per_app_for_the_owner(w):
     # The shared worker token is not the owner.
     shared = w.api.get("/api/app-runs/counts", headers={"Authorization": f"Bearer {SHARED}"})
     assert shared.status_code == 403
+
+
+# --------------------------------------------------------------------------- #
+# Out of sight, and no other turn
+# --------------------------------------------------------------------------- #
+def test_a_runs_session_is_left_out_of_lists_search_and_counts(w):
+    ordinary = w.orchestrator.session_service.create_session(
+        backend="claude", repo_path="/srv/ordinary", node_id="worker-a"
+    ).session.session_id
+    session_id = _attempt(w.db, _run_id(_create(w)))["session_id"]
+    owner = {"Authorization": f"Bearer {OWNER}"}
+
+    def listed(url: str) -> set[str]:
+        response = w.api.get(url, headers=owner)
+        assert response.status_code == 200, response.text
+        return {s["session_id"] for s in response.json()["sessions"]}
+
+    assert listed("/api/sessions") == {ordinary}
+    assert listed("/api/sessions?app_runs=true") == {ordinary, session_id}
+    assert listed("/api/sessions/search") == {ordinary}
+    assert listed(f"/api/sessions/search?q={session_id}") == set()
+    assert listed("/api/sessions/search?app_runs=true") == {ordinary, session_id}
+    searched = w.api.get("/api/sessions/search", headers=owner).json()
+    assert searched["counts"]["all"] == 1
+    assert sum(f["count"] for f in searched["backends"]) == 1
+    # Naming it still opens it.
+    assert w.api.get(f"/api/sessions/{session_id}", headers=owner).status_code == 200
+    activity = node_activity(w.db, ["worker-a"])["worker-a"]
+    assert [s.session_id for s in activity.sessions] == [ordinary]
+    assert sum(activity.counts.values()) == 1
+    assert w.db.stats()["sessions_total"] == 1
+    store = w.orchestrator.session_service.store
+    assert {s.session_id for s in store.list_all(app_runs=False)} == {ordinary}
+    # Lifecycle work still sees it.
+    assert session_id in {s.session_id for s in store.list_all()}
+
+
+def test_no_caller_can_add_a_turn_to_a_runs_session(w, monkeypatch):
+    attempt = _attempt(w.db, _run_id(_create(w)))
+    session_id = attempt["session_id"]
+    for source in ("human", "operator", "system", "app", "runtime"):
+        with pytest.raises(tq.ScopeForbiddenError):
+            w.db.enqueue_turn(
+                session_id=session_id, body="more", operation_id=source, turn_source=source
+            )
+    # An agent's send, refused before its credential is even read.
+    with pytest.raises(tq.ScopeForbiddenError, match="no other turn"):
+        w.db.enqueue_turn(
+            session_id=session_id,
+            body="more",
+            turn_source="agent",
+            sender_session_id="other",
+            sender_capability_hash="x",
+        )
+    owner = {"Authorization": f"Bearer {OWNER}"}
+    response = w.api.post(
+        f"/api/sessions/{session_id}/turn-requests",
+        json={"body": "more"},
+        headers={**owner, "Idempotency-Key": "x"},
+    )
+    assert response.status_code >= 400, response.text
+    assert _counts(w.db)[3] == 1
+    peers = w.db._conn().execute(f"SELECT COUNT(*) FROM sessions WHERE {db_mod.NOT_APP_RUN_SQL}")
+    assert peers.fetchone()[0] == 0

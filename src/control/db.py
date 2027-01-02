@@ -1786,6 +1786,10 @@ SESSION_INSERT_ONLY = frozenset(
 )
 
 
+# [#475] An app run's session is left out of lists and counts unless a filter asks.
+NOT_APP_RUN_SQL = "session_id NOT IN (SELECT session_id FROM inference_run_attempts)"
+
+
 class MeshDB:
     """SQLite-backed mesh database.
 
@@ -2547,8 +2551,11 @@ class MeshDB:
         machine_id: str | None = None,
         keep_pinned: bool | None = None,
         limit: int = 100,
+        app_runs: bool = True,
     ) -> list[dict[str, Any]]:
         clauses, params = [], []
+        if not app_runs:
+            clauses.append(NOT_APP_RUN_SQL)
         if status:
             clauses.append("status = ?")
             params.append(status)
@@ -2579,11 +2586,14 @@ class MeshDB:
         *,
         keep_pinned: bool | None = None,
         session_ids: list[str] | None = None,
+        app_runs: bool = False,
     ) -> list[dict[str, Any]]:
-        """View/reason columns only; full lifecycle reads stay in list_sessions.
+        """View/reason columns only; app run sessions only when ``app_runs`` asks,
+               or when named in ``session_ids``.
+        full lifecycle reads stay in list_sessions.
 
-        cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
-        no task history, user-message or artifact blobs are materialized.
+               cache_unhealthy_count preserves the legacy parser's invalid-row rejection;
+               no task history, user-message or artifact blobs are materialized.
         """
         conditions: list[str] = []
         params: list[int | str] = []
@@ -2593,6 +2603,8 @@ class MeshDB:
         if session_ids is not None:
             conditions.append("session_id IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(session_ids))
+        elif not app_runs:
+            conditions.append(NOT_APP_RUN_SQL)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         params.append(limit)
         rows = (
@@ -5670,6 +5682,7 @@ class MeshDB:
                                ) AS name
                         FROM sessions WHERE owner_user_id IS ? AND session_id > ? AND session_id != ?
                           AND turn_queue_enrolled = 1 AND status NOT IN ('closed', 'cancelled')
+                          AND {NOT_APP_RUN_SQL}
                         ORDER BY session_id LIMIT ?
                     )
                     SELECT peers.*, (
@@ -16942,9 +16955,11 @@ class MeshDB:
         nodes = [n for n in self.list_nodes() if not _is_gateway_self_node(n)]
         mesh_load = _mesh_load_stats(nodes, self.list_stale_busy_sessions(limit=10000))
         return {
-            "sessions_total": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+            "sessions_total": conn.execute(
+                f"SELECT COUNT(*) FROM sessions WHERE {NOT_APP_RUN_SQL}"
+            ).fetchone()[0],
             "sessions_busy": conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE status='busy'"
+                f"SELECT COUNT(*) FROM sessions WHERE status='busy' AND {NOT_APP_RUN_SQL}"
             ).fetchone()[0],
             "tasks_pending": conn.execute(
                 "SELECT COUNT(*) FROM mesh_tasks WHERE status='pending'"
