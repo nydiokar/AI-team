@@ -407,7 +407,6 @@ class CodexAppServerClient:
                 {
                     "cwd": cwd,
                     "model": model,
-                    "modelProvider": "openai",
                     "allowProviderModelFallback": False,
                     "approvalPolicy": "never",
                     "sandbox": "read-only",
@@ -452,9 +451,13 @@ class CodexAppServerClient:
                 or sandbox.get("networkAccess") is not False
             ):
                 raise CodexPolicyError("codex_confined_thread_unverified")
+            # Codex selects the provider from the cwd's config. Comparing
+            # that selection to the reply would require a separate config RPC.
+            provider = response.get("modelProvider")
             if (
                 response.get("model") != model
-                or response.get("modelProvider") != "openai"
+                or not isinstance(provider, str)
+                or not provider.strip()
                 or (standard_speed and response.get("serviceTier") != "default")
             ):
                 raise CodexPolicyError("codex_confined_model_or_speed_mismatch")

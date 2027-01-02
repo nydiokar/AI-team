@@ -207,7 +207,10 @@ Weakest points:
 Implementation commit `5f438b69`. Quota activation and Codex `none` use [the same startup builder](../../src/backends/codex_app_server.py).
 It uses a fresh empty cwd and checks the effective sandbox, approval policy, isolation flag,
 ephemeral state, environments, instruction sources, cwd, model/provider and complete empty MCP
-inventory before submitting input. Quota keeps Luna, low effort, standard speed and the
+inventory before submitting input. The request lets Codex apply the cwd's configured model
+provider and keeps model fallback disabled. The reply must include a non-empty provider. Verifying
+its name against the effective configuration would require a separate config RPC.
+Quota keeps Luna, low effort, standard speed and the
 `ok` / `uncertain` / `quiet` / `error` result. A CLI that rejects the explicit startup request
 fails with `codex_confined_start_unavailable`. A CLI that silently ignores isolation fails with
 `codex_isolated_dynamic_tools_unverified`. Both are `policy_not_enforced` and submit zero turns.
@@ -294,6 +297,22 @@ ownership hold/proof path. The worker's staged-reference check runs before it fe
 - M1: if Codex refuses `turn/start`, the unused thread is forgotten and the next attempt starts a fresh
   confined one. The marker that keeps the session confined stays.
 - M7: quota calls no longer write a marker.
+
+**Provider routing and native smoke (PR #481).** The original startup pin forced `openai`, overriding
+the worker's provider configuration and sending the quota turn toward the public endpoint instead
+of the fixture's `loopback` provider. The unit fake echoed the requested provider and the original
+local CLI probe stopped at startup, so neither exercised routing. The offline native smoke now also
+runs a confined `none` session through `CodexBackend.create_session` with ambient `AGENTS.md` and MCP
+configuration planted. It checks one loopback request, the scripted answer, zero tools, no
+instruction marker and no MCP process start. The fixture closes Codex before the Claude probe.
+When the fixture runs as PID 1, it reaps exited CLI helpers before checking Claude quiescence.
+
+The complete smoke passed in a loopback-only network and PID namespace with a cleared environment
+and an empty AI-Team env file. Keeping the original provider override reproduced
+`recovery_required` in the quota probe. Forcing it only for the confined session left quota green
+and reproduced `recovery_required` at the new smoke assertion. The updated request pin rejects
+that override, and the response tests reject missing, blank and non-string providers. All 320 tests
+across the five targeted modules passed.
 
 **Manager check of the combined branch `3e219a16`, 2027-01-02.** The reviewer's scripts for B2, I1, I2 and
 the claim races were run again on the real CLI with a scripted model: every one is refused, and no
