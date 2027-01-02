@@ -31,7 +31,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | `feat/i475-s1-no-silent-fallbacks` | in progress |
-| 2 | Access levels, enforced in three checks | 1 merged | | research started |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | designed |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -83,13 +83,55 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D3 | A worker that receives a Claude model it does not know fails the turn. | The gateway already resolved the name. An older worker would replace it silently. |
 | D4 | The gateway process still starts when the CLI path is missing. Only the worker stops. | It runs no sessions in production and may share an env file with the host. |
 | D5 | The `read` row on Claude and the `web` row on Codex are not advertised until their live check passes. | The issue marks both as not tested. |
+| D6 | Codex `web` is not offered, which differs from the issue's table. | Codex search can also open a page address the model chooses, and no setting limits it to searching. The issue leaves out `WebFetch` for that reason. The operator can overrule this. |
+| D7 | Codex `none` uses `isolatedDynamicTools`, not today's quota settings. | The quota settings still load the home `AGENTS.md`. Checked twice on CLI 0.180.0, without a model turn. |
+| D8 | Codex `none` is not advertised before its live check either. | The isolation mode has only been checked at thread start, not during a turn. |
+| D9 | Live checks use a separate canary worker on the branch code. It may offer unproven levels through an explicit setting. | The levels can be tested through the gateway before any production worker offers them. |
+| D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
+
+## Stage 2 design
+
+Evidence: [Codex access facts](evidence/A131_CODEX_ACCESS_FACTS.md), and the seams read on `6bcd0259`.
+
+**The main hazard is a field that gets lost.** A session without an access level has full access, as
+today. So an old worker that ignores the field, or a typo that reads as "not set", would run
+untrusted input with every tool. Each step below therefore refuses instead of treating an unknown or
+missing value as "no restriction".
+
+1. **Policy.** One module, `src/core/access.py`: the levels `none`, `web` and `read`, and a frozen
+   model that holds the level and, for `read`, the folder. An unknown level raises. No level means an
+   ordinary session.
+2. **Session.** Insert-only columns for the level and the folder (`SESSION_INSERT_ONLY`). They travel
+   through the projection, `_session_dispatch_payload` and `_make_session_from_payload`.
+3. **Advertising.** A worker registers the levels per backend, next to `managed_backends`. A missing
+   field means none.
+4. **Admission.** No live node that offers the level: `409 access_unavailable`, nothing stored. A
+   restricted turn is not queued for an offline carrier.
+5. **Claim.** `claim_turn` compares the session's level with the node's registered levels inside its
+   own transaction. The poll filter alone is not a guard. This check is what stops an old worker.
+6. **Worker.** Before any backend call, a session with a level goes only to a driver that implements
+   that level. Every other path refuses, including OpenCode, protocol 0 and one-off tasks.
+7. **No added authority.** A restricted session gets no role, Manager server, sender tool, Case
+   capability or agent credential. The gateway does not mint them and the driver does not attach them.
+8. **Claude.** One builder turns the policy into options, as in the issue's table. For `read`, a
+   `PreToolUse` hook also resolves the real path and refuses anything outside the folder. The `init`
+   message must list exactly the expected tools (plus `StructuredOutput` when a schema is set), no MCP
+   server, and `dontAsk`. A reply that arrives without a checked `init` is refused.
+9. **Codex.** One public function builds the confined thread for quota calls and runs. It uses
+   `isolatedDynamicTools: true` with an empty tool list: an allow list, where today's quota settings are
+   a deny list. The thread response is checked before the turn is sent. Any item other than
+   `userMessage`, `reasoning` or `agentMessage` stops the turn.
+10. **Mismatch.** The turn stops, its output is discarded, and the error code is `policy_not_enforced`.
+
+Order: steps 1 to 8 and 10 first (one worker), then step 9 (the worker that did the research), then an
+adversarial review by someone who built neither part.
 
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
 |---|---|---|---|---|---|
-| S1-build | claude / sonnet | Bounded fix with known seams | | | |
-| S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | | | |
+| S1-build | claude / sonnet | Bounded fix with known seams | `task_f76d33d6` / `763d5ab63676` | 1 | |
+| S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review on the other provider than
 the one that built them.
