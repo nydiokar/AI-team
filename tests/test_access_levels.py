@@ -46,6 +46,17 @@ from tests.test_turn_queue_producer1 import _managed_rows, _setup
 from tests.test_turn_queue_sdk_ownership import _FakeClient, _result, _start_fake_session
 
 INIT_VERSION = "2.1.358"
+_REAL_INHERITED = claude_access._inherited_env
+_REAL_GET_OR_CREATE = ClaudeSDKClientDriver._get_or_create
+# What the worker would pass down in these tests.
+_WORKER_ENV = {
+    "PATH": "/usr/bin",
+    "HOME": "/home/worker",
+    "ANTHROPIC_API_KEY": "key",
+    "WORKER_TOKEN": "secret",
+    "GATEWAY_TELEGRAM_BOT_TOKEN": "secret",
+    "AI_TEAM_AGENT_CREDENTIAL_DIR": "/secret",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -60,6 +71,7 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(claude_driver, "_read_spawn_settings", lambda: (None, None, None))
     monkeypatch.delenv("CLAUDE_NATIVE_SESSION_STATUS", raising=False)
     monkeypatch.setattr(test_guard, "assert_live_calls_allowed", lambda name: None)
+    monkeypatch.setattr(claude_access, "_inherited_env", lambda: dict(_WORKER_ENV))
 
 
 def _init(tools: list[str], **over: Any) -> SystemMessage:
@@ -68,6 +80,7 @@ def _init(tools: list[str], **over: Any) -> SystemMessage:
         "mcp_servers": [],
         "permissionMode": "dontAsk",
         "claude_code_version": INIT_VERSION,
+        "plugins": [{"name": "own", "path": "builtin"}],
         **over,
     }
     return SystemMessage(subtype="init", data=data)
@@ -163,15 +176,9 @@ def test_only_an_absent_level_is_ordinary():
 # --------------------------------------------------------------------------- #
 _RESTRICTED_ENV = {
     "PATH": "/bin",
-    "SESSION_ID": "",
-    "AI_TEAM_SESSION_ID": "",
-    "AI_TEAM_TURN_ID": "",
-    "AI_TEAM_INVOCATION_ID": "",
     "WORKER_TOKEN": "",
-    "DASHBOARD_TOKEN": "",
-    "TELEGRAM_BOT_TOKEN": "",
+    "GATEWAY_TELEGRAM_BOT_TOKEN": "",
     "AI_TEAM_AGENT_CREDENTIAL_DIR": "",
-    "AI_TEAM_AGENT_CREDENTIAL_FILE": "",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
 }
@@ -824,7 +831,13 @@ def _restricted_process(level: str, monkeypatch, *turns):
 
     try:
         yield SimpleNamespace(
-            ask=ask, sess=sess, fake=fake, killed=killed, usage=seen_usage, proactive=proactive
+            ask=ask,
+            driver=driver,
+            sess=sess,
+            fake=fake,
+            killed=killed,
+            usage=seen_usage,
+            proactive=proactive,
         )
     finally:
         sess._closed = True
@@ -854,6 +867,10 @@ def test_a_checked_turn_is_served(monkeypatch):
         pytest.param([SystemMessage(subtype="init", data={})], id="empty-init"),
         pytest.param([], id="no-init"),
         pytest.param([_say(SECRET), _init(["WebSearch"])], id="late-init"),
+        pytest.param(
+            [_init(["WebSearch"], plugins=[{"name": "p", "path": "/home/x/plugin"}])], id="plugin"
+        ),
+        pytest.param([_init(["WebSearch"], plugins=None)], id="no-plugin-list"),
     ],
 )
 def test_a_turn_without_a_proven_policy_returns_nothing(monkeypatch, frames):
@@ -996,3 +1013,228 @@ def test_the_hook_answers_every_call_and_denies_on_error(folder, monkeypatch):
     assert decide(None) == "deny"
     monkeypatch.setattr(claude_access, "read_refusal", lambda *a: 1 / 0)
     assert decide({"tool_name": "Read", "tool_input": {"file_path": "sub/a.txt"}}) == "deny"
+
+
+# --------------------------------------------------------------------------- #
+# Review findings (.ai/dispatch/evidence/A131_STAGE2_REVIEW.md)
+# --------------------------------------------------------------------------- #
+def test_b1_the_json_seed_keeps_the_level(tmp_path, monkeypatch):
+    from scripts.seed_db_from_json import _DictSession
+
+    db, o = _gateway(tmp_path, monkeypatch)
+    sid = _create(o, access="none").session.session_id
+    mirror = o.session_store._to_dict(o.session_store.get(sid))
+    mirror["session_id"] = "restored"
+    db.upsert_session(_DictSession(mirror))
+    assert db.get_session("restored")["access"] == "none"
+
+
+def test_b1_an_object_without_a_level_is_not_stored_as_ordinary(tmp_path, monkeypatch):
+    db, _o = _gateway(tmp_path, monkeypatch)
+    incomplete = SimpleNamespace(**{**_session().__dict__, "session_id": "incomplete"})
+    del incomplete.access
+    with pytest.raises(AttributeError):
+        db.upsert_session(incomplete)
+    assert db.get_session("incomplete") is None
+
+
+def test_b2_the_same_process_is_not_respawned(monkeypatch):
+    bad = [_say(SECRET), _result(SECRET)]  # no init for this turn
+    with _restricted_process("web", monkeypatch, _good_turn(), bad) as p:
+        assert p.ask(0).success
+        assert p.ask(1).error_class == "policy_not_enforced"
+        spawned: list[str] = []
+        monkeypatch.setattr(
+            claude_driver._SDKSession, "start", lambda self: spawned.append(self.session_key)
+        )
+        monkeypatch.setattr(ClaudeSDKClientDriver, "_get_or_create", _REAL_GET_OR_CREATE)
+        session = _session(session_id="key", access="web")
+        third = p.driver.send_turn(session, "again", turn=turn_control("u-3"))
+        assert third.error_class == "policy_not_enforced" and not third.success
+        assert SECRET not in repr(third) and spawned == []
+
+
+def test_b2_a_refused_session_stays_refused_for_a_new_worker(tmp_path, monkeypatch, engine):
+    db, o = _gateway(tmp_path, monkeypatch)
+    w, _http = _claude_worker(tmp_path)
+    sid = _create(o, access="none").session.session_id
+    first = _submit(o, sid)
+    assert _activate(db, o).activated == 1
+    _work(w, first)
+
+    def violate(self, message, **_kw):
+        raise claude_driver.SessionRevokedError("init tools differ from the level")
+
+    monkeypatch.setattr(claude_driver._SDKSession, "send", violate)
+    second = _submit(o, sid)
+    assert _activate(db, o).activated == 1
+    queued = _submit(o, sid)  # already waiting when the violation is reported
+    _work(w, second)
+    assert _row(db, second)["error_class"] == "policy_not_enforced"
+    assert db.get_session(sid)["access"] == "violated"
+
+    with pytest.raises(tq.AccessViolatedError) as refused:
+        _submit(o, sid)
+    assert refused.value.code == "policy_not_enforced"
+    _activate(db, o)
+    assert _row(db, queued)["status"] == "withdrawn"
+
+    # A new driver instance, as after a worker restart, starts nothing either.
+    built = len(engine.built)
+    stored = o.session_store.get(sid)
+    result = ClaudeSDKClientDriver().send_turn(stored, "again", turn=turn_control("u-n"))
+    assert result.error_class == "policy_not_enforced" and len(engine.built) == built
+    assert (
+        not SessionService(o.session_store)
+        .create_session(backend="claude", repo_path="/tmp/repo", node_id=NODE, continued_from=sid)
+        .ok
+    )
+
+
+@pytest.mark.parametrize("cause", ["old-cli", "ordinary-error"])
+def test_b2_other_refusals_do_not_retire_the_session(tmp_path, monkeypatch, engine, cause):
+    db, o = _gateway(tmp_path, monkeypatch)
+    w, _http = _claude_worker(tmp_path)
+    sid = _create(o, access="none").session.session_id
+
+    def fail(self, message, **_kw):
+        raise AccessError("too old") if cause == "old-cli" else RuntimeError("boom")
+
+    monkeypatch.setattr(claude_driver._SDKSession, "send", fail)
+    tid = _submit(o, sid)
+    assert _activate(db, o).activated == 1
+    _work(w, tid)
+    assert db.get_session(sid)["access"] == "none"
+
+
+@pytest.mark.parametrize("respawn", ["dead-process", "effort-change"])
+def test_b2_a_restricted_session_never_resumes_the_stored_native_id(engine, respawn):
+    """The process ended before it reported a conversation id, so only the id on
+    the stored row is left. Ordinary sessions resume it; restricted ones do not."""
+    driver = ClaudeSDKClientDriver()
+
+    def second_spawn(session: Session) -> ClaudeAgentOptions:
+        driver._get_or_create(session, None, None, {})
+        first = driver._sessions[session.session_id]
+        first.close = lambda: None
+        if respawn == "dead-process":
+            first._closed = True
+        driver._get_or_create(session, None, None if respawn == "dead-process" else "high", {})
+        return engine.built[-1]
+
+    old = "old-native-id"
+    assert second_spawn(_session(access="none", backend_session_id=old)).resume is None
+    assert second_spawn(_session(session_id="s-2", backend_session_id=old)).resume == old
+    assert len(engine.built) == 4
+
+
+def test_i1_i2_only_allowed_names_keep_a_value(monkeypatch):
+    import re
+
+    text = (Path(__file__).parents[1] / ".env.example").read_text()
+    names = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", text, re.M))
+    assert {"GATEWAY_TELEGRAM_BOT_TOKEN", "VAPID_PRIVATE_KEY", "DASHBOARD_TOKEN"} <= names
+    names |= {"CLAUDE_CODE_PLUGIN_DIRS", "CLAUDE_CODE_EXTRA_BODY", "SOME_INVENTED_NAME"}
+    allowed = {"PATH", "HOME", "LANG", "LC_ALL", "ANTHROPIC_BASE_URL", "HTTPS_PROXY"}
+    worker = dict.fromkeys(names | allowed, "value")
+    monkeypatch.setattr(claude_access, "_inherited_env", lambda: worker)
+    overrides = claude_access.restricted_env(dict(worker))
+    effective = {**worker, **overrides}
+    flags = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"}
+    assert {k for k, v in effective.items() if v} == (allowed | flags)
+
+
+def test_i1_windows_names_are_compared_without_case(monkeypatch):
+    worker = {"SystemRoot": "C:\\Windows", "Path": "p", "Secret_Token": "s", "=C:": "C:\\"}
+    monkeypatch.setattr(claude_access, "_inherited_env", lambda: worker)
+    monkeypatch.setattr(claude_access.sys, "platform", "win32")
+    overrides = claude_access.restricted_env({})
+    assert set(overrides) - {k for k in overrides if k.startswith("CLAUDE_")} == {"Secret_Token"}
+
+
+def test_i1_the_environment_is_read_when_the_process_starts(monkeypatch):
+    monkeypatch.setattr(claude_access, "_inherited_env", _REAL_INHERITED)
+    monkeypatch.setenv("LOADED_LATER_FROM_DOTENV", "secret")  # after import
+    assert claude_access.restricted_env({})["LOADED_LATER_FROM_DOTENV"] == ""
+
+
+def test_u1_a_host_with_managed_settings_offers_no_read(tmp_path, monkeypatch, engine, folder):
+    monkeypatch.setattr(claude_access, "managed_settings_dir", lambda: str(tmp_path))
+    assert ClaudeCodeBackend("sdk").access_levels(unproven=True) == ("none", "web")
+    with pytest.raises(AccessError):  # the folder appeared after registration
+        ClaudeSDKClientDriver()._get_or_create(
+            _session(access="read", access_read_root=folder), None, None, {}
+        )
+    assert engine.built == []
+    monkeypatch.setattr(claude_access, "managed_settings_dir", lambda: str(tmp_path / "none"))
+    assert "read" in ClaudeCodeBackend("sdk").access_levels(unproven=True)
+
+
+@pytest.mark.parametrize(
+    "platform,folder_name",
+    [
+        ("linux", "/etc/claude-code"),
+        ("darwin", "/Library/Application Support/ClaudeCode"),
+        ("win32", "C:\\Program Files\\ClaudeCode"),
+    ],
+)
+def test_u1_the_documented_folder_per_system(monkeypatch, platform, folder_name):
+    monkeypatch.setattr(claude_access.sys, "platform", platform)
+    assert claude_access.managed_settings_dir() == folder_name
+
+
+def _open_case(db: MeshDB, session_id: str) -> str:
+    return db.open_protected_case(
+        "objective",
+        session_id,
+        owner_input="do it",
+        source_kind="web",
+        source_ref="r",
+        actor_identity="operator:web:t",
+        invocation_id=f"i-{session_id}",
+        obligations=[{"obligation_id": "o", "requirement": "r"}],
+    )
+
+
+def test_m6_opening_a_case_refuses_a_restricted_manager(tmp_path, monkeypatch):
+    db, o = _gateway(tmp_path, monkeypatch)
+    sid = _create(o, access="none").session.session_id
+    with pytest.raises(tq.ScopeForbiddenError):
+        _open_case(db, sid)
+    assert db.get_session(sid)["case_role"] is None
+    assert db._conn().execute("SELECT COUNT(*) FROM flow_runs").fetchone()[0] == 0
+    assert _open_case(db, _create(o).session.session_id)
+
+
+def test_m6_a_respawn_refuses_a_restricted_manager(tmp_path, monkeypatch):
+    db, o = _gateway(tmp_path, monkeypatch)
+    dead = _create(o).session.session_id
+    restricted = _create(o, access="none").session.session_id
+    ordinary = _create(o).session.session_id
+    case_id = _open_case(db, dead)
+    token = db_mod.respawn_task_id(case_id, 0)
+    db.enqueue_task(token, None, NODE, "claude", db_mod.RESPAWN_ACTION, {})
+
+    def link(session_id: str):
+        return db.record_respawn_link(
+            token, case_id=case_id, new_session_id=session_id, dead_session_id=dead
+        )
+
+    with pytest.raises(tq.ScopeForbiddenError):
+        link(restricted)
+    row = db.get_session(restricted)
+    assert row["case_role"] is None and row["current_case_id"] is None
+    assert link(ordinary) == ordinary
+
+
+def test_m7_a_closed_session_is_forgotten_and_an_open_one_is_not(engine):
+    driver = ClaudeSDKClientDriver()
+    kept, closed = _session(access="none"), _session(session_id="s-2", access="web")
+    driver._get_or_create(kept, None, None, {})
+    driver._get_or_create(closed, None, None, {})
+    driver.mark_lost(kept.session_id)  # the process is gone, the session is open
+    driver._sessions.pop(closed.session_id).close = lambda: None
+    driver.close(closed)
+    assert set(driver._access_levels) == {kept.session_id}
+    with pytest.raises(claude_driver.PolicyNotEnforcedError):
+        driver._get_or_create(_session(access="web"), None, None, {})
