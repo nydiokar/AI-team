@@ -119,6 +119,13 @@ except ImportError:
     print("Warning: python-dotenv not available, using system environment only", file=sys.stderr)
 
 
+def sdk_cli_path_problem(path: str | None) -> str | None:
+    """Why the configured Claude CLI cannot be run, or None. Unset means bundled."""
+    if not path or (Path(path).is_file() and os.access(path, os.X_OK)):
+        return None
+    return f"CLAUDE_SDK_CLI_PATH is not an executable file: {path!r}. Fix or unset it."
+
+
 @dataclass
 class ClaudeConfig:
     """Claude Code CLI configuration"""
@@ -574,14 +581,12 @@ class Config:
                 self.claude.sdk_max_budget_usd = b if b > 0 else None
         except Exception:
             pass
-        # Per-node CLI override. Only accepted when the path actually exists —
-        # a stale value must not make every session fail to spawn.
-        try:
-            cli = (os.getenv("CLAUDE_SDK_CLI_PATH") or "").strip()
-            if cli:
-                self.claude.sdk_cli_path = cli if Path(cli).exists() else None
-        except Exception:
-            pass
+        # Per-node CLI override, kept as configured. A bad path is never swapped for
+        # the bundled CLI: the worker refuses to start (sdk_cli_path_problem), and
+        # anywhere else the SDK fails when it tries to run it.
+        cli = (os.getenv("CLAUDE_SDK_CLI_PATH") or "").strip()
+        if cli:
+            self.claude.sdk_cli_path = cli
 
     def _apply_env_overrides(self) -> None:
         """Apply environment variable overrides to runtime-tunable settings."""
