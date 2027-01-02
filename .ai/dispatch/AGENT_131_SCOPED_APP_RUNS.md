@@ -30,8 +30,8 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
-| 1 | No silent model or CLI fallback | - | `feat/i475-s1-no-silent-fallbacks` | in progress |
-| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | designed |
+| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
+| 2 | Access levels, enforced in three checks | 1 merged | `feat/i475-s2-access-levels` | in progress |
 | 3 | Runs and app keys, shipped together | 2 merged | | |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
@@ -88,6 +88,7 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D8 | Codex `none` is not advertised before its live check either. | The isolation mode has only been checked at thread start, not during a turn. |
 | D9 | Live checks use a separate canary worker on the branch code. It may offer unproven levels through an explicit setting. | The levels can be tested through the gateway before any production worker offers them. |
 | D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
+| D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
 
 ## Stage 2 design
 
@@ -130,7 +131,10 @@ adversarial review by someone who built neither part.
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
 |---|---|---|---|---|---|
-| S1-build | claude / sonnet | Bounded fix with known seams | `task_f76d33d6` / `763d5ab63676` | 1 | |
+| S1-build | claude / sonnet | Bounded fix with known seams | `task_f76d33d6` / `763d5ab63676` | 1 | accepted, `4fea4bb9`..`0a39bbd7` |
+| S2-core: policy, plumbing, checks, Claude | claude / sonnet | The design is fixed; Stage 1 showed Sonnet handles these files | | | |
+| S2-codex: confined Codex thread | codex / gpt-6.2-sol | Did the protocol research | | | |
+| S2-review: adversarial | the provider that did not build the part | Independent view of the confinement | | | |
 | S2-research: Codex protocol facts | codex / gpt-6.2-sol | Reads its own CLI's schema; separate quota | `task_c2ce9229` / `ed15f10d7311` | 1 | accepted, `89425d0b` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review on the other provider than
@@ -150,7 +154,7 @@ session is building on `feat/caller-identity`.
 
 ## Milestone (burndown)
 
-- [ ] Stage 1 merged, issue updated
+- [x] Stage 1 merged, issue updated
 - [ ] Stage 2 merged, issue updated
 - [ ] Stage 3 merged, issue updated
 - [ ] Live checks run, unproven combinations not advertised
