@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -21,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.control import app_keys, control_api, turn_scheduler
+from src.control import db as db_module
 from src.control import turn_queue as tq
 from src.control.app_run_output import served_model_matches, valid_output
 from src.control.app_run_settle import NodeSilence, clear_expired_app_runs, settle_app_runs
@@ -660,6 +662,28 @@ def test_the_model_and_effort_of_a_runs_session_are_fixed(g, change, monkeypatch
     assert (refused.ok, refused.reason) == (False, "app_run_session")
     after = g.db.get_session(session_id)
     assert (after["model"], after["effort"]) == (before["model"], before["effort"])
+
+
+@pytest.mark.parametrize("size", [500, 50_000])
+def test_cleared_content_is_gone_from_the_database_files(g, size):
+    runs = [_post(g, f"r{i}", instructions=f"-{i}" + f"LEFT{i}x" * (size // 6)) for i in range(6)]
+    for run_id in runs:
+        _run(g, run_id)
+        _settle(g)
+    _sql(g, "UPDATE inference_runs SET completed_at = ?", _ago(days=31))
+    assert clear_expired_app_runs(g.db, g.store) == len(runs)
+    g.db.checkpoint_wal("TRUNCATE")
+    raw = b"".join(path.read_bytes() for path in g.tmp.rglob("*.db*"))
+    assert [i for i in range(6) if f"LEFT{i}xLEFT{i}x".encode() in raw] == []
+
+
+def test_every_write_of_a_run_row_zeroes_what_it_frees():
+    source = Path(db_module.__file__).read_text(encoding="utf-8")
+    bare = re.findall(
+        r'execute(?:many)?\(\s*f?"\s*(?:INSERT[\w ]* INTO|UPDATE|DELETE FROM) inference_runs\b',
+        source,
+    )
+    assert bare == []
 
 
 def _revoke(g: Any) -> None:

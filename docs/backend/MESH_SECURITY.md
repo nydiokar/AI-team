@@ -83,7 +83,15 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
   in the claim response; of its result the gateway keeps the output, and on the turn only
   status, error codes and usage numbers. Content and output are deleted 30 days after the
   run ends, with its sessions and turns; telemetry (token counts, cost) stays. The run's
-  session is hidden from session lists and takes no other turn from anyone.
+  session is hidden from session lists and takes no other turn, model or effort from
+  anyone.
+- **What stays after deletion.** The database zeroes what a write of a run row frees
+  (`secure_delete`), so a deleted value is not left in its file; the write-ahead log holds
+  old pages until they are overwritten. **Backups keep their own copies**
+  (`scripts/backup/backup_dbs.sh`): the daily snapshots cover the last 30 days with a
+  backup, so a copy can hold a run's content for about 60 days after the run ended. A
+  snapshot pinned with `--pin`, and a copy taken by hand before a deploy, are never pruned
+  and keep what they hold until someone removes them.
 - **What the worker's process list shows.** For Claude, the **output schema** is a
   command-line argument of the CLI: anyone who can list processes on the worker can read it
   while the run works. Do not put private data in a schema. Instructions, input and images

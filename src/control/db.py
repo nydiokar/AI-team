@@ -6101,7 +6101,8 @@ class MeshDB:
                 task_id = self._enqueue_run_turn(
                     conn, run.run_id, run.app, run.backend, session_id, node_id, run.run_id
                 )
-                conn.execute(
+                _write_run(
+                    conn,
                     "INSERT INTO inference_runs (run_id, app, key_id, idempotency_key, "
                     "body_digest, access, backend, model, read_root, max_parallel, status, "
                     "content, created_at, updated_at) "
@@ -6181,13 +6182,15 @@ class MeshDB:
                     node_id = outcome.node_id if outcome.outcome == "requested" else None
                 # A turn that already completed is not cancelled after the fact.
                 if status != "completed":
-                    conn.execute(
+                    _write_run(
+                        conn,
                         "UPDATE inference_runs SET updated_at = ?, "
                         "cancel_requested_at = COALESCE(cancel_requested_at, ?) WHERE run_id = ?",
                         (now, now, run_id),
                     )
                 if ended:
-                    conn.execute(
+                    _write_run(
+                        conn,
                         "UPDATE inference_runs SET status = 'cancelled', completed_at = ? "
                         "WHERE run_id = ?",
                         (now, run_id),
@@ -6320,7 +6323,8 @@ class MeshDB:
                 if attempt is None:
                     return False
                 now = _now()
-                conn.execute(
+                _write_run(
+                    conn,
                     "UPDATE inference_runs SET status = ?, error_code = ?, "
                     "output = CASE WHEN ? = 'completed' THEN output END, "
                     "model_used = CASE WHEN ? = 'completed' THEN model_used END, "
@@ -6379,7 +6383,8 @@ class MeshDB:
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (found.run_id, number, session_id, task_id, node_id, now),
                 )
-                conn.execute(
+                _write_run(
+                    conn,
                     "UPDATE inference_runs SET output = NULL, model_used = NULL, updated_at = ? "
                     "WHERE run_id = ?",
                     (now, found.run_id),
@@ -6421,7 +6426,8 @@ class MeshDB:
             "WHERE run_id = ? AND task_id = ?",
             (now, outcome, found.run_id, found.task_id),
         )
-        conn.execute(
+        _write_run(
+            conn,
             "UPDATE inference_runs SET usage = ? WHERE run_id = ?",
             (_added_usage(attempt["usage"], attempt["usage_json"]), found.run_id),
         )
@@ -6459,7 +6465,8 @@ class MeshDB:
         attempts and the idempotency key stay. Telemetry (cost) is not touched."""
         try:
             with self._managed_write("clear_app_run") as conn:
-                cleared = conn.execute(
+                cleared = _write_run(
+                    conn,
                     "UPDATE inference_runs SET content = NULL, output = NULL, "
                     "content_cleared_at = ? WHERE run_id = ? AND content_cleared_at IS NULL "
                     "AND status IN ('completed', 'failed', 'cancelled')",
@@ -7769,7 +7776,8 @@ class MeshDB:
                     and run["cancel_requested_at"] is None
                 ):
                     # Unchecked until the run is settled; not shown before that.
-                    conn.execute(
+                    _write_run(
+                        conn,
                         "UPDATE inference_runs SET output = ?, model_used = ?, updated_at = ? "
                         "WHERE run_id = ?",
                         (_stored_output(app_run), app_run.model_used[:256], now, run["run_id"]),
@@ -19113,6 +19121,20 @@ def _added_usage(total: str | None, turn: str | None) -> str | None:
             if isinstance(value, (int, float)):
                 added[name] = added.get(name, 0) + value
     return json.dumps(added) if added else None
+
+
+def _write_run(
+    conn: sqlite3.Connection, statement: str, parameters: tuple[Any, ...]
+) -> sqlite3.Cursor:
+    """Every write of ``inference_runs``, whose rows hold content. A rewritten row
+    frees pages that still hold it unless ``secure_delete`` zeroes them. Restored
+    afterwards: on for the whole connection it made large deletes take seconds."""
+    previous = conn.execute("PRAGMA secure_delete").fetchone()[0]
+    conn.execute("PRAGMA secure_delete = ON")
+    try:
+        return conn.execute(statement, parameters)
+    finally:
+        conn.execute(f"PRAGMA secure_delete = {int(previous)}")
 
 
 # A run ``r`` whose key no longer opens anything.
