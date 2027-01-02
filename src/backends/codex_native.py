@@ -51,6 +51,7 @@ from src.backends.manager_mcp import (
 from src.control.telemetry_sink import NullTelemetrySink
 from src.core import agent_credential
 from src.core.access import AccessError, AccessLevel, parse_access
+from src.core.app_run import AppRunRequest, app_run_user_message
 from src.core.interfaces import CodingBackend, ExecutionResult, Session, SessionStatus
 from src.core.process_utils import (
     ensure_node_on_path,
@@ -209,6 +210,7 @@ class _ManagedCall(BaseModel):
     session_key: str = ""
     confined: ConfinedTurnOptions | None = None
     quota: bool = False
+    app_run: bool = False
     policy_violation: str = ""
     lock: Any = Field(default_factory=threading.Lock)  # a threading.Lock
     submitted: bool = False
@@ -313,7 +315,8 @@ def _resolve_effort(session: Session) -> str | None:
 
 
 class CodexBackend(CodingBackend):
-    def __init__(self) -> None:
+    def __init__(self, *, private: bool = False) -> None:
+        self._private = private
         self._lock = threading.RLock()
         self._runtime_lock = threading.Lock()
         self._client: CodexAppServerClient | None = None
@@ -418,7 +421,11 @@ class CodexBackend(CodingBackend):
                     "standalone install location"
                 )
             for attempt in range(2):
-                client = CodexAppServerClient(executable, env)
+                client = (
+                    CodexAppServerClient(executable, env, private=True)
+                    if self._private
+                    else CodexAppServerClient(executable, env)
+                )
                 try:
                     client.start()
                     break
@@ -453,17 +460,29 @@ class CodexBackend(CodingBackend):
         telemetry_context=None,
         telemetry_sink=None,
         confined: ConfinedTurnOptions | None = None,
+        app_run: AppRunRequest | None = None,
     ) -> ExecutionResult:
         """Start the native session if needed and run the first prompt
         (``session.last_user_message``) tagged with ``turn.turn_uuid``."""
+        message = session.last_user_message
+        if app_run is not None:
+            message = app_run_user_message(app_run.text)
+            confined = ConfinedTurnOptions(
+                developer_instructions=app_run.instructions,
+                inline_images=tuple(
+                    f"data:{image.media_type};base64,{image.data}" for image in app_run.images
+                ),
+                output_schema=app_run.output_schema,
+            )
         return self._run_turn(
             session,
-            session.last_user_message,
+            message,
             turn,
             telemetry_context,
             telemetry_sink,
             compact=False,
             confined=confined,
+            app_run=app_run is not None,
         )
 
     def resume_session(
@@ -704,6 +723,7 @@ class CodexBackend(CodingBackend):
         compact: bool,
         confined: ConfinedTurnOptions | None = None,
         quota: bool = False,
+        app_run: bool = False,
     ) -> ExecutionResult:
         """Run ONE turn: submit ``message`` (or a compaction) tagged with the
         turn uuid on a worker thread, and await progress under ``turn``'s clock.
@@ -749,7 +769,11 @@ class CodexBackend(CodingBackend):
         if confined is None:
             self._note_case_role(session)
         call = _ManagedCall(
-            turn=turn, session_key=session.session_id or "", confined=confined, quota=quota
+            turn=turn,
+            session_key=session.session_id or "",
+            confined=confined,
+            quota=quota,
+            app_run=app_run,
         )
         box: dict[str, Any] = {}
 
@@ -1283,6 +1307,7 @@ class CodexBackend(CodingBackend):
         mutation_submitted = False
         release_safe = True
         output: dict[str, str] = {}
+        final_answer: str | None = None
         output_size = 0
         confined = call.confined
         confined_workspace: tempfile.TemporaryDirectory[str] | None = None
@@ -1308,8 +1333,13 @@ class CodexBackend(CodingBackend):
                     return _policy_refusal("codex_confined_thread_cannot_resume")
                 if not model:
                     return _policy_refusal("codex_confined_model_unavailable")
-                confined_workspace = tempfile.TemporaryDirectory(prefix="ai-team-codex-confined-")
-                workspace = str(Path(confined_workspace.name).resolve(strict=True))
+                if call.app_run:
+                    workspace = str(Path(cwd).resolve(strict=True))
+                else:
+                    confined_workspace = tempfile.TemporaryDirectory(
+                        prefix="ai-team-codex-confined-"
+                    )
+                    workspace = str(Path(confined_workspace.name).resolve(strict=True))
             else:
                 workspace = str(Path(cwd or os.getcwd()).resolve(strict=True))
             # [A82 step 4a] The app-server that will run the turn is known BEFORE
@@ -1616,7 +1646,14 @@ class CodexBackend(CodingBackend):
                             continue
                         if output_size > MAX_OUTPUT:
                             raise CodexProtocolError("codex_output_limit_exceeded")
-                        output[item["id"]] = text
+                        if call.app_run:
+                            if not isinstance(text, str):
+                                raise CodexProtocolError("codex_invalid_agent_text")
+                            phase = item.get("phase")
+                            if phase in (None, "final_answer"):
+                                final_answer = text
+                        else:
+                            output[item["id"]] = text
                     if item["type"] == "fileChange" and method == "item/completed":
                         for change in item["changes"]:
                             path, kind = change["path"], change["kind"]
@@ -1636,7 +1673,11 @@ class CodexBackend(CodingBackend):
                         )
                 if method == "turn/completed":
                     turn = params["turn"]
-                    if turn["status"] not in ("completed", "interrupted", "failed"):
+                    if not isinstance(turn, dict) or turn["status"] not in (
+                        "completed",
+                        "interrupted",
+                        "failed",
+                    ):
                         raise CodexProtocolError("codex_nonterminal_completion")
                     terminal = True
                     release_safe = True
@@ -1645,6 +1686,20 @@ class CodexBackend(CodingBackend):
                         ownership.finish_managed(call.turn_uuid, "policy_not_enforced")
                         return _policy_refusal(call.policy_violation, native_id)
                     ownership.finish_managed(call.turn_uuid, active.status)
+                    if call.app_run and active.status == "completed":
+                        if final_answer is None:
+                            return ExecutionResult(
+                                False,
+                                "",
+                                errors=["invalid_output"],
+                                error_class="invalid_output",
+                                return_code=1,
+                            )
+                        # Verified against the thread/start reply. The protocol
+                        # does not attest the serving model on each response.
+                        return ExecutionResult(
+                            True, final_answer, parsed_output={"model_used": model, "usage": usage}
+                        )
                     diagnostic = {
                         "status": active.status,
                         "error": turn.get("error") if confined is None else None,
