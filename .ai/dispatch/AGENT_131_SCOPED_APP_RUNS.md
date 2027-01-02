@@ -99,6 +99,7 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D19 | A node is lost only after this gateway process has watched it stay silent for 90 s over passes at most 60 s apart. | Stored heartbeat ages say nothing after an outage or a sleeping host. |
 | D20 | A revoked key starts nothing: waiting runs and lost runs end `access_unavailable`; a working run may finish. | Revoking must stop a leaked key from spending quota. |
 | D21 | `secure_delete` is on around every write of `inference_runs`, not for the clearing write alone and not for the whole connection. | Clearing alone left 4 of 6 runs' content in the file. On everywhere, a 100 MB delete took 3 to 7 s instead of 0.05 s on the Pi. |
+| D22 | The cost of a run is not stored. The owner sees an estimate per app for 30 days, worked out from tokens and served model. | Both are kept anyway, and there is one price table. No migration. The issue asked for a cost row. |
 
 ## Stage 2 design
 
@@ -627,11 +628,19 @@ past an app key. Of 26 rows, 21 were met, 4 partly and 1 not (app A's old worker
 
 | Finding | Answer |
 |---|---|
-| I1 a run stays on one node, and fails when that node sleeps | being fixed on `fix/i475-run-placement-cost` |
-| I2 no cost record | being fixed there: an estimate from the stored tokens and model |
-| M1 `408` after 5 seconds, M2 user timer needs linger | the guide says so, same branch |
+| I1 a run stays on one node, and fails when that node sleeps | fixed in [#486](https://github.com/nydiokar/AI-team/pull/486), live since `5e9914bd` |
+| I2 no cost record | #486: `GET /api/app-runs/counts` estimates it from the stored tokens and model (D22) |
+| M1 `408` after 5 seconds, M2 user timer needs linger | the guide says so, #486 |
 | M3 the packet and the evidence differ | corrected here; the `@path` check was missing and has been run |
 | M4 one security test failed once | cause unknown. It passed in the 16 runs after that, and CI keeps running it |
+
+Live check of I1 on `5e9914bd`: a run was placed on a canary worker that had been killed seconds before.
+After two minutes the gateway took the turn back, and the run completed on Horse 2 seconds later
+(`run_0bc3c510`: attempt 1 `lost`, attempt 2 `completed`). Six of the new tests fail on the old code.
+
+Still true: a run that waits on a full node is not moved, and ends `timed_out` after an hour.
+
+The key of the live checks is revoked. The live checks used about 20 small runs, more than the 10 planned.
 
 ## Work packages
 
@@ -657,6 +666,9 @@ past an app key. Of 26 rows, 21 were met, 4 partly and 1 not (app A's old worker
 | S4-align: client and guide with Stage 3 as merged | codex / gpt-6-luna | Small, exact specification | `task_dd263f67` / `650b354a80f9` | 1 | accepted, `408d5b74` |
 | Live-fix: #484 | codex / gpt-6-luna | Small, exact specification | `task_ba0293f1` / `b256a9e0528d` | 1 | commits `74fa652a`..`69eb8ffe` good; it then looped on push checks without a report, so the ledger says `failed`. One line corrected by the Manager, `170c5585` |
 | S5-app-a | codex / gpt-6-luna | Small, well-tested program | `task_747e3b9f`, `task_53de68e4` / `4f0f1aa1ac60` | 2 | accepted after four corrections; the live comparison then found a fifth defect, fixed by the Manager |
+| S5-horse: restart with rollback | claude / sonnet | Remote Windows host, a mistake takes the node offline | `task_86c4f1f7`, `task_dddcdee6`, `task_aa782fda` / `4fa289d3eaf9` | 2 | accepted; the first try stopped correctly at a checkout with deleted files |
+| Final assessment | claude / opus | Independent, security-sensitive | `task_417ede47` / `f05801e2962b` | 1 | accepted, [report](evidence/A131_FINAL_ASSESSMENT.md) |
+| Final fixes: I1, I2, M1, M2 | claude / sonnet | The design was decided | `task_a9f4a211` / `8b1d17bc53a6` | 1 | accepted, `deeda95a`..`788b1922` |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
 of the code. Codex refuses that work, so Claude Opus does it.
@@ -680,7 +692,9 @@ session is building on `feat/caller-identity`.
 - [x] Stage 3 merged, issue updated
 - [x] Live checks run, unproven combinations not advertised
 - [x] Stage 4 merged, issue updated
-- [ ] Stage 5 comparison passed, old worker removed with approval, issue updated
-- [ ] Final independent assessment of the whole issue
+- [x] Stage 5 comparison passed, issue updated
+- [ ] One scheduled analysis of app A through `/api/runs`
+- [ ] App A's old worker, clone and wrapper removed, after that and with the operator's approval
+- [x] Final independent assessment of the whole issue, its findings fixed and live
 
 ## Closure (fill on completion)
