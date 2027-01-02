@@ -122,7 +122,8 @@ def _settle(db: MeshDB, store: SessionStore, found: AppRunCandidate) -> bool:
         return _finish(db, found, "failed", code if code in _KEPT_CODES else "engine_error")
     if status in ("cancelled", "withdrawn"):
         if (found.withdrawn_by or "").endswith(":access_unavailable"):
-            return _finish(db, found, "failed", "access_unavailable")
+            # Nothing ran: another node that offers the level may take it.
+            return _retry(db, store, found, "access_unavailable")
         return _finish(db, found, "cancelled")
     return _finish(db, found, "failed", "engine_error")  # the turn is gone
 
@@ -136,9 +137,12 @@ def _finish(db: MeshDB, found: AppRunCandidate, status: str, code: str | None = 
     return done
 
 
-def _retry(db: MeshDB, store: SessionStore, found: AppRunCandidate) -> bool:
+def _retry(
+    db: MeshDB, store: SessionStore, found: AppRunCandidate, no_more: str = "node_lost"
+) -> bool:
+    """Try once more. ``no_more`` ends a run that gets no further attempt."""
     if found.attempt >= MAX_ATTEMPTS:
-        return _finish(db, found, "failed", "node_lost")
+        return _finish(db, found, "failed", no_more)
     record = db.get_app_run(found.app, found.run_id)
     if record is None:
         return False
@@ -155,7 +159,7 @@ def _retry(db: MeshDB, store: SessionStore, found: AppRunCandidate) -> bool:
         retried = db.retry_app_run(found, insert_kept)
     except RunRefused as e:
         # The key is revoked, or no node can take it.
-        code = "access_unavailable" if e.reason == "key_revoked" else "node_lost"
+        code = "access_unavailable" if e.reason == "key_revoked" else no_more
         return _finish(db, found, "failed", code)
     if retried:
         store.mirror(created[-1])

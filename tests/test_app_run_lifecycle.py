@@ -70,6 +70,8 @@ def g(tmp_path, monkeypatch):
     engine = Engine()
     worker._app_runs = engine
     o.session_service = SessionService(o.session_store)
+    monkeypatch.setattr(control_api, "_dashboard_token", lambda: OWNER)
+    monkeypatch.setattr(control_api, "_explicit_dashboard_token", lambda: OWNER)
     now = [time.time()]
     return SimpleNamespace(
         now=now,
@@ -183,11 +185,11 @@ def _run(g: Any, run_id: str) -> None:
     _work(g.worker, _attempts(g, run_id)[-1]["task_id"])
 
 
-def _person(g: Any) -> str:
-    """One ordinary queued turn of a person on the same node; its task id."""
+def _person(g: Any, node_id: str = NODE) -> str:
+    """One ordinary queued turn of a person on a node; its task id."""
     sid = (
         SessionService(g.store)
-        .create_session(backend="claude", repo_path="/tmp/repo", node_id=NODE)
+        .create_session(backend="claude", repo_path="/tmp/repo", node_id=node_id)
         .session.session_id
     )
     return asyncio.run(
@@ -835,6 +837,116 @@ def test_a_retry_that_fails_halfway_leaves_the_first_attempt(g, table):
     assert len(_attempts(g, run_id)) == 2
 
 
+# --------------------------------------------------------------------------- #
+# Placement
+# --------------------------------------------------------------------------- #
+# Sorts before the worker's node, so a tie goes to it.
+FIRST = "Atlas"
+
+
+def _node_of(g: Any, run_id: str) -> str:
+    return _attempts(g, run_id)[-1]["node_id"]
+
+
+def _leaves(g: Any, node_id: str) -> None:
+    _sql(g, "UPDATE nodes SET status = 'offline' WHERE node_id = ?", node_id)
+    _activate(g.db, g.o)
+
+
+def _sleeps(g: Any, node_id: str) -> None:
+    """Still marked online, but its heartbeat is old."""
+    _sql(g, "UPDATE nodes SET last_heartbeat = ? WHERE node_id = ?", _ago(seconds=200), node_id)
+    _activate(g.db, g.o)
+
+
+def _sleeps_with_the_turn_pending(g: Any, node_id: str) -> None:
+    _activate(g.db, g.o)
+    _sleeps(g, node_id)  # this pass takes the turn back from the silent node
+    _sql(g, "UPDATE mesh_tasks SET blocked_until = NULL")
+    _activate(g.db, g.o)
+
+
+def _stops_taking_runs(g: Any, node_id: str) -> None:
+    """The node registers without runs after the turn was activated for it."""
+    _activate(g.db, g.o)
+    _sql(g, "UPDATE nodes SET app_runs = 0 WHERE node_id = ?", node_id)
+    task_id = g.db._conn().execute("SELECT task_id FROM inference_run_attempts").fetchone()[0]
+    incarnation = (
+        g.db._conn()
+        .execute("SELECT incarnation_id FROM nodes WHERE node_id = ?", (node_id,))
+        .fetchone()[0]
+    )
+    with pytest.raises(tq.AccessUnavailableError):
+        g.db.claim_turn(task_id, node_id, "worker_daemon", incarnation)
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [_leaves, _sleeps, _sleeps_with_the_turn_pending, _stops_taking_runs],
+    ids=["offline", "asleep", "asleep-while-pending", "claim"],
+)
+def test_a_run_whose_node_leaves_before_the_claim_runs_on_another(g, leave):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    assert _node_of(g, run_id) == FIRST
+    leave(g, FIRST)
+    assert _settle(g) == 1
+    assert (_get(g, run_id)["status"], _node_of(g, run_id)) == ("queued", NODE)
+    _run(g, run_id)
+    _settle(g)
+    got = _get(g, run_id)
+    assert (got["status"], got["error_code"], got["output"]) == ("completed", None, OUT)
+    assert len(got["attempts"]) == 2
+
+
+def test_a_second_node_that_leaves_ends_the_run_as_access_unavailable(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    _settle(g)
+    _leaves(g, NODE)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 2)
+
+
+def test_a_revoked_key_gets_no_second_node(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    _revoke(g)
+    _settle(g)
+    assert _ended(g, run_id) == ("failed", "access_unavailable", 1)
+    assert g.engine.seen == []
+
+
+def test_a_cancel_wins_over_the_second_node(g):
+    _register(g.db, FIRST)
+    run_id = _post(g)
+    _leaves(g, FIRST)
+    # Requested after the turn was withdrawn, before the run is settled.
+    _sql(g, "UPDATE inference_runs SET cancel_requested_at = ?", _ago(seconds=1))
+    _settle(g)
+    assert _ended(g, run_id) == ("cancelled", None, 1)
+
+
+def test_a_node_full_of_peoples_turns_is_passed_over(g):
+    _register(g.db, "zzz-server")
+    _sql(g, "UPDATE nodes SET max_concurrent = 1 WHERE node_id = ?", NODE)
+    _person(g)
+    assert _activate(g.db, g.o).activated == 1
+    assert _node_of(g, _post(g)) == "zzz-server"
+
+
+def test_a_run_is_admitted_when_every_node_is_full(g):
+    _register(g.db, "zzz-server", max_concurrent=1)
+    _sql(g, "UPDATE nodes SET max_concurrent = 1")
+    for node in (NODE, "zzz-server"):
+        _person(g, node)
+    assert _activate(g.db, g.o).activated == 2
+    run_id = _post(g)
+    assert (_get(g, run_id)["status"], _node_of(g, run_id)) == ("queued", NODE)
+
+
 def _cancel(g: Any, run_id: str) -> str:
     response = g.api.post(f"/api/runs/{run_id}/cancel", headers=g.key)
     assert response.status_code == 200, response.text
@@ -1025,3 +1137,93 @@ def test_retention_clears_a_bounded_number_per_pass(g):
         clear_expired_app_runs(g.db, g.store, now=datetime.now(UTC) + timedelta(days=31), limit=2)
         == 2
     )
+
+
+# --------------------------------------------------------------------------- #
+# Cost
+# --------------------------------------------------------------------------- #
+CLAUDE_USAGE = {
+    "input_tokens": 1_000,
+    "output_tokens": 500,
+    "cache_read_input_tokens": 10_000,
+    "cache_creation_input_tokens": 2_000,
+}
+CODEX_USAGE = {
+    "input_tokens": 1_000_000,
+    "cached_input_tokens": 400_000,
+    "output_tokens": 100_000,
+    "reasoning_output_tokens": 50_000,
+}
+
+
+def _done(g: Any, name: str, usage: dict[str, int] | None) -> str:
+    g.engine.reply = g.engine.ok()
+    g.engine.reply.usage = usage
+    run_id = _post(g, name)
+    _run(g, run_id)
+    _settle(g)
+    assert _get(g, run_id)["status"] == "completed"
+    return run_id
+
+
+def _app_summary(g: Any) -> dict[str, Any]:
+    response = g.api.get("/api/app-runs/counts", headers={"Authorization": f"Bearer {OWNER}"})
+    assert response.status_code == 200, response.text
+    (app,) = response.json()["apps"]
+    return app
+
+
+def _cost(g: Any) -> tuple[float | None, int]:
+    app = _app_summary(g)
+    return app["estimated_cost_usd_30d"], app["unpriced_runs_30d"]
+
+
+def test_the_cost_of_claude_runs_counts_cache_writes_and_reads(g):
+    _done(g, "a", CLAUDE_USAGE)
+    _done(g, "b", CLAUDE_USAGE)
+    # sonnet per million: input 3, output 15, cache write 3.75, cache read 0.30
+    assert _cost(g) == (pytest.approx(0.042), 0)
+    app = _app_summary(g)
+    assert (app["app"], app["waiting"], app["running"]) == ("digest", 0, 0)
+
+
+def test_codex_cached_input_is_not_counted_twice(g):
+    run_id = _done(g, "a", CODEX_USAGE)
+    _sql(
+        g,
+        "UPDATE inference_runs SET backend = 'codex', model_used = 'gpt-6-luna' WHERE run_id = ?",
+        run_id,
+    )
+    # 600,000 at 0.10, 400,000 cached at 0.01, 100,000 output at 0.50 per million
+    assert _cost(g) == (pytest.approx(0.114), 0)
+
+
+def test_a_run_without_a_price_or_usage_is_counted_and_never_costs_zero(g):
+    run_id = _done(g, "unknown", CLAUDE_USAGE)
+    _sql(g, "UPDATE inference_runs SET model_used = 'mystery-1' WHERE run_id = ?", run_id)
+    _done(g, "silent", None)
+    _done(g, "partial", {"input_tokens": 5})
+    assert _cost(g) == (None, 3)
+    _done(g, "priced", CLAUDE_USAGE)
+    assert _cost(g) == (pytest.approx(0.021), 3)
+
+
+def test_a_lost_attempts_usage_is_in_the_cost_of_the_failed_run(g):
+    run_id = _post(g)
+    for _attempt in (1, 2):
+        token = _start(g, run_id)
+        reply = _Reply(error="recovery_required", usage=CLAUDE_USAGE)
+        _report(g, run_id, token, app_result("recovery_required", reply=reply))
+        _settle(g)
+    # No served model is kept for a failed run: the requested one is priced.
+    assert (_get(g, run_id)["status"], _cost(g)) == ("failed", (pytest.approx(0.042), 0))
+
+
+def test_an_open_run_has_no_cost_and_an_old_one_leaves_the_sum(g):
+    run_id = _done(g, "a", CLAUDE_USAGE)
+    _post(g, "open")
+    assert _clear(g, 31) == 1
+    assert _cost(g) == (pytest.approx(0.021), 0)
+    assert _app_summary(g)["waiting"] == 1
+    _sql(g, "UPDATE inference_runs SET completed_at = ? WHERE run_id = ?", _ago(days=31), run_id)
+    assert _cost(g) == (None, 0)
