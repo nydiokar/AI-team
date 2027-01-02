@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -9,12 +10,20 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock
+from claude_agent_sdk import (
+    AssistantMessage,
+    CLINotFoundError,
+    ResultMessage,
+    SystemMessage,
+    TextBlock,
+)
 from test_codex_native import Runtime
 
+from config.settings import SETTINGS_ENV_KEYS
 from src.backends import claude_app_run
 from src.backends.codex_native import CodexBackend
 from src.core.app_run import app_run_user_message
+from src.core.turn_liveness import ProgressClock, TurnControl, TurnLimits
 from src.worker import app_runs
 from src.worker.agent import _execute_task
 from src.worker.managed_result_spool import ManagedResultSpool
@@ -83,7 +92,8 @@ def in_process_helper(monkeypatch):
 
         async def communicate(self, wire):
             invocation = app_runs._Invocation.model_validate_json(wire)
-            assert not await asyncio.to_thread(lambda: list(Path(invocation.cwd).iterdir()))
+            if invocation.policy.read_root is None:
+                assert not await asyncio.to_thread(lambda: list(Path(invocation.cwd).iterdir()))
             try:
                 result = await app_runs._invoke(invocation)
             finally:
@@ -168,6 +178,7 @@ async def test_claude_payload_to_result(
                 num_turns=1,
                 session_id=self.options.session_id,
                 result=OUTPUT,
+                api_error_status=401 if failure == "engine" else None,
                 structured_output={"answer": OUTPUT} if schema else None,
             )
 
@@ -191,6 +202,8 @@ async def test_claude_payload_to_result(
         )
         assert "app_run" not in result
         assert OUTPUT not in str(result)
+        if failure == "engine":
+            assert result["errors"] == ["engine_error", "auth"]
     else:
         assert result["success"], result
         assert result["app_run"] == {
@@ -387,3 +400,164 @@ def test_app_spool_keeps_output_only_until_matching_receipt(tmp_path):
     receipt["claim_token"] = "claim"
     assert spool.prune_on_receipt("task", "claim", receipt)
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_read_app_uses_stage_two_cwd(runner, in_process_helper, monkeypatch, tmp_path):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    content = allowed / "keep.txt"
+    content.write_text("keep", encoding="utf-8")
+    row = task("claude", None)
+    row["payload"]["session"].update(access="read", access_read_root=str(allowed))
+    monkeypatch.setattr(claude_app_run, "read_supported", lambda: True)
+
+    async def run(request, session, policy, turn, native_id, governor):
+        opts = claude_app_run.build_app_options(request, session, policy, native_id, governor)
+        assert opts.cwd == str(allowed)
+        hook = opts.hooks["PreToolUse"][0].hooks[0]
+        answer = await hook(
+            {"tool_name": "Read", "tool_input": {"file_path": "keep.txt"}}, None, {}
+        )
+        assert answer["hookSpecificOutput"]["permissionDecision"] == "allow"
+        return app_runs.AppRunResult(output="ok", model_used="served"), None
+
+    monkeypatch.setattr(claude_app_run, "run_claude_app", run)
+    backend = SimpleNamespace(access_levels=lambda *, unproven: ("read",))
+    assert (await execute(row, runner, backend))["success"]
+    assert content.read_text(encoding="utf-8") == "keep"
+    assert list(allowed.iterdir()) == [content]
+    assert not list(runner.root.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_worker_settings_do_not_reach_helper(runner, monkeypatch):
+    example = Path(__file__).parents[1] / ".env.example"
+    template = await asyncio.to_thread(example.read_text, encoding="utf-8")
+    names = set(re.findall(r"^\s*#?\s*([A-Z][A-Z_0-9]+)=", template, re.M))
+    forbidden = (names | SETTINGS_ENV_KEYS) - {"CODEX_NODE_PATH", "NODE_EXE"}
+    forbidden |= {
+        "AI_TEAM_AGENT_CREDENTIAL_FILE",
+        "AI_TEAM_AGENT_CREDENTIAL_DIR",
+        "AI_TEAM_CASE_BIRTH_CAPABILITY",
+        "AI_TEAM_CASE_CAPABILITY",
+        "WORKER_STATE_DIR",
+        "WORKER_MEMORY_WATCHDOG_MB",
+    }
+    for name in forbidden | {"CODEX_NODE_PATH", "NODE_EXE"}:
+        monkeypatch.setenv(name, "app-test-sentinel")
+    monkeypatch.setenv("WORKER_CUSTOM_PROVIDER_NAME", "test-provider-key")
+    monkeypatch.setenv("WORKER_INCARNATION_ID", "test-owner")
+
+    async def spawn(*args, env, **kwargs):
+        leaked = forbidden.intersection(env)
+        assert not leaked
+        assert env["WORKER_CUSTOM_PROVIDER_NAME"] == "test-provider-key"
+        assert env["WORKER_INCARNATION_ID"] == "test-owner"
+        raise OSError("fake spawn failure")
+
+    monkeypatch.setattr(app_runs.asyncio, "create_subprocess_exec", spawn)
+    assert (await execute(task("claude", None), runner))["error_class"] == "engine_error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "error", "reason"),
+    [
+        ("deadline", "timed_out", None),
+        ("death", "recovery_required", None),
+        ("badRequest", "engine_error", "invalid_request"),
+        ("usageLimitExceeded", "engine_error", "usage_limit"),
+        ("serverOverloaded", "engine_error", "upstream_error"),
+    ],
+)
+async def test_codex_app_failure_after_submit(
+    runner, in_process_helper, monkeypatch, tmp_path, failure, error, reason
+):
+    now = 0.0
+
+    class AppRuntime(Runtime):
+        def complete(self, thread_id, status=None):
+            if status is not None:
+                return super().complete(thread_id, status)
+            if failure in ("deadline", "death"):
+                return
+            self.emit(
+                thread_id,
+                "turn/completed",
+                turn={
+                    "id": self.active[thread_id],
+                    "items": [],
+                    "status": "failed",
+                    "error": {"codexErrorInfo": failure, "message": OUTPUT},
+                },
+            )
+
+        def request(self, method, params, timeout=30, on_late=None):
+            nonlocal now
+            reply = super().request(method, params, timeout, on_late)
+            if method == "turn/start":
+                if failure == "deadline":
+                    now = 2.0
+                elif failure == "death":
+                    self.dead = True
+            return reply
+
+    runtime = AppRuntime()
+    backend = CodexBackend()
+    backend._client = runtime
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(backend, "_runtime", lambda: runtime)
+    monkeypatch.setattr("src.backends.codex_native.runtime_available", lambda: True)
+    monkeypatch.setattr("src.core.test_guard.assert_live_calls_allowed", lambda _: None)
+    monkeypatch.setattr("src.backends.codex_native.CodexBackend", lambda *, private: backend)
+    monkeypatch.setattr(
+        app_runs,
+        "TurnControl",
+        lambda *, turn_uuid, limits: TurnControl(
+            turn_uuid=turn_uuid,
+            limits=TurnLimits(stall_sec=1, hard_cap_sec=1),
+            progress=ProgressClock(now=lambda: now),
+        ),
+    )
+    result = await execute(task("codex", None), runner, backend)
+    assert any(method == "turn/start" for method, _ in runtime.calls)
+    assert runtime.dead
+    assert result["error_class"] == error
+    assert result["errors"] == ([error, reason] if reason else [error])
+    assert OUTPUT not in str(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["claude", "codex"])
+async def test_missing_native_cli_reports_fixed_reason(
+    runner, in_process_helper, monkeypatch, name
+):
+    def missing(*args, **kwargs):
+        raise CLINotFoundError(OUTPUT)
+
+    monkeypatch.setattr(claude_app_run, "ClaudeSDKClient", missing)
+    monkeypatch.setattr("src.backends.codex_native.runtime_available", lambda: False)
+    monkeypatch.setattr("src.backends.codex_native.resolve_codex_executable", lambda _: None)
+    result = await execute(task(name, None), runner)
+    assert result["error_class"] == "engine_error"
+    assert result["errors"] == ["engine_error", "cli_missing"]
+    assert OUTPUT not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_helper_without_reply_requires_recovery(runner, monkeypatch):
+    class Helper:
+        pid = 1234567
+        returncode = 0
+
+        async def communicate(self, wire):
+            return b"", None
+
+    async def spawn(*args, **kwargs):
+        return Helper()
+
+    monkeypatch.setattr(app_runs.asyncio, "create_subprocess_exec", spawn)
+    result = await execute(task("claude", None), runner)
+    assert result["errors"] == ["recovery_required"]
+    assert not list(runner.root.iterdir())

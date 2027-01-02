@@ -159,7 +159,7 @@ def offered_levels(*, unproven: bool = False) -> tuple[str, ...]:
     return (*PROVEN_LEVELS, *extra)
 
 
-def restricted_options(policy: AccessPolicy, *, read_cwd: str | None = None) -> dict[str, Any]:
+def restricted_options(policy: AccessPolicy) -> dict[str, Any]:
     """The access-relevant ``ClaudeAgentOptions`` kwargs of a restricted session.
 
     ``read`` gets no ``allowed_tools`` entry on purpose: an allow rule would open
@@ -178,7 +178,7 @@ def restricted_options(policy: AccessPolicy, *, read_cwd: str | None = None) -> 
     if policy.level is AccessLevel.READ:
         from claude_agent_sdk import HookMatcher
 
-        options["hooks"] = {"PreToolUse": [HookMatcher(hooks=[read_hook(policy, cwd=read_cwd)])]}
+        options["hooks"] = {"PreToolUse": [HookMatcher(hooks=[read_hook(policy)])]}
     return options
 
 
@@ -201,14 +201,14 @@ def resolve_read_root(root: str) -> str:
     return root
 
 
-def _path_refusal(root: str, value: object, *, cwd: str | None = None) -> str | None:
+def _path_refusal(root: str, value: object) -> str | None:
     if not isinstance(value, str) or not value:
         return "the path is not text"
     # The CLI trims and expands these before opening, so the check would see
     # another path than the tool.
     if value != value.strip() or value.startswith("~") or "\x00" in value:
         return "the path is not a plain path"
-    real = Path(os.path.realpath(os.path.join(cwd or root, value)))
+    real = Path(os.path.realpath(os.path.join(root, value)))
     if not real.is_relative_to(root):
         return "the path is outside the allowed folder"
     return None
@@ -234,22 +234,20 @@ def _pattern_refusal(base: str, root: str, value: object) -> str | None:
     return None
 
 
-def read_refusal(root: str, tool: str, tool_input: object, *, cwd: str | None = None) -> str | None:
+def read_refusal(root: str, tool: str, tool_input: object) -> str | None:
     """Why a ``read`` session may not make this tool call, or ``None`` to allow it."""
     if not isinstance(tool_input, dict):
         return "the tool input is unreadable"
     if tool == "Read":
-        return _path_refusal(root, tool_input.get("file_path"), cwd=cwd)
+        return _path_refusal(root, tool_input.get("file_path"))
     if tool not in ("Grep", "Glob"):
         return f"tool {tool[:40]!r} is not available"
     base = tool_input.get("path")
     if base is None:
-        base = cwd or root
-    refused = _path_refusal(root, base, cwd=cwd)
+        base = root
+    refused = _path_refusal(root, base)
     if refused:
         return refused
-    if cwd is not None:
-        base = os.path.join(cwd, base)
     if tool == "Glob":
         return _pattern_refusal(base, root, tool_input.get("pattern"))
     pattern = tool_input.get("pattern")
@@ -261,7 +259,7 @@ def read_refusal(root: str, tool: str, tool_input: object, *, cwd: str | None = 
     return None if glob is None else _pattern_refusal(base, root, glob)
 
 
-def read_hook(policy: AccessPolicy, *, cwd: str | None = None) -> Any:
+def read_hook(policy: AccessPolicy) -> Any:
     """The ``PreToolUse`` hook of a ``read`` session. It answers every tool call
     and denies on any error."""
     root: str = policy.read_root or ""
@@ -272,7 +270,6 @@ def read_hook(policy: AccessPolicy, *, cwd: str | None = None) -> Any:
                 resolve_read_root(root),
                 str(input_data.get("tool_name")),
                 input_data.get("tool_input"),
-                cwd=cwd,
             )
         except Exception as exc:  # a hook that fails must deny
             logger.exception("event=access_path_check_failed")

@@ -10,11 +10,14 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    RateLimitEvent,
+    ResultError,
     ResultMessage,
     SystemMessage,
     TextBlock,
 )
 
+from config.settings import sdk_cli_path_problem
 from src.backends.claude_access import (
     init_violation,
     read_supported,
@@ -23,7 +26,7 @@ from src.backends.claude_access import (
     restricted_env,
     restricted_options,
 )
-from src.backends.claude_driver import _governor_option_kwargs
+from src.backends.claude_driver import _governor_option_kwargs, classify_error_text
 from src.core.access import AccessError, AccessPolicy
 from src.core.app_run import AppRunRequest, AppRunResult, app_run_user_message
 from src.core.interfaces import Session
@@ -35,6 +38,29 @@ from src.core.turn_liveness import TurnControl
 class ClaudeAppRunError(RuntimeError):
     """A fixed app-run failure code."""
 
+    def __init__(self, code: str, *, failure_class: str = "unknown") -> None:
+        super().__init__(code)
+        self.failure_class = failure_class
+
+
+def classify_app_failure(
+    result: ResultMessage | ResultError, *, rate_limit_rejected: bool = False
+) -> ClaudeAppRunError:
+    if result.subtype == "error_max_structured_output_retries":
+        return ClaudeAppRunError("invalid_output")
+    status = result.api_error_status
+    failure_class = (
+        "invalid_request"
+        if status in (400, 413, 415, 422)
+        else classify_error_text(
+            "; ".join(result.errors or []) or result.result or "",
+            subtype=result.subtype or "",
+            api_error_status=status,
+            rate_limit_rejected=rate_limit_rejected,
+        )
+    )
+    return ClaudeAppRunError("engine_error", failure_class=failure_class)
+
 
 def build_app_options(
     run: AppRunRequest,
@@ -44,11 +70,14 @@ def build_app_options(
     governor: tuple[int | None, float | None, str | None],
 ) -> ClaudeAgentOptions:
     max_turns, max_budget, cli_path = governor
+    if sdk_cli_path_problem(cli_path):
+        raise ClaudeAppRunError("engine_error", failure_class="cli_missing")
     require_cli(cli_path)
+    cwd = session.repo_path
     if policy.read_root is not None:
         if not read_supported():
             raise AccessError("read is unavailable on this worker")
-        resolve_read_root(policy.read_root)
+        cwd = resolve_read_root(policy.read_root)
     proc_env = ensure_node_on_path()
     env = restricted_env(proc_env)
     # Boot reaping needs the worker stamps, which carry no session authority.
@@ -61,8 +90,8 @@ def build_app_options(
         DISABLE_ERROR_REPORTING="1",
     )
     return ClaudeAgentOptions(
-        cwd=session.repo_path,
-        **restricted_options(policy, read_cwd=session.repo_path),
+        cwd=cwd,
+        **restricted_options(policy),
         env=env,
         cli_path=cli_path,
         model=session.model,
@@ -109,6 +138,7 @@ async def run_claude_app(
     options = build_app_options(run, session, policy, native_id, governor)
     checked = False
     model: str | None = None
+    rate_limit_rejected = False
     text: list[str] = []
     size = 0
     async with ClaudeSDKClient(options=options) as client:
@@ -126,6 +156,8 @@ async def run_claude_app(
                 ):
                     raise ClaudeAppRunError("policy_not_enforced")
                 checked = True
+            elif isinstance(msg, RateLimitEvent):
+                rate_limit_rejected |= msg.rate_limit_info.status == "rejected"
             elif isinstance(msg, (AssistantMessage, ResultMessage)):
                 if not checked:
                     raise ClaudeAppRunError("policy_not_enforced")
@@ -140,9 +172,7 @@ async def run_claude_app(
                             text.append(block.text)
                     continue
                 if msg.is_error:
-                    if msg.subtype == "error_max_structured_output_retries":
-                        raise ClaudeAppRunError("invalid_output")
-                    raise ClaudeAppRunError("engine_error")
+                    raise classify_app_failure(msg, rate_limit_rejected=rate_limit_rejected)
                 if not model:
                     raise ClaudeAppRunError("engine_error")
                 if run.output_schema is not None:

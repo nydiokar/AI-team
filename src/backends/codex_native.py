@@ -752,6 +752,10 @@ class CodexBackend(CodingBackend):
         elif confined is not None:
             return _policy_refusal("codex_confined_input_requires_access_none")
         if not runtime_available():
+            if app_run and resolve_codex_executable(ensure_node_on_path()) is None:
+                return ExecutionResult(
+                    False, "", errors=["cli_missing"], error_class="cli_missing", return_code=1
+                )
             raise ManagedUnsupportedError(
                 "codex app-server is not available on this carrier", backend=type(self).__name__
             )
@@ -829,6 +833,11 @@ class CodexBackend(CodingBackend):
             self.cancel(session, turn_uuid)
             if call.policy_violation:
                 return _policy_refusal(call.policy_violation, native_id)
+        if app_run:
+            # The private helper closes its app-server before returning this result.
+            return ExecutionResult(
+                False, "", errors=["timed_out"], error_class="timed_out", return_code=1
+            )
         logger.warning(
             "event=codex_managed_turn_deadline turn_uuid=%s — not interrupted; held", turn_uuid
         )
@@ -1159,7 +1168,7 @@ class CodexBackend(CodingBackend):
             except CodexProtocolError:
                 logger.warning("event=codex_managed_runtime_close_incomplete")
             ownership.finish_managed(call.turn_uuid, "stopped")
-            if active is not None and active.turn_id:
+            if active is not None and active.turn_id and not call.app_run:
                 return None, False  # our known turn died with its process
             return _recovery_required(native_id, f"{exc}: prompt acceptance unknown"), False
         return _recovery_required(

@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from src.core import agent_credential
 from src.core.access import AccessError, AccessPolicy, parse_access
 from src.core.app_run import AppRunRequest, AppRunResult
 from src.core.interfaces import Session, SessionStatus
@@ -27,7 +28,7 @@ from src.core.process_utils import (
     reap_stale_worker_children,
     terminate_process_tree,
 )
-from src.core.turn_liveness import turn_control
+from src.core.turn_liveness import TurnControl, TurnLimits, turn_limits
 from src.worker.managed_result_spool import MAX_ENVELOPE_BYTES
 
 _REQUEST_BYTES = 4 * 1024 * 1024
@@ -44,6 +45,24 @@ _ERROR_CODES = frozenset(
     }
 )
 _REPO = Path(__file__).resolve().parents[2]
+_EngineReason = Literal[
+    "auth",
+    "usage_limit",
+    "rate_limit",
+    "upstream_error",
+    "invalid_request",
+    "cli_missing",
+    "unknown",
+]
+_ENGINE_REASONS: dict[str, _EngineReason] = {
+    "auth": "auth",
+    "usage_limit": "usage_limit",
+    "session_budget": "usage_limit",
+    "rate_limit": "rate_limit",
+    "upstream_error": "upstream_error",
+    "invalid_request": "invalid_request",
+    "cli_missing": "cli_missing",
+}
 
 
 class _Invocation(BaseModel):
@@ -57,6 +76,7 @@ class _Invocation(BaseModel):
     turn_uuid: str
     cwd: str
     model: str
+    limits: TurnLimits
     effort: str | None = None
     governor: tuple[int | None, float | None, str | None] = (None, None, None)
 
@@ -66,6 +86,7 @@ class _Reply(BaseModel):
 
     app_run: AppRunResult | None = None
     error: str = ""
+    reason: _EngineReason = "unknown"
     usage: dict[str, int | float] | None = None
 
 
@@ -75,7 +96,11 @@ def app_result(
     return {
         "success": not error,
         "error_class": error,
-        "errors": [error] if error else [],
+        "errors": [error, reply.reason if reply else "unknown"]
+        if error == "engine_error"
+        else [error]
+        if error
+        else [],
         "output": "",
         "files_modified": [],
         "execution_time": time.monotonic() - started if started is not None else 0.0,
@@ -88,6 +113,51 @@ def app_result(
 
 def _config_dir() -> Path:
     return Path(os.getenv("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser().resolve()
+
+
+def _helper_env(node_id: str) -> dict[str, str]:
+    from config.settings import SETTINGS_ENV_KEYS
+
+    owned_keys = SETTINGS_ENV_KEYS | {
+        agent_credential.CREDENTIAL_FILE_ENV,
+        agent_credential.CREDENTIAL_DIR_ENV,
+        "AI_TEAM_CASE_BIRTH_CAPABILITY",
+        "AI_TEAM_CASE_CAPABILITY",
+        "CONTROL_API_DOCS",
+        "OPENCODE_ALLOWED_ROOT",
+        "OPENCODE_SERVER_ENABLED",
+        "QUOTA_COORDINATOR_ENABLED",
+        "VITE_API_TARGET",
+        "AGENT_CAPACITY_MAX_OPEN",
+        "AGENT_CAPACITY_MAX_OPEN_PER_SOURCE",
+        "AGENT_CAPACITY_REQUEST_TTL_SEC",
+        "AGENT_CAPACITY_AUTO_MODELS",
+        "AGENT_CAPACITY_AUTO_MAX_USD",
+        "TELEGRAM_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+        "WORKER_ACCEPT_UNPINNED",
+        "WORKER_API_PORT",
+        "WORKER_BACKENDS",
+        "WORKER_CANARY",
+        "WORKER_MAX_CONCURRENT",
+        "WORKER_MAX_OUTPUT_CHARS",
+        "WORKER_MEMORY_WATCHDOG_MB",
+        "WORKER_MEMORY_WATCHDOG_PCT",
+        WORKER_NODE_ENV,
+        "WORKER_OFFER_UNPROVEN_ACCESS",
+        "WORKER_PROJECTS_ROOT",
+        "WORKER_QUOTA_OBSERVE",
+        "WORKER_REAP_STALE_SESSIONS",
+        "WORKER_SESSION_RECONCILE_SEC",
+        "WORKER_SHARES_CONTROLLER_FS",
+        "WORKER_STATE_DIR",
+        "WORKER_TAILSCALE_IP",
+    }
+    # Keep the incarnation stamp used for reaping and native provider settings,
+    # including custom provider key names.
+    env = {key: value for key, value in os.environ.items() if key not in owned_keys}
+    env.update({_APP_NODE: node_id, "PYTHON_DOTENV_DISABLED": "1", "RUST_LOG": "off"})
+    return env
 
 
 def _remove_claude_transcript(config_dir: Path, native_id: UUID) -> None:
@@ -184,25 +254,12 @@ class AppRunRunner:
                 "config_dir": str(config_dir),
             }
             marker.write_text(json.dumps(metadata), encoding="utf-8")
-            env = dict(os.environ)
-            env.pop("AI_TEAM_ENV_FILE", None)
-            for key in (
-                WORKER_NODE_ENV,
-                "WORKER_TOKEN",
-                "DASHBOARD_TOKEN",
-                "AI_TEAM_AGENT_CREDENTIAL_FILE",
-                "AI_TEAM_AGENT_CREDENTIAL_DIR",
-                "TELEGRAM_TOKEN",
-                "TELEGRAM_BOT_TOKEN",
-            ):
-                env.pop(key, None)
-            env.update({_APP_NODE: self.node_id, "PYTHON_DOTENV_DISABLED": "1", "RUST_LOG": "off"})
             proc = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
                 "src.worker.app_runs",
                 cwd=_REPO,
-                env=env,
+                env=_helper_env(self.node_id),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -220,7 +277,7 @@ class AppRunRunner:
                 reply = _Reply(error="cancelled")
             else:
                 stdout, _ = communication.result()
-                if proc.returncode == 0 and len(stdout) <= _RESULT_BYTES:
+                if proc.returncode == 0 and stdout and len(stdout) <= _RESULT_BYTES:
                     reply = _Reply.model_validate_json(stdout)
                     if reply.error not in _ERROR_CODES and (reply.error or reply.app_run is None):
                         reply = _Reply(error="engine_error")
@@ -298,6 +355,7 @@ async def execute_claimed_app_run(
             cwd="",
             model=session.model,
             effort=session.effort,
+            limits=turn_limits(),
         )
     except (ValidationError, AccessError, ValueError, TypeError, RecursionError):
         return app_result("invalid_task_payload")
@@ -349,9 +407,15 @@ async def _invoke(invocation: _Invocation) -> _Reply:
         access=invocation.policy.level.value,
         access_read_root=invocation.policy.read_root,
     )
-    turn = turn_control(invocation.turn_uuid)
+    turn = TurnControl(turn_uuid=invocation.turn_uuid, limits=invocation.limits)
     if invocation.backend == "claude":
-        from src.backends.claude_app_run import ClaudeAppRunError, run_claude_app
+        from claude_agent_sdk import CLIConnectionError, CLINotFoundError, ProcessError, ResultError
+
+        from src.backends.claude_app_run import (
+            ClaudeAppRunError,
+            classify_app_failure,
+            run_claude_app,
+        )
 
         try:
             app_run, usage = await run_claude_app(
@@ -363,7 +427,16 @@ async def _invoke(invocation: _Invocation) -> _Reply:
                 invocation.governor,
             )
         except ClaudeAppRunError as exc:
-            return _Reply(error=str(exc))
+            return _Reply(error=str(exc), reason=_ENGINE_REASONS.get(exc.failure_class, "unknown"))
+        except CLINotFoundError:
+            return _Reply(error="engine_error", reason="cli_missing")
+        except ResultError as exc:
+            error = classify_app_failure(exc)
+            return _Reply(
+                error=str(error), reason=_ENGINE_REASONS.get(error.failure_class, "unknown")
+            )
+        except (CLIConnectionError, ProcessError):
+            return _Reply(error="recovery_required")
         return _Reply(app_run=app_run, usage=_numeric_usage(usage))
     from src.backends.codex_native import CodexBackend
 
@@ -376,7 +449,8 @@ async def _invoke(invocation: _Invocation) -> _Reply:
         await asyncio.to_thread(backend.terminate_active_processes)
     if not result.success:
         return _Reply(
-            error=result.error_class if result.error_class in _ERROR_CODES else "engine_error"
+            error=result.error_class if result.error_class in _ERROR_CODES else "engine_error",
+            reason=_ENGINE_REASONS.get(result.error_class, "unknown"),
         )
     try:
         output = (
