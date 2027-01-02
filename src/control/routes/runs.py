@@ -18,7 +18,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, S
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, JsonValue
 
-from config import config
 from src.control import app_keys, app_run_admission
 from src.control import control_api as core
 from src.control.app_keys import AppKey
@@ -184,7 +183,6 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
                 key,
                 body,
                 idempotency_key,
-                fleet_cap=int(config.system.max_queue_size),
             )
         )
         return RunAccepted(run_id=record.run_id, status=record.status)

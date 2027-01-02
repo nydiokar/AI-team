@@ -271,7 +271,6 @@ def test_the_same_key_in_two_processes_is_one_run(w):
             key,
             RunCreate.model_validate(_body()),
             "k1",
-            fleet_cap=50,
         )
         return record.run_id
 
@@ -494,10 +493,11 @@ def test_two_keys_of_one_app_share_its_limits_also_in_parallel(w):
     assert _run_id(_create(w, f"p{won}", auth=first)) == responses[won].json()["run_id"]
 
 
-def test_a_full_queue_refuses_a_run(w, monkeypatch):
-    from config import config
+@pytest.mark.parametrize("limit", ["MAX_WAITING_RUNS_PER_APP", "MAX_WAITING_RUNS"])
+def test_a_full_run_queue_refuses_a_run(w, monkeypatch, limit):
+    from src.control import app_runs
 
-    monkeypatch.setattr(config.system, "max_queue_size", 1)
+    monkeypatch.setattr(app_runs, limit, 1)
     _run_id(_create(w, "a"))
     full = _create(w, "b")
     assert (full.status_code, _reason(full)) == (429, "run_queue_full")

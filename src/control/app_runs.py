@@ -33,6 +33,46 @@ MAX_SCHEMA_DEPTH = 24
 # Schema nodes after every ``$ref`` is followed, so a small schema cannot be huge.
 MAX_SCHEMA_NODES = 5_000
 
+# Waiting runs have their own room: they take nothing from the waiting allowance of
+# people's turns, and people's turns take nothing from theirs.
+MAX_WAITING_RUNS_PER_APP = 50
+MAX_WAITING_RUNS = 200
+# One run's output, as stored JSON.
+MAX_OUTPUT_BYTES = 1024 * 1024
+# A claimed or working attempt on a node silent for this long is lost.
+NODE_LOST_SEC = 300
+MAX_ATTEMPTS = 2
+# Content and output are cleared this long after a run ends.
+RETENTION_DAYS = 30
+
+# What a worker may report for a failed run turn; anything else reads as engine_error.
+WORKER_ERROR_CODES = frozenset(
+    {
+        "policy_not_enforced",
+        "invalid_output",
+        "engine_error",
+        "timed_out",
+        "recovery_required",
+        "cancelled",
+        "access_unavailable",
+        "invalid_task_payload",
+    }
+)
+ENGINE_REASONS = frozenset(
+    {
+        "auth",
+        "usage_limit",
+        "rate_limit",
+        "upstream_error",
+        "invalid_request",
+        "cli_missing",
+        "unknown",
+    }
+)
+# Turn error classes after which nobody knows the outcome: the run is tried once more.
+# "cancelled" counts only when no cancel was requested (the turn is then "cancelled").
+LOST_ERROR_CLASSES = frozenset({"recovery_required", "cancelled", "carrier_lost", "node_lost"})
+
 RunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 
@@ -176,6 +216,29 @@ class AppRunCancel(BaseModel):
     record: AppRunRecord
     node_id: str | None = None
     turn_changed: bool = False
+
+
+class AppRunCandidate(BaseModel):
+    """An open run whose current turn may decide something."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
+
+    run_id: str
+    app: str
+    attempt: int
+    task_id: str
+    # None: the turn row is gone.
+    turn_status: str | None = None
+    error_class: str | None = None
+    # Who withdrew the turn; ends in the reason for a refusal.
+    withdrawn_by: str | None = None
+    cancel_requested_at: str | None = None
+    backend: str
+    model: str
+    model_used: str | None = None
+    # Stored JSON text; None when the turn kept no output.
+    output: str | None = None
+    output_schema: dict[str, JsonValue] | None = None
 
 
 class AppRunCounts(BaseModel):
