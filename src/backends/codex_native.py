@@ -14,6 +14,7 @@ import logging
 import os
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -450,7 +451,7 @@ class CodexBackend(CodingBackend):
         return self._runtime().read_rate_limits(timeout=timeout)
 
     def access_levels(self, *, unproven: bool = False) -> tuple[str, ...]:
-        return (AccessLevel.NONE.value,) if unproven else ()
+        return (AccessLevel.NONE.value,) if unproven or sys.platform == "linux" else ()
 
     def create_session(
         self,

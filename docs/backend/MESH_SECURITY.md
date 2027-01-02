@@ -75,9 +75,11 @@ An app that needs one checked answer gets its own key (#475) instead of a shared
   until the app has no waiting or running runs (`GET /api/app-runs/counts`), then revoke the
   old one. Runs, limits and idempotency keys belong to the app, so the new key reads and
   repeats the runs the old one made.
-- **Commands.** Run where the database is; in production:
-  `docker compose exec gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
-  then `... list` and `... revoke <key_id>`.
+- **Commands.** In production, run each command as the account that owns the data directory so
+  the database is writable:
+  `docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py create <app> --access none,web --engine claude:sonnet`,
+  then `docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py list`
+  and `docker compose exec --user "$(id -u):$(id -g)" gateway python scripts/app_keys.py revoke <key_id>`.
 - **Content.** Instructions, input, images, schema and output are stored only in the run's
   row, not in the turn, session history, notifications or logs. The worker gets the content
   in the claim response; of its result the gateway keeps the output, and on the turn only
