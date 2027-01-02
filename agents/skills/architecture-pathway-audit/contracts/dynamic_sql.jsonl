@@ -94,4 +94,5 @@
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.prune_snapshots", "detail": "dynamic SQL expression", "sql": "delete snapshots, select snapshots <- _BOUNDARY_JITTER.total_seconds() text#ce5267614e09"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.prune_snapshots", "detail": "dynamic SQL expression", "sql": "select snapshots <- _BOUNDARY_JITTER.total_seconds() text#98d7f2c496fb"}
 {"file": "src/services/quota_window_coordinator.py", "function": "QuotaWindowStore.store_id", "detail": "unsupported SQL statement", "sql": "CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"}
+{"file": "src/services/session_search.py", "function": "search_sessions", "detail": "dynamic SQL expression", "sql": "unknown table <- ', '.join(ctes) built#c5abbf5981cc"}
 {"file": "src/services/session_search.py", "function": "search_sessions", "detail": "dynamic SQL expression", "sql": "unknown table <- ', '.join(ctes) built#f2a17d7770f1"}
