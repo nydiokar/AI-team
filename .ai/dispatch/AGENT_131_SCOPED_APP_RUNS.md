@@ -30,11 +30,11 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 
 | Stage | Delivers | Needs | Branch / PR | State |
 |---|---|---|---|---|
-| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
-| 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; takes effect on a node after its worker restarts |
+| 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; on kanebra since its worker restart of 2027-01-02 |
+| 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; on kanebra since its worker restart of 2027-01-02 |
 | 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483), [#484](https://github.com/nydiokar/AI-team/pull/484) | merged `8538d9df` and deployed 2027-01-02, schema 64; #484 fixes what the live checks found |
-| 4 | Python client and the guide page | 3 merged | `feat/i475-s4-client` | reviewed, its PR follows #484 |
-| 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
+| 4 | Python client and the guide page | 3 merged | [#485](https://github.com/nydiokar/AI-team/pull/485) | merged `02dcc094` |
+| 5 | App A moved, app B confirmed | 4 merged, live checks passed | the apps' own repositories | app A moved and its comparison passed, app B's request shape passed 2027-01-02; removing app A's old worker waits for the operator |
 
 Inside a stage, work runs in parallel only when it touches different files. Read-only research for a
 later stage may start early.
@@ -55,11 +55,11 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | `tests/test_app_runs.py`: `test_a_run_is_one_restricted_session_and_one_queued_turn`, `test_a_request_that_is_not_admissible_stores_nothing`. `tests/test_app_run_lifecycle.py`: `test_a_run_goes_from_post_to_its_end`, `test_every_worker_error_is_a_stable_code_and_final`, `test_a_lost_outcome_is_tried_once_more_in_a_new_session`, `test_however_the_turn_ends_the_run_ends`, `test_an_old_run_keeps_its_status_and_usage_only`, `test_retention_clears_a_bounded_number_per_pass` |
 | W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | `tests/test_app_runs.py`: `test_the_raw_key_is_printed_once_and_stored_nowhere`, `test_revoked_malformed_and_unknown_keys_get_401`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel`, `test_the_key_script_runs_as_a_program`. Parallel-run limit: `tests/test_app_run_lifecycle.py`: `test_two_activations_at_once_cannot_pass_a_limit[app]`. `docs/backend/MESH_SECURITY.md` "App keys" |
 | W10 | One slot left free for people; waiting and running counts per app | 3 | `tests/test_app_run_lifecycle.py`: `test_a_run_waits_for_a_slot_and_a_finished_turn_frees_it`, `test_a_full_run_queue_does_not_stop_a_person`, `test_two_activations_at_once_cannot_pass_a_limit`. Counts: `tests/test_app_runs.py`: `test_waiting_and_running_runs_are_counted_per_app_for_the_owner` |
-| W11 | Python client without AI-Team imports: `run`, `wait`, typed errors | 4 | |
-| W12 | Guide page "Add a workflow", including the rules for choosing access | 4 | |
-| W13 | App A on `/api/runs`, one real cycle compared | 5 | |
+| W11 | Python client without AI-Team imports: `run`, `wait`, typed errors | 4 | `tests/test_app_runs_client.py`, #485. App A and the app B check use this client against the live gateway |
+| W12 | Guide page "Add a workflow", including the rules for choosing access | 4 | `docs/ADD_A_WORKFLOW.md`, listed in `docs/INDEX.md` and `.ai/DOC_MAP.md` |
+| W13 | App A on `/api/runs`, one real cycle compared | 5 | [App A and app B](#app-a-and-app-b) |
 | W14 | App A's extra worker, clone and wrapper removed (after W13, operator approval) | 5 | |
-| W15 | App B's request fits: images, system prompt, schema, Codex | 5 | |
+| W15 | App B's request fits: images, system prompt, schema, Codex | 5 | [App A and app B](#app-a-and-app-b) |
 | A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 |`tests/test_access_levels.py`: the two option pins (seeds 17-25). Codex request pin and four independent request mutations under [Codex as built](#codex-as-built-step-9) |
 | A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09).. Runs: `tests/test_app_run_lifecycle.py`: `test_however_the_turn_ends_the_run_ends[_refused_at_claim]` and `[_node_gone]` |
 | A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex `test_codex_confined_discards_in_flight_output`. Runs: `tests/test_app_run_lifecycle.py`: `test_every_worker_error_is_a_stable_code_and_final[policy_not_enforced]` (the gateway keeps no output, whatever the worker sends) |
@@ -570,6 +570,35 @@ Two things to know when operating this:
   database. `VACUUM INTO` took 45 seconds and gives one consistent copy.
 - Key commands need `--user "$(id -u):$(id -g)"`, because root in the container cannot write the database.
 
+### App A and app B
+
+Run on 2027-01-02 through the live gateway, on the ordinary kanebra worker (`20eb2870`), with the canary
+worker stopped first so that it could not take the runs.
+
+**App A** (access `none`, Claude Sonnet, its own app key: one run at a time, 6 per day). One finished
+analysis of its old path was sent again through `/api/runs` from a copy of its database.
+
+| | Old path | `/api/runs` |
+|---|---|---|
+| Passes the app's schema and echo checks | yes | yes |
+| Verdict, materiality, confidence, direction, priced in | discard, low, high, unknown, likely | the same |
+| Evidence cited | one source | the same source |
+| Worker | its own confined worker | the ordinary one, one attempt, 13.6 s |
+
+The texts differ in wording, and the new answer fills the optional `hypothesis` that the old one left
+empty. It is one comparison, not a quality study.
+
+- The first try was refused with `422 invalid_schema`: the compare command sent the schema's 2020-12
+  `$schema` line. The app's fake gateway had accepted it, so its tests passed. Both are fixed. Normal
+  cycles already left the line out.
+- The live app then got the new code and `via: runs`. Its first cycle was clean but had no new event, so
+  no scheduled analysis has gone through `/api/runs` yet.
+- Going back is one setting. The old code was checked against the upgraded database.
+
+**App B** was not changed. Its request shape was checked: two images in order, the app's own
+instructions, and a schema with an enum, a `pattern` and a nullable field, on Codex `gpt-6-luna`. One
+run, 10.8 s, 231 tokens, every field correct. Its real images and instructions were not used.
+
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
@@ -593,7 +622,7 @@ Two things to know when operating this:
 | S4-client and guide | codex / gpt-6.2-sol | Separate quota | `task_3d8406c1`, `task_9b87ce7a` | 2 | accepted, `c53f6793` |
 | S4-align: client and guide with Stage 3 as merged | codex / gpt-6-luna | Small, exact specification | `task_dd263f67` / `650b354a80f9` | 1 | accepted, `408d5b74` |
 | Live-fix: #484 | codex / gpt-6-luna | Small, exact specification | `task_ba0293f1` / `b256a9e0528d` | 1 | commits `74fa652a`..`69eb8ffe` good; it then looped on push checks without a report, so the ledger says `failed`. One line corrected by the Manager, `170c5585` |
-| S5-app-a | codex / gpt-6-luna | Small, well-tested program | `task_747e3b9f` / `4f0f1aa1ac60` | 1 | running |
+| S5-app-a | codex / gpt-6-luna | Small, well-tested program | `task_747e3b9f`, `task_53de68e4` / `4f0f1aa1ac60` | 2 | accepted after four corrections; the live comparison then found a fifth defect, fixed by the Manager |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
 of the code. Codex refuses that work, so Claude Opus does it.
@@ -616,7 +645,7 @@ session is building on `feat/caller-identity`.
 - [x] Stage 2 merged
 - [x] Stage 3 merged, issue updated
 - [x] Live checks run, unproven combinations not advertised
-- [ ] Stage 4 merged, issue updated
+- [x] Stage 4 merged, issue updated
 - [ ] Stage 5 comparison passed, old worker removed with approval, issue updated
 - [ ] Final independent assessment of the whole issue
 
