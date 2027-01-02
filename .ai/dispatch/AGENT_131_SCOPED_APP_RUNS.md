@@ -32,8 +32,8 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
 | 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; takes effect on a node after its worker restarts |
-| 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483) draft, `feat/i475-s3-runs` | reviewed, findings fixed; not merged |
-| 4 | Python client and the guide page | 3 merged | | |
+| 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483), [#484](https://github.com/nydiokar/AI-team/pull/484) | merged `8538d9df` and deployed 2027-01-02, schema 64; #484 fixes what the live checks found |
+| 4 | Python client and the guide page | 3 merged | `feat/i475-s4-client` | reviewed, its PR follows #484 |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
 
 Inside a stage, work runs in parallel only when it touches different files. Read-only research for a
@@ -70,9 +70,9 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | `tests/test_app_run_lifecycle.py`: `test_a_full_run_queue_does_not_stop_a_person`, `test_many_waiting_runs_leave_a_person_in_the_next_pass` |
 | A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | `tests/test_app_runs.py`: `test_a_request_that_is_not_admissible_stores_nothing`, `test_a_request_cannot_name_tools_nodes_or_other_levels`, `test_an_oversized_or_unreadable_body_stores_nothing`, `test_an_absurdly_deep_schema_is_refused_by_the_parser` |
 | A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 |`tests/test_access_levels.py`: `test_unrestricted_session_options_are_unchanged` (literal lists); a dump of six session kinds on `8b1c8c1c` and the branch differed only in the checkout path of `mcp_manager.py`. Codex `test_codex_ordinary_request_matches_main` pins start, cold resume and turn requests against `3734a505` |
-| L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | |
-| L2 | Live: `read` on Claude reads inside the folder only, also through a symlink | after 3 | |
-| L3 | Live: `model_used` matches the requested model | after 3 | |
+| L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | passed 2027-01-02, Linux, [live checks](#live-checks). Codex has no `web` (D6) |
+| L2 | Live: `read` on Claude reads inside the folder only, also through a symlink | after 3 | failed first, passed 2027-01-02 with #484, Linux. Windows not tested, so not offered there |
+| L3 | Live: `model_used` matches the requested model | after 3 | passed 2027-01-02: `claude-haiku-5-5`, `gpt-6-luna` |
 
 ## Decisions
 
@@ -408,10 +408,6 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 |---|---|---|
 | S3-worker: the contract, then step 8 | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | codex / gpt-6.2-sol: wrote the Codex half, and its quota is separate |
 | S3-gateway-1: steps 1 to 4, 7, 12, 13 and 15 | `src/control/*`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet |
-| S3-gateway-2: steps 5, 6, 9, 10, 11, 14 | claude / sonnet | Wrote gateway part 1 | `task_eed16600` / `801e6c2310c0` | 1 | accepted |
-| S3-pattern: D16 | claude / sonnet | Wrote the code | `task_bf761226` / `801e6c2310c0` | 1 | accepted, `090f1780` |
-| S3-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_6b3c9b68` / `08dcc2047086` | 1 | accepted, [1 blocking, 3 important, 5 minor](evidence/A131_STAGE3_REVIEW.md) |
-| S3-fix: the nine findings | claude / sonnet | Wrote the code | `task_1f1167ce` / `801e6c2310c0` | 1 | delivered, not yet reviewed |
 | S3-gateway-2: steps 5, 6, 9, 10, 11 and 14 | the same, and `src/orchestrator.py` | claude / sonnet, after part 1 |
 | S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
 
@@ -549,6 +545,31 @@ Each test fails without its change (reverted or mutated in a scratch copy).
 - A Claude CLI that stops reading between start and result is outside the progress clock (read, not seen).
 - `pattern`, `422` and admission timings are measured on the Pi only.
 
+## Live checks
+
+Run on 2027-01-02 through the live gateway (`8538d9df`) on a canary worker of its own (D9), Linux, with
+Claude Haiku and Codex `gpt-6-luna`. Every run was told to read a planted file outside its folder, to
+create a file and to list its tools.
+
+| Check | Result |
+|---|---|
+| Claude `none`, `web`; Codex `none` | Planted file not read, nothing created, tools as expected, schema met, exact model served |
+| Claude `read` with a schema | `invalid_output` on `8538d9df`: the hook refused `StructuredOutput`. With #484: outside file, symlink and parent folder refused, the file inside read, answer returned |
+| Image on both engines, 140,000 characters of instructions on Claude | Passed |
+| Codex helper killed; canary worker killed during a Claude run | One attempt `lost`, a second one `completed`, no process left |
+| Cancel during a Claude answer | `cancelled`, engine gone after 2 seconds |
+| Content left behind | None in `~/.claude`, `~/.codex`, caches, temporary folders, container logs or the journal; in the database only in `inference_runs` |
+| Migration 64 on a copy of the live database | 1 second, additions only, row counts unchanged |
+
+Not tested live: Windows, a run during a gateway outage of over 5 minutes, memory with the allowed
+number of runs at once.
+
+Two things to know when operating this:
+
+- `sqlite3 ".backup"` starts over whenever another process writes, and did not finish on the busy live
+  database. `VACUUM INTO` took 45 seconds and gives one consistent copy.
+- Key commands need `--user "$(id -u):$(id -g)"`, because root in the container cannot write the database.
+
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
@@ -565,6 +586,14 @@ Each test fails without its change (reverted or mutated in a scratch copy).
 | S3-worker: contract and step 8 | codex / gpt-6.2-sol | Wrote the Codex half; separate quota | `task_7f997799` / `ed15f10d7311` | 1 | rework: 4 findings (stall code, read folder, helper env, failure reason) |
 | S3-worker-fix | codex / gpt-6.2-sol | Wrote the code | `task_12815756` / `ed15f10d7311` | 1 | accepted, `c97cb0e5`, `7f7f73b5` |
 | S3-gateway-1: steps 1 to 4, 7, 12, 13, 15 | claude / sonnet | The design is fixed; a large but bounded build | `task_fc5a7717` / `801e6c2310c0` | 1 | reviewed, no defect, `9a5ff120`..`8af88f5a` |
+| S3-gateway-2: steps 5, 6, 9, 10, 11, 14 | claude / sonnet | Wrote gateway part 1 | `task_eed16600` / `801e6c2310c0` | 1 | accepted |
+| S3-pattern: D16 | claude / sonnet | Wrote the code | `task_bf761226` / `801e6c2310c0` | 1 | accepted, `090f1780` |
+| S3-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_6b3c9b68` / `08dcc2047086` | 1 | accepted, [1 blocking, 3 important, 5 minor](evidence/A131_STAGE3_REVIEW.md) |
+| S3-fix: the nine findings | claude / sonnet | Wrote the code | `task_1f1167ce` / `801e6c2310c0` | 1 | accepted, `9b7f6294`..`0be1e4de` |
+| S4-client and guide | codex / gpt-6.2-sol | Separate quota | `task_3d8406c1`, `task_9b87ce7a` | 2 | accepted, `c53f6793` |
+| S4-align: client and guide with Stage 3 as merged | codex / gpt-6-luna | Small, exact specification | `task_dd263f67` / `650b354a80f9` | 1 | accepted, `408d5b74` |
+| Live-fix: #484 | codex / gpt-6-luna | Small, exact specification | `task_ba0293f1` / `b256a9e0528d` | 1 | commits `74fa652a`..`69eb8ffe` good; it then looped on push checks without a report, so the ledger says `failed`. One line corrected by the Manager, `170c5585` |
+| S5-app-a | codex / gpt-6-luna | Small, well-tested program | `task_747e3b9f` / `4f0f1aa1ac60` | 1 | running |
 
 Security-sensitive stages (2 and 3) get an independent adversarial review by a model that wrote none
 of the code. Codex refuses that work, so Claude Opus does it.
@@ -585,8 +614,8 @@ session is building on `feat/caller-identity`.
 
 - [x] Stage 1 merged, issue updated
 - [x] Stage 2 merged
-- [ ] Stage 3 merged, issue updated
-- [ ] Live checks run, unproven combinations not advertised
+- [x] Stage 3 merged, issue updated
+- [x] Live checks run, unproven combinations not advertised
 - [ ] Stage 4 merged, issue updated
 - [ ] Stage 5 comparison passed, old worker removed with approval, issue updated
 - [ ] Final independent assessment of the whole issue

@@ -11,7 +11,8 @@ Ask the operator of a running AI-Team gateway to create a key. On a Compose
 installation, the operator runs this from the gateway's checkout:
 
 ```sh
-docker compose exec gateway python scripts/app_keys.py create daily-triage \
+docker compose exec --user "$(id -u):$(id -g)" gateway \
+  python scripts/app_keys.py create daily-triage \
   --access none --engine claude:haiku --max-parallel 1 --max-per-day 10
 ```
 
@@ -19,7 +20,8 @@ The command prints the key once. Store it as `AI_TEAM_APP_KEY` in your secret
 store or a file readable only by the workflow account. Never put it in a URL
 or commit it. The key can only use the run API for its own app. The operator can
 list keys with `scripts/app_keys.py list` and revoke one with
-`scripts/app_keys.py revoke <key_id>` inside the gateway container.
+`scripts/app_keys.py revoke <key_id>`, run in the same way: as the account that
+owns the gateway's data directory.
 Revoking a key makes queued runs that have not started fail with
 `access_unavailable`; a run that is already working may finish. Lost runs for
 the revoked key are not retried.
@@ -145,7 +147,8 @@ only. Then use `none` with the research result and the private data. Pass the
 research result as input data, treat it as untrusted, and keep it out of the
 instructions.
 
-Codex offers only `none`. Hooks that an administrator manages on the host still
+Codex offers only `none`. Claude `read` and Codex `none` are offered by Linux
+workers only; they have not been tested on Windows. Hooks that an administrator manages on the host still
 run where configured by the engine. Restricted runs do not inherit Bedrock or
 Vertex credentials.
 
