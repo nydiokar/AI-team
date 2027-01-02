@@ -512,6 +512,10 @@ called and no worker restarted. The worker code is unchanged.
    online one.
 6. The validation deadline is wall clock, so a loaded host can fail a borderline answer.
 
+## Stage 3 review and fixes
+
+Adversarial review of `ddaae014`: [findings](evidence/A131_STAGE3_REVIEW.md).
+
 ## Work packages
 
 | Package | Backend / model | Why this model | Task / session | Attempts | Verdict |
