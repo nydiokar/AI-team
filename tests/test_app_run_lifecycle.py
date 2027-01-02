@@ -5,6 +5,7 @@ engine behind the worker's run helper is fake.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
@@ -678,12 +679,28 @@ def test_cleared_content_is_gone_from_the_database_files(g, size):
 
 
 def test_every_write_of_a_run_row_zeroes_what_it_frees():
-    source = Path(db_module.__file__).read_text(encoding="utf-8")
-    bare = re.findall(
-        r'execute(?:many)?\(\s*f?"\s*(?:INSERT[\w ]* INTO|UPDATE|DELETE FROM) inference_runs\b',
-        source,
-    )
-    assert bare == []
+    tree = ast.parse(Path(db_module.__file__).read_text(encoding="utf-8"))
+    write = re.compile(r"\s*(INSERT[\w ]* INTO|UPDATE|DELETE FROM) inference_runs\b")
+
+    def writes(node: ast.AST) -> set[int]:
+        return {
+            call.lineno
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and call.args
+            and isinstance(call.args[0], ast.Constant)
+            and isinstance(call.args[0].value, str)
+            and write.match(call.args[0].value)
+        }
+
+    wiped: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            ast.unparse(item.context_expr) == "_wiping(conn)" for item in node.items
+        ):
+            wiped |= writes(node)
+    assert writes(tree) - wiped == set()
+    assert len(wiped) >= 8
 
 
 def test_one_run_that_fails_to_settle_does_not_stop_the_others(g, monkeypatch):

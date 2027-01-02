@@ -6101,28 +6101,28 @@ class MeshDB:
                 task_id = self._enqueue_run_turn(
                     conn, run.run_id, run.app, run.backend, session_id, node_id, run.run_id
                 )
-                _write_run(
-                    conn,
-                    "INSERT INTO inference_runs (run_id, app, key_id, idempotency_key, "
-                    "body_digest, access, backend, model, read_root, max_parallel, status, "
-                    "content, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
-                    (
-                        run.run_id,
-                        run.app,
-                        run.key_id,
-                        run.idempotency_key,
-                        run.body_digest,
-                        run.access.value,
-                        run.backend,
-                        run.model,
-                        run.read_root,
-                        run.max_parallel,
-                        run.content.model_dump_json(),
-                        now,
-                        now,
-                    ),
-                )
+                with _wiping(conn):
+                    conn.execute(
+                        "INSERT INTO inference_runs (run_id, app, key_id, idempotency_key, "
+                        "body_digest, access, backend, model, read_root, max_parallel, status, "
+                        "content, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+                        (
+                            run.run_id,
+                            run.app,
+                            run.key_id,
+                            run.idempotency_key,
+                            run.body_digest,
+                            run.access.value,
+                            run.backend,
+                            run.model,
+                            run.read_root,
+                            run.max_parallel,
+                            run.content.model_dump_json(),
+                            now,
+                            now,
+                        ),
+                    )
                 conn.execute(
                     "INSERT INTO inference_run_attempts "
                     "(run_id, attempt, session_id, task_id, node_id, created_at) "
@@ -6182,19 +6182,19 @@ class MeshDB:
                     node_id = outcome.node_id if outcome.outcome == "requested" else None
                 # A turn that already completed is not cancelled after the fact.
                 if status != "completed":
-                    _write_run(
-                        conn,
-                        "UPDATE inference_runs SET updated_at = ?, "
-                        "cancel_requested_at = COALESCE(cancel_requested_at, ?) WHERE run_id = ?",
-                        (now, now, run_id),
-                    )
+                    with _wiping(conn):
+                        conn.execute(
+                            "UPDATE inference_runs SET updated_at = ?, "
+                            "cancel_requested_at = COALESCE(cancel_requested_at, ?) WHERE run_id = ?",
+                            (now, now, run_id),
+                        )
                 if ended:
-                    _write_run(
-                        conn,
-                        "UPDATE inference_runs SET status = 'cancelled', completed_at = ? "
-                        "WHERE run_id = ?",
-                        (now, run_id),
-                    )
+                    with _wiping(conn):
+                        conn.execute(
+                            "UPDATE inference_runs SET status = 'cancelled', completed_at = ? "
+                            "WHERE run_id = ?",
+                            (now, run_id),
+                        )
                     conn.execute(
                         "UPDATE inference_run_attempts SET ended_at = ?, outcome = 'cancelled' "
                         "WHERE run_id = ? AND ended_at IS NULL",
@@ -6323,14 +6323,14 @@ class MeshDB:
                 if attempt is None:
                     return False
                 now = _now()
-                _write_run(
-                    conn,
-                    "UPDATE inference_runs SET status = ?, error_code = ?, "
-                    "output = CASE WHEN ? = 'completed' THEN output END, "
-                    "model_used = CASE WHEN ? = 'completed' THEN model_used END, "
-                    "updated_at = ?, completed_at = ? WHERE run_id = ?",
-                    (status, error_code, status, status, now, now, found.run_id),
-                )
+                with _wiping(conn):
+                    conn.execute(
+                        "UPDATE inference_runs SET status = ?, error_code = ?, "
+                        "output = CASE WHEN ? = 'completed' THEN output END, "
+                        "model_used = CASE WHEN ? = 'completed' THEN model_used END, "
+                        "updated_at = ?, completed_at = ? WHERE run_id = ?",
+                        (status, error_code, status, status, now, now, found.run_id),
+                    )
         except sqlite3.Error as e:
             raise _turn_backing_error("finish_app_run", e) from e
         return True
@@ -6383,12 +6383,12 @@ class MeshDB:
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (found.run_id, number, session_id, task_id, node_id, now),
                 )
-                _write_run(
-                    conn,
-                    "UPDATE inference_runs SET output = NULL, model_used = NULL, updated_at = ? "
-                    "WHERE run_id = ?",
-                    (now, found.run_id),
-                )
+                with _wiping(conn):
+                    conn.execute(
+                        "UPDATE inference_runs SET output = NULL, model_used = NULL, updated_at = ? "
+                        "WHERE run_id = ?",
+                        (now, found.run_id),
+                    )
         except sqlite3.Error as e:
             raise _turn_backing_error("retry_app_run", e) from e
         return True
@@ -6426,11 +6426,11 @@ class MeshDB:
             "WHERE run_id = ? AND task_id = ?",
             (now, outcome, found.run_id, found.task_id),
         )
-        _write_run(
-            conn,
-            "UPDATE inference_runs SET usage = ? WHERE run_id = ?",
-            (_added_usage(attempt["usage"], attempt["usage_json"]), found.run_id),
-        )
+        with _wiping(conn):
+            conn.execute(
+                "UPDATE inference_runs SET usage = ? WHERE run_id = ?",
+                (_added_usage(attempt["usage"], attempt["usage_json"]), found.run_id),
+            )
         self._close_session_turns(conn, attempt["session_id"], "app_run", now)
         return str(attempt["session_id"])
 
@@ -6465,13 +6465,13 @@ class MeshDB:
         attempts and the idempotency key stay. Telemetry (cost) is not touched."""
         try:
             with self._managed_write("clear_app_run") as conn:
-                cleared = _write_run(
-                    conn,
-                    "UPDATE inference_runs SET content = NULL, output = NULL, "
-                    "content_cleared_at = ? WHERE run_id = ? AND content_cleared_at IS NULL "
-                    "AND status IN ('completed', 'failed', 'cancelled')",
-                    (_now(), run_id),
-                ).rowcount
+                with _wiping(conn):
+                    cleared = conn.execute(
+                        "UPDATE inference_runs SET content = NULL, output = NULL, "
+                        "content_cleared_at = ? WHERE run_id = ? AND content_cleared_at IS NULL "
+                        "AND status IN ('completed', 'failed', 'cancelled')",
+                        (_now(), run_id),
+                    ).rowcount
                 if not cleared:
                     return
                 sessions = [
@@ -7776,12 +7776,12 @@ class MeshDB:
                     and run["cancel_requested_at"] is None
                 ):
                     # Unchecked until the run is settled; not shown before that.
-                    _write_run(
-                        conn,
-                        "UPDATE inference_runs SET output = ?, model_used = ?, updated_at = ? "
-                        "WHERE run_id = ?",
-                        (_stored_output(app_run), app_run.model_used[:256], now, run["run_id"]),
-                    )
+                    with _wiping(conn):
+                        conn.execute(
+                            "UPDATE inference_runs SET output = ?, model_used = ?, updated_at = ? "
+                            "WHERE run_id = ?",
+                            (_stored_output(app_run), app_run.model_used[:256], now, run["run_id"]),
+                        )
                 if (
                     status == "completed"
                     and row["turn_kind"] == "watched_job"
@@ -19123,16 +19123,15 @@ def _added_usage(total: str | None, turn: str | None) -> str | None:
     return json.dumps(added) if added else None
 
 
-def _write_run(
-    conn: sqlite3.Connection, statement: str, parameters: tuple[Any, ...]
-) -> sqlite3.Cursor:
-    """Every write of ``inference_runs``, whose rows hold content. A rewritten row
-    frees pages that still hold it unless ``secure_delete`` zeroes them. Restored
+@contextmanager
+def _wiping(conn: sqlite3.Connection) -> Generator[None]:
+    """Around every write of ``inference_runs``, whose rows hold content. A rewritten
+    row frees pages that still hold it unless ``secure_delete`` zeroes them. Restored
     afterwards: on for the whole connection it made large deletes take seconds."""
     previous = conn.execute("PRAGMA secure_delete").fetchone()[0]
     conn.execute("PRAGMA secure_delete = ON")
     try:
-        return conn.execute(statement, parameters)
+        yield
     finally:
         conn.execute(f"PRAGMA secure_delete = {int(previous)}")
 
