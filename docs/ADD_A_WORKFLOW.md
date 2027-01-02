@@ -20,6 +20,9 @@ store or a file readable only by the workflow account. Never put it in a URL
 or commit it. The key can only use the run API for its own app. The operator can
 list keys with `scripts/app_keys.py list` and revoke one with
 `scripts/app_keys.py revoke <key_id>` inside the gateway container.
+Revoking a key makes queued runs that have not started fail with
+`access_unavailable`; a run that is already working may finish. Lost runs for
+the revoked key are not retried.
 
 ## Run it from Python
 
@@ -151,16 +154,18 @@ Vertex credentials.
 | Client error | What it means |
 |---|---|
 | `Refused` | Read `status`, `reason`, and the bounded `message`. For example, `409 access_unavailable` means the operator needs to offer the requested level on a worker. `429 daily_limit_reached` is a daily cap. |
-| `RunFailed` | The run ended with `error_code`. Documented codes include `policy_not_enforced`, `invalid_output`, `engine_error`, `timed_out`, and `node_lost`. A new code still raises this error and sets `known_code` to false. |
+| `RunFailed` | The run ended with `error_code`. Documented codes include `policy_not_enforced`, `invalid_output`, `engine_error`, `timed_out`, `node_lost`, and `access_unavailable`. A new code still raises this error and sets `known_code` to false. |
 | `Cancelled` | The run ended in the cancelled state. |
 | `StillRunning` | The gateway confirmed that the run was pending when the wait budget ran out. Call `wait(error.run_id, timeout=...)` later. |
 | `Unreachable` | A usable reply did not arrive within the budget. The run may still exist. Resume waiting with `run_id` if available. If create lost its answer, resubmit the same body with `idempotency_key` from the error. |
 | `ProtocolError` | A reply could not be understood, such as a future run status or a reply larger than 8 MiB. |
 
 The client retries connection loss, HTTP `502`, `503`, and `504`, and the
-temporary `429` reasons `run_queue_full` and `too_many_waiters`. It keeps
-retrying until the applicable deadline, with backoff capped at five seconds.
-A definite refusal ends the call. If the gateway has no stable refusal reason,
+temporary `429` reasons `run_queue_full`, `too_many_waiters`,
+`too_many_admissions`, and `concurrency_limit_reached`. It sends the same body
+and `Idempotency-Key` again until the applicable deadline, with backoff capped
+at five seconds. `daily_limit_reached` is final. A definite refusal ends the
+call. If the gateway has no stable refusal reason,
 the client reports `unknown_refusal` and keeps the HTTP status. Neither a
 wait deadline nor a lost response cancels a run.
 
@@ -170,15 +175,25 @@ wait deadline nor a lost response cancels a run.
   parts, including up to 16 PNG, JPEG, WebP or GIF images.
 - Instructions, text, and schema share a **262,144-character** limit.
 - Use JSON Schema draft-07 or omit `$schema`. Use local, non-recursive
-  references. Remote references, `pattern`, `patternProperties`, `$id`,
-  `$dynamicRef`, and `$recursiveRef` are unavailable. The schema also has
-  limits of 64 KiB, 24 levels of nesting, and 5,000 expanded schema nodes.
+  references. Remote references, `patternProperties`, `$id`, `$dynamicRef`, and
+  `$recursiveRef` are unavailable. `pattern` is supported with Rust regular
+  expression syntax; look-around and back-references are unsupported. Each
+  pattern can have at most 256 characters and 1,000 parts after repetitions
+  expand. A schema can have at most 32 different patterns, built within a
+  1-second limit, and strings longer than 10,000 characters do not satisfy a
+  pattern. The schema also has limits of 64 KiB, 24 levels of nesting, and
+  5,000 expanded schema nodes. Claude has a lower schema limit of 30,000
+  characters because its schema is passed as one command-line argument. Do not
+  put private data in a schema: a Claude schema can be visible in the worker's
+  process list while the run executes.
   With Codex, every object must set `additionalProperties` to `false` and
   require all its properties.
 - AI-Team keeps instructions, input, images, schema, and output for **30 days**.
   It then clears the content and removes the run's sessions. It keeps status,
   usage, cost, and the idempotency record. Repeating an old key therefore does
-  not recreate an answer that has been cleared.
+  not recreate an answer that has been cleared. Daily database backups can keep
+  cleared content for about **60 days after the run ends**. Pinned backups and
+  manually made copies remain until someone removes them.
 
 ## Use HTTP steps in n8n or Make
 

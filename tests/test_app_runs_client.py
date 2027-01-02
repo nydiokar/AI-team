@@ -178,6 +178,34 @@ def test_failed_real_run_keeps_the_code(gateway, error_code):
     assert failed.value.known_code == (error_code == "invalid_output")
 
 
+def test_client_error_sets_match_gateway_contract():
+    # There is no single gateway constant for admission refusals: these come from
+    # routes/runs.py (_Admissions and the create_run docstring), app_keys.py
+    # (AppBodyPlaces), and db.py (create_app_run's queue admission).
+    expected_temporary_429 = frozenset(
+        {
+            "run_queue_full",  # db.py -> MeshDB.create_app_run
+            "too_many_waiters",  # routes/runs.py -> _Waiters.place
+            "too_many_admissions",  # routes/runs.py -> _Admissions.run
+            "concurrency_limit_reached",  # app_keys.py -> AppBodyPlaces.take
+        }
+    )
+    # Public run errors are _KEPT_CODES and the exhausted retry outcome in
+    # app_run_settle.py; worker-internal codes are mapped to engine_error.
+    expected_run_error_codes = frozenset(
+        {
+            "policy_not_enforced",
+            "invalid_output",
+            "engine_error",
+            "timed_out",
+            "access_unavailable",
+            "node_lost",
+        }
+    )
+    assert client._TEMPORARY_429 == expected_temporary_429
+    assert client.RUN_ERROR_CODES == expected_run_error_codes
+
+
 def test_access_must_be_offered_by_online_worker(gateway):
     _register(gateway.db, access_levels={"claude": ["web"]})
     with pytest.raises(client.Refused) as refused:
@@ -287,6 +315,34 @@ def test_lost_create_and_restart_reuse_one_body_and_key(idempotency_key):
         assert ids == {idempotency_key}
     assert len({body for _, _, _, body in traffic}) == 1
     assert all(KEY not in path for _, path, _, _ in traffic)
+
+
+@pytest.mark.parametrize("reason", ["too_many_admissions", "concurrency_limit_reached"])
+def test_new_temporary_429_retries_same_create_body_and_key(reason):
+    def respond(handler, index):
+        if index == 0:
+            send(handler, 429, {"detail": {"reason": reason}})
+        else:
+            send(handler, 202, {"run_id": RUN_ID, "status": "queued"})
+
+    with fake_server(respond) as (origin, traffic):
+        assert (
+            client.RunsClient(origin, key=KEY).create(REQUEST, idempotency_key="same-attempt")
+            == RUN_ID
+        )
+    assert len(traffic) == 2
+    assert [entry[3] for entry in traffic] == [traffic[0][3]] * 2
+    assert [entry[2]["Idempotency-Key"] for entry in traffic] == ["same-attempt"] * 2
+
+
+def test_daily_limit_429_remains_final():
+    with fake_server(
+        lambda handler, _: send(handler, 429, {"detail": {"reason": "daily_limit_reached"}})
+    ) as (origin, traffic):
+        with pytest.raises(client.Refused) as refused:
+            client.RunsClient(origin, key=KEY).create(REQUEST, idempotency_key="same-attempt")
+    assert (refused.value.status, refused.value.reason) == (429, "daily_limit_reached")
+    assert len(traffic) == 1
 
 
 def test_truncated_success_and_proxy_errors_are_retried():
@@ -599,9 +655,9 @@ def test_real_schema_refusal_keeps_its_message(gateway):
     request = client.RunRequest(
         client.Engine("claude", "haiku"),
         text="review this",
-        output_schema={"type": "string", "pattern": "x"},
+        output_schema={"type": "object", "patternProperties": {"x": {"type": "string"}}},
     )
     with pytest.raises(client.Refused) as refused:
         gateway.runs.create(request)
     assert (refused.value.status, refused.value.reason) == (422, "invalid_schema")
-    assert "pattern is not supported" in refused.value.message
+    assert "patternProperties is not supported" in refused.value.message

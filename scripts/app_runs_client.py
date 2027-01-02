@@ -27,10 +27,24 @@ MediaType = Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
 RunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 RUN_ERROR_CODES = frozenset(
-    {"policy_not_enforced", "invalid_output", "engine_error", "timed_out", "node_lost"}
+    {
+        "policy_not_enforced",
+        "invalid_output",
+        "engine_error",
+        "timed_out",
+        "node_lost",
+        "access_unavailable",
+    }
 )
 _STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
-_TEMPORARY_429 = frozenset({"run_queue_full", "too_many_waiters"})
+_TEMPORARY_429 = frozenset(
+    {
+        "run_queue_full",
+        "too_many_waiters",
+        "too_many_admissions",
+        "concurrency_limit_reached",
+    }
+)
 _TEMPORARY_HTTP = frozenset({502, 503, 504})
 _BODY_BYTES = 4 * 1024 * 1024
 _RESPONSE_BYTES = 8 * 1024 * 1024
