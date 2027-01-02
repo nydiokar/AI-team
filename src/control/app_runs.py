@@ -56,6 +56,8 @@ NODE_SILENT_GAP_SEC = 60
 MAX_ATTEMPTS = 2
 # Content and output are cleared this long after a run ends.
 RETENTION_DAYS = 30
+# The owner's cost estimate covers the runs that ended in this time.
+COST_WINDOW_DAYS = 30
 
 # What a worker may report for a failed run turn; anything else reads as engine_error.
 WORKER_ERROR_CODES = frozenset(
@@ -284,6 +286,23 @@ class AppRunCounts(BaseModel):
     app: str
     waiting: int
     running: int
+
+
+class AppRunUsage(BaseModel):
+    """The finished runs of one app on one model. Tokens are those of the runs with
+    usage; the three input numbers do not overlap."""
+
+    model_config = ConfigDict(frozen=True)
+
+    app: str
+    # The served model; the requested one where none is kept.
+    model: str
+    runs_with_usage: int
+    runs_without_usage: int
+    input: int
+    output: int
+    cache_read: int
+    cache_creation: int
 
 
 def check_schema_size(schema: dict[str, Any]) -> str:

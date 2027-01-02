@@ -12,6 +12,7 @@ import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
@@ -22,9 +23,11 @@ from src.control import app_keys, app_run_admission
 from src.control import control_api as core
 from src.control.app_keys import AppKey
 from src.control.app_runs import (
+    COST_WINDOW_DAYS,
     TERMINAL_STATUSES,
     AppRunCounts,
     AppRunRecord,
+    AppRunUsage,
     RunCreate,
     RunRefused,
     RunStatus,
@@ -33,6 +36,7 @@ from src.control.caller_identity import Caller
 from src.control.node_inspector import nudge_node_direct
 from src.control.turn_queue import TurnQueueError
 from src.control.turn_scheduler import notify_turn_queue_changed, subscribe_turn_changes
+from src.services.pricing import TokenTotals, estimate_cost
 
 MAX_WAIT_SEC = 30
 MAX_WAITERS_PER_APP = 8
@@ -78,8 +82,49 @@ class RunOut(BaseModel):
     attempts: list[RunAttemptOut]
 
 
+class AppRunSummary(AppRunCounts):
+    # An estimate from tokens and model. None: no run could be priced.
+    estimated_cost_usd_30d: float | None
+    # Finished runs that are not in the estimate: no price for the model, or no usage.
+    unpriced_runs_30d: int
+
+
+def app_run_summaries(counts: list[AppRunCounts], usage: list[AppRunUsage]) -> list[AppRunSummary]:
+    """Open runs and estimated cost per app, for the apps that have either."""
+    open_runs = {c.app: c for c in counts}
+    cost: dict[str, float] = {}
+    unpriced: dict[str, int] = {}
+    for row in usage:
+        unpriced[row.app] = unpriced.get(row.app, 0) + row.runs_without_usage
+        if not row.runs_with_usage:
+            continue
+        usd = estimate_cost(
+            row.model,
+            TokenTotals(
+                input=row.input,
+                output=row.output,
+                cache_read=row.cache_read,
+                cache_creation=row.cache_creation,
+            ),
+        ).usd_total
+        if usd is None:
+            unpriced[row.app] += row.runs_with_usage
+        else:
+            cost[row.app] = cost.get(row.app, 0.0) + usd
+    return [
+        AppRunSummary(
+            app=app,
+            waiting=open_runs[app].waiting if app in open_runs else 0,
+            running=open_runs[app].running if app in open_runs else 0,
+            estimated_cost_usd_30d=round(cost[app], 6) if app in cost else None,
+            unpriced_runs_30d=unpriced.get(app, 0),
+        )
+        for app in sorted(open_runs.keys() | unpriced.keys())
+    ]
+
+
 class RunCountsOut(BaseModel):
-    apps: list[AppRunCounts]
+    apps: list[AppRunSummary]
 
 
 def _refusal(status: int, reason: str, message: str = "") -> HTTPException:
@@ -270,7 +315,9 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         dependencies=[Depends(require_auth)],
     )
     async def run_counts(request: Request) -> RunCountsOut:
-        """Waiting and running runs per app. Owner only."""
+        """Per app: waiting and running runs, and the estimated cost of the runs that
+        ended in the last 30 days, with how many of them are not in the estimate. The
+        cost is ``null`` when none could be priced. Owner only."""
         caller = core._caller(request)
         shared_is_owner = (
             caller is not None and caller.kind == "node" and not core._has_owner_token()
@@ -278,6 +325,10 @@ def build_router(orchestrator: Any, *, require_auth: Callable[..., Awaitable[Non
         if caller is None or not (caller.kind in ("owner", "owner_token") or shared_is_owner):
             raise _refusal(403, "owner_required")
         db = _store()
-        return RunCountsOut(apps=await _stored(db.app_run_counts))
+        since = (datetime.now(UTC) - timedelta(days=COST_WINDOW_DAYS)).isoformat()
+        apps = await _stored(
+            lambda: app_run_summaries(db.app_run_counts(), db.app_run_usage(since))
+        )
+        return RunCountsOut(apps=apps)
 
     return router

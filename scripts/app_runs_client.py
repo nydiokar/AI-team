@@ -76,6 +76,9 @@ class Refused(RunError):
 
 
 class RunFailed(RunError):
+    """The stored run failed. Its idempotency key returns this same run for good, so
+    trying again needs a new key."""
+
     def __init__(self, run_id: str, error_code: str) -> None:
         self.run_id = run_id
         self.error_code = error_code

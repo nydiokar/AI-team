@@ -78,6 +78,7 @@ from .app_runs import (
     AppRunCandidate,
     AppRunCounts,
     AppRunRecord,
+    AppRunUsage,
     NewAppRun,
     RunRefused,
 )
@@ -6219,6 +6220,32 @@ class MeshDB:
         )
         return [AppRunCounts.model_validate(dict(row)) for row in rows]
 
+    def app_run_usage(self, since: str) -> list[AppRunUsage]:
+        """Tokens of the runs that ended since ``since``, per app and model, in one
+        query. A run's usage holds all its attempts that reported any. Codex counts
+        cached input inside ``input_tokens``; Claude counts it beside them."""
+        rows = self._conn().execute(
+            "WITH ended AS (SELECT app, backend, COALESCE(model_used, model) AS model, "
+            "json_extract(usage, '$.input_tokens') AS input, "
+            "json_extract(usage, '$.output_tokens') AS output, "
+            "COALESCE(json_extract(usage, '$.cached_input_tokens'), 0) AS cached, "
+            "COALESCE(json_extract(usage, '$.cache_read_input_tokens'), 0) AS cache_read, "
+            "COALESCE(json_extract(usage, '$.cache_creation_input_tokens'), 0) AS cache_creation "
+            "FROM inference_runs WHERE completed_at >= ?), "
+            "priced AS (SELECT *, input IS NOT NULL AND output IS NOT NULL AS known FROM ended) "
+            "SELECT app, model, SUM(known) AS runs_with_usage, "
+            "SUM(NOT known) AS runs_without_usage, "
+            "COALESCE(SUM(CASE WHEN known THEN input - CASE WHEN backend = 'codex' "
+            "THEN MIN(cached, input) ELSE 0 END END), 0) AS input, "
+            "COALESCE(SUM(CASE WHEN known THEN output END), 0) AS output, "
+            "COALESCE(SUM(CASE WHEN known THEN CASE WHEN backend = 'codex' "
+            "THEN MIN(cached, input) ELSE cache_read END END), 0) AS cache_read, "
+            "COALESCE(SUM(CASE WHEN known THEN cache_creation END), 0) AS cache_creation "
+            "FROM priced GROUP BY app, backend, model",
+            (since,),
+        )
+        return [AppRunUsage.model_validate(dict(row)) for row in rows]
+
     def _enqueue_run_turn(
         self,
         conn: sqlite3.Connection,
@@ -6462,7 +6489,7 @@ class MeshDB:
 
     def clear_app_run(self, run_id: str) -> None:
         """Drop an ended run's content, output, turns and sessions. Status, usage,
-        attempts and the idempotency key stay. Telemetry (cost) is not touched."""
+        attempts and the idempotency key stay; the cost estimate is made from usage."""
         try:
             with self._managed_write("clear_app_run") as conn:
                 with _wiping(conn):
@@ -19209,16 +19236,17 @@ class _RunSlots:
     def take(self, node: str | None, app: str, max_parallel: int) -> bool:
         """Count a run in, if it fits. An unknown node is left to the carrier checks,
         which withdraw the turn."""
-        if self.apps.get(app, 0) >= max_parallel:
-            return False
-        slots = self.nodes.get(node or "")
-        if slots is not None and (
-            self.turns.get(node or "", 0) >= slots
-            or self.runs.get(node or "", 0) >= max(1, slots - 1)
-        ):
+        if self.apps.get(app, 0) >= max_parallel or not self.has_room(node or ""):
             return False
         self._count(node or "", app)
         return True
+
+    def has_room(self, node: str) -> bool:
+        """A run could start on this node now."""
+        slots = self.nodes.get(node)
+        return slots is None or (
+            self.turns.get(node, 0) < slots and self.runs.get(node, 0) < max(1, slots - 1)
+        )
 
 
 def _fitting_runs(conn: sqlite3.Connection, heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -19249,8 +19277,9 @@ def _fitting_runs(conn: sqlite3.Connection, heads: list[dict[str, Any]]) -> list
 def _choose_run_node(
     conn: sqlite3.Connection, access: AccessLevel, backend: str, read_nodes: tuple[str, ...]
 ) -> str:
-    """The online carrier that takes runs and offers the level, with the fewest open
-    runs. Level ``read`` only on a node where the key allows the folder."""
+    """The online carrier that takes runs and offers the level: first one where a
+    run could start now, then the fewest open runs, then the name. Level ``read``
+    only on a node where the key allows the folder. A run that waits is not moved."""
     load = {
         str(r["node_id"]): int(r["n"])
         for r in conn.execute(
@@ -19280,7 +19309,11 @@ def _choose_run_node(
             "access_unavailable",
             f"no online worker offers {access.value!r} for {backend}",
         )
-    return min(offering, key=lambda node_id: (load.get(node_id, 0), node_id))
+    slots = _RunSlots(conn)
+    return min(
+        offering,
+        key=lambda node_id: (not slots.has_room(node_id), load.get(node_id, 0), node_id),
+    )
 
 
 def _read_app_run(conn: sqlite3.Connection, app: str, run_id: str) -> AppRunRecord | None:

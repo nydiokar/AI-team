@@ -8097,7 +8097,7 @@
     "/api/app-runs/counts": {
       "get": {
         "summary": "Run Counts",
-        "description": "Waiting and running runs per app. Owner only.",
+        "description": "Per app: waiting and running runs, and the estimated cost of the runs that\nended in the last 30 days, with how many of them are not in the estimate. The\ncost is ``null`` when none could be priced. Owner only.",
         "operationId": "run_counts_api_app_runs_counts_get",
         "responses": {
           "200": {
@@ -8244,7 +8244,7 @@
         ],
         "title": "AlertRow"
       },
-      "AppRunCounts": {
+      "AppRunSummary": {
         "properties": {
           "app": {
             "type": "string",
@@ -8257,15 +8257,32 @@
           "running": {
             "type": "integer",
             "title": "Running"
+          },
+          "estimated_cost_usd_30d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd 30D"
+          },
+          "unpriced_runs_30d": {
+            "type": "integer",
+            "title": "Unpriced Runs 30D"
           }
         },
         "type": "object",
         "required": [
           "app",
           "waiting",
-          "running"
+          "running",
+          "estimated_cost_usd_30d",
+          "unpriced_runs_30d"
         ],
-        "title": "AppRunCounts"
+        "title": "AppRunSummary"
       },
       "ApprovalCreateOut": {
         "properties": {
@@ -15209,7 +15226,7 @@
         "properties": {
           "apps": {
             "items": {
-              "$ref": "#/components/schemas/AppRunCounts"
+              "$ref": "#/components/schemas/AppRunSummary"
             },
             "type": "array",
             "title": "Apps"
