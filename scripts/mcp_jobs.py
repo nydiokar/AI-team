@@ -13,6 +13,8 @@ WORKER_TOKEN, CONTROLLER_URL, and WORKER_NODE_ID from there.
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -21,6 +23,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -246,12 +249,23 @@ _TOOLS = [
 # ---------------------------------------------------------------------------
 
 
+@functools.cache
+def _agent_credential() -> ModuleType:
+    """``src/core/agent_credential.py``, loaded by path. A host may start this server with
+    an older Python, which the ``src`` package refuses; that file needs none of it."""
+    path = Path(__file__).resolve().parents[1] / "src" / "core" / "agent_credential.py"
+    spec = importlib.util.spec_from_file_location("ai_team_agent_credential", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _agent_header() -> dict[str, str]:
     """Names the calling agent next to the carrier's shared token."""
-    from src.core import agent_credential
-
-    own = agent_credential.read()
-    return {agent_credential.AGENT_HEADER: own} if own else {}
+    credential = _agent_credential()
+    own = credential.read()
+    return {credential.AGENT_HEADER: own} if own else {}
 
 
 def _post_job(payload: dict[str, Any], path: str = "/jobs") -> dict[str, Any]:
