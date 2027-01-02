@@ -23,6 +23,7 @@ as trace/history, don't build against it · 🔵 planning — spec/proposal, not
 |---|---|---|
 | [`OVERVIEW.md`](OVERVIEW.md) | 🟢 | Front door — "you are here" + routing table. Not a source of truth itself. |
 | [`README.md`](README.md) | 🟢 | Repo README: product summary, commands, config, links out to canonical docs. |
+| [Add a workflow](ADD_A_WORKFLOW.md) | 🟢 | Call the app-run API from Python, timers, or HTTP steps. |
 | [`QUICK_START.md`](QUICK_START.md) | 🟢 | Install + first run with the setup command. |
 | [`MANUAL_INSTALL.md`](MANUAL_INSTALL.md) | 🟢 | The same install by hand, for arm64 or from source. |
 | [`UPDATE_AND_REMOVE.md`](UPDATE_AND_REMOVE.md) | 🟢 | `update` and `uninstall`, and what they keep. |
