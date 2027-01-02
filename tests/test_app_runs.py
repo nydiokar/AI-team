@@ -1310,7 +1310,7 @@ def test_an_app_has_two_admissions_at_once(w, monkeypatch):
 
     monkeypatch.setattr(app_run_admission, "admit_run", slow)
     other = _key(w.db, "other")
-    with ThreadPoolExecutor(2) as pool, w.api as api:
+    with ThreadPoolExecutor(2) as pool, w.api:
         waiting = [pool.submit(_create, w, name) for name in ("a", "b")]
         assert held.acquire(timeout=10) and held.acquire(timeout=10)
         third = _create(w, "c")

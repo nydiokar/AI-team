@@ -167,7 +167,9 @@ def _helper_env(node_id: str) -> dict[str, str]:
 
 async def _overstayed(marker: Path) -> None:
     """Returns once a helper has outlived its engine by the grace period."""
-    while not marker.exists():
+    while True:
+        if await asyncio.to_thread(marker.exists):
+            break
         await asyncio.sleep(1.0)
     await asyncio.sleep(_HELPER_EXIT_GRACE_SEC)
 
