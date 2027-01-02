@@ -172,6 +172,12 @@ call. If the gateway has no stable refusal reason,
 the client reports `unknown_refusal` and keeps the HTTP status. Neither a
 wait deadline nor a lost response cancels a run.
 
+If your app handles each event only once, don't drop the event on every refusal.
+`access_unavailable` (no suitable worker is online right now, for example during a
+restart), `daily_limit_reached`, `401` and `403` can pass later: send the same body
+with the same `Idempotency-Key` again on a later run of your app. Status `422`, and
+`409 idempotency_key_reused`, will not change until you change the request.
+
 ## Request limits and retention
 
 - The HTTP body limit is **4 MiB**, including base64 images. Send at most 64
