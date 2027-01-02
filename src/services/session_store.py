@@ -847,8 +847,10 @@ class SessionStore:
                 return session_columns(self._from_dict(after))  # known only to the JSON file
             return columns
 
-        written = db.write_session(session_id, in_transaction, connection=connection)
-        if written and connection is None:
+        if connection is not None:
+            return after, db.write_session(session_id, in_transaction, connection=connection)
+        written = db.write_session(session_id, in_transaction)
+        if written:
             self._mirror(db, session_id)
         return after, written
 
