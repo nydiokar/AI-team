@@ -63,6 +63,49 @@ these three routes and nowhere else. The owner creates keys with `scripts/app_ke
 | `GET /api/runs/{run_id}?wait=30` | Returns status, output, model and usage |
 | `POST /api/runs/{run_id}/cancel` | Cancels it |
 
+`status` is `queued` (waiting for a free slot), `running` (also while the answer is being
+checked), `completed`, `failed` or `cancelled`. `output` and `model_used` are set only on
+`completed`. With an `output_schema` the output satisfies it; without one it is text. A
+`failed` run carries one `error_code`:
+
+| `error_code` | Meaning |
+|---|---|
+| `access_unavailable` | No worker could enforce the requested access, or the key was revoked before the run started |
+| `policy_not_enforced` | The engine broke the access level, or another model answered |
+| `invalid_output` | The answer did not satisfy the request, was over 1 MiB, or took over 2 s to check |
+| `engine_error` | The engine failed (sign-in, quota, rate limit, upstream, request) |
+| `timed_out` | It waited over 60 minutes for a slot, or the engine stopped making progress |
+| `node_lost` | The worker was lost twice, or once with no other worker to take it |
+
+A run whose worker is lost is tried once more, as a second entry in `attempts`. A cancelled
+run never becomes `completed`. Each app may have 50 runs waiting, all apps together 200
+(`429 run_queue_full`). After 30 days the content and output are deleted; status, usage and
+the idempotency key stay, so a repeat still returns the same run. A worker counts as lost
+after about six and a half minutes of silence.
+
+Two answers to `POST /api/runs` are temporary: send the same request, with the same
+`Idempotency-Key`, again after a short pause.
+
+| Status `reason` | When |
+|---|---|
+| `429 too_many_admissions` | Two requests of this app are already being checked |
+| `429 concurrency_limit_reached` | Two of this app's bodies over 256 KiB are already being read |
+
+A `422` lists at most 20 errors and never repeats the input.
+
+`output_schema` is draft-07 with local `$ref` only; `patternProperties`, `$id` and recursion
+are refused (`422 invalid_schema`). `pattern` is an unanchored search over strings, in the
+syntax of [Rust's regex engine](https://docs.rs/regex/latest/regex/#syntax), not ECMA-262:
+
+- no look-around and no back-references; a literal `{` is written `\{`; no `x` flag;
+- `\d`, `\w` and `\b` also match non-ASCII digits and letters (write `[0-9]` for ASCII only);
+- one pattern has at most 256 characters and 1,000 parts after `{m,n}` is written out, and a
+  schema at most 32 different patterns, built within 1 s;
+- a string of more than 10,000 characters does not satisfy a `pattern`.
+
+For `claude` the schema also has to fit a command line: at most 30,000 characters as one
+quoted argument, where every `"` counts twice.
+
 ## Live "try it" console
 
 The static reference above is for browsing offline. For an authenticated

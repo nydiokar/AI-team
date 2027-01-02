@@ -15,6 +15,8 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -22,16 +24,18 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.routing import Mount, WebSocketRoute
 
 import src.control.db as db_mod
 from scripts import app_keys as key_script
-from src.control import app_keys, control_api, task_server
+from src.control import app_keys, app_runs, control_api, task_server
 from src.control import turn_admission as ta
 from src.control import turn_queue as tq
 from src.control.app_keys import AppKeyScope
+from src.control.app_run_output import valid_output
 from src.control.db import MeshDB
 from src.control.home_status import node_activity
 from src.control.routes import runs as run_routes
@@ -120,6 +124,15 @@ def _create(w: Any, key: str = "k1", auth: dict[str, str] | None = None, **over:
     return w.api.post(
         "/api/runs", json=_body(**over), headers={**(auth or w.key), "Idempotency-Key": key}
     )
+
+
+def _retried(w: Any, key: str = "k1", auth: dict[str, str] | None = None) -> Any:
+    """``_create`` as a client does it when its app has too many requests at once."""
+    while True:
+        response = _create(w, key, auth)
+        if response.status_code != 429 or _reason(response) != "too_many_admissions":
+            return response
+        time.sleep(0.01)
 
 
 def _run_id(response: Any) -> str:
@@ -227,7 +240,7 @@ def test_one_key_twenty_times_at_once_and_after_a_restart_is_one_run(w, monkeypa
 
     def send(_: int) -> Any:
         barrier.wait()
-        return _create(w)
+        return _retried(w)
 
     with ThreadPoolExecutor(20) as pool:
         responses = list(pool.map(send, range(20)))
@@ -271,7 +284,6 @@ def test_the_same_key_in_two_processes_is_one_run(w):
             key,
             RunCreate.model_validate(_body()),
             "k1",
-            fleet_cap=50,
         )
         return record.run_id
 
@@ -329,14 +341,21 @@ REFUSED: dict[str, tuple[int, str, dict[str, Any]]] = {
     "relative ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "other.json#/a"}})),
     "anchor ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "#name"}})),
     "dangling ref": (422, "invalid_schema", _schema(properties={"a": {"$ref": "#/definitions/x"}})),
-    "pattern in $defs": (422, "invalid_schema", _schema(**{"$defs": {"a": {"pattern": "(a+)+$"}}})),
-    "pattern behind a ref": (
+    "lookahead": (422, "invalid_schema", _schema(properties={"a": {"pattern": "a(?=b)"}})),
+    "backreference in $defs": (
+        422,
+        "invalid_schema",
+        _schema(**{"$defs": {"a": {"pattern": r"(a)\1"}}}),
+    ),
+    "lookahead behind a ref": (
         422,
         "invalid_schema",
         _schema(
-            properties={"a": {"$ref": "#/x-hidden/p"}}, **{"x-hidden": {"p": {"pattern": "a"}}}
+            properties={"a": {"$ref": "#/x-hidden/p"}},
+            **{"x-hidden": {"p": {"pattern": "(?!a)"}}},
         ),
     ),
+    "pattern not text": (422, "invalid_schema", _schema(properties={"a": {"pattern": 7}})),
     "patternProperties": (422, "invalid_schema", _schema(patternProperties={"a": {}})),
     "recursive ref": (422, "invalid_schema", _schema(properties={"next": {"$ref": "#"}})),
     "mutual recursion": (
@@ -402,6 +421,135 @@ def test_a_request_that_is_not_admissible_stores_nothing(w, case):
     response = _create(w, **over)
     assert (response.status_code, _reason(response)) == (status, reason), response.text
     assert _counts(w.db) == (0, 0, 0, 0)
+
+
+HEX = "^[a-f0-9]{64}$"
+NAME = "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$"
+DATE = r"^\d{4}-\d{2}-\d{2}$"
+
+
+def _matches(pattern: str, value: Any) -> bool:
+    return valid_output(json.dumps(value), {"pattern": pattern})
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (HEX, "0f" * 32, ["0f" * 31, "0F" * 32, "0f" * 32 + "\n"]),
+        (NAME, "a" + "_-" * 40, ["_a", "a" * 97, "a b", ""]),
+        (DATE, "2027-01-02", ["2027-1-2", "x2027-01-02", "2027-01-02\n"]),
+    ],
+)
+def test_a_pattern_is_admitted_and_checked(w, pattern, good, bad):
+    _run_id(_create(w, **_schema(properties={"a": {"type": "string", "pattern": pattern}})))
+    assert _matches(pattern, good)
+    assert [value for value in bad if _matches(pattern, value)] == []
+
+
+def test_a_pattern_searches_strings_and_ignores_other_values():
+    assert _matches("b+", "abbbc")
+    assert not _matches("b+", "ac")
+    assert [_matches("b", value) for value in (7, None, ["a"], {"a": "a"})] == [True] * 4
+
+
+def test_a_hostile_string_does_not_hang_a_pattern():
+    started = time.monotonic()
+    assert not _matches("^(a+)+$", "a" * 1_000_000 + "b")
+    assert not _matches("^(a+)+$", "a" * 10_000 + "b")
+    assert _matches("^(a+)+$", "a" * 10_000)
+    assert time.monotonic() - started < 2
+
+
+def test_a_pattern_reached_only_through_a_ref_is_checked(w):
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/x-hidden/p"}},
+        "x-hidden": {"p": {"pattern": "^x$"}},
+    }
+    _run_id(_create(w, output_schema=schema))
+    assert valid_output('{"a": "x"}', schema)
+    assert not valid_output('{"a": "y"}', schema)
+    refused = _create(w, "k2", output_schema={**schema, "x-hidden": {"p": {"pattern": "(?=x)"}}})
+    assert (refused.status_code, _reason(refused)) == (422, "invalid_schema")
+    assert "unsupported pattern" in refused.json()["detail"]["message"]
+
+
+def test_checking_a_schema_never_compiles_its_pattern_with_python(w, monkeypatch):
+    seen: list[Any] = []
+    real = re.compile
+
+    def compile_(pattern: Any, *args: Any) -> Any:
+        seen.append(pattern)
+        return real(pattern, *args)
+
+    monkeypatch.setattr(re, "compile", compile_)
+    # Rust syntax that Python's ``re`` rejects: a format check would refuse it.
+    pattern = r"^\p{Greek}+$"
+    _run_id(
+        _create(w, output_schema=_schema(properties={"a": {"pattern": pattern}})["output_schema"])
+    )
+    assert valid_output(json.dumps("αβ"), {"pattern": pattern})
+    assert pattern not in seen
+
+
+@pytest.mark.parametrize(
+    ("pattern", "why"),
+    [
+        ("a" * 257, "longer than"),
+        (r"\w{1001}", "expand past"),
+        ("(?:a{50}){50}", "expand past"),
+        ("(?:[ab]{40}c){30}", "expand past"),
+        ("a{", "a literal"),
+        ("(?x)a {1000}", "x flag"),
+        ("a)", "unbalanced"),
+        (r"\w{450}", "unsupported pattern"),
+        ("a(?=b)", "unsupported pattern"),
+        (r"(a)\1", "unsupported pattern"),
+    ],
+)
+def test_a_pattern_too_costly_or_unreadable_is_refused(w, pattern, why):
+    response = _create(w, **_schema(properties={"a": {"pattern": pattern}}))
+    assert (response.status_code, _reason(response)) == (422, "invalid_schema"), response.text
+    assert why in response.json()["detail"]["message"]
+    assert _counts(w.db) == (0, 0, 0, 0)
+
+
+def test_braces_that_repeat_nothing_are_not_counted(w):
+    patterns = [r"^\{\d{3}\}$", "^[{}]{3}$", r"^\p{L}{3}$", r"^\x{41}$", "^[[:alpha:]{}]$"]
+    properties = {f"a{i}": {"pattern": p} for i, p in enumerate(patterns)}
+    _run_id(_create(w, **_schema(properties=properties)))
+
+
+def test_the_number_of_patterns_and_the_time_to_build_them_are_bounded(w, monkeypatch):
+    def refused(count: int, key: str) -> str:
+        properties = {f"a{i}": {"pattern": f"a{i}"} for i in range(count)}
+        response = _create(w, key, **_schema(properties=properties))
+        return "" if response.status_code == 202 else response.json()["detail"]["message"]
+
+    assert "different patterns" in refused(33, "many")
+    assert refused(32, "limit") == ""
+    monkeypatch.setattr(app_runs, "PATTERN_BUILD_SEC", -1.0)
+    assert "too long to build" in refused(1, "slow")
+
+
+def test_a_string_too_long_to_search_does_not_pass_a_pattern():
+    assert _matches("a", "a" * 10_000)
+    assert not _matches("a", "a" * 10_001)
+
+
+def test_a_schema_keyword_in_a_subschema_does_not_drop_the_bounded_checks():
+    inner = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "pattern": r"^\p{Greek}+$",
+    }
+    inline = {"items": inner}
+    by_ref = {"items": {"$ref": "#/definitions/d"}, "definitions": {"d": inner}}
+    for schema in (inline, by_ref):
+        assert valid_output('["αβ"]', schema)
+        assert not valid_output('["ab"]', schema)
+    unchanged = json.dumps(by_ref)
+    valid_output("[]", by_ref)
+    assert json.dumps(by_ref) == unchanged
 
 
 def test_an_absurdly_deep_schema_is_refused_by_the_parser(w):
@@ -481,7 +629,7 @@ def test_two_keys_of_one_app_share_its_limits_also_in_parallel(w):
 
     def send(i: int) -> Any:
         barrier.wait()
-        return _create(w, f"p{i}", auth=(first, second)[i % 2])
+        return _retried(w, f"p{i}", (first, second)[i % 2])
 
     with ThreadPoolExecutor(12) as pool:
         responses = list(pool.map(send, range(12)))
@@ -494,10 +642,11 @@ def test_two_keys_of_one_app_share_its_limits_also_in_parallel(w):
     assert _run_id(_create(w, f"p{won}", auth=first)) == responses[won].json()["run_id"]
 
 
-def test_a_full_queue_refuses_a_run(w, monkeypatch):
-    from config import config
+@pytest.mark.parametrize("limit", ["MAX_WAITING_RUNS_PER_APP", "MAX_WAITING_RUNS"])
+def test_a_full_run_queue_refuses_a_run(w, monkeypatch, limit):
+    from src.control import app_runs
 
-    monkeypatch.setattr(config.system, "max_queue_size", 1)
+    monkeypatch.setattr(app_runs, limit, 1)
     _run_id(_create(w, "a"))
     full = _create(w, "b")
     assert (full.status_code, _reason(full)) == (429, "run_queue_full")
@@ -981,3 +1130,192 @@ def test_the_key_script_runs_as_a_program(tmp_path):
     assert run.returncode == 0, run.stderr
     assert app_keys.key_id_of(run.stdout.strip().splitlines()[-1]), run.stdout
     (tmp_path / "none.env").unlink(missing_ok=True)
+
+
+def _stall(w: Any, body: bytes) -> tuple[float, Any]:
+    """The most work the event loop did in one go while ``body`` was answered, and the
+    answer. CPU time of the loop's thread, so that a loaded host does not count."""
+
+    async def go() -> tuple[float, Any]:
+        worst = 0.0
+        done = asyncio.Event()
+
+        async def beat() -> None:
+            nonlocal worst
+            while not done.is_set():
+                before = time.thread_time()
+                await asyncio.sleep(0.01)
+                worst = max(worst, time.thread_time() - before)
+
+        transport = httpx.ASGITransport(app=w.api.app)
+        headers = {**w.key, "Idempotency-Key": "k", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            task = asyncio.create_task(beat())
+            await asyncio.sleep(0.05)
+            response = await client.post("/api/runs", content=body, headers=headers)
+            done.set()
+            await task
+        return worst, response
+
+    return asyncio.run(go())
+
+
+def _unknown_fields(size: int) -> bytes:
+    body = json.dumps(_body())[:-1]
+    return (body + "".join(f',"{i:x}":0' for i in range(size)) + "}").encode()
+
+
+HOSTILE: dict[str, Callable[[], bytes]] = {
+    "many unknown fields": lambda: _unknown_fields(29_000),
+    "a long input list": lambda: json.dumps(
+        _body(input=[0] * 500_000), separators=(",", ":")
+    ).encode(),
+    "4 MiB of unknown fields": lambda: _unknown_fields(420_000),
+    "many fields in engine": lambda: json.dumps(
+        _body(engine={f"{i:x}": 0 for i in range(100_000)})
+    ).encode(),
+    "a huge schema": lambda: json.dumps(
+        _body(output_schema={"a": [[[]]] * 500_000}), separators=(",", ":")
+    ).encode(),
+    "many fields in a part": lambda: json.dumps(
+        _body(input=[{f"{i:x}": 0 for i in range(100_000)}])
+    ).encode(),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE))
+def test_a_hostile_body_neither_holds_the_event_loop_nor_is_echoed(w, case):
+    stall, response = _stall(w, HOSTILE[case]())
+    assert response.status_code == 422
+    # Alone on the Pi the worst case takes 0.4 s; it took 13 to 16 s.
+    assert stall < 1.5
+    assert len(response.content) < 10_000
+    detail = response.json()["detail"]
+    if case == "a huge schema":
+        assert detail["reason"] == "invalid_schema"
+    else:
+        assert len(detail) <= 20 and all(set(e) == {"type", "loc", "msg"} for e in detail)
+    assert _counts(w.db) == (0, 0, 0, 0)
+
+
+def test_a_422_of_any_route_is_bounded_and_echoes_nothing(w):
+    response = w.api.post(
+        "/api/instructions",
+        json={"description": "d", "target_files": list(range(1000)), "x" * 5000: 1},
+        headers={"Authorization": f"Bearer {OWNER}"},
+    )
+    assert response.status_code == 422
+    assert len(response.json()["detail"]) == 20
+    assert all(set(e) == {"type", "loc", "msg"} for e in response.json()["detail"])
+
+
+def test_a_claude_schema_must_fit_the_command_line(w):
+    # Quoting doubles every quote, so the limit is on the quoted argument.
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [f"p{i}" for i in range(800)],
+        "properties": {f"p{i}": {"type": "string"} for i in range(800)},
+    }
+    assert len(json.dumps(schema)) < app_runs.MAX_CLAUDE_SCHEMA_ARG < app_runs.MAX_SCHEMA_BYTES
+    refused = _create(w, output_schema=schema)
+    assert (refused.status_code, _reason(refused)) == (422, "invalid_schema")
+    assert "command line" in refused.json()["detail"]["message"]
+    _run_id(_create(w, output_schema=schema, engine={"backend": "codex", "model": "gpt-6-luna"}))
+
+
+def _stalled_bodies(w: Any, auth: dict[str, str], count: int, then: Callable[[Any], Any]) -> Any:
+    """``then(client)`` while ``count`` uploads of 4 MB that send nothing hold on."""
+
+    async def go() -> tuple[list[int], Any]:
+        answers: list[int] = []
+        release = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await release.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            if "status" in message:
+                answers.append(message["status"])
+
+        headers = [(b"content-length", b"4000000")]
+        headers += [(k.lower().encode(), v.encode()) for k, v in auth.items()]
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/runs",
+            "raw_path": b"/api/runs",
+            "query_string": b"",
+            "headers": headers,
+            "http_version": "1.1",
+            "scheme": "http",
+            "client": ("127.0.0.1", 1),
+            "server": ("t", 80),
+            "root_path": "",
+        }
+        tasks = [asyncio.create_task(w.api.app(scope, receive, send)) for _ in range(count)]
+        await asyncio.sleep(0.3)
+        transport = httpx.ASGITransport(app=w.api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            result = await then(client)
+        early = list(answers)
+        release.set()
+        await asyncio.gather(*tasks)
+        return early, result
+
+    return asyncio.run(go())
+
+
+def _large_post(auth: dict[str, str]) -> Callable[[Any], Any]:
+    body = json.dumps(_body(instructions="x" * 200_000, input=_png_as("image/png") * 16))
+    body += " " * 300_000
+
+    async def post(client: Any) -> int:
+        headers = {**auth, "Idempotency-Key": "big", "Content-Type": "application/json"}
+        return (await client.post("/api/runs", content=body, headers=headers)).status_code
+
+    return post
+
+
+def test_one_apps_stalled_uploads_leave_the_others_their_places(w):
+    other = _key(w.db, "other")
+    early, status = _stalled_bodies(w, w.key, 4, _large_post(other))
+    assert (early, status) == ([429, 429], 202)
+    early, status = _stalled_bodies(w, w.key, 2, _large_post(w.key))
+    assert (early, status) == ([], 429)
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [{}, {"Authorization": "Bearer aitk_" + "0" * 16 + "_" + "a" * 43}],
+    ids=["none", "unknown-key"],
+)
+def test_without_a_live_key_a_large_body_is_not_read(w, auth):
+    early, status = _stalled_bodies(w, auth, 4, _large_post(w.key))
+    assert (early, status) == ([401] * 4, 202)
+
+
+def test_an_app_has_two_admissions_at_once(w, monkeypatch):
+    from src.control import app_run_admission
+
+    held, release = threading.Semaphore(0), threading.Event()
+    real = app_run_admission.admit_run
+
+    def slow(db: Any, store: Any, key: Any, body: Any, idempotency_key: Any) -> Any:
+        if key.app == "digest":
+            held.release()
+            assert release.wait(10)
+        return real(db, store, key, body, idempotency_key)
+
+    monkeypatch.setattr(app_run_admission, "admit_run", slow)
+    other = _key(w.db, "other")
+    with ThreadPoolExecutor(2) as pool, w.api:
+        waiting = [pool.submit(_create, w, name) for name in ("a", "b")]
+        assert held.acquire(timeout=10) and held.acquire(timeout=10)
+        third = _create(w, "c")
+        assert (third.status_code, _reason(third)) == (429, "too_many_admissions")
+        _run_id(_create(w, "d", auth=other))
+        release.set()
+        assert [f.result(timeout=10).status_code for f in waiting] == [202, 202]
+        _run_id(_create(w, "c"))

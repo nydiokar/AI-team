@@ -19,7 +19,7 @@ from typing import Any
 from src.backends.registry import DEFAULT_BACKEND, is_valid_backend, retired_backend_reason
 from src.control.turn_queue import BackingStoreError, OutcomeUnknownError
 from src.core.access import AccessError, parse_access
-from src.core.interfaces import Session, SessionOrigin, SessionStatus
+from src.core.interfaces import APP_RUN_ORIGIN_KIND, Session, SessionOrigin, SessionStatus
 from src.core.view_models import SessionView
 from src.services.native_session_status import native_session_views
 from src.services.session_store import SessionEditRefused, SessionListRead, SessionStore
@@ -74,6 +74,12 @@ def _not_stored(err: BackingStoreError) -> CommandResult:
     unknown = isinstance(err, OutcomeUnknownError)
     reason = err.code if unknown else "session_store_unavailable"
     return CommandResult(False, reason=reason, detail=str(err)[:300])
+
+
+def _refuse_app_run(session: Session) -> None:
+    """A run's session keeps the model and effort its app's key allows."""
+    if session.origin and session.origin.kind == APP_RUN_ORIGIN_KIND:
+        raise SessionEditRefused("app_run_session", session)
 
 
 class SessionService:
@@ -407,6 +413,7 @@ class SessionService:
                 )
 
         def edit(s: Session) -> None:
+            _refuse_app_run(s)
             s.model = resolved
 
         return self._command(session_id, edit)
@@ -416,6 +423,7 @@ class SessionService:
         from config.models import validate_effort
 
         def edit(s: Session) -> None:
+            _refuse_app_run(s)
             resolved = validate_effort(s.backend, effort)
             if effort and resolved is None:
                 raise SessionEditRefused("unknown_effort", s)

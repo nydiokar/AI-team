@@ -35,6 +35,7 @@ _MANAGED_ENV_KEYS = {
     "DELEGATED_ASSIGNMENTS_ENABLED",
     "GATEWAY_HEARTBEAT_INTERVAL_SEC",
     "GATEWAY_INACTIVITY_TIMEOUT_SEC",
+    "APP_RUN_QUEUE_TIMEOUT_SEC",
     "GATEWAY_LOCAL_EXECUTION_ENABLED",
     "GATEWAY_SDK_TURN_TIMEOUT_SEC",
     "GATEWAY_TASK_TIMEOUT_SEC",
@@ -279,6 +280,8 @@ class SystemConfig:
     slim_artifacts: bool = False
     # Rate limiting and backpressure settings
     max_queue_size: int = 50
+    # An app run that waits longer than this for a free slot ends ``timed_out``.
+    app_run_queue_timeout_sec: int = 3600
     telegram_rate_limit_requests: int = 5
     telegram_rate_limit_window_sec: int = 60
     telegram_message_buffer_sec: float = 3.0
@@ -724,6 +727,9 @@ class Config:
                 self.system.inactivity_timeout_sec = max(60, int(gia))
         except Exception:
             pass
+        arq = (os.getenv("APP_RUN_QUEUE_TIMEOUT_SEC") or "").strip()
+        if arq.isdecimal():
+            self.system.app_run_queue_timeout_sec = max(60, int(arq))
         try:
             gst = os.getenv("GATEWAY_SDK_TURN_TIMEOUT_SEC")
             if gst is not None:

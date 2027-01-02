@@ -32,7 +32,7 @@ nothing else, and the engine that answers cannot touch anything outside its acce
 |---|---|---|---|---|
 | 1 | No silent model or CLI fallback | - | [#478](https://github.com/nydiokar/AI-team/pull/478) | merged `8b1c8c1c`; worker part waits for a worker restart |
 | 2 | Access levels, enforced in three checks | 1 merged | [#481](https://github.com/nydiokar/AI-team/pull/481) | merged `b53864f3`; takes effect on a node after its worker restarts |
-| 3 | Runs and app keys, shipped together | 2 merged | `feat/i475-s3-runs` | in progress |
+| 3 | Runs and app keys, shipped together | 2 merged | [#483](https://github.com/nydiokar/AI-team/pull/483) draft, `feat/i475-s3-runs` | reviewed, findings fixed; not merged |
 | 4 | Python client and the guide page | 3 merged | | |
 | 5 | App A moved, app B confirmed | 4 merged, live checks passed | | |
 
@@ -52,22 +52,22 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | W5 | Policy type, three levels, Claude and Codex translations; quota calls and runs share the Codex function | 2 |`tests/test_access_levels.py`: `test_restricted_options_are_exactly_these`, `test_read_options_are_exactly_these`, `test_unreadable_level_raises_and_is_never_ordinary`. Codex and quota share `start_confined_thread`, pinned by `test_codex_confined_request_and_authority` and `test_quota_prewarm_pins_luna_low_at_standard_speed` |
 | W6 | Access survives session row, `_session_dispatch_payload`, `_make_session_from_payload` (whole path tested) | 2 |`tests/test_access_levels.py`: `test_whole_path_builds_the_restricted_options`; each step fails it or another test when the field is dropped (seeds 01-07, 13) |
 | W7 | Advertising, admission check, claim check, engine-report check | 2 |`tests/test_access_levels.py`: `test_admission_refuses_a_level_no_carrier_offers_and_stores_nothing`, `test_a_downgrade_between_admission_and_claim_is_refused_in_the_claim`, `test_a_turn_without_a_proven_policy_returns_nothing` (seeds 08-12, 27-29). No live engine run |
-| W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | Gateway part 1 only, `tests/test_app_runs.py`: `test_a_run_is_one_restricted_session_and_one_queued_turn`, `test_a_request_that_is_not_admissible_stores_nothing`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel` (daily limit). Running, settling, retry, cleanup and retention are open |
-| W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | `tests/test_app_runs.py`: `test_the_raw_key_is_printed_once_and_stored_nowhere`, `test_revoked_malformed_and_unknown_keys_get_401`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel`, `test_the_key_script_runs_as_a_program`. The parallel-run limit is stored, not yet enforced (step 6) |
-| W10 | One slot left free for people; waiting and running counts per app | 3 | |
+| W8 | `inference_runs`, three routes, schema check, limits, one retry, cleanup, 30-day retention | 3 | `tests/test_app_runs.py`: `test_a_run_is_one_restricted_session_and_one_queued_turn`, `test_a_request_that_is_not_admissible_stores_nothing`. `tests/test_app_run_lifecycle.py`: `test_a_run_goes_from_post_to_its_end`, `test_every_worker_error_is_a_stable_code_and_final`, `test_a_lost_outcome_is_tried_once_more_in_a_new_session`, `test_however_the_turn_ends_the_run_ends`, `test_an_old_run_keeps_its_status_and_usage_only`, `test_retention_clears_a_bounded_number_per_pass` |
+| W9 | App keys: scope, limits, hash only, revoke, local command; `MESH_SECURITY.md` updated | 3 | `tests/test_app_runs.py`: `test_the_raw_key_is_printed_once_and_stored_nowhere`, `test_revoked_malformed_and_unknown_keys_get_401`, `test_two_keys_of_one_app_share_its_limits_also_in_parallel`, `test_the_key_script_runs_as_a_program`. Parallel-run limit: `tests/test_app_run_lifecycle.py`: `test_two_activations_at_once_cannot_pass_a_limit[app]`. `docs/backend/MESH_SECURITY.md` "App keys" |
+| W10 | One slot left free for people; waiting and running counts per app | 3 | `tests/test_app_run_lifecycle.py`: `test_a_run_waits_for_a_slot_and_a_finished_turn_frees_it`, `test_a_full_run_queue_does_not_stop_a_person`, `test_two_activations_at_once_cannot_pass_a_limit`. Counts: `tests/test_app_runs.py`: `test_waiting_and_running_runs_are_counted_per_app_for_the_owner` |
 | W11 | Python client without AI-Team imports: `run`, `wait`, typed errors | 4 | |
 | W12 | Guide page "Add a workflow", including the rules for choosing access | 4 | |
 | W13 | App A on `/api/runs`, one real cycle compared | 5 | |
 | W14 | App A's extra worker, clone and wrapper removed (after W13, operator approval) | 5 | |
 | W15 | App B's request fits: images, system prompt, schema, Codex | 5 | |
 | A1 | Real option builder test fails if a tool, MCP server, settings source or sandbox level is added | 2 |`tests/test_access_levels.py`: the two option pins (seeds 17-25). Codex request pin and four independent request mutations under [Codex as built](#codex-as-built-step-9) |
-| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09). Stage 3 run API is open |
-| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex `test_codex_confined_discards_in_flight_output`; Stage 3 is open |
-| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 |`tests/test_access_levels.py`: `test_later_turns_keep_the_level_and_cannot_widen_it`, `test_a_save_cannot_change_the_level`, `test_continuing_a_restricted_session_cannot_widen_it` (seeds 32, 46, 47). Codex continuation, dropped policy and staged-reference tests below; Stage 3 is open |
+| A2 | A worker that does not advertise a level never gets such a run, including a downgrade before claim | 2, 3 |`tests/test_access_levels.py`: `test_admission_refuses_...`, `test_a_downgrade_before_activation_withdraws_the_turn`, `..._between_admission_and_claim_...` (seeds 08, 09).. Runs: `tests/test_app_run_lifecycle.py`: `test_however_the_turn_ends_the_run_ends[_refused_at_claim]` and `[_node_gone]` |
+| A3 | Engine reports an extra tool: `policy_not_enforced`, no output | 2, 3 |`tests/test_access_levels.py`: `test_a_turn_without_a_proven_policy_returns_nothing`, against a fake client that sends the SDK message types. Codex `test_codex_confined_discards_in_flight_output`. Runs: `tests/test_app_run_lifecycle.py`: `test_every_worker_error_is_a_stable_code_and_final[policy_not_enforced]` (the gateway keeps no output, whatever the worker sends) |
+| A4 | Web, Telegram and agent turns cannot widen access | 2, 3 |`tests/test_access_levels.py`: `test_later_turns_keep_the_level_and_cannot_widen_it`, `test_a_save_cannot_change_the_level`, `test_continuing_a_restricted_session_cannot_widen_it` (seeds 32, 46, 47). Codex continuation, dropped policy and staged-reference tests below. Runs: `tests/test_app_runs.py`: `test_no_caller_can_add_a_turn_to_a_runs_session` |
 | A5 | One key sent 20 times at once and again after a gateway restart gives one run | 3 | `tests/test_app_runs.py`: `test_one_key_twenty_times_at_once_and_after_a_restart_is_one_run`, `test_the_same_key_in_two_processes_is_one_run`, `test_a_failure_at_any_write_of_the_admission_leaves_nothing` |
-| A6 | Worker restart during a run gives one result or one clear failure | 3 | |
+| A6 | Worker restart during a run gives one result or one clear failure | 3 | Offline: `tests/test_app_run_lifecycle.py`: `test_a_lost_outcome_is_tried_once_more_in_a_new_session`, `test_a_result_that_arrives_before_the_retry_is_the_result`, `test_a_result_between_the_read_and_the_retry_wins`, `test_a_second_loss_ends_as_node_lost_and_keeps_both_usages`, `test_a_retry_that_fails_halfway_leaves_the_first_attempt`. A real worker restart is not tried |
 | A7 | App key: `403` on every other route (list generated from the app), `404` on another app's run | 3 | `tests/test_app_runs.py`: `test_an_app_key_gets_403_on_every_other_route_of_both_servers`, `test_spellings_of_a_path_and_other_places_for_the_key_do_not_get_around_it`, `test_another_apps_run_reads_like_one_that_does_not_exist` |
-| A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | |
+| A8 | Run queue full: a person's turn still starts on a two-slot node | 3 | `tests/test_app_run_lifecycle.py`: `test_a_full_run_queue_does_not_stop_a_person`, `test_many_waiting_runs_leave_a_person_in_the_next_pass` |
 | A9 | Oversized, malformed and wrong-draft requests refused before anything is stored | 3 | `tests/test_app_runs.py`: `test_a_request_that_is_not_admissible_stores_nothing`, `test_a_request_cannot_name_tools_nodes_or_other_levels`, `test_an_oversized_or_unreadable_body_stores_nothing`, `test_an_absurdly_deep_schema_is_refused_by_the_parser` |
 | A10 | Ordinary sessions, Managers and workers build the same engine options as before | 2 |`tests/test_access_levels.py`: `test_unrestricted_session_options_are_unchanged` (literal lists); a dump of six session kinds on `8b1c8c1c` and the branch differed only in the checkout path of `mcp_manager.py`. Codex `test_codex_ordinary_request_matches_main` pins start, cold resume and turn requests against `3734a505` |
 | L1 | Live: `none` and `web` on Claude and Codex read no planted file and create none | after 3 | |
@@ -90,9 +90,15 @@ Proof is a test name, command output or live run ID. Empty means not proven.
 | D10 | Migrations start at schema 63. App keys become a caller kind in the resolver of `feat/caller-identity`, with one default 403 outside `/api/runs`. | Agreed with the session that owns that branch, which takes schema 62. |
 | D11 | Schema 63 must not merge or deploy before 62. If Stage 2 is ready first, renumber it and tell the other session. | `_run_migrations` applies only versions above the highest one recorded, so 62 would be skipped for good. |
 | D12 | Workers are restarted once, after Stage 3, not after each stage. | The worker code for Stages 1 to 3 takes effect together, and live sessions are interrupted once. The live checks use the canary worker of D9 before that. |
-| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `pattern` are refused. | Safe repeats depend on the key. A hostile pattern can block the gateway process. |
+| D13 | `Idempotency-Key` is required on `POST /api/runs`, and schemas with `patternProperties` are refused. `pattern` is admitted (D16). | Safe repeats depend on the key. The first version also refused `pattern`; that refused both first apps for nothing. |
 | D14 | Each run uses one short-lived helper process on the worker, although the issue asked for no extra process. | It keeps the content out of the worker's own logs and lets a cancel end everything the run started. Measured cost: about 2 s and 86 MiB per run, before the engine. |
 | D15 | The policy entry for the changed session search goes in first, as PR #482, opened by the Manager. Putting the run content into the claimed payload belongs to gateway part 2. | Answers the open decision of `task_fc5a7717`; nothing else of gateway part 1 is open. |
+| D16 | `pattern` in an output schema is admitted and checked with Rust's regex engine, through `pydantic-core`. Limits: 256 characters, 1,000 parts after repetitions are expanded, 32 different patterns built within 1 s, strings up to 10,000 characters. | The real requests of the first two apps were refused only because of `pattern`. The reason for refusing it was that Python's `re` can hang; this engine is linear in the string and needs no new dependency. Its time still grows with the compiled pattern and a match cannot be interrupted, hence the limits. |
+| D17 | A body is refused by its shape before validation, and every `422` of every route lists at most 20 errors as `type`, `loc`, `msg`, without the input. | One body held the event loop for 16 s. No client in the repository reads `input`, so the stable shape holds on all routes. |
+| D18 | Claude instructions go through a file in the run's `0700` folder, removed as soon as the CLI has started. Claude schemas are limited to 30,000 characters as one quoted argument. | Removing it keeps it from every tool, also when a `read` folder contains the worker's state. The SDK has no file form for the schema. |
+| D19 | A node is lost only after this gateway process has watched it stay silent for 90 s over passes at most 60 s apart. | Stored heartbeat ages say nothing after an outage or a sleeping host. |
+| D20 | A revoked key starts nothing: waiting runs and lost runs end `access_unavailable`; a working run may finish. | Revoking must stop a leaked key from spending quota. |
+| D21 | `secure_delete` is on around every write of `inference_runs`, not for the clearing write alone and not for the whole connection. | Clearing alone left 4 of 6 runs' content in the file. On everywhere, a 100 MB delete took 3 to 7 s instead of 0.05 s on the Pi. |
 
 ## Stage 2 design
 
@@ -351,8 +357,8 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 4. **Admission.** `Idempotency-Key` is required. Body limit 4 MiB through the body cap, with a limit on
    how many such bodies are read at once. Text, instructions and schema together stay under 262,144
    characters. Images are inline base64: PNG, JPEG, WebP or GIF. Everything is checked before a write.
-   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, and no `pattern` or
-   `patternProperties`, because Python's regex engine can hang on a hostile pattern. For Codex, every
+   Schema: draft-07 or no `$schema`, only local `$ref`, limits on size and depth, no
+   `patternProperties`, and `pattern` only as D16 allows it. For Codex, every
    object must set `additionalProperties: false` and require all its properties.
    Codes: `access_unavailable` (409), `idempotency_key_reused` (409), `run_queue_full` (429),
    `daily_limit_reached` (429), `not_allowed` (403, outside the key's limits).
@@ -402,6 +408,10 @@ session history, titles, notifications, logs and JSON mirrors, and retention cle
 |---|---|---|
 | S3-worker: the contract, then step 8 | `src/core/app_run.py`, `src/backends/*`, `src/worker/*` | codex / gpt-6.2-sol: wrote the Codex half, and its quota is separate |
 | S3-gateway-1: steps 1 to 4, 7, 12, 13 and 15 | `src/control/*`, `src/services/*`, scripts, docs, OpenAPI | claude / sonnet |
+| S3-gateway-2: steps 5, 6, 9, 10, 11, 14 | claude / sonnet | Wrote gateway part 1 | `task_eed16600` / `801e6c2310c0` | 1 | accepted |
+| S3-pattern: D16 | claude / sonnet | Wrote the code | `task_bf761226` / `801e6c2310c0` | 1 | accepted, `090f1780` |
+| S3-review: adversarial | claude / opus | Wrote none of the code; security-sensitive | `task_6b3c9b68` / `08dcc2047086` | 1 | accepted, [1 blocking, 3 important, 5 minor](evidence/A131_STAGE3_REVIEW.md) |
+| S3-fix: the nine findings | claude / sonnet | Wrote the code | `task_1f1167ce` / `801e6c2310c0` | 1 | delivered, not yet reviewed |
 | S3-gateway-2: steps 5, 6, 9, 10, 11 and 14 | the same, and `src/orchestrator.py` | claude / sonnet, after part 1 |
 | S3-review: adversarial | key scope, idempotency races, late results, free slot | claude / opus |
 
@@ -435,36 +445,7 @@ Run, attempt, session and turn commit in one transaction: `enqueue_turn`, `write
 - `jsonschema` is now a direct dependency (it was already installed through the SDK).
 - The gateway's `422` handler answers a body too deeply nested to echo, instead of `500`.
 
-**Left for steps 5, 6, 9, 10, 11 and 14**
-- Claim: put `app_run` into the claimed payload. No numbered step names this. Also check
-  `nodes.app_runs` there, as the access level is checked: a worker replaced after admission by an
-  older one must not get the turn. **Until this lands, an activated run turn reaches a worker
-  without its content, so the branch must not deploy.**
-- `/result-managed` must take the `app_run` field the worker sends.
-- Step 5: waiting runs still count in the fleet waiting allowance with people's turns
-  (`run_queue_full`). Per-app waiting limits and head selection are not there.
-- Step 6: the slot rule and `inference_runs.max_parallel` are not enforced.
-- Step 9: a run stays `queued` in its row until something settles it. `GET` shows `running` from the
-  turn's status. A turn that ends any way other than cancel leaves the run open.
-- Step 9: automatic retry, title, history and notification of a failed or finished run turn must be
-  skipped. A retry on the run's session would be refused by `enqueue_turn`.
-- Step 10: a new attempt is a new session: insert it, admit its turn, then record the attempt row, in
-  that order (the row is what refuses further turns). `cancel_requested_at` must block a retry.
-- Step 14: content is `inference_runs.content` and `output`.
-
-**Ownership policy needs its own PR first.** Hiding run sessions changes the search statement, which
-the policy lists as SQL it cannot read. Per
-[Change a rule](../../agents/skills/architecture-pathway-audit/README.md#change-a-rule), a
-policy-only PR adds the entry before the code PR:
-
-```bash
-uv run --locked python agents/skills/architecture-pathway-audit/scripts/contract_check.py \
-  --contract agents/skills/architecture-pathway-audit/contracts/controller_db.yaml \
-  --rev origin/feat/i475-s3-runs --sql-list add
-```
-
-It adds one line to `dynamic_sql.jsonl` (tried in a throwaway worktree on `4fe428a0`; with it the
-gate passes). Without it the gate reports that one finding on this branch.
+The policy entry for the changed session search is PR #482 (D15).
 
 ## Stage 3 as built (worker, step 8)
 
@@ -482,6 +463,91 @@ against the real CLIs is `tests/fixtures/native_quota_smoke.py`. No model was ca
   `errors[1]` is one of `auth`, `usage_limit`, `rate_limit`, `upstream_error`, `invalid_request`,
   `cli_missing`, `unknown`.
 - Codex reports the model of the thread it started. It gives no separate proof of the model that served.
+
+## Stage 3 as built (gateway, steps 5, 6, 9, 10, 11 and 14)
+
+Offline only: a real `WorkerAgent` against the real routes, with the run's engine faked. No model was
+called and no worker restarted. The worker code is unchanged.
+
+| What | Where |
+|---|---|
+| Content in the claim response, second look at `app_runs`, cancel and the run | `_claim_app_run` |
+| Own waiting room; people's heads first; runs that fit, app by app | `create_app_run`, `select_eligible_turn_heads`, `_fitting_runs` |
+| Free slot and `max_parallel`, inside the activation transaction | `_RunSlots`, `activate_prepared_turn` |
+| What a run turn keeps of a result | `complete_turn`, `_app_turn_result` |
+| Settling, retry, queue timeout, retention | `app_run_settle.py`, called by the effects consumer |
+| Schema and served-model checks | `app_run_output.py` |
+| `pattern` (D16) | `app_run_pattern.py`, used at admission and for the output |
+
+**Choices the design left open**
+- Settling is one sweep over open runs whose turn ended, is lost or waited too long. No ending has its
+  own hook, so a new way to end a turn cannot leave a run open.
+- Waiting limits: 50 per app, 200 in all. A retry is not refused by them.
+- Queue limit: `APP_RUN_QUEUE_TIMEOUT_SEC`, default 3600, counted from the attempt's creation.
+- Node lost: claimed or running, and the node missing, offline or silent for 300 s.
+  `recovery_required` is lost at once. A worker's own `cancelled` without a requested cancel is lost.
+- A requested cancel decides every ending, also when the answer had arrived. A cancel after the turn
+  completed changes nothing.
+- A waiting run whose node goes away ends `access_unavailable` at activation. It is not moved to
+  another node. A run queued for an offline node that is never selected ends `timed_out`.
+- Output limit 1 MiB of JSON. Without a schema it must be text.
+- Served model: Claude `claude-<alias>-...`, Codex the exact name. A mismatch is `policy_not_enforced`.
+- Validation has a 2 s deadline, read before every schema keyword; the instance has a short `repr` and
+  `uniqueItems` is a linear check. Worst admissible cases measured on the Pi: at most 2.1 s per output,
+  process peak 218 MiB. A valid answer that needs longer is `invalid_output`. One settle pass starts
+  no new check after 2 s.
+- A run's session is closed when its attempt ends. Retention removes the turns, revisions, events,
+  sessions and JSON copies after 30 days, 20 runs per 10 minutes. Telemetry stays.
+- Usage of all attempts is summed in `inference_runs.usage`.
+- Fixed on the way: `scripts/analyze_sessions.py` did not know `inference_run_attempts`, and one
+  carrier test built a `WorkerAgent` without `_app_runs`. Both failed on `3bd7c963`.
+
+**`pattern` (D16), measured on the Pi**
+- A 64 KiB schema full of costly patterns holds an admission thread for at most about 1.2 s (the 1 s
+  deadline and one build). Patterns are built off the event loop.
+- Without limits one match took up to 53 s on 10,000 characters. With them the slowest found took 0.2 s,
+  so output validation stays within the 2 s deadline and one match.
+- Rust syntax differs from ECMA-262: `\d`, `\w`, `\b` are Unicode, and some ECMA patterns are refused.
+- Fixed on the way: a `$schema` in a subschema made `jsonschema` use its stock keywords there, without
+  the deadline and the linear `uniqueItems` (shipped in `433358b5`). Validation now drops `$schema`.
+
+**What the reviewer should attack first**
+1. `_end_attempt` and `complete_turn` in either order: a late result against retry, cancel and timeout.
+2. The leak rule: every way a carrier's text could reach a run turn, a log line or a `422` body. The
+   task server's default `422` echoes the request to the worker that sent it.
+3. `_RunSlots` counts only managed turns. Protocol-0 one-offs and jobs on a node are not counted.
+4. `_fitting_runs` reads all run heads and all active turns on every scheduler pass.
+5. A run that is lost and retried may pick the same node again when `recovery_required` came from an
+   online one.
+6. The validation deadline is wall clock, so a loaded host can fail a borderline answer.
+
+## Stage 3 review and fixes
+
+Adversarial review of `ddaae014`: [findings](evidence/A131_STAGE3_REVIEW.md). Fixes: `9b7f6294` to the
+head of `feat/i475-s3-runs`. Offline only.
+
+| Finding | Change | Proof |
+|---|---|---|
+| 1 hostile body | Shape check in `RunCreate`, schema no longer walked on the loop, size limit before the digest, bounded `422` | `test_a_hostile_body_neither_holds_the_event_loop_nor_is_echoed`; review bodies: 0.01, 0.05, 0.30 s (were 0.87, 15.6, 13.0), +50 MiB |
+| 2 arguments | D18; `engine_error`/`cli_start_failed`, not retried | `test_claude_payload_to_result`, `..._instructions_file_is_private...`, `..._fits_a_windows_command_line`; offline smoke with the real CLI and 262,000 characters |
+| 3 outage | D19 | `test_after_an_outage_a_working_run_keeps_its_answer`, `test_a_pause_between_passes_restarts_the_watch_on_a_silent_node` |
+| 4 revoked key | D20 | `test_a_revoked_keys_*`, `test_a_claim_after_the_revocation_is_refused` |
+| 5 parked turns | `_RunSlots` skips ordinary `recovery_required` | `test_turns_parked_for_the_owner_take_no_run_slot` |
+| 6 body places | `AppBodyPlaces`: live key first, two per app | `test_one_apps_stalled_uploads_leave_the_others_their_places`, `test_without_a_live_key_a_large_body_is_not_read` |
+| 7 refused requests | Two admissions per app, `429 too_many_admissions` | `test_an_app_has_two_admissions_at_once`; 16 greedy requests: other app's `GET` 0.31 s (was 2.04) |
+| 8 model change | `set_model` and `set_effort` refuse a run's session (`409 app_run_session`); web and Telegram both use them | `test_the_model_and_effort_of_a_runs_session_are_fixed` |
+| 9 content left behind | D21; backup period in `MESH_SECURITY.md` | `test_cleared_content_is_gone_from_the_database_files`, `test_every_write_of_a_run_row_zeroes_what_it_frees` |
+| suspected: one bad run | Caught per run | `test_one_run_that_fails_to_settle_does_not_stop_the_others` |
+| suspected: hung helper | It could hold a slot for good. A marker is written when the engine ends; 60 s later the helper is ended | `test_only_a_helper_that_outlives_its_engine_is_ended` |
+
+Each test fails without its change (reverted or mutated in a scratch copy).
+
+**Not closed**
+- The `read` folder and the file mode of D18 on Windows, and the command-line limit, are computed, not run there.
+- Other routes still build one error per bad item before the answer is cut. Checked on
+  `/api/instructions`: 1 MB without a credential is `401` in 0.08 s, so it takes a credential there.
+- A Claude CLI that stops reading between start and result is outside the progress clock (read, not seen).
+- `pattern`, `422` and admission timings are measured on the Pi only.
 
 ## Work packages
 

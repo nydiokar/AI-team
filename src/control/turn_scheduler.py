@@ -309,7 +309,7 @@ async def run_scheduler_pass(
         generation,
     )
     result.waiting = int(totals["queued"])
-    result.pending = int(totals["count"]) - int(totals["queued"])
+    result.pending = int(totals.get("pending", totals["count"] - totals["queued"]))
     if result.waiting:
         result.slot_waiting = int(await asyncio.to_thread(db.count_slot_waiting_sessions))
         wake = await asyncio.to_thread(db.next_turn_wake_at)

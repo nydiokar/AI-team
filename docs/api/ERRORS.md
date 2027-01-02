@@ -26,6 +26,7 @@ The server owns the `reason` code; the client owns how it is worded for users. M
 | 404 | `session_not_found` | No session exists with that id. |
 | 404 | `upload_not_found` | No uploaded file has this id, or it is past its retention. |
 | 409 | `already_resolved` | The approval/decision has already been resolved. |
+| 409 | `app_run_session` | — |
 | 409 | `not_closed` | The operation requires a different session state (e.g. the session is not closed). |
 | 409 | `session_closed` | The session is closed; restore it first. |
 | 410 | `backend_retired` | The backend has been permanently removed (e.g. the OpenCode CLI). Use `opencode-server` instead. |

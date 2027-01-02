@@ -37,7 +37,7 @@ from pydantic import BaseModel
 
 from src.control.db import SESSION_INSERT_ONLY
 from src.control.turn_queue import BackingStoreError
-from src.core.interfaces import Session, SessionOrigin, SessionStatus
+from src.core.interfaces import APP_RUN_ORIGIN_KIND, Session, SessionOrigin, SessionStatus
 from src.core.session_projection import (
     SessionListProjection,
     session_columns,
@@ -627,7 +627,7 @@ class SessionStore:
                 session = self._from_row(stored, self._pending_for(stored, waiting))
                 if keep_pinned is not None and bool(session.keep_pinned) != keep_pinned:
                     continue
-                if not app_runs and session.origin and session.origin.kind == "app":
+                if not app_runs and session.origin and session.origin.kind == APP_RUN_ORIGIN_KIND:
                     continue
                 sessions.append(session)
             except Exception:

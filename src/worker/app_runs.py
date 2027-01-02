@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from src.core import agent_credential
 from src.core.access import AccessError, AccessPolicy, parse_access
-from src.core.app_run import AppRunRequest, AppRunResult
+from src.core.app_run import ENGINE_ENDED_MARKER, AppRunRequest, AppRunResult
 from src.core.interfaces import Session, SessionStatus
 from src.core.process_utils import (
     WORKER_NODE_ENV,
@@ -34,6 +34,9 @@ from src.worker.managed_result_spool import MAX_ENVELOPE_BYTES
 _REQUEST_BYTES = 4 * 1024 * 1024
 _RESULT_BYTES = MAX_ENVELOPE_BYTES - 64 * 1024  # reserve room for managed result metadata
 _APP_NODE = "AI_TEAM_APP_RUN_NODE"
+# After its engine has ended, how long the helper may take to reply and exit. A run
+# whose engine still works has no such limit.
+_HELPER_EXIT_GRACE_SEC = 60.0
 _ERROR_CODES = frozenset(
     {
         "policy_not_enforced",
@@ -52,6 +55,7 @@ _EngineReason = Literal[
     "upstream_error",
     "invalid_request",
     "cli_missing",
+    "cli_start_failed",
     "unknown",
 ]
 _ENGINE_REASONS: dict[str, _EngineReason] = {
@@ -62,6 +66,7 @@ _ENGINE_REASONS: dict[str, _EngineReason] = {
     "upstream_error": "upstream_error",
     "invalid_request": "invalid_request",
     "cli_missing": "cli_missing",
+    "cli_start_failed": "cli_start_failed",
 }
 
 
@@ -160,6 +165,15 @@ def _helper_env(node_id: str) -> dict[str, str]:
     return env
 
 
+async def _overstayed(marker: Path) -> None:
+    """Returns once a helper has outlived its engine by the grace period."""
+    while True:
+        if await asyncio.to_thread(marker.exists):
+            break
+        await asyncio.sleep(1.0)
+    await asyncio.sleep(_HELPER_EXIT_GRACE_SEC)
+
+
 def _remove_claude_transcript(config_dir: Path, native_id: UUID) -> None:
     """Fallback for a CLI that writes a transcript despite disabling persistence."""
     projects = config_dir / "projects"
@@ -236,6 +250,7 @@ class AppRunRunner:
         proc: asyncio.subprocess.Process | None = None
         communication: asyncio.Task[tuple[bytes, bytes | None]] | None = None
         cancellation: asyncio.Task[bool] | None = None
+        overstay: asyncio.Task[None] | None = None
         owned_dir = False
         reply = _Reply(error="engine_error")
         config_dir = _config_dir()
@@ -272,9 +287,15 @@ class AppRunRunner:
             wire = invocation.model_copy(update={"cwd": str(cwd)}).model_dump_json().encode()
             communication = asyncio.create_task(proc.communicate(wire))
             cancellation = asyncio.create_task(cancel.wait())
-            await asyncio.wait((communication, cancellation), return_when=asyncio.FIRST_COMPLETED)
+            overstay = asyncio.create_task(_overstayed(directory / ENGINE_ENDED_MARKER))
+            await asyncio.wait(
+                (communication, cancellation, overstay), return_when=asyncio.FIRST_COMPLETED
+            )
             if cancel.is_set():
                 reply = _Reply(error="cancelled")
+            elif not communication.done():
+                # Hung after its engine ended: it would hold its slot for good.
+                reply = _Reply(error="recovery_required")
             else:
                 stdout, _ = communication.result()
                 if proc.returncode == 0 and stdout and len(stdout) <= _RESULT_BYTES:
@@ -287,8 +308,9 @@ class AppRunRunner:
             reply = _Reply(error="engine_error")
         finally:
             try:
-                if cancellation is not None:
-                    cancellation.cancel()
+                for waiter in (cancellation, overstay):
+                    if waiter is not None:
+                        waiter.cancel()
                 if proc is not None and proc.returncode is None:
                     await asyncio.to_thread(terminate_process_tree, proc.pid)
                     # Keep the claim until the child has really stopped.
@@ -446,6 +468,7 @@ async def _invoke(invocation: _Invocation) -> _Reply:
             backend.create_session, session, turn=turn, app_run=invocation.request
         )
     finally:
+        (Path(invocation.cwd).parent / ENGINE_ENDED_MARKER).touch()
         await asyncio.to_thread(backend.terminate_active_processes)
     if not result.success:
         return _Reply(

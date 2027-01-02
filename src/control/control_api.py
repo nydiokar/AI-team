@@ -37,13 +37,13 @@ import socket
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from fastapi import FastAPI, HTTPException, Request, Security
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -86,6 +86,28 @@ def _scrub_surrogates(obj: Any) -> Any:
     return obj
 
 
+_MAX_ERRORS = 20
+_MAX_ERROR_TEXT = 300
+
+
+def _bounded_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
+    """The errors of a ``422``: at most ``_MAX_ERRORS``, without the input, and with
+    long names cut. Encoding runs on the event loop, and one body can make hundreds
+    of thousands of errors."""
+
+    def cut(value: Any) -> Any:
+        return _scrub_surrogates(value[:_MAX_ERROR_TEXT]) if isinstance(value, str) else value
+
+    return [
+        {
+            "type": error.get("type"),
+            "loc": [cut(part) for part in error.get("loc", ())[:_MAX_ERRORS]],
+            "msg": cut(error.get("msg", "")),
+        }
+        for error in errors[:_MAX_ERRORS]
+    ]
+
+
 # Map a CommandResult.reason (stable machine code) to an HTTP status. The body
 # always still carries {ok, reason} so the client owns the wording (no prose here).
 _REASON_STATUS = {
@@ -105,6 +127,8 @@ _REASON_STATUS = {
     # The Manager's Case could not be stored; its new session was closed.
     "open_case_failed": 503,
     "session_closed": 409,
+    # [#475] An app run's session takes no model or effort change.
+    "app_run_session": 409,
     # Move H — approvals
     "not_found": 404,
     "already_resolved": 409,
@@ -414,6 +438,11 @@ def _parse_json_model[Model: BaseModel](
 _RUN_BODY_UNGATED_BYTES: int = 256 * 1024
 
 
+def _app_key_records() -> Any:
+    db = _db()
+    return None if db is None else db.app_key_record
+
+
 def _preparse_byte_guard(app: Any) -> None:
     """[A82 Stage 4a] Install the streamed pre-parse byte gate (design §8):
     bytes are counted as RECEIVED (chunked included) and a structured 413 is
@@ -421,6 +450,7 @@ def _preparse_byte_guard(app: Any) -> None:
     ``/api/instructions`` admission route; a stalled body read fails at the
     deadline instead of holding the request open. The upload route is too large
     to buffer here and applies ``capped_receive`` itself."""
+    from src.control.app_keys import AppBodyPlaces
     from src.control.app_runs import MAX_BODY_BYTES as MAX_RUN_BODY_BYTES
     from src.control.body_cap import BodyCapMiddleware
 
@@ -462,8 +492,14 @@ def _preparse_byte_guard(app: Any) -> None:
             (r"/api/flags/[^/]+", _SMALL_BODY_MAX_BYTES),
             (r"/api/push/unsubscribe", _SMALL_BODY_MAX_BYTES),
             (r"/api/owner/name", _SMALL_BODY_MAX_BYTES),
-            # [#475] Four large run bodies are read at once; small ones are not gated.
-            (r"/api/runs", MAX_RUN_BODY_BYTES, 4, _RUN_BODY_UNGATED_BYTES),
+            # [#475] Two large run bodies per app, for a live key only; small ones
+            # are not gated.
+            (
+                r"/api/runs",
+                MAX_RUN_BODY_BYTES,
+                AppBodyPlaces(_app_key_records, per_app=2),
+                _RUN_BODY_UNGATED_BYTES,
+            ),
             (r"/api/git/(commit|commit_all)", _GIT_COMMIT_BODY_MAX_BYTES),
         ],
         read_deadline_sec=_BODY_READ_DEADLINE_SEC,
@@ -2047,20 +2083,14 @@ def build_control_api(orchestrator) -> FastAPI:
     ) -> JSONResponse:
         """Render 422s safely even when the offending body carries un-encodable text.
 
-        FastAPI's default handler echoes the rejected ``input`` verbatim into a
-        ``JSONResponse``; starlette renders that with ``ensure_ascii=False`` and then
-        ``.encode("utf-8")``. A request body containing a lone UTF-16 surrogate (e.g.
+        A field name can reach ``loc``; starlette renders the response with
+        ``ensure_ascii=False`` and then ``.encode("utf-8")``. A request body containing a lone UTF-16 surrogate (e.g.
         mojibake in a Manager review ``reason``) is itself what pydantic rejects — but
-        the echoed surrogate then makes the encode step raise ``UnicodeEncodeError``,
+        an echoed surrogate then makes the encode step raise ``UnicodeEncodeError``,
         turning a would-be 422 into a 500 across the whole write surface. Scrub
         surrogates from the error payload so malformed input returns a structured 422
         (§7 service boundary), never a panic."""
-        try:
-            safe = _scrub_surrogates(jsonable_encoder(exc.errors()))
-        except RecursionError:
-            # The errors echo the input; one nested this deeply cannot be echoed.
-            safe = [{"type": "recursion_depth_exceeded", "msg": "body is nested too deeply"}]
-        return JSONResponse(status_code=422, content={"detail": safe})
+        return JSONResponse(status_code=422, content={"detail": _bounded_errors(exc.errors())})
 
     # auto_error=False: we own the missing-credential status (always 401) instead of
     # inheriting it from FastAPI, which changed it from 403 to 401 across versions.

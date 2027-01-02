@@ -7,12 +7,11 @@ The checks that need no database are in ``app_runs``; the transaction is
 from __future__ import annotations
 
 import logging
-import sqlite3
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from config.models import unknown_model_detail
-from src.control import turn_admission
 from src.control.app_keys import AppKey
 from src.control.app_runs import (
     MAX_KEY_CHARS,
@@ -20,19 +19,16 @@ from src.control.app_runs import (
     NewAppRun,
     RunCreate,
     RunRefused,
+    check_schema_size,
     checked_content,
     request_digest,
 )
-from src.control.turn_queue import CapacityError
 from src.control.turn_scheduler import notify_turn_queue_changed
 from src.core.access import AccessLevel
-from src.core.interfaces import SessionOrigin
+from src.core.interfaces import APP_RUN_ORIGIN_KIND, SessionOrigin
 from src.services.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
-
-# The origin that marks a run's session.
-RUN_ORIGIN_KIND = "app"
 
 
 def _idempotency_key(raw: str | None) -> str:
@@ -63,18 +59,40 @@ def _check_scope(key: AppKey, body: RunCreate) -> tuple[str | None, tuple[str, .
     return body.folder, nodes
 
 
+def session_inserter(
+    store: SessionStore, backend: str, model: str, access: str, read_root: str | None
+) -> Callable[[Any, str], str]:
+    """Insert one attempt's session for the chosen node on the caller's transaction."""
+
+    def insert_session(conn: Any, node_id: str) -> str:
+        session = store.new_session(
+            backend,
+            # Level ``read`` works in the folder; the worker makes one for the others.
+            read_root or "",
+            machine_id=node_id,
+            origin=SessionOrigin(channel="api", kind=APP_RUN_ORIGIN_KIND),
+            model=model,
+            access=access,
+            access_read_root=read_root,
+        )
+        store.insert_on(conn, session)
+        return session.session_id
+
+    return insert_session
+
+
 def admit_run(
     db: Any,
     store: SessionStore,
     key: AppKey,
     body: RunCreate,
     idempotency_key: str | None,
-    *,
-    fleet_cap: int,
 ) -> tuple[AppRunRecord, bool]:
     """Blocking. ``(run, whether it is new)``; raises ``RunRefused`` or a
     ``TurnQueueError``, and then nothing was stored."""
     request_key = _idempotency_key(idempotency_key)
+    if body.output_schema is not None:
+        check_schema_size(body.output_schema)
     digest = request_digest(body)
 
     # A repeat is answered from what is stored: also when the queue is full, no worker
@@ -109,30 +127,9 @@ def admit_run(
         content=content,
     )
 
-    def insert_session(conn: sqlite3.Connection, node_id: str) -> str:
-        session = store.new_session(
-            run.backend,
-            # Level ``read`` works in the folder; the worker makes one for the others.
-            read_root or "",
-            machine_id=node_id,
-            origin=SessionOrigin(channel="api", kind=RUN_ORIGIN_KIND),
-            model=run.model,
-            access=run.access.value,
-            access_read_root=read_root,
-        )
-        store.insert_on(conn, session)
-        return session.session_id
-
-    # [step 5] Waiting runs share the fleet allowance with people's turns here.
-    try:
-        with turn_admission.ALLOWANCE.reserve(fleet_cap) as slot:
-            record, created = db.create_app_run(
-                run, insert_session, fleet_cap=fleet_cap, external_waiting=slot["legacy"]
-            )
-            if created:
-                slot["committed"] = 1
-    except CapacityError as exc:
-        raise RunRefused(429, "run_queue_full", "too many turns are waiting") from exc
+    record, created = db.create_app_run(
+        run, session_inserter(store, run.backend, run.model, run.access.value, read_root)
+    )
     if created:
         store.mirror(record.attempts[-1].session_id)
         notify_turn_queue_changed()
